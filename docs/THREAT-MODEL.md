@@ -107,7 +107,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
 | T24 | A second session claims another session's client id (X7). | SR-26; rest is residual R4 | L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
-| T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1 |
+| T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1, L4 |
 
 ### B5: extension, native host and bridge
 
@@ -351,7 +351,8 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   can write the runtime dir (SR-10), so a file there was written by someone who could already run
   phantab as the owner. *L1: a refused handover sends nothing to the extension and writes no
   file; a handover's file names the record and no token, and the next service holds the same page ID;
-  a non-UUID record ID is not taken.*
+  a non-UUID record ID is not taken; a stale file is removed and nothing taken from it. L4: two
+  clients' hidden pages keep their IDs across `phantab handover`, and the file is gone after it.*
 
 ### Native host and bridge
 - **SR-15** In native-host mode, argv[1] must equal exactly `chrome-extension://<phantab id>/` (the

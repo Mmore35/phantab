@@ -144,3 +144,20 @@ pub fn quiet_marker_path() -> PathBuf {
 pub fn sign_in_guard_path() -> PathBuf {
     runtime_dir().join("sign-in-guard.json")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A client talks to every service protocol from the oldest still served to its own, and to no other.
+    #[test]
+    fn a_client_takes_the_served_range_of_service_protocols() {
+        for p in MIN_SERVICE_PROTOCOL..=SERVICE_PROTOCOL {
+            assert!(service_protocol_ok(&serde_json::json!(p)), "{p}");
+        }
+        assert!(!service_protocol_ok(&serde_json::json!(MIN_SERVICE_PROTOCOL - 1)));
+        assert!(!service_protocol_ok(&serde_json::json!(SERVICE_PROTOCOL + 1)));
+        assert!(!service_protocol_ok(&serde_json::json!(SERVICE_PROTOCOL.to_string())));
+        assert!(!service_protocol_ok(&serde_json::Value::Null));
+    }
+}

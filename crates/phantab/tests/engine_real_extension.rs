@@ -844,3 +844,172 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
     drop(rt);
     drop(fixtures);
 }
+
+/// Docs/ARCHITECTURE.md § Handover, in real Chrome with the built extension. Two clients each hold a
+/// hidden page on the same site; `phantab handover` passes them to the next service, which is a new
+/// process. Both pages keep their IDs, still answer and act, their windows stay hidden, and no
+/// `handover.json` is left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handover_keeps_two_clients_hidden_pages_in_the_next_service() {
+    let Some(chrome) = std::env::var_os("PHANTAB_TEST_CHROME").map(PathBuf::from) else { return };
+    if std::env::var("PHANTAB_TEST_REAL_EXTENSION").as_deref() != Ok("1") {
+        eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
+        return;
+    }
+    let fixtures = FixtureServer::start().unwrap();
+    let rt = Runtime::new();
+    let host = format!("{TEST_HOST_PREFIX}{}", std::process::id());
+    let ext_dir = rt.path().join("extension");
+    build_extension(&host, &ext_dir);
+    let manifest = rt.path().join(format!("{host}.json"));
+    let id = phantab::bridge::EXTENSION_ID.as_str();
+    let body = json!({
+        "name": host, "description": "phantab lane-4 test host", "path": BIN, "type": "stdio",
+        "allowed_origins": [format!("chrome-extension://{id}/")],
+    });
+    std::fs::write(&manifest, body.to_string()).unwrap();
+    let user_data = rt.path().join("chrome-l4");
+    std::fs::create_dir_all(&user_data).unwrap();
+    let key = HostKey::register(&host, &manifest, &user_data);
+    rt.write_config(
+        &json!({ "profileDirectory": "Default", "userDataDir": user_data, "chromeExecutable": chrome }),
+    );
+    let mut svc = tokio::task::block_in_place(|| rt.serve());
+
+    let env = rt.command(&[]);
+    let mut cmd = Command::new(&chrome);
+    for (k, v) in env.get_envs() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    let child = cmd
+        .arg(format!("--user-data-dir={}", user_data.display()))
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--remote-debugging-port=0",
+            "--enable-unsafe-extension-debugging",
+            "--use-mock-keychain",
+            "--password-store=basic",
+            "--window-position=-2400,-2400",
+            "--window-size=800,600",
+            "about:blank",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut chrome_proc = Chrome { child, browser: None };
+    let port_file = user_data.join("DevToolsActivePort");
+    let end = Instant::now() + Duration::from_secs(20);
+    let ws = loop {
+        if let Ok(text) = std::fs::read_to_string(&port_file) {
+            let mut lines = text.lines();
+            if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
+                break format!("ws://127.0.0.1:{port}{path}");
+            }
+        }
+        assert!(Instant::now() < end, "Chrome wrote no DevToolsActivePort");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let browser = Arc::new(Browser::connect(&ws).await.unwrap());
+    chrome_proc.browser = Some(Arc::clone(&browser));
+    browser.connection().send(None, "Extensions.loadUnpacked", json!({ "path": ext_dir })).await.unwrap();
+    let mut status = Value::Null;
+    let end = Instant::now() + Duration::from_secs(45);
+    while Instant::now() < end {
+        status = rpc(&svc, "connect", json!({}), "a").await.unwrap_or(Value::Null);
+        if status["profileVerified"] == json!(true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(status["profileVerified"], json!(true), "{status}");
+
+    let urls = [fixtures.url("/engine/basic"), format!("{}#b", fixtures.url("/engine/basic"))];
+    let mut pages = Vec::new();
+    for (client, url) in ["a", "b"].into_iter().zip(&urls) {
+        let opened = rpc(&svc, "open", json!({ "url": url }), client).await.unwrap();
+        assert_eq!(opened["mode"], json!("shared-hidden"), "{opened}");
+        let page = opened["pageId"].as_str().unwrap().to_owned();
+        let text = format!("before handover {client}");
+        rpc(
+            &svc,
+            "act",
+            json!({ "pageId": page, "action": "fill", "selector": "#name", "text": text }),
+            client,
+        )
+        .await
+        .unwrap();
+        pages.push((client, page));
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    #[cfg(windows)]
+    let visible_before = phantab_window::platform().snapshot().await.unwrap().chrome_windows;
+    let old_pid = svc.endpoint.pid;
+
+    let t = Instant::now();
+    let out = tokio::task::block_in_place(|| rt.command(&["handover"]).output().unwrap());
+    let handover_ms = ms(t);
+    assert!(out.status.success(), "handover: {}", String::from_utf8_lossy(&out.stderr));
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    assert_eq!(said["handedOver"], json!(2), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(
+        tokio::task::block_in_place(|| svc.wait_exit(Duration::from_secs(10))).is_some(),
+        "the old service exited"
+    );
+    let next = tokio::task::block_in_place(|| rt.wait_endpoint());
+    assert_ne!(next.pid, old_pid, "a new service process");
+    let next = Service { child: None, endpoint: next };
+
+    for (client, page) in &pages {
+        let t = Instant::now();
+        let snap = rpc(&next, "snapshot", json!({ "pageId": page }), client).await;
+        let snap = snap.unwrap_or_else(|e| panic!("{client}'s page {page} after the handover: {e}"));
+        eprintln!("lane4 handover: {client}'s first snapshot after it {} ms", ms(t));
+        assert_eq!(snap["title"], json!("Browser fixture"), "{snap}");
+        let text = format!("after handover {client}");
+        rpc(
+            &next,
+            "act",
+            json!({ "pageId": page, "action": "fill", "selector": "#name", "text": text }),
+            client,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{client} acts after the handover: {e}"));
+    }
+    assert!(!rt.path().join("handover.json").exists(), "the next service took the file");
+    #[cfg(target_os = "macos")]
+    for url in &urls {
+        assert_eq!(window_state_of(&browser, url).await, "minimized", "{url}'s window stays hidden");
+    }
+    #[cfg(windows)]
+    {
+        let shown: Vec<_> = phantab_window::platform()
+            .snapshot()
+            .await
+            .unwrap()
+            .chrome_windows
+            .into_iter()
+            .filter(|w| !visible_before.contains(w))
+            .collect();
+        assert!(shown.is_empty(), "the handover showed a window on the desktop: {shown:?}");
+    }
+    for url in &urls {
+        assert!(target_of(&browser, url).await.is_some(), "{url} is still open");
+    }
+    eprintln!("lane4 handover: phantab handover took {handover_ms} ms");
+
+    for (client, page) in &pages {
+        rpc(&next, "close", json!({ "pageId": page }), client).await.unwrap();
+    }
+    chrome_proc.close().await;
+    drop(next);
+    drop(svc);
+    drop(key);
+    drop(rt);
+    drop(fixtures);
+}

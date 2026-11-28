@@ -37,7 +37,9 @@ test('inside a handover a dropped link keeps its tabs; the next link adopts one,
   await advance(t, 1000);
   assert.equal(connects(fake), 1, 'the next service is linked');
   assert.deepEqual((await fake.op('attach', { tabId: a.tabId }, 2)), { id: 2, result: {} });
-  assert.deepEqual(fake.callsOf('debugger.attach'), [], 'adopted: its session is still the extension\'s');
+  assert.deepEqual(fake.callsOf('debugger.detach'), [[{ tabId: a.tabId }]], 'adopted: the old service\'s session ends');
+  assert.deepEqual(fake.callsOf('debugger.attach'), [[{ tabId: a.tabId }, '1.3']], 'and the next one gets its own');
+  assert.equal(fake.posted().some(m => m.event === 'detach'), false, 'no detach is reported');
 
   await fake.op('handoverDone', {});
   await settle(20);
@@ -90,7 +92,9 @@ test('a worker that restarts inside a handover waits for it, and takes over a ta
   await settle();
   fake.calls.length = 0;
   await fake.op('attach', { tabId: 20 });
-  assert.deepEqual(fake.callsOf('debugger.attach'), [], 'a listed tab is adopted');
+  assert.deepEqual(fake.callsOf('debugger.detach'), [[{ tabId: 20 }]], 'a listed tab is adopted in a fresh session');
+  assert.deepEqual(fake.callsOf('debugger.attach'), [[{ tabId: 20 }, '1.3']]);
+  fake.calls.length = 0;
   assert.deepEqual((await fake.op('attach', { tabId: 21 }, 9)), { id: 9, result: {} });
   assert.deepEqual(fake.callsOf('debugger.detach'), [[{ tabId: 21 }]], 'an unlisted one: its old session is ended');
   assert.deepEqual(fake.callsOf('debugger.attach'), [[{ tabId: 21 }, '1.3'], [{ tabId: 21 }, '1.3']], 'refused, then attached anew');

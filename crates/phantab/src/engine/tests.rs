@@ -2389,6 +2389,10 @@ async fn a_handover_is_refused_while_a_page_holds_what_the_next_service_cannot_c
     let refused = err(e.handover_out(vec![]).await);
     assert!(refused.contains("the owner holds a page"), "{refused}");
     r.lock().paused = false;
+    r.lock().sign_in_blanking = true;
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("a sign-in or sign-up is on a page"), "{refused}");
+    r.lock().sign_in_blanking = false;
     e.add_echo(&r, Arc::new(crate::signin::echo_for_test("hunter2-password", None)));
     let refused = err(e.handover_out(vec![]).await);
     assert!(refused.contains("secret back"), "{refused}");
@@ -2441,4 +2445,25 @@ async fn a_handed_over_page_keeps_its_id_in_the_next_service() {
 fn the_extension_ships_the_crate_s_version() {
     let manifest: Value = serde_json::from_str(include_str!("../../../../extension/manifest.json")).unwrap();
     assert_eq!(manifest["version"], json!(env!("CARGO_PKG_VERSION")));
+}
+
+/// A `handover.json` older than two minutes is a crash's leftover: the next service removes it and takes
+/// nothing from it.
+#[tokio::test]
+async fn a_stale_handover_file_is_removed_and_not_taken() {
+    let f = fixture(Recording::new());
+    let file = f.dir.path().join(handover::FILE);
+    let stale = json!({
+        "format": 1, "written_ms": 1, "version": "0.0.0",
+        "records": [{
+            "id": "0f8e3c1a-2b4d-4e6f-8a9b-0c1d2e3f4a5b", "profile": "P", "profile_name": null, "owner": "a",
+            "owned": true, "mode": "shared-hidden", "tab_id": 11, "window_id": 3, "workspace": true,
+            "native": 1, "shown_once": false, "orphaned": false,
+        }],
+        "clients": [["session:a", 5]], "script_marks": [], "fill_marks": [], "echo_marks": [],
+    });
+    std::fs::write(&file, stale.to_string()).unwrap();
+    assert_eq!(f.engine.take_handover(), Vec::new());
+    assert!(!file.exists(), "the leftover is removed");
+    tokio::time::timeout(Duration::from_millis(200), f.engine.restored()).await.expect("nothing to wait for");
 }

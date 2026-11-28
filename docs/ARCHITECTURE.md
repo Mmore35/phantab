@@ -79,9 +79,9 @@ while pages remain (redaction needs the value, which is never written down). Oth
 4. answers every later call with "handing over … Retry" and exits without closing its pages.
 
 The next service reads and deletes the file at start when it is under two minutes old, seeds its client
-table from it, and on each profile's link adopts that profile's pages: the extension answers `attach` for a
-handed-over tab without a new debugger session, and the service rebuilds each record with its old ID,
-keeps a hidden window rendering and re-hides it. It then sends `handoverDone`, and the extension cleans up
+table from it, and on each profile's link adopts that profile's pages: the extension gives a handed-over
+tab a fresh debugger session (the old one has the old service's domains enabled and scripts registered),
+and the service rebuilds each record with its old ID, keeps a hidden window rendering and re-hides it. It then sends `handoverDone`, and the extension cleans up
 whatever was not taken back, as after any dropped link. A call that arrives meanwhile waits for that, up
 to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent sees nothing but a slower
 call.

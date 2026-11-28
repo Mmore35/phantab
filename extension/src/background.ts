@@ -466,8 +466,13 @@ const tabInfo = (t: chrome.tabs.Tab) => ({ tabId: t.id, windowId: t.windowId, ti
 const ops: Record<string, (args: Args) => unknown> = {
   ping: () => ({}),
   async attach({ tabId }) {
-    // A tab handed over is still attached, by this extension: adopted as it is.
-    if (!handedOver.delete(tabId)) {
+    // A tab handed over is still attached, by this extension, in the old service's session: its domains
+    // are enabled (Runtime.enable would announce no context) and its scripts registered. The next service
+    // gets a fresh session. An extension's own detach fires no onDetach, so nothing is reported.
+    if (handedOver.delete(tabId)) {
+      await chrome.debugger.detach({ tabId }).catch(() => {});
+      await chrome.debugger.attach({ tabId }, '1.3');
+    } else {
       try { await chrome.debugger.attach({ tabId }, '1.3'); } catch (e) {
         // A worker that restarted inside a handover forgot which tabs it held; Chrome detaches only this extension's own.
         if (!(handoverUntil > Date.now() && /already attached/i.test((e as Error | undefined)?.message || ''))) throw e;
