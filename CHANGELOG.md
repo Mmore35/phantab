@@ -3,6 +3,21 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+### Added
+- `phantab handover`: the running service passes its pages to the next start, so a restart keeps
+  every agent's page (same page IDs, tabs and hidden windows), and exits; the command then starts the
+  next service. It is refused, and the service keeps running, while an owner holds a page, a sign-in,
+  sign-up or verification hand-off is on one, an isolated page or a trace is open, or a call is running
+  (`docs/ARCHITECTURE.md` § Handover).
+- A call that reaches a service that is handing over is retried by the client for up to 30 s.
+- The extension reloads itself when a service of another version welcomes it and it holds nothing, so
+  an update's extension files take effect without a trip to `chrome://extensions`.
+
+### Changed
+- The service and the bridge accept a range of protocol versions, so an older and a newer half keep
+  talking during an update.
+
 ## 0.6.1 (2026-11-17)
 An install flag for the developer tools, and one Windows install guide.
 

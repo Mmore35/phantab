@@ -63,6 +63,36 @@ which runs on the blocking pool; the one at each bridge connect stays inline. Wi
 hung Chrome never pumps, so it holds a pool thread (the pool grows) and not one of `serve`'s two
 workers. `install` runs without a runtime.
 
+### Handover
+A running service can pass its pages to the next start, so a restart (an update's, say) costs no agent
+its page: `phantab handover` asks the running service for it, waits for that process to exit and starts
+the next one. The service refuses, and keeps running, while anything lives only in its memory that the
+next one could not carry on: an owner holding a page, a sign-in or sign-up on a page, a verification
+hand-off, an isolated page, a trace, a page being opened, a call in flight, or a secret a site showed back
+while pages remain (redaction needs the value, which is never written down). Otherwise it:
+1. closes its spare window;
+2. sends `handover {ms}` to each linked profile's extension: for up to 60 s, that link's drop does not
+   clean up, and its tabs stay attached and their hidden windows open (`chrome.storage.local` keeps the
+   deadline, so a worker that restarts meanwhile waits too);
+3. writes `<runtime>/handover.json` (SR-92): each record's ID, owner, profile, tab, window and flags, the
+   shared-tab marks, and how long ago each client was last seen;
+4. answers every later call with "handing over … Retry" and exits without closing its pages.
+
+The next service reads and deletes the file at start when it is under two minutes old, seeds its client
+table from it, and on each profile's link adopts that profile's pages: the extension answers `attach` for a
+handed-over tab without a new debugger session, and the service rebuilds each record with its old ID,
+keeps a hidden window rendering and re-hides it. It then sends `handoverDone`, and the extension cleans up
+whatever was not taken back, as after any dropped link. A call that arrives meanwhile waits for that, up
+to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent sees nothing but a slower
+call.
+
+The extension and the service are one version (a test holds the manifest to the crate). The welcome
+names the service's version; an extension of another version reloads itself once it holds nothing (no
+attached tab, no agent window, no handover), so Chrome reads the files an update installed. It reloads
+once per version, so files that were not updated do not make it reload again and again.
+`SERVICE_PROTOCOL` and `BRIDGE_PROTOCOL` are accepted from `MIN_SERVICE_PROTOCOL` and
+`MIN_BRIDGE_PROTOCOL` up, so the old and new halves of an update keep talking while it settles.
+
 ## Names and constants
 | Thing | Value |
 |---|---|

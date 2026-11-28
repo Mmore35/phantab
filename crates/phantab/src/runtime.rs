@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::net::TcpStream;
 
-use crate::paths::{self, SERVICE_PROTOCOL};
+use crate::paths;
 use crate::util::{json_error, node_fs_error};
 
 /// `config.json`, written by the installer. Unknown keys are kept so a newer installer's settings
@@ -399,7 +399,7 @@ async fn ensure_service_at(endpoint_path: &Path, start: bool) -> anyhow::Result<
     if let Ok(e) = read_endpoint_at(endpoint_path) {
         // An older or newer service may not know the hello; its own endpoint says so, and it must
         // drain rather than be raced by a second start.
-        if e.protocol != json!(SERVICE_PROTOCOL) && healthy(e.port, Duration::from_secs(1)).await {
+        if !paths::service_protocol_ok(&e.protocol) && healthy(e.port, Duration::from_secs(1)).await {
             return Err(upgrade_pending());
         }
         found = prove(e, Duration::from_secs(1)).await;
@@ -426,7 +426,7 @@ async fn ensure_service_at(endpoint_path: &Path, start: bool) -> anyhow::Result<
     let Some(proven) = found else {
         return Err(anyhow!("Browser service failed to start; run doctor."));
     };
-    if proven.endpoint.protocol != json!(SERVICE_PROTOCOL) {
+    if !paths::service_protocol_ok(&proven.endpoint.protocol) {
         return Err(upgrade_pending());
     }
     Ok(proven)
@@ -704,14 +704,35 @@ async fn rpc_at(
     start: bool,
 ) -> anyhow::Result<Value> {
     let body = Bytes::from(serde_json::to_vec(&json!({ "method": method, "args": args, "client": client }))?);
-    let reply = post_rpc(endpoint_path, start, &body, RESENT_ONCE.contains(&method)).await?;
-    let value: Value =
-        serde_json::from_slice(&reply.body).map_err(|err| anyhow!(json_error(&reply.body, &err)))?;
-    if let Some(error) = value.get("error").filter(|v| crate::util::truthy(v)) {
-        return Err(anyhow!(crate::util::js_string(Some(error))));
+    // A service handing over answers that the call did not run: it goes again, to the next service, for
+    // as long as that one takes to come up. Only then: an error after the call ran is never resent (SR-35).
+    let mut handing_over: Option<tokio::time::Instant> = None;
+    loop {
+        let sent = post_rpc(endpoint_path, start, &body, RESENT_ONCE.contains(&method)).await;
+        let out = sent.and_then(|reply| {
+            let value: Value =
+                serde_json::from_slice(&reply.body).map_err(|err| anyhow!(json_error(&reply.body, &err)))?;
+            if let Some(error) = value.get("error").filter(|v| crate::util::truthy(v)) {
+                return Err(anyhow!(crate::util::js_string(Some(error))));
+            }
+            Ok(value.get("result").cloned().unwrap_or(Value::Null))
+        });
+        let refused = matches!(&out, Err(e) if e.to_string() == crate::engine_api::HANDING_OVER);
+        // After a handover's refusal, the next service not being up yet is the same wait.
+        let retry = refused || (handing_over.is_some() && out.is_err());
+        if !retry {
+            return out;
+        }
+        let by = *handing_over.get_or_insert_with(|| tokio::time::Instant::now() + HANDOVER_RETRY_FOR);
+        if tokio::time::Instant::now() >= by {
+            return out;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    Ok(value.get("result").cloned().unwrap_or(Value::Null))
 }
+
+/// How long a call refused by a service handing over keeps being sent again.
+const HANDOVER_RETRY_FOR: Duration = Duration::from_secs(30);
 
 #[cfg(test)]
 mod tests {
@@ -719,6 +740,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::paths::SERVICE_PROTOCOL;
 
     /// How a [`Fake`] answers the hello.
     #[derive(Clone, Copy, PartialEq, Eq)]

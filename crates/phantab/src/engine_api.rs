@@ -461,6 +461,17 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     }
     async fn release(&self, client: &str) -> EngineResult;
     async fn dispose(&self) -> EngineResult<()>;
+    /// `handover`: saves the pages for the next service and arms the extension to keep them, before this
+    /// service exits without closing them (docs/ARCHITECTURE.md, Handover). `clients`: each client and
+    /// how long ago it was last seen. An engine without pages to hand over refuses.
+    async fn handover_out(&self, _clients: Vec<(String, std::time::Duration)>) -> EngineResult {
+        Err(EngineError("This service cannot hand its pages over.".to_owned()))
+    }
+    /// At start: takes a fresh handover left by the service before, and returns its clients with how long
+    /// ago each was seen, for the service to keep timing their grace.
+    fn take_handover(&self) -> Vec<(String, std::time::Duration)> {
+        Vec::new()
+    }
     fn status(&self) -> Map<String, Value>;
     fn active_pages(&self) -> usize;
 }
@@ -480,6 +491,9 @@ pub fn build_engine(setup: EngineSetup) -> anyhow::Result<Arc<dyn PageService>> 
 pub const NOT_CONNECTED: &str = "The phantab bridge extension has not connected. In the usual Chrome profile open chrome://extensions, turn on Developer mode and Load unpacked ";
 pub const CONNECTION_POLICY: &str = "phantab bridge extension; reconnects automatically; never prompts";
 pub const NOT_BUILT: &str = "engine not built";
+/// A call that came in while the service hands its pages to the next one: it did not run, so the
+/// client sends it again, to that service (`runtime::rpc`).
+pub const HANDING_OVER: &str = "Browser service handing over to its next start: the call did not run. Retry.";
 
 #[derive(Debug, Default)]
 struct Track {

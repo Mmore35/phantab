@@ -78,8 +78,20 @@ pub const SERVICE_NAME: &str = "phantab";
 /// The service protocol in `/health` and `endpoint.json`. A client refuses a service speaking another,
 /// so a stale service is never mistaken for the new one.
 pub const SERVICE_PROTOCOL: u64 = 1;
-/// The bridge protocol the extension's hello must name.
+/// The oldest service protocol a client still talks to. A change a client of the protocol before can
+/// still use raises [`SERVICE_PROTOCOL`] alone, so an update's clients and services of either version
+/// work together; a change that breaks the old one raises this too (CONTRIBUTING.md).
+pub const MIN_SERVICE_PROTOCOL: u64 = 1;
+/// The bridge protocol this service speaks.
 pub const BRIDGE_PROTOCOL: u64 = 1;
+/// The oldest bridge protocol an extension's hello may name, as [`MIN_SERVICE_PROTOCOL`] is for clients.
+pub const MIN_BRIDGE_PROTOCOL: u64 = 1;
+
+/// Whether a service's `protocol` (from its endpoint, compared as JSON) is one this client talks to.
+#[must_use]
+pub fn service_protocol_ok(protocol: &serde_json::Value) -> bool {
+    protocol.as_u64().is_some_and(|p| (MIN_SERVICE_PROTOCOL..=SERVICE_PROTOCOL).contains(&p))
+}
 /// The HTTP `Upgrade` token the native host uses to join `/bridge`. Pages cannot send a custom one.
 pub const BRIDGE_UPGRADE: &str = "phantab-bridge";
 
