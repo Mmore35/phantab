@@ -191,6 +191,8 @@ fn tool_calls_start_the_service_and_answer_from_the_engine() {
     assert_eq!(state["connected"], json!(false));
     let endpoint = rt.endpoint().expect("the MCP server started the service");
     assert_eq!(state["pid"], endpoint["pid"]);
+    // The service and this client are one build, so no stale notice.
+    assert_eq!(state["serviceStale"], Value::Null);
 
     assert_eq!(mcp.call(4, "browser_pages", &json!({}))["content"][0]["text"], json!("[]"));
     // The engine checks the URL before it needs a browser.

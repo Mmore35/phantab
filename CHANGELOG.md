@@ -5,6 +5,17 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## 0.6.2 (unreleased)
 
+### Fixed
+- An install that swapped the binary under a running phantab service of another build left that
+  service running the old build, and Chrome's native host could start the old file again a moment
+  before the swap. `phantab install` now stops a service that runs another build, so its next start
+  runs the one installed; when the service still has pages it stays, and the install says to run
+  `phantab shutdown` once they are drained.
+
+### Added
+- `browser_status` and `phantab status` give the service's `version`. When it differs from the
+  client's, `browser_status` adds `serviceStale`, a line that says which build runs and how to restart it.
+
 ### Security
 - url 2.5.9, past RUSTSEC-2026-0592: `Url::origin()` overflowed the stack on a deeply nested `blob:`
   address, and the service takes the origin of the addresses pages report.

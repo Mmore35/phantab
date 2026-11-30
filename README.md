@@ -197,7 +197,8 @@ argument is `mcp`:
 
 Run the installer once first (with a Claude Code config, an empty `{}` file will do), so the Chrome
 profile, the extension and the native messaging host are set up. `phantab doctor` says what is set up
-and what is not.
+and what is not. Its status names the `version` the service runs; when that is not the client's own,
+`browser_status` adds `serviceStale`, which says how to restart the service.
 
 The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
 `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`,

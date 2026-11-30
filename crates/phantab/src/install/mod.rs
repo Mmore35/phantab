@@ -27,6 +27,7 @@ use sha2::Digest as _;
 
 use crate::extension_files::{self, Verdict};
 use crate::paths;
+use crate::runtime::StaleService;
 use crate::signin::source;
 pub use drift::drift;
 
@@ -319,6 +320,39 @@ fn execute(
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
     if !args.uninstall {
         install_quiet(args, &runtime, &places, out, terminal)?;
+        restart_stale(&runtime, out)?;
+    }
+    Ok(())
+}
+
+/// After an install: a service that runs another build is stopped, so its next start runs the one just
+/// installed (`runtime::stop_stale_service` says why the swap alone is not enough). One that still has
+/// pages stays, and the owner is told when to stop it.
+fn restart_stale(runtime: &Path, out: &mut dyn Write) -> Result<()> {
+    let ours = env!("CARGO_PKG_VERSION");
+    let endpoint = runtime.join("endpoint.json");
+    // On a runtime of its own thread, as `quiet::apply`, so it works from any caller.
+    let found = std::thread::scope(|scope| {
+        scope
+            .spawn(|| -> Result<_> {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours)))
+            })
+            .join()
+            .map_err(|_| anyhow!("the check of the running service stopped unexpectedly"))?
+    })?;
+    match found {
+        None => {}
+        Some(StaleService::Stopped { was }) => writeln!(
+            out,
+            "The browser service ran {}; it was stopped, so its next start runs {ours}.",
+            was.as_deref().unwrap_or("an older build")
+        )?,
+        Some(StaleService::Kept { was, why }) => writeln!(
+            out,
+            "The browser service still runs {} ({why}): run phantab shutdown once its pages are drained, so              it starts as {ours}; never close Chrome.",
+            was.as_deref().unwrap_or("an older build")
+        )?,
     }
     Ok(())
 }
