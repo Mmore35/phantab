@@ -449,7 +449,11 @@ async fn agents_share_a_site_by_default_and_a_handed_over_page_refuses_only_itse
         .unwrap();
     lane.act("b", &b, json!({ "action": "click", "selector": "#go" })).await.unwrap();
     assert!(text(&lane.snap("b", &b).await).contains("while a is shown"));
-    // The first agent's draft is still its own.
+    // The shown page is not read while the owner has it (THREAT-MODEL SR-69: it is detached); back with
+    // its agent, its draft is still its own.
+    let read = lane.err("snapshot", json!({ "pageId": a }), "a").await;
+    assert!(read.contains("detached so the site sees an ordinary tab"), "{read}");
+    lane.ok("resume", json!({ "pageId": a, "ownerConfirmed": true }), "a").await;
     assert!(!text(&lane.snap("a", &a).await).contains("agent b"));
     lane.finish().await;
 }
@@ -1371,8 +1375,8 @@ async fn screenshots_and_snapshots_are_saved_as_files_at_the_size_asked() {
 
     // A page handed to the owner keeps his window as he left it, scrolled partway: no width or height
     // then, no picture of one element (it would scroll his view to it) and none of the full page (it
-    // stretches his view for the capture), each refused at once with Chrome not asked; a plain picture
-    // of the view, yes.
+    // stretches his view for the capture), each refused at once with Chrome not asked. Nor a plain
+    // picture: the page is detached while the owner has it (THREAT-MODEL SR-69).
     lane.ok("show", json!({ "pageId": a }), "a").await;
     lane.ext.eval(tab, "scrollTo(0, 600)").await;
     let scrolled = async || lane.ext.eval(tab, "scrollY").await;
@@ -1395,7 +1399,10 @@ async fn screenshots_and_snapshots_are_saved_as_files_at_the_size_asked() {
         assert_eq!(now, at, "{named}: his view did not move");
     }
     assert!(!unsaved.exists(), "a refused picture saves nothing");
-    shot(json!({ "path": dir.path().join("held.png") })).await.unwrap();
+    let plain = dir.path().join("held.png");
+    let detached = shot(json!({ "path": plain })).await.unwrap_err();
+    assert!(detached.contains("detached so the site sees an ordinary tab"), "{detached}");
+    assert!(!plain.exists());
     assert_eq!(scrolled().await, at);
     lane.finish().await;
 }

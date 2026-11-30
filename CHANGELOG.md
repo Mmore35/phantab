@@ -3,24 +3,32 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.2 (unreleased)
+## 0.6.2 (2026-11-30)
 
 ### Fixed
 - An install that swapped the binary under a running phantab service of another build left that
   service running the old build, and Chrome's native host could start the old file again a moment
   before the swap. `phantab install` now stops a service that runs another build, so its next start
   runs the one installed; when the service still has pages it stays, and the install says to run
-  `phantab shutdown` once they are drained.
+  `phantab shutdown` once they are drained [26].
 
 ### Added
 - `browser_status` and `phantab status` give the service's `version`. When it differs from the
-  client's, `browser_status` adds `serviceStale`, a line that says which build runs and how to restart it.
+  client's, `browser_status` adds `serviceStale`, a line that says which build runs and how to restart it [26].
+
+### Changed
+- A page handed to the owner in their Chrome (`browser_show`, a verification check) is detached from
+  phantab while they have it, so they work in an ordinary tab with no debugger on it, and it is attached
+  again at hand-back. The check's watcher reads its end through the extension (`lookQuiet`, the main
+  frame's isolated world, never the check's frame). Meanwhile the agent cannot read or capture that
+  page; its emulation ends with the hand-off. Pages with a remote viewer, a passkey request, a check
+  inside another site's frame or no ordinary tab stay attached. The owner still does every check [27].
 
 ### Security
 - url 2.5.9, past RUSTSEC-2026-0592: `Url::origin()` overflowed the stack on a deeply nested `blob:`
-  address, and the service takes the origin of the addresses pages report.
+  address, and the service takes the origin of the addresses pages report [25].
 - curve25519-dalek 5.1.0, past RUSTSEC-2026-0620. Only its AVX-512 backend was affected, which no
-  phantab build turns on.
+  phantab build turns on [25].
 
 ## 0.6.1 (2026-11-17)
 An install flag for the developer tools, and one Windows install guide.

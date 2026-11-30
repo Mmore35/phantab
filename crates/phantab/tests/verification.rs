@@ -339,6 +339,14 @@ async fn a_wall_pops_up_after_its_grace_and_goes_down_by_itself_while_the_agent_
     assert_eq!(woken["verification"]["state"], json!("with-owner"), "{woken}");
     let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
 
+    // THREAT-MODEL SR-69: the owner works in an ordinary tab. Phantab's debugger has let go of it, and
+    // every read of the page waits for the hand-back.
+    let detached = lane.wait_logged("detach", shown, Duration::from_secs(3)).await;
+    for read in ["snapshot", "screenshot"] {
+        let refused = lane.call(read, json!({ "pageId": a }), "a").await.unwrap_err();
+        assert!(refused.contains("detached so the site sees an ordinary tab"), "{read}: {refused}");
+    }
+
     // The agent keeps running: another site works while the owner has this one.
     let work = Instant::now();
     let (_, other, _) = lane.open_url("a", &lane.fixtures.twin_url("/engine/basic")).await;
@@ -367,6 +375,9 @@ async fn a_wall_pops_up_after_its_grace_and_goes_down_by_itself_while_the_agent_
     assert!(hidden_after <= Duration::from_secs(3), "hid {hidden_after:?} after the clear");
     let waited = waiting.await.unwrap().unwrap();
     assert_eq!(waited["verification"]["state"], json!("cleared"), "{waited}");
+    // The clear was read with no debugger on the tab, and the hand-back attached it again.
+    assert!(lane.logged("lookQuiet", detached).is_some(), "{:?}", lane.ext.ops());
+    assert!(lane.logged("attach", detached).is_some(), "{:?}", lane.ext.ops());
 
     // Phantab never touched the check: no input reached the page between the wall and its end.
     let touched = lane.input_sent(a_tab, began, hidden);
@@ -386,6 +397,64 @@ async fn a_wall_pops_up_after_its_grace_and_goes_down_by_itself_while_the_agent_
         ms(GRACE),
         ms(hidden_after)
     );
+    lane.finish().await;
+}
+
+/// THREAT-MODEL SR-69: a page shown to the owner is theirs as an ordinary tab. Phantab's debugger lets go
+/// of it until they hand it back, the agent reads nothing of it meanwhile, and what they did stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shown_page_is_detached_until_it_is_handed_back() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+
+    let (_, a, a_tab) = lane.open("a", "/engine/basic").await;
+    lane.act("a", &a, json!({ "action": "fill", "selector": "#name", "text": "typed" })).await.unwrap();
+    let began = Instant::now();
+    lane.ok("show", json!({ "pageId": a }), "a").await;
+    lane.wait_logged("detach", began, Duration::from_secs(3)).await;
+    let refused = lane.call("snapshot", json!({ "pageId": a }), "a").await.unwrap_err();
+    assert!(refused.contains("detached so the site sees an ordinary tab"), "{refused}");
+    // The owner types on in their own tab.
+    lane.ext.eval(a_tab, "document.getElementById('name').value += ' by hand'; true").await;
+
+    let resumed = Instant::now();
+    lane.ok("resume", json!({ "pageId": a, "ownerConfirmed": true }), "a").await;
+    assert!(lane.logged("attach", resumed).is_some(), "{:?}", lane.ext.ops());
+    lane.act("a", &a, json!({ "action": "click", "selector": "#go" })).await.unwrap();
+    assert!(lane.text("a", &a).await.contains("typed by hand"));
+    lane.finish().await;
+}
+
+/// THREAT-MODEL SR-69: a check inside another site's frame is out of `lookQuiet`'s sight, so its page
+/// stays attached through the hand-off: the window stays up while the owner solves it, and goes down
+/// once they have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_inside_another_frame_stays_attached_until_the_owner_solves_it() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+
+    let began = Instant::now();
+    let (opened, a, a_tab) = lane.open("a", "/verify/nested").await;
+    assert_eq!(opened["verification"]["kind"], json!("wall"), "{opened}");
+    let shown = lane.wait_logged("markShown true", began, GRACE + Duration::from_secs(3)).await;
+    // Longer than a quiet "nothing" takes to end a check: still with the owner, and never detached.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(lane.logged("markShown false", shown).is_none(), "hid mid-check: {:?}", lane.ext.timeline());
+    assert!(lane.logged("detach", shown).is_none(), "{:?}", lane.ext.ops());
+
+    lane.ext
+        .eval(
+            a_tab,
+            "document.querySelector('iframe').contentDocument.querySelector('iframe').contentDocument.getElementById('human').click(); true",
+        )
+        .await;
+    let solved = Instant::now();
+    let hidden = lane.wait_logged("markShown false", shown, Duration::from_secs(5)).await;
+    assert!(hidden - solved <= Duration::from_secs(3), "hid {:?} after the clear", hidden - solved);
+    assert!(lane.input_sent(a_tab, began, solved).is_empty(), "Phantab touched the check");
+    assert!(lane.text("a", &a).await.contains("passed via"));
     lane.finish().await;
 }
 

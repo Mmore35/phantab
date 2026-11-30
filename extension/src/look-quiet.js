@@ -1,0 +1,53 @@
+// What the bridge's `lookQuiet` op reads on a page handed to its owner with no debugger attached
+// (THREAT-MODEL SR-69): the main frame's `VERIFY_STATE` (crates/phantab/src/page_js/verify_state.js) and
+// each frame element's source and whether it shows (`CHALLENGE_SHOWS`, crates/phantab/src/signin/
+// pipeline.rs), so the service's hand-off watcher sees the check end as it does through the debugger.
+//
+// Plain JavaScript, not TypeScript: the service's tests run this same text in a page (tests/common/
+// cdp_extension.rs), and `chrome.scripting.executeScript` serialises the function on its own, so it must
+// close over nothing. It runs in the main frame only, in the extension's isolated world. SR-68: no
+// script goes to a challenge frame, so frames are read from their elements in this document, never
+// entered. Nothing here writes to the page.
+export const lookQuiet = () => {
+  const wallTitle = /just a moment|attention required|are you (a )?(human|robot)|verify(ing)? you are (a )?human|security check|one more step/i.test(document.title);
+  const fields = [...document.querySelectorAll('textarea[name="g-recaptcha-response"],textarea[name="h-captcha-response"],input[name="cf-turnstile-response"]')];
+  const seen = e => { const b = e.getBoundingClientRect(); if (!(b.width > 0 && b.height > 0)) return false; const c = getComputedStyle(e); return c.visibility !== 'hidden' && c.display !== 'none'; };
+  const usable = [...document.querySelectorAll('a[href],button,select,textarea,input:not([type="hidden"]),[contenteditable="true"]')]
+    .filter(e => !fields.includes(e) && !e.disabled && seen(e)).length;
+  // CHALLENGE_SHOWS: laid out at least 10 px square, not hidden, and on screen or a scroll away from it.
+  const shows = e => {
+    const b = e.getBoundingClientRect(), d = document, se = d.scrollingElement, cs = n => getComputedStyle(n);
+    const up = n => n.assignedSlot || n.parentElement || n.parentNode?.host;
+    const back = (s, r, rev) => r <= 0 ? 0 : s < 0 ? r + s : s > 0 ? s : rev ? r : 0;
+    const flex = (c, v) => /flex/.test(c.display) && c.flexDirection === v, can = v => /auto|scroll|overlay/.test(v);
+    let x = 0, y = 0, fixed = cs(e).position === 'fixed';
+    for (let p = up(e); p && !fixed; p = up(p)) {
+      const c = cs(p);
+      if (p !== se) {
+        if (can(c.overflowX)) x += back(p.scrollLeft, p.scrollWidth - p.clientWidth, (c.direction === 'rtl') !== flex(c, 'row-reverse'));
+        if (can(c.overflowY)) y += back(p.scrollTop, p.scrollHeight - p.clientHeight, flex(c, 'column-reverse'));
+      }
+      fixed = c.position === 'fixed';
+    }
+    if (!fixed && se) {
+      x += back(se.scrollLeft, se.scrollWidth - se.clientWidth, [d.documentElement, d.body].some(n => n && cs(n).direction === 'rtl'));
+      y += back(se.scrollTop, se.scrollHeight - se.clientHeight, false);
+    }
+    return b.width >= 10 && b.height >= 10 && b.right + x > 0 && b.bottom + y > 0
+      && e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  };
+  // Frame elements in the document and its shadow roots, closed ones too (Turnstile's), at most 100.
+  const frames = [];
+  const walk = root => {
+    for (const e of root.querySelectorAll('*')) {
+      if (frames.length >= 100) return;
+      if (e instanceof HTMLIFrameElement || e instanceof HTMLFrameElement) frames.push({ src: e.src, shows: shows(e) });
+      let shadow = null;
+      // The API throws on anything but an HTMLElement.
+      try { shadow = e instanceof HTMLElement ? chrome.dom.openOrClosedShadowRoot(e) : null; } catch { shadow = null; }
+      if (shadow) walk(shadow);
+    }
+  };
+  walk(document);
+  return { wallTitle, fields: { total: fields.length, empty: fields.filter(f => f.value.length === 0).length }, usable, frames };
+};

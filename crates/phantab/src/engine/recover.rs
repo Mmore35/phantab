@@ -22,6 +22,11 @@ use crate::util::{js_string, truthy, uuid_v4};
 pub(crate) const RECOVERIES_PER_MINUTE: usize = 6;
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// What a call on a page handed to its owner with no debugger attached answers.
+pub(crate) const HANDED: &str = "Page is with the owner, detached so the site sees an ordinary tab. Wait for handback (browser_wait {verification: true} for a check, else the owner's word), then browser_resume.";
+/// The detach a hand-back re-attaches from, named in its errors.
+const HANDED_BACK: &str = "The page was with its owner, with no debugger attached.";
+
 /// How long a failed call waits for Chrome to report a detach that may have caused it.
 const DETACH_REPORT: Duration = Duration::from_millis(500);
 
@@ -61,6 +66,29 @@ impl From<Failed> for EngineError {
         match f {
             Failed::Settled(e) | Failed::Unsure(e) => e,
         }
+    }
+}
+
+/// Why a re-attach found no page, and what to do: a hand-off names no other extension, a hidden page's
+/// guard says what it saw, and a page the owner can see is theirs to clear.
+fn unattached(
+    handoff: bool,
+    hidden: bool,
+    name: &str,
+    menu: &str,
+    error: Option<&str>,
+    scan: Option<String>,
+) -> String {
+    let error = error.unwrap_or("undefined");
+    if handoff {
+        format!("re-attaching failed ({error}). Retry, or close the page.")
+    } else if hidden {
+        let scan = scan.map(|s| format!("; looking for {name}'s {menu} failed in {s}")).unwrap_or_default();
+        format!("re-attaching failed ({error}){scan}. Retry, or close the page.")
+    } else {
+        format!(
+            "click elsewhere in that tab to close {name}'s {menu} (or turn it off for this site), then retry."
+        )
     }
 }
 
@@ -168,7 +196,8 @@ impl Engine {
         };
         let (link, calls) = {
             let mut s = r.lock();
-            s.detached = Some(Detached { message: message.to_owned(), at: Instant::now(), name, menu });
+            s.detached =
+                Some(Detached { message: message.to_owned(), at: Instant::now(), name: Some(name), menu });
             s.detaches += 1;
             // Chrome ends a debugging session's emulation with it; a recovered page starts with none.
             s.emulation.clear();
@@ -185,6 +214,70 @@ impl Engine {
         // be detached by it. This relies on `recover_once` awaiting before it attaches (a 1 s sleep for a
         // tab the owner sees, the `clearForeignFrames` round trip for a hidden one): keep an await there.
         r.detached_event.notify_waiters();
+    }
+
+    /// Hands the page to its owner with the debugger detached, so the site sees an ordinary tab while a
+    /// person uses it (THREAT-MODEL SR-69). It changes nothing a page could use to pass a check: the owner
+    /// still answers every check. Until [`Self::hand_back`] re-attaches it, every read is refused
+    /// ([`HANDED`]) and a check is watched through the extension's `lookQuiet`. Chrome ends the session's
+    /// emulation with it, so the page comes back with none, as after any detach.
+    ///
+    /// Left attached: a page in Phantab's own browser (it has no ordinary tab to become), a passkey
+    /// hand-off (its watcher reads Chrome's `WebAuthn` state), a page with a remote viewer, which
+    /// streams it through the debugger, and a check the extension's quiet read could not see
+    /// ([`super::verify::quiet_blind`]).
+    pub(crate) async fn hand_to_owner(&self, r: &Arc<Rec>) {
+        let skip = {
+            let s = r.lock();
+            s.isolated.is_some()
+                || !s.paused
+                || s.handed
+                || s.closed
+                || s.tab_id.is_none()
+                || s.verification.as_ref().is_some_and(|v| v.passkey.is_some())
+                || s.verification.as_ref().is_some_and(|v| v.current().live())
+                    && super::verify::quiet_blind(&s.page)
+        } || self.st().viewers.iter().any(|v| v.page == r.id && v.remote);
+        if skip {
+            return;
+        }
+        // A trace never outlives its session (THREAT-MODEL SR-91), and a re-attach still running would
+        // attach again after this detach.
+        self.stop_trace_of(&r.id).await;
+        Self::settle_recovery(r).await;
+        let (link, calls, tab) = {
+            let mut s = r.lock();
+            s.handed = true;
+            s.detached = Some(Detached {
+                message: HANDED_BACK.to_owned(),
+                at: Instant::now(),
+                name: None,
+                menu: "frame",
+            });
+            s.detaches += 1;
+            s.emulation.clear();
+            (s.link.take(), std::mem::take(&mut s.calls), s.tab_id)
+        };
+        // The route ends here and the detach is awaited below, so a hand-back's attach always comes after it.
+        if let Some(link) = link {
+            self.close_route(&link.profile, link.tab, link.route, false);
+        }
+        for (_, call) in calls {
+            let _ = call.send(true);
+        }
+        r.detached_event.notify_waiters();
+        let Some(tab) = tab else { return };
+        // A tab Chrome already detached (another extension's page in it) is still marked handed.
+        if let Err(e) =
+            self.bridge().op_in(&r.profile, "detach", json!({ "tabId": tab, "handed": true })).await
+        {
+            tracing::info!(page = %r.id, error = %e, "hand-off detach");
+        }
+    }
+
+    /// Whether the page is with its owner with no debugger attached ([`Self::hand_to_owner`]).
+    pub(crate) fn handed(r: &Rec) -> bool {
+        r.lock().handed
     }
 
     /// Waits up to [`DETACH_REPORT`] for a detach after `seen`, waking on the detach itself.
@@ -225,6 +318,9 @@ impl Engine {
     pub(crate) async fn recover(&self, r: &Arc<Rec>) -> EngineResult<()> {
         let running = {
             let mut s = r.lock();
+            if s.handed {
+                return Err(EngineError(HANDED.to_owned()));
+            }
             if s.detached.is_none() {
                 return Ok(());
             }
@@ -253,6 +349,13 @@ impl Engine {
     // changed.
     async fn recover_once(&self, r: &Arc<Rec>) -> Result<(), String> {
         let Some(Detached { message, at, name, menu }) = r.lock().detached.clone() else { return Ok(()) };
+        // A hand-off's detach had no other extension behind it, so its failures name none.
+        let (handoff, name) = (name.is_none(), name.unwrap_or_else(|| OTHER_EXTENSION.to_owned()));
+        let (again, sweep) = if handoff {
+            ("the page keeps detaching".to_owned(), "clearing the page for the re-attach".to_owned())
+        } else {
+            (format!("{name}'s {menu} keeps coming back"), format!("removing {name}'s {menu}"))
+        };
         let hidden = r.hidden_workspace();
         let tab = r.lock().tab_id;
         // An attach right after the detach gets in before the other extension's page has loaded and
@@ -269,7 +372,7 @@ impl Engine {
             s.recoveries.retain(|t| now.duration_since(*t) < MINUTE);
             if s.recoveries.len() >= RECOVERIES_PER_MINUTE {
                 return Err(stuck(&format!(
-                    "{name}'s {menu} keeps coming back ({RECOVERIES_PER_MINUTE} re-attaches this minute). Retry in a minute, or close the page."
+                    "{again} ({RECOVERIES_PER_MINUTE} re-attaches this minute). Retry in a minute, or close the page."
                 )));
             }
             s.recoveries.push(now);
@@ -307,7 +410,7 @@ impl Engine {
                         return Err(stuck(&if e.contains("Unknown bridge operation") {
                             RELOAD.to_owned()
                         } else {
-                            format!("removing {name}'s {menu} failed: {e}")
+                            format!("{sweep} failed: {e}")
                         }));
                     }
                 }
@@ -335,18 +438,7 @@ impl Engine {
             return Err(format!("{message} The page has since ended."));
         }
         let Some(linked) = p else {
-            return Err(stuck(&if hidden {
-                let scan =
-                    scan.map(|s| format!("; looking for {name}'s {menu} failed in {s}")).unwrap_or_default();
-                format!(
-                    "re-attaching failed ({}){scan}. Retry, or close the page.",
-                    error.as_deref().unwrap_or("undefined")
-                )
-            } else {
-                format!(
-                    "click elsewhere in that tab to close {name}'s {menu} (or turn it off for this site), then retry."
-                )
-            }));
+            return Err(stuck(&unattached(handoff, hidden, &name, menu, error.as_deref(), scan)));
         };
         let generation = {
             let mut s = r.lock();
@@ -452,7 +544,8 @@ impl Engine {
                 m.insert("profileName".into(), Value::String(name.clone()));
             }
         }
-        if let Some(d) = &s.detached {
+        // A page handed with no debugger is reported as paused: its hand-back re-attaches it.
+        if let Some(d) = s.detached.as_ref().filter(|_| !s.handed) {
             m.insert("detached".into(), Value::String(d.message.clone()));
         }
         if !s.emulation.is_empty() {
