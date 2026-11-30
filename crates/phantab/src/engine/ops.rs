@@ -732,7 +732,11 @@ impl Engine {
         };
         match self.show_inner(&r, workspace).await {
             Ok(_) if release => Ok(self.let_go(&r)),
-            Ok(v) => Ok(v),
+            Ok(v) => {
+                // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
+                self.hand_to_owner(&r).await;
+                Ok(Self::handoff_now(&r, v))
+            }
             Err(e) => {
                 let window_id = {
                     let mut s = r.lock();
@@ -753,6 +757,17 @@ impl Engine {
                 Err(e)
             }
         }
+    }
+
+    /// A hand-off's result, read before the debugger let go: a page handed with no debugger has no
+    /// emulation left.
+    fn handoff_now(r: &Rec, mut out: Value) -> Value {
+        if let Value::Object(m) = &mut out
+            && Self::handed(r)
+        {
+            m.remove("emulation");
+        }
+        out
     }
 
     /// Whether `browser_show` may give this page to the owner for good (`release: true`). A page in
@@ -903,18 +918,25 @@ impl Engine {
                 .op_in(&r.profile, "markShown", json!({ "windowId": window_id, "shown": false }))
                 .await?;
         }
-        let (token, tab, detached, page, viewer_tab) = {
+        let (token, tab, detached, handed, page, viewer_tab) = {
             let mut s = r.lock();
             s.paused = false;
             s.handback = false;
+            let handed = std::mem::take(&mut s.handed);
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
-            (s.viewer_token.take(), s.tab_id, s.detached.is_some(), s.page.clone(), viewer_tab)
+            (s.viewer_token.take(), s.tab_id, s.detached.is_some(), handed, s.page.clone(), viewer_tab)
         };
         if let Some(token) = token {
             self.st().viewers.retain(|v| v.token != token);
         }
         if let Some(t) = viewer_tab {
             let _ = self.bridge().op_in(&r.profile, "closeTab", json!({ "tabId": t })).await;
+        }
+        // A page handed with no debugger is attached again now, before the agent's next call needs it; a
+        // hidden one gets its keepRendering and viewport from the re-attach. Should it fail, the page stays
+        // detached, given back, and its next call tries again, as after any detach.
+        if handed {
+            return self.recover(r).await;
         }
         // A page still detached gets both from recover at its next call. A re-attach during the takeover
         // ended the screencast. The handback has already happened, so a page too busy to answer, or a

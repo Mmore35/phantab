@@ -22,6 +22,11 @@ use crate::util::{js_string, truthy, uuid_v4};
 pub(crate) const RECOVERIES_PER_MINUTE: usize = 6;
 const MINUTE: Duration = Duration::from_secs(60);
 
+/// What a call on a page handed to its owner with no debugger attached answers.
+pub(crate) const HANDED: &str = "Page is with the owner, detached so the site sees an ordinary tab. Wait for handback (browser_wait {verification: true} for a check, else the owner's word), then browser_resume.";
+/// The detach a hand-back re-attaches from, named in its errors.
+const HANDED_BACK: &str = "The page was with its owner, with no debugger attached.";
+
 /// How long a failed call waits for Chrome to report a detach that may have caused it.
 const DETACH_REPORT: Duration = Duration::from_millis(500);
 
@@ -187,6 +192,67 @@ impl Engine {
         r.detached_event.notify_waiters();
     }
 
+    /// Hands the page to its owner with the debugger detached, so the site sees an ordinary tab while a
+    /// person uses it (THREAT-MODEL SR-69). It changes nothing a page could use to pass a check: the owner
+    /// still answers every check. Until [`Self::hand_back`] re-attaches it, every read is refused
+    /// ([`HANDED`]) and a check is watched through the extension's `lookQuiet`. Chrome ends the session's
+    /// emulation with it, so the page comes back with none, as after any detach.
+    ///
+    /// Left attached: a page in Phantab's own browser (it has no ordinary tab to become), a passkey
+    /// hand-off (its watcher reads Chrome's `WebAuthn` state), and a page with a remote viewer, which
+    /// streams it through the debugger.
+    pub(crate) async fn hand_to_owner(&self, r: &Arc<Rec>) {
+        let skip = {
+            let s = r.lock();
+            s.isolated.is_some()
+                || !s.paused
+                || s.handed
+                || s.closed
+                || s.tab_id.is_none()
+                || s.verification.as_ref().is_some_and(|v| v.passkey.is_some())
+        } || self.st().viewers.iter().any(|v| v.page == r.id && v.remote);
+        if skip {
+            return;
+        }
+        // A trace never outlives its session (THREAT-MODEL SR-91), and a re-attach still running would
+        // attach again after this detach.
+        self.stop_trace_of(&r.id).await;
+        Self::settle_recovery(r).await;
+        let (link, calls, tab) = {
+            let mut s = r.lock();
+            s.handed = true;
+            s.detached = Some(Detached {
+                message: HANDED_BACK.to_owned(),
+                at: Instant::now(),
+                name: OTHER_EXTENSION.to_owned(),
+                menu: "frame",
+            });
+            s.detaches += 1;
+            s.emulation.clear();
+            (s.link.take(), std::mem::take(&mut s.calls), s.tab_id)
+        };
+        // The route ends here and the detach is awaited below, so a hand-back's attach always comes after it.
+        if let Some(link) = link {
+            self.close_route(&link.profile, link.tab, link.route, false);
+        }
+        for (_, call) in calls {
+            let _ = call.send(true);
+        }
+        r.detached_event.notify_waiters();
+        let Some(tab) = tab else { return };
+        // A tab Chrome already detached (another extension's page in it) is still marked handed.
+        if let Err(e) =
+            self.bridge().op_in(&r.profile, "detach", json!({ "tabId": tab, "handed": true })).await
+        {
+            tracing::info!(page = %r.id, error = %e, "hand-off detach");
+        }
+    }
+
+    /// Whether the page is with its owner with no debugger attached ([`Self::hand_to_owner`]).
+    pub(crate) fn handed(r: &Rec) -> bool {
+        r.lock().handed
+    }
+
     /// Waits up to [`DETACH_REPORT`] for a detach after `seen`, waking on the detach itself.
     async fn await_detach(r: &Arc<Rec>, seen: u64) {
         let end = Instant::now() + DETACH_REPORT;
@@ -225,6 +291,9 @@ impl Engine {
     pub(crate) async fn recover(&self, r: &Arc<Rec>) -> EngineResult<()> {
         let running = {
             let mut s = r.lock();
+            if s.handed {
+                return Err(EngineError(HANDED.to_owned()));
+            }
             if s.detached.is_none() {
                 return Ok(());
             }
@@ -452,7 +521,8 @@ impl Engine {
                 m.insert("profileName".into(), Value::String(name.clone()));
             }
         }
-        if let Some(d) = &s.detached {
+        // A page handed with no debugger is reported as paused: its hand-back re-attaches it.
+        if let Some(d) = s.detached.as_ref().filter(|_| !s.handed) {
             m.insert("detached".into(), Value::String(d.message.clone()));
         }
         if !s.emulation.is_empty() {

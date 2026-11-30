@@ -16,6 +16,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `browser_status` and `phantab status` give the service's `version`. When it differs from the
   client's, `browser_status` adds `serviceStale`, a line that says which build runs and how to restart it.
 
+### Changed
+- A page handed to the owner in their Chrome (`browser_show`, a verification check) is detached from
+  phantab while they have it, so they work in an ordinary tab with no debugger on it, and it is attached
+  again at hand-back. The check's watcher reads its end through the extension (`lookQuiet`, the main
+  frame's isolated world, never the check's frame). Meanwhile the agent cannot read or capture that
+  page; its emulation ends with the hand-off. Pages with a remote viewer, a passkey request or no
+  ordinary tab stay attached. The owner still does every check.
+
 ### Security
 - url 2.5.9, past RUSTSEC-2026-0592: `Url::origin()` overflowed the stack on a deeply nested `blob:`
   address, and the service takes the origin of the addresses pages report.

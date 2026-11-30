@@ -72,6 +72,9 @@ pub(crate) struct RecState {
     pub viewer_token: Option<String>,
     pub viewer_tab: Option<TabId>,
     pub detached: Option<Detached>,
+    /// Handed to the owner with the debugger detached (`Engine::hand_to_owner`, THREAT-MODEL SR-69): every
+    /// read is refused until the hand-back re-attaches it. `detached` is set beside it.
+    pub handed: bool,
     pub recovering: Option<Recovery>,
     pub recoveries: Vec<Instant>,
     /// Calls in flight on the page (`r.calls`): sending `true` aborts one.
@@ -258,6 +261,7 @@ impl Rec {
                 viewer_token: None,
                 viewer_tab: None,
                 detached: None,
+                handed: false,
                 recovering: None,
                 recoveries: Vec::new(),
                 calls: HashMap::new(),

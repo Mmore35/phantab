@@ -61,14 +61,14 @@ test('nothing outside the extension can message it', () => {
   for (const key of ['content_scripts', 'externally_connectable', 'web_accessible_resources']) {
     assert.equal(key in manifest, false, key);
   }
-  const sources = ['background.ts', 'cdp-methods.ts'].map(f => read(`../src/${f}`)).join('\n');
+  const sources = ['background.ts', 'cdp-methods.ts', 'look-quiet.js'].map(f => read(`../src/${f}`)).join('\n');
   assert.doesNotMatch(sources, /onMessageExternal|onConnectExternal/);
 });
 
 // THREAT-MODEL SR-57: the shipped folder is first-party compiled code and the manifest, nothing else.
 test('the built folder holds only our compiled files, importing only each other', () => {
   const files = readdirSync(new URL('../dist/', import.meta.url)).sort();
-  assert.deepEqual(files, ['background.js', 'cdp-methods.js', 'manifest.json']);
+  assert.deepEqual(files, ['background.js', 'cdp-methods.js', 'look-quiet.js', 'manifest.json']);
   for (const js of files.filter(f => f.endsWith('.js'))) {
     const specifiers = [...read(`../dist/${js}`).matchAll(/\bimport\b[^'"]*['"]([^'"]+)['"]/g)].map(m => m[1]);
     for (const s of specifiers) assert.match(s, /^\.\/[a-z-]+\.js$/, `${js} imports ${s}`);

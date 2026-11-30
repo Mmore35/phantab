@@ -959,13 +959,20 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   viewport in the main frame's isolated world when Chrome refuses its layout metrics. It
   sends no input, focus or script to a challenge frame, and no input to the page at all except the
   owner's, through the viewer or their own window. No solving service, no change to the browser's
-  identity. Agent writes to the page and its site are refused while the check is live. A check pops up
+  identity. While the owner has a page with no debugger attached (SR-69), the same reads come from the
+  extension's `lookQuiet`: one script in the main frame's isolated world that reads the frame
+  elements of that document and its shadow roots, never a frame's own document, and writes nothing. Agent writes to the page and its site are refused while the check is live. A check pops up
   at most once per page in 10 minutes and three times per site in an hour; past that nothing pops up.
   *L1: the rules and limits; L3: no `Input.*` reaches a page between its check and the check's end
   that the owner did not send.*
 - **SR-69** A check's end hands back only a hand-off Phantab started. A page the owner held before
   the check stays with them until their own handback. `resume` refuses while a check Phantab started is
-  live. *L1; L3.*
+  live. A hand-off of a page in the owner's Chrome detaches the debugger from its tab until the
+  hand-back attaches it again, so the owner works in an ordinary tab: nothing Phantab adds to a page
+  under automation (the debugger, its emulation, a trace) is on it while they do. Every read of the
+  page is refused meanwhile. This changes nothing a check could use to pass by itself: the owner still
+  does every check. A page with a remote viewer, a passkey request or no ordinary tab (isolated) stays
+  attached. *L1; L3.*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
   address); Phantab opens no network listener of its own. The listener serves `GET /view` and
   `POST /viewer` only: everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no
