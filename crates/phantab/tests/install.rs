@@ -528,6 +528,19 @@ fn single_client_install_rerun_uninstall() {
     assert_eq!(toml_of(&world.target), "model = \"later\"".parse::<toml::Table>().unwrap());
 }
 
+/// An endpoint whose service is gone fails no install and adds no line about the service.
+#[test]
+fn an_install_with_no_service_answering_says_nothing_of_one() {
+    let world = Fixture::new("no-service").with_runtime("1");
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let endpoint =
+        json!({ "port": gone, "token": "ab".repeat(32), "pid": 1, "protocol": 1, "source": "gone" });
+    std::fs::write(world.runtime.join("endpoint.json"), endpoint.to_string()).unwrap();
+    let out = world.run(&world.argv(&[])).unwrap();
+    assert!(out.contains("Registered phantab"), "{out}");
+    assert!(!out.contains("browser service"), "{out}");
+}
+
 #[test]
 fn sign_in_provider_is_written_kept_and_removed_only_by_the_installer() {
     let world = Fixture::new("provider").with_runtime("1");

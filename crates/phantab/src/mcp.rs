@@ -573,6 +573,35 @@ fn word(s: &str) -> String {
     }
 }
 
+/// A version's numbers, so `0.10.0` reads as newer than `0.9.1`. Text past the numbers is ignored.
+fn version_numbers(v: &str) -> Vec<u64> {
+    v.split('.')
+        .map(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0))
+        .collect()
+}
+
+/// `serviceStale` on a status from a service built from another version than this client. A service
+/// keeps running the build it started from: an install swaps the file under a running service, and a
+/// service started a moment before the swap goes on as the old build with the new one installed. A
+/// service that names no version predates the field, so it is older. Nothing changes when they match.
+fn mark_stale(status: &mut Value, ours: &str) {
+    let Value::Object(m) = status else { return };
+    let theirs = m.get("version").and_then(Value::as_str);
+    if theirs == Some(ours) {
+        return;
+    }
+    let line = match theirs {
+        Some(v) if version_numbers(v) > version_numbers(ours) => format!(
+            "The browser service runs {v}; this client is {ours}. Restart the agent's MCP client to use the newer build."
+        ),
+        v => format!(
+            "The browser service runs {}; this client is {ours}. It takes the installed build when it restarts: run phantab shutdown once agentPages is 0.",
+            v.unwrap_or("an older build")
+        ),
+    };
+    m.insert("serviceStale".into(), Value::String(line));
+}
+
 fn result(value: Value) -> CallToolResult {
     serde_json::from_value(value)
         .unwrap_or_else(|e| failure(&format!("Browser service answer could not be shown: {e}")))
@@ -1014,6 +1043,37 @@ impl Server {
         Ok(())
     }
 
+    /// The page a call names, as the service knows it: the agent is shown short page ids (`SHORT_ID`),
+    /// and a call that names none goes to the last page seen, if it may (`DEFAULT_PAGE`).
+    async fn page_of(
+        &self,
+        method: &str,
+        arguments: &mut Option<serde_json::Map<String, Value>>,
+    ) -> Result<Option<String>, &'static str> {
+        let given =
+            arguments.as_ref().and_then(|a| a.get("pageId")).and_then(Value::as_str).map(str::to_owned);
+        let mut page = None;
+        if let (Some(given), Some(a)) = (given, arguments.as_mut()) {
+            let whole = self.whole_id(&given).await;
+            a.insert("pageId".into(), Value::String(whole.clone()));
+            page = Some(whole);
+        } else if DEFAULT_PAGE.contains(&method) {
+            let Some(last) = self.seen().last.clone() else {
+                return Err(
+                    "No page yet to default to: open one with browser_open, or name one with pageId.",
+                );
+            };
+            arguments
+                .get_or_insert_with(serde_json::Map::new)
+                .insert("pageId".into(), Value::String(last.clone()));
+            page = Some(last);
+        }
+        if page.is_some() {
+            self.seen().last.clone_from(&page);
+        }
+        Ok(page)
+    }
+
     async fn call(&self, name: &str, arguments: Option<serde_json::Map<String, Value>>) -> CallToolResult {
         let method = match checked(&self.tools, name, arguments.as_ref()) {
             Ok(method) => method,
@@ -1051,28 +1111,10 @@ impl Server {
             },
             _ => None,
         };
-        // The agent is shown short page ids (`SHORT_ID`); the service gets its own.
-        let given =
-            arguments.as_ref().and_then(|a| a.get("pageId")).and_then(Value::as_str).map(str::to_owned);
-        let mut page = None;
-        if let (Some(given), Some(a)) = (given, arguments.as_mut()) {
-            let whole = self.whole_id(&given).await;
-            a.insert("pageId".into(), Value::String(whole.clone()));
-            page = Some(whole);
-        } else if DEFAULT_PAGE.contains(&method) {
-            let Some(last) = self.seen().last.clone() else {
-                return failure(
-                    "No page yet to default to: open one with browser_open, or name one with pageId.",
-                );
-            };
-            arguments
-                .get_or_insert_with(serde_json::Map::new)
-                .insert("pageId".into(), Value::String(last.clone()));
-            page = Some(last);
-        }
-        if page.is_some() {
-            self.seen().last.clone_from(&page);
-        }
+        let page = match self.page_of(method, &mut arguments).await {
+            Ok(page) => page,
+            Err(refused) => return failure(refused),
+        };
         if let Err(refused) = self.evaluate_frame(method, arguments.as_mut(), page.as_deref()) {
             return failure(&refused);
         }
@@ -1081,7 +1123,10 @@ impl Server {
         }
         let args = arguments.map_or_else(|| json!({}), Value::Object);
         match rpc(method, args, &self.client, true).await {
-            Ok(value) => {
+            Ok(mut value) => {
+                if method == "status" {
+                    mark_stale(&mut value, env!("CARGO_PKG_VERSION"));
+                }
                 // A screenshot saved to a file answers with the file, as text.
                 let saved = method == "screenshot" && value.get("data").is_none();
                 let content = if method == "screenshot" && !saved {
@@ -1244,6 +1289,36 @@ mod tests {
         assert_eq!(serde_json::to_value(&with[..15]).unwrap(), serde_json::to_value(&tools).unwrap());
         assert!(with.iter().all(|t| t.input_schema.get("additionalProperties") == Some(&json!(false))));
         assert!(!tools.iter().any(|t| devtools.contains(&t.name.as_ref())));
+    }
+
+    #[test]
+    fn a_status_from_another_build_says_the_service_is_stale() {
+        let stale = |v: Value| {
+            let mut status = json!({ "connected": true });
+            if !v.is_null() {
+                status["version"] = v;
+            }
+            mark_stale(&mut status, "0.6.2");
+            status.get("serviceStale").and_then(Value::as_str).map(str::to_owned)
+        };
+        assert_eq!(stale(json!("0.6.2")), None, "the same build adds nothing");
+        let older = stale(json!("0.5.0")).unwrap();
+        assert!(
+            older.contains("runs 0.5.0; this client is 0.6.2") && older.contains("phantab shutdown"),
+            "{older}"
+        );
+        let unnamed = stale(Value::Null).unwrap();
+        assert!(
+            unnamed.contains("runs an older build;") && unnamed.contains("phantab shutdown"),
+            "{unnamed}"
+        );
+        // 0.10.0 is newer than 0.6.2 though it sorts before it as text: the client is the one to restart.
+        let newer = stale(json!("0.10.0")).unwrap();
+        assert!(newer.contains("Restart the agent's MCP client") && !newer.contains("shutdown"), "{newer}");
+        // An answer that is not an object is left alone.
+        let mut odd = json!("x");
+        mark_stale(&mut odd, "0.6.2");
+        assert_eq!(odd, json!("x"));
     }
 
     #[test]

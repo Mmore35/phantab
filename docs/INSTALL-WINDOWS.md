@@ -51,7 +51,9 @@ the only check: do not skip it. Run in the folder (the `Set-Content` line only i
 Add `--dev-tools` to that line for the developer tools.
 
 **Update:** quit Claude Code, unzip the new bundle, run step 1 again (it keeps your profile), then click
-the extension's reload button. **Undo:** first remove the extension in Chrome and quit Claude Code, then
+the extension's reload button. A phantab service still running the old build is stopped, so it starts
+again as the new one; if it still has pages, the install says so: run `phantab shutdown` once they are
+drained. Until then the agent's `browser_status` shows `serviceStale`. **Undo:** first remove the extension in Chrome and quit Claude Code, then
 `.\install.ps1 -Uninstall -RemoveFiles`. If it stops partway, run the same line again.
 Saved logins through Bitwarden are a separate, later step (`docs/BITWARDEN.md`).
 
