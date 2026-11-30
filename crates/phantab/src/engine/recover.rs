@@ -351,6 +351,11 @@ impl Engine {
         let Some(Detached { message, at, name, menu }) = r.lock().detached.clone() else { return Ok(()) };
         // A hand-off's detach had no other extension behind it, so its failures name none.
         let (handoff, name) = (name.is_none(), name.unwrap_or_else(|| OTHER_EXTENSION.to_owned()));
+        let (again, sweep) = if handoff {
+            ("the page keeps detaching".to_owned(), "clearing the page for the re-attach".to_owned())
+        } else {
+            (format!("{name}'s {menu} keeps coming back"), format!("removing {name}'s {menu}"))
+        };
         let hidden = r.hidden_workspace();
         let tab = r.lock().tab_id;
         // An attach right after the detach gets in before the other extension's page has loaded and
@@ -367,7 +372,7 @@ impl Engine {
             s.recoveries.retain(|t| now.duration_since(*t) < MINUTE);
             if s.recoveries.len() >= RECOVERIES_PER_MINUTE {
                 return Err(stuck(&format!(
-                    "{name}'s {menu} keeps coming back ({RECOVERIES_PER_MINUTE} re-attaches this minute). Retry in a minute, or close the page."
+                    "{again} ({RECOVERIES_PER_MINUTE} re-attaches this minute). Retry in a minute, or close the page."
                 )));
             }
             s.recoveries.push(now);
@@ -405,7 +410,7 @@ impl Engine {
                         return Err(stuck(&if e.contains("Unknown bridge operation") {
                             RELOAD.to_owned()
                         } else {
-                            format!("removing {name}'s {menu} failed: {e}")
+                            format!("{sweep} failed: {e}")
                         }));
                     }
                 }

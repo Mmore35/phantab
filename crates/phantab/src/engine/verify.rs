@@ -158,7 +158,9 @@ fn quiet_seen(look: &Value) -> Seen {
 /// Whether `lookQuiet` could miss a check on this page: a challenge frame nested inside another frame
 /// (it reads only the main document's frame elements), or more frames than the 100 it reads. Its
 /// "nothing" there would end the hand-off while the owner is still solving it, so the page stays
-/// attached and the debugger watches it, as before the detached hand-off (THREAT-MODEL SR-69).
+/// attached and the debugger watches it, as before the detached hand-off (THREAT-MODEL SR-69). It is
+/// decided at the hand-off: a nested check that first appears while the owner holds the page is still
+/// read quietly, and the agent's next call, attached again, finds it.
 pub(super) fn quiet_blind(page: &Page) -> bool {
     let Ok(main) = page.main_frame() else { return true };
     frames_hide_a_check(&page.frames(), &main)
