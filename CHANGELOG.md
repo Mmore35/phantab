@@ -3,6 +3,14 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.2 (unreleased)
+
+### Security
+- url 2.5.9, past RUSTSEC-2026-0592: `Url::origin()` overflowed the stack on a deeply nested `blob:`
+  address, and the service takes the origin of the addresses pages report.
+- curve25519-dalek 5.1.0, past RUSTSEC-2026-0620. Only its AVX-512 backend was affected, which no
+  phantab build turns on.
+
 ## 0.6.1 (2026-11-17)
 An install flag for the developer tools, and one Windows install guide.
 
