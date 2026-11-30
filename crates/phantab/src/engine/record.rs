@@ -21,8 +21,9 @@ use crate::util::lock;
 pub(crate) struct Detached {
     pub message: String,
     pub at: Instant,
-    /// The other extension's name, or `The other extension`.
-    pub name: String,
+    /// The other extension's name, or `The other extension`; `None` for a hand-off to the owner
+    /// (`Engine::hand_to_owner`), which no other extension caused.
+    pub name: Option<String>,
     /// `autofill menu` or `frame`.
     pub menu: &'static str,
 }

@@ -21,8 +21,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   phantab while they have it, so they work in an ordinary tab with no debugger on it, and it is attached
   again at hand-back. The check's watcher reads its end through the extension (`lookQuiet`, the main
   frame's isolated world, never the check's frame). Meanwhile the agent cannot read or capture that
-  page; its emulation ends with the hand-off. Pages with a remote viewer, a passkey request or no
-  ordinary tab stay attached. The owner still does every check.
+  page; its emulation ends with the hand-off. Pages with a remote viewer, a passkey request, a check
+  inside another site's frame or no ordinary tab stay attached. The owner still does every check.
 
 ### Security
 - url 2.5.9, past RUSTSEC-2026-0592: `Url::origin()` overflowed the stack on a deeply nested `blob:`

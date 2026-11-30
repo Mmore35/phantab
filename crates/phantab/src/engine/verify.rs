@@ -143,7 +143,7 @@ async fn passkey_seen(page: &Page, from: &PasskeyFrom, budget: Duration) -> Seen
 /// [`detect`]'s rules over what the extension's `lookQuiet` read on a page with no debugger attached
 /// (`extension/src/look-quiet.js`): `VERIFY_STATE`'s fields, and each frame element's source and whether
 /// it shows. A frame is known only by its element in the main document, so a check inside another
-/// site's frame is not seen there; the agent's next call, attached again, finds it.
+/// site's frame is not seen there: [`quiet_blind`] keeps such a page attached.
 fn quiet_seen(look: &Value) -> Seen {
     if !look.is_object() {
         return Seen::Unknown;
@@ -154,6 +154,24 @@ fn quiet_seen(look: &Value) -> Seen {
     });
     classify(look, visible)
 }
+
+/// Whether `lookQuiet` could miss a check on this page: a challenge frame nested inside another frame
+/// (it reads only the main document's frame elements), or more frames than the 100 it reads. Its
+/// "nothing" there would end the hand-off while the owner is still solving it, so the page stays
+/// attached and the debugger watches it, as before the detached hand-off (THREAT-MODEL SR-69).
+pub(super) fn quiet_blind(page: &Page) -> bool {
+    let Ok(main) = page.main_frame() else { return true };
+    frames_hide_a_check(&page.frames(), &main)
+}
+
+fn frames_hide_a_check(frames: &[phantab_cdp::FrameInfo], main: &phantab_cdp::FrameId) -> bool {
+    let top = frames.iter().filter(|f| f.parent.as_ref() == Some(main)).count();
+    top >= QUIET_FRAMES
+        || frames.iter().any(|f| f.parent.as_ref().is_some_and(|p| p != main) && challenge_frame(&f.url))
+}
+
+/// The frame elements `lookQuiet` reads at most (`extension/src/look-quiet.js`).
+const QUIET_FRAMES: usize = 100;
 
 /// The visible challenge frame's box, for the viewer's zoom.
 pub(crate) async fn challenge_box(page: &Page) -> Option<BoundingBox> {
@@ -898,6 +916,42 @@ mod tests {
         assert_eq!(quiet_seen(&solved), Seen::Nothing);
         // No answer (a page Chrome would not script, or the op failed): neither a check nor its absence.
         assert_eq!(quiet_seen(&json!(null)), Seen::Unknown);
+    }
+
+    // SR-69: a check `lookQuiet` cannot see keeps its page attached, so the watcher's "nothing" there
+    // never ends a hand-off the owner is still on.
+    #[test]
+    fn a_check_the_quiet_look_cannot_see_keeps_the_page_attached() {
+        let id = |s: &str| phantab_cdp::FrameId(s.to_owned());
+        let frame = |me: &str, parent: Option<&str>, url: &str| phantab_cdp::FrameInfo {
+            id: id(me),
+            url: url.to_owned(),
+            parent: parent.map(id),
+            detached: false,
+        };
+        let turnstile = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2";
+        let main = frame("main", None, "https://shop.example/");
+        // A check's frame in the main document: its element is read, so the page goes detached.
+        let direct = [main.clone(), frame("c", Some("main"), turnstile)];
+        assert!(!frames_hide_a_check(&direct, &id("main")));
+        // The same check inside another site's frame (a login or checkout widget): stays attached.
+        let nested = [
+            main.clone(),
+            frame("w", Some("main"), "https://login.example/widget"),
+            frame("c", Some("w"), turnstile),
+        ];
+        assert!(frames_hide_a_check(&nested, &id("main")));
+        // Another frame nested anywhere, with no check in it, changes nothing.
+        let ads = [
+            main.clone(),
+            frame("w", Some("main"), "https://ads.example/slot"),
+            frame("x", Some("w"), "https://ads.example/inner"),
+        ];
+        assert!(!frames_hide_a_check(&ads, &id("main")));
+        // More frames than the quiet read lists: one past them could be the check.
+        let mut many = vec![main];
+        many.extend((0..QUIET_FRAMES).map(|i| frame(&format!("f{i}"), Some("main"), "https://ads.example/")));
+        assert!(frames_hide_a_check(&many, &id("main")));
     }
 
     #[test]

@@ -426,6 +426,38 @@ async fn a_shown_page_is_detached_until_it_is_handed_back() {
     lane.finish().await;
 }
 
+/// THREAT-MODEL SR-69: a check inside another site's frame is out of `lookQuiet`'s sight, so its page
+/// stays attached through the hand-off: the window stays up while the owner solves it, and goes down
+/// once they have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_inside_another_frame_stays_attached_until_the_owner_solves_it() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+
+    let began = Instant::now();
+    let (opened, a, a_tab) = lane.open("a", "/verify/nested").await;
+    assert_eq!(opened["verification"]["kind"], json!("wall"), "{opened}");
+    let shown = lane.wait_logged("markShown true", began, GRACE + Duration::from_secs(3)).await;
+    // Longer than a quiet "nothing" takes to end a check: still with the owner, and never detached.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(lane.logged("markShown false", shown).is_none(), "hid mid-check: {:?}", lane.ext.timeline());
+    assert!(lane.logged("detach", shown).is_none(), "{:?}", lane.ext.ops());
+
+    lane.ext
+        .eval(
+            a_tab,
+            "document.querySelector('iframe').contentDocument.querySelector('iframe').contentDocument.getElementById('human').click(); true",
+        )
+        .await;
+    let solved = Instant::now();
+    let hidden = lane.wait_logged("markShown false", shown, Duration::from_secs(5)).await;
+    assert!(hidden - solved <= Duration::from_secs(3), "hid {:?} after the clear", hidden - solved);
+    assert!(lane.input_sent(a_tab, began, solved).is_empty(), "Phantab touched the check");
+    assert!(lane.text("a", &a).await.contains("passed via"));
+    lane.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_check_that_clears_by_itself_never_pops_up() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };

@@ -69,6 +69,29 @@ impl From<Failed> for EngineError {
     }
 }
 
+/// Why a re-attach found no page, and what to do: a hand-off names no other extension, a hidden page's
+/// guard says what it saw, and a page the owner can see is theirs to clear.
+fn unattached(
+    handoff: bool,
+    hidden: bool,
+    name: &str,
+    menu: &str,
+    error: Option<&str>,
+    scan: Option<String>,
+) -> String {
+    let error = error.unwrap_or("undefined");
+    if handoff {
+        format!("re-attaching failed ({error}). Retry, or close the page.")
+    } else if hidden {
+        let scan = scan.map(|s| format!("; looking for {name}'s {menu} failed in {s}")).unwrap_or_default();
+        format!("re-attaching failed ({error}){scan}. Retry, or close the page.")
+    } else {
+        format!(
+            "click elsewhere in that tab to close {name}'s {menu} (or turn it off for this site), then retry."
+        )
+    }
+}
+
 impl Engine {
     pub(crate) fn alive(&self, r: &Arc<Rec>) -> bool {
         self.st().records.iter().any(|x| Arc::ptr_eq(x, r))
@@ -173,7 +196,8 @@ impl Engine {
         };
         let (link, calls) = {
             let mut s = r.lock();
-            s.detached = Some(Detached { message: message.to_owned(), at: Instant::now(), name, menu });
+            s.detached =
+                Some(Detached { message: message.to_owned(), at: Instant::now(), name: Some(name), menu });
             s.detaches += 1;
             // Chrome ends a debugging session's emulation with it; a recovered page starts with none.
             s.emulation.clear();
@@ -199,8 +223,9 @@ impl Engine {
     /// emulation with it, so the page comes back with none, as after any detach.
     ///
     /// Left attached: a page in Phantab's own browser (it has no ordinary tab to become), a passkey
-    /// hand-off (its watcher reads Chrome's `WebAuthn` state), and a page with a remote viewer, which
-    /// streams it through the debugger.
+    /// hand-off (its watcher reads Chrome's `WebAuthn` state), a page with a remote viewer, which
+    /// streams it through the debugger, and a check the extension's quiet read could not see
+    /// ([`super::verify::quiet_blind`]).
     pub(crate) async fn hand_to_owner(&self, r: &Arc<Rec>) {
         let skip = {
             let s = r.lock();
@@ -210,6 +235,8 @@ impl Engine {
                 || s.closed
                 || s.tab_id.is_none()
                 || s.verification.as_ref().is_some_and(|v| v.passkey.is_some())
+                || s.verification.as_ref().is_some_and(|v| v.current().live())
+                    && super::verify::quiet_blind(&s.page)
         } || self.st().viewers.iter().any(|v| v.page == r.id && v.remote);
         if skip {
             return;
@@ -224,7 +251,7 @@ impl Engine {
             s.detached = Some(Detached {
                 message: HANDED_BACK.to_owned(),
                 at: Instant::now(),
-                name: OTHER_EXTENSION.to_owned(),
+                name: None,
                 menu: "frame",
             });
             s.detaches += 1;
@@ -322,6 +349,8 @@ impl Engine {
     // changed.
     async fn recover_once(&self, r: &Arc<Rec>) -> Result<(), String> {
         let Some(Detached { message, at, name, menu }) = r.lock().detached.clone() else { return Ok(()) };
+        // A hand-off's detach had no other extension behind it, so its failures name none.
+        let (handoff, name) = (name.is_none(), name.unwrap_or_else(|| OTHER_EXTENSION.to_owned()));
         let hidden = r.hidden_workspace();
         let tab = r.lock().tab_id;
         // An attach right after the detach gets in before the other extension's page has loaded and
@@ -404,18 +433,7 @@ impl Engine {
             return Err(format!("{message} The page has since ended."));
         }
         let Some(linked) = p else {
-            return Err(stuck(&if hidden {
-                let scan =
-                    scan.map(|s| format!("; looking for {name}'s {menu} failed in {s}")).unwrap_or_default();
-                format!(
-                    "re-attaching failed ({}){scan}. Retry, or close the page.",
-                    error.as_deref().unwrap_or("undefined")
-                )
-            } else {
-                format!(
-                    "click elsewhere in that tab to close {name}'s {menu} (or turn it off for this site), then retry."
-                )
-            }));
+            return Err(stuck(&unattached(handoff, hidden, &name, menu, error.as_deref(), scan)));
         };
         let generation = {
             let mut s = r.lock();

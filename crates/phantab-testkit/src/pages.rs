@@ -166,6 +166,8 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("verify/captcha-word-title", include_str!("../fixtures/verify/captcha-word-title.html")),
     ("verify/challenge-only", include_str!("../fixtures/verify/challenge-only.html")),
     ("verify/hold", include_str!("../fixtures/verify/hold.html")),
+    ("verify/nested", include_str!("../fixtures/verify/nested.html")),
+    ("verify/nested-widget", include_str!("../fixtures/verify/nested-widget.html")),
     ("verify/never", include_str!("../fixtures/verify/never.html")),
     ("verify/offscreen", include_str!("../fixtures/verify/offscreen.html")),
     ("verify/shop", include_str!("../fixtures/verify/shop.html")),

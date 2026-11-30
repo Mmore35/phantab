@@ -972,7 +972,9 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   under automation (the debugger, its emulation, a trace) is on it while they do. Every read of the
   page is refused meanwhile. This changes nothing a check could use to pass by itself: the owner still
   does every check. A page with a remote viewer, a passkey request or no ordinary tab (isolated) stays
-  attached. *L1; L3.*
+  attached, and so does a check `lookQuiet` could not see (a challenge frame inside another frame, or
+  past the 100 frames it reads), so its "no check" never hands the page back while the owner is still
+  on it. *L1; L3.*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
   address); Phantab opens no network listener of its own. The listener serves `GET /view` and
   `POST /viewer` only: everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no

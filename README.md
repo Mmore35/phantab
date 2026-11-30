@@ -277,8 +277,10 @@ While you have the page, phantab is not attached to it: the debugger lets go of 
 in an ordinary Chrome tab, and the site sees the same tab you would have opened yourself. phantab
 watches for the check to end with a small read of the page's own document, never of the check's frame,
 and attaches again when it hands the page back. The same goes for any page you hold through
-`browser_show`. This is not a way past a check: you still do every one. Pages shown through the remote
-view, and passkey requests, stay attached, since both are read through the debugger.
+`browser_show`. This is not a way past a check: you still do every one. With the remote view set up,
+a page with a check stays attached, since the view streams it through the debugger; so does a passkey
+request, which is read through it, and a check inside another site's frame, which the small read
+cannot see.
 
 A check only counts when a person could act on it. Invisible checks (reCAPTCHA scores, hCaptcha and
 Turnstile in their invisible modes) sit in zero-size, hidden or offscreen frames on ordinary sign-in
