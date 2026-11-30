@@ -341,20 +341,25 @@ fn restart_stale(runtime: &Path, out: &mut dyn Write) -> Result<()> {
             .join()
             .map_err(|_| anyhow!("the check of the running service stopped unexpectedly"))?
     })?;
-    match found {
-        None => {}
-        Some(StaleService::Stopped { was }) => writeln!(
-            out,
-            "The browser service ran {}; it was stopped, so its next start runs {ours}.",
-            was.as_deref().unwrap_or("an older build")
-        )?,
-        Some(StaleService::Kept { was, why }) => writeln!(
-            out,
-            "The browser service still runs {} ({why}): run phantab shutdown once its pages are drained, so              it starts as {ours}; never close Chrome.",
-            was.as_deref().unwrap_or("an older build")
-        )?,
+    if let Some(found) = found {
+        writeln!(out, "{}", stale_line(&found, ours))?;
     }
     Ok(())
+}
+
+/// What the install says of a service of another build: stopped, or kept with its reason.
+fn stale_line(found: &StaleService, ours: &str) -> String {
+    match found {
+        StaleService::Stopped { was } => format!(
+            "The browser service ran {}; it was stopped, so its next start runs {ours}.",
+            was.as_deref().unwrap_or("an older build")
+        ),
+        StaleService::Kept { was, why } => format!(
+            "The browser service still runs {} ({why}): run phantab shutdown once its pages are drained, so \
+             it starts as {ours}; never close Chrome.",
+            was.as_deref().unwrap_or("an older build")
+        ),
+    }
 }
 
 /// After an install: `--quiet-debugging`, else the owner's earlier answer (on is applied again, as the
@@ -1245,6 +1250,22 @@ fn pretty(value: &Value) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each line about a service of another build is one sentence, without a gap.
+    #[test]
+    fn a_stale_service_is_named_in_one_sentence() {
+        let stopped = StaleService::Stopped { was: Some("0.5.0".to_owned()) };
+        assert_eq!(
+            stale_line(&stopped, "0.6.2"),
+            "The browser service ran 0.5.0; it was stopped, so its next start runs 0.6.2."
+        );
+        let kept = StaleService::Kept { was: None, why: "2 agent pages are open".to_owned() };
+        assert_eq!(
+            stale_line(&kept, "0.6.2"),
+            "The browser service still runs an older build (2 agent pages are open): run phantab shutdown \
+             once its pages are drained, so it starts as 0.6.2; never close Chrome."
+        );
+    }
 
     #[test]
     fn extension_id_matches_the_checked_in_manifest() {
