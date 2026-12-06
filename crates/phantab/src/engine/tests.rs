@@ -2389,6 +2389,11 @@ async fn a_handover_is_refused_while_a_page_holds_what_the_next_service_cannot_c
     let refused = err(e.handover_out(vec![]).await);
     assert!(refused.contains("the owner holds a page"), "{refused}");
     r.lock().paused = false;
+    // A page handed to its owner with the debugger detached (SR-69) has its hand-back still to come.
+    r.lock().handed = true;
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("the owner holds a page"), "{refused}");
+    r.lock().handed = false;
     r.lock().sign_in_blanking = true;
     let refused = err(e.handover_out(vec![]).await);
     assert!(refused.contains("a sign-in or sign-up is on a page"), "{refused}");

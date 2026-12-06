@@ -9,14 +9,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   every agent's page (same page IDs, tabs and hidden windows), and exits; the command then starts the
   next service. It is refused, and the service keeps running, while an owner holds a page, a sign-in,
   sign-up or verification hand-off is on one, an isolated page or a trace is open, or a call is running
-  (`docs/ARCHITECTURE.md` § Handover).
-- A call that reaches a service that is handing over is retried by the client for up to 30 s.
+  (`docs/ARCHITECTURE.md` § Handover) [24].
+- A call that reaches a service that is handing over is retried by the client for up to 30 s [24].
 - The extension reloads itself when a service of another version welcomes it and it holds nothing, so
-  an update's extension files take effect without a trip to `chrome://extensions`.
+  an update's extension files take effect without a trip to `chrome://extensions` [24].
 
 ### Changed
 - The service and the bridge accept a range of protocol versions, so an older and a newer half keep
-  talking during an update.
+  talking during an update [24].
 
 ## 0.6.2 (2026-11-30)
 

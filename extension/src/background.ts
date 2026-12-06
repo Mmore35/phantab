@@ -316,13 +316,14 @@ async function startCleanup(): Promise<void> {
   await cleanup();
 }
 // Reloads this extension, so Chrome reads the files an updated phantab installed, when a service of another
-// version welcomed it. Only with nothing to lose: a reload drops every debugger session and forgets the
-// agent windows (chrome.storage.session). Once per version (chrome.storage.local), so files that were not
+// version welcomed it. Only with nothing to lose: a reload drops every debugger session, forgets the
+// agent windows (chrome.storage.session) and the tabs handed to their owner, whose checks lookQuiet reads.
+// Once per version (chrome.storage.local), so files that were not
 // updated never make it reload again and again.
 async function maybeReload(): Promise<void> {
   const version = reloadFor;
   if (!version || version === chrome.runtime.getManifest().version) return;
-  if (attached.size || temporary.size || handoverUntil || Object.keys(await agentWindows()).length) return;
+  if (attached.size || temporary.size || handed.size || handoverUntil || Object.keys(await agentWindows()).length) return;
   const { reloadedFor } = await chrome.storage.local.get('reloadedFor');
   if (reloadedFor === version) return;
   await chrome.storage.local.set({ reloadedFor: version });

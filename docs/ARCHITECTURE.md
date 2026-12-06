@@ -67,9 +67,10 @@ workers. `install` runs without a runtime.
 A running service can pass its pages to the next start, so a restart (an update's, say) costs no agent
 its page: `phantab handover` asks the running service for it, waits for that process to exit and starts
 the next one. The service refuses, and keeps running, while anything lives only in its memory that the
-next one could not carry on: an owner holding a page, a sign-in or sign-up on a page, a verification
-hand-off, an isolated page, a trace, a page being opened, a call in flight, or a secret a site showed back
-while pages remain (redaction needs the value, which is never written down). Otherwise it:
+next one could not carry on: an owner holding a page (shown, or handed to them with the debugger
+detached), a sign-in or sign-up on a page, a verification hand-off, an isolated page, a trace, a page
+being opened, a call in flight, or a secret a site showed back while pages remain (redaction needs the
+value, which is never written down). Otherwise it:
 1. closes its spare window;
 2. sends `handover {ms}` to each linked profile's extension: for up to 60 s, that link's drop does not
    clean up, and its tabs stay attached and their hidden windows open (`chrome.storage.local` keeps the
@@ -86,10 +87,11 @@ whatever was not taken back, as after any dropped link. A call that arrives mean
 to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent sees nothing but a slower
 call.
 
-The extension and the service are one version (a test holds the manifest to the crate). The welcome
-names the service's version; an extension of another version reloads itself once it holds nothing (no
-attached tab, no agent window, no handover), so Chrome reads the files an update installed. It reloads
-once per version, so files that were not updated do not make it reload again and again.
+The extension and the service are one version (a test holds the manifest to the crate). The welcome names
+the service's version; an extension of another version reloads itself once it holds nothing (no attached
+tab, no tab handed to its owner, no agent window, no handover), so Chrome reads the files an update
+installed. It reloads once per version, so files that were not updated do not make it reload again and
+again.
 `SERVICE_PROTOCOL` and `BRIDGE_PROTOCOL` are accepted from `MIN_SERVICE_PROTOCOL` and
 `MIN_BRIDGE_PROTOCOL` up, so the old and new halves of an update keep talking while it settles.
 

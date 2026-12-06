@@ -131,3 +131,18 @@ test('a welcome from a service of another version reloads the extension once not
   await settle();
   assert.deepEqual(again.callsOf('runtime.reload'), [], 'files the update left as they were do not reload it again');
 });
+
+// A tab handed to its owner is detached, but the extension still reads its check (lookQuiet): a reload would forget it.
+test('a tab handed to its owner keeps the extension from reloading until it is taken back', async () => {
+  const fake = await startWorker({ windows: [{ id: 1, lastFocused: true }], tabs: [{ id: 5, windowId: 1 }] });
+  await fake.op('attach', { tabId: 5 });
+  fake.port.receive({ welcome: true, version: '0.2.0' });
+  await settle();
+  await fake.op('detach', { tabId: 5, handed: true });
+  await settle(20);
+  assert.deepEqual(fake.callsOf('runtime.reload'), [], 'not while the owner has it');
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('detach', { tabId: 5 });
+  await settle(20);
+  assert.equal(fake.callsOf('runtime.reload').length, 1, 'once it is taken back and let go');
+});

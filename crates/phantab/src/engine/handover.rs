@@ -95,7 +95,9 @@ fn refusal(r: &Rec) -> Option<&'static str> {
     if s.isolated.is_some() {
         return Some("an isolated page runs in a browser of the service's own");
     }
-    if s.paused || s.handback {
+    // A page handed to its owner (SR-69) is detached and paused; checked on its own so a hand-back that
+    // clears `paused` first still keeps it out.
+    if s.paused || s.handback || s.handed {
         return Some("the owner holds a page");
     }
     if s.sign_in.is_some()
