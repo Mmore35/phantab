@@ -1876,6 +1876,23 @@ async fn a_wake_token_answers_the_checks_end_and_nothing_else() {
     assert_eq!(e.wait_watch(watch).await, json!({ "state": "cleared", "pageId": r.id }));
 }
 
+/// A check's pop-up whose window came up behind another says so in the check's report while it is live,
+/// with what to tell the owner.
+#[tokio::test]
+async fn a_verification_window_still_behind_another_says_so() {
+    let (f, _ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    check_on(&r, "https://fixture.invalid");
+    f.windows.show_behind(true);
+    e.pop_up(&r, 1).await;
+    let report = e.verification_field(&r).unwrap();
+    assert_eq!(report["state"], json!("with-owner"), "{report}");
+    assert_eq!(report["onScreen"], false, "{report}");
+    assert!(report["note"].as_str().unwrap().contains("flashing"), "{report}");
+}
+
 /// Without `remoteViewer` there is no link to post and so no wake.
 #[tokio::test]
 async fn a_local_hand_off_has_no_wake() {

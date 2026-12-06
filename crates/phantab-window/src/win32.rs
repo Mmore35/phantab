@@ -923,8 +923,7 @@ fn work_area(h: isize) -> Option<RECT> {
 /// Whether nothing the owner works in covers `h`: it is visible, not minimized, on this virtual desktop,
 /// and either the foreground window or above every window that covers part of it (see [`covers`]).
 fn in_front(h: isize) -> bool {
-    // SAFETY: by-value handle queries, and GetWindowRect writes one RECT it is given; a handle that went
-    // stale reads as not visible or as no rect.
+    // SAFETY: by-value handle queries; a handle that went stale reads as not visible or as no rect.
     unsafe {
         if !IsWindowVisible(hwnd(h)).as_bool() || IsIconic(hwnd(h)).as_bool() || cloaked(hwnd(h)) {
             return false;
@@ -933,10 +932,7 @@ fn in_front(h: isize) -> bool {
         if foreground.0 as isize == h {
             return true;
         }
-        let mut own = RECT::default();
-        if GetWindowRect(hwnd(h), &raw mut own).is_err() {
-            return false;
-        }
+        let Some(own) = frame(hwnd(h)) else { return false };
         let mut w = hwnd(h);
         // Bounded: z-order changes while it is walked, and a cycle must not spin.
         for _ in 0..4096 {
@@ -962,8 +958,7 @@ fn in_front(h: isize) -> bool {
 /// done), unless it is the owner's foreground window or belongs to it: an app the owner keeps on top and
 /// works in still hides the window.
 fn covers(w: HWND, h: HWND, own: &RECT, foreground: HWND) -> bool {
-    // SAFETY: by-value handle queries on handles GetWindow and GetForegroundWindow gave, and one RECT
-    // written into `r`.
+    // SAFETY: by-value handle queries on handles GetWindow and GetForegroundWindow gave.
     unsafe {
         if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) || owned_by(w, h) {
             return false;
@@ -980,11 +975,28 @@ fn covers(w: HWND, h: HWND, own: &RECT, foreground: HWND) -> bool {
         if ex & WS_EX_TOPMOST.0 != 0 && !(w == foreground || owned_by(w, foreground)) {
             return false;
         }
-        let mut r = RECT::default();
-        GetWindowRect(w, &raw mut r).is_ok()
-            && r.left.max(own.left) < r.right.min(own.right)
-            && r.top.max(own.top) < r.bottom.min(own.bottom)
+        frame(w).is_some_and(|r| {
+            r.left.max(own.left) < r.right.min(own.right) && r.top.max(own.top) < r.bottom.min(own.bottom)
+        })
     }
+}
+
+/// Where `w` is drawn on screen: its visible frame, in physical pixels. Not `GetWindowRect`'s rect, which
+/// takes in the invisible resize borders (about 7 px on the left, right and bottom of a window that fills
+/// the work area, 8 px round a maximized one): those would overlap the taskbar, and a click on it would
+/// read as the shown window being covered. `GetWindowRect`'s rect is the fallback when DWM cannot answer.
+fn frame(w: HWND) -> Option<RECT> {
+    let mut r = RECT::default();
+    let size = u32::try_from(size_of::<RECT>()).ok()?;
+    if let Some(get) = dwm_get_attribute() {
+        // SAFETY: for DWMWA_EXTENDED_FRAME_BOUNDS the value is one RECT, written into `r` during the call
+        // only.
+        if unsafe { get(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&raw mut r).cast(), size) } >= 0 {
+            return Some(r);
+        }
+    }
+    // SAFETY: a by-value handle and one RECT on this stack, written by the call.
+    unsafe { GetWindowRect(w, &raw mut r) }.is_ok().then_some(r)
 }
 
 /// Whether `owner` owns `w`, directly or through the windows that own it.
@@ -1005,23 +1017,28 @@ fn owned_by(w: HWND, owner: HWND) -> bool {
     false
 }
 
-/// `DWMWA_CLOAKED` (dwmapi.h).
+/// `DWMWA_EXTENDED_FRAME_BOUNDS` and `DWMWA_CLOAKED` (dwmapi.h).
+const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 const DWMWA_CLOAKED: u32 = 14;
 
 type DwmGetWindowAttribute =
     unsafe extern "system" fn(hwnd: HWND, attribute: u32, value: *mut c_void, size: u32) -> i32;
 
-/// Whether DWM cloaks `w`: on another virtual desktop, or a suspended app's window, which Windows reports
-/// visible but never draws. dwmapi.dll is loaded from System32 at first use, not imported (SR-58); without
-/// it, nothing reads as cloaked.
-fn cloaked(w: HWND) -> bool {
+/// `DwmGetWindowAttribute`, from dwmapi.dll loaded from System32 at first use, not imported (SR-58); `None`
+/// without it.
+fn dwm_get_attribute() -> Option<DwmGetWindowAttribute> {
     static GET: OnceLock<Option<DwmGetWindowAttribute>> = OnceLock::new();
-    let get = GET.get_or_init(|| {
+    *GET.get_or_init(|| {
         let dll = system_dll(w!("dwmapi.dll"))?;
         // SAFETY: DwmGetWindowAttribute's prototype; `system_dll` never frees the DLL.
         unsafe { export::<DwmGetWindowAttribute>(dll, s!("DwmGetWindowAttribute")) }
-    });
-    let Some(get) = *get else { return false };
+    })
+}
+
+/// Whether DWM cloaks `w`: on another virtual desktop, or a suspended app's window, which Windows reports
+/// visible but never draws. Without dwmapi.dll, nothing reads as cloaked.
+fn cloaked(w: HWND) -> bool {
+    let Some(get) = dwm_get_attribute() else { return false };
     let mut value = 0u32;
     // SAFETY: for DWMWA_CLOAKED the value is one DWORD, written into `value` during the call only.
     let hr = unsafe { get(w, DWMWA_CLOAKED, (&raw mut value).cast(), 4) };
@@ -1791,9 +1808,7 @@ mod tests {
         let _serial = serial();
         let at = -20000;
         let shown = placed_window(at, at, WINDOW_EX_STYLE(0), None);
-        let mut own = RECT::default();
-        // SAFETY: this thread's own window, and one RECT on this stack.
-        unsafe { GetWindowRect(shown, &raw mut own) }.unwrap();
+        let own = frame(shown).expect("its frame");
         // SAFETY: no arguments.
         let foreground = unsafe { GetForegroundWindow() };
         assert!(!cloaked(shown), "on this desktop");
