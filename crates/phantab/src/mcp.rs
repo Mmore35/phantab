@@ -721,16 +721,44 @@ fn act_plan(
 /// that it is not valid.
 const NOT_CSS: &str = "A selector is CSS, as document.querySelector reads it: Playwright's text=, :has-text() and >> nth= are not. For a control found by its text, take its x,y from browser_snapshot and use [\"click_xy\", x, y] (scroll to it first if it is marked offscreen).";
 
-/// `said`, with what a selector must be, when the selector the agent wrote is Playwright's and `error`
-/// says it was refused. The decision rests on the agent's own selector: an error's text can carry words
-/// the page chose (a covering element's id, a select's option labels), so a page could otherwise add the
-/// hint to a failure that had nothing to do with a selector. Other invalid CSS keeps Chrome's message.
-fn with_selector_hint(said: String, selector: Option<&str>, error: &str) -> String {
-    let playwright = selector.is_some_and(|s| {
-        let s = s.trim_start();
-        s.starts_with("text=") || s.contains(":has-text(") || s.contains(":text(") || s.contains(">>")
-    });
-    if playwright && error.contains("is not a valid selector") { format!("{said} {NOT_CSS}") } else { said }
+/// Whether `selector` uses Playwright's syntax (`text=` first, `:has-text(`, `:text(` or `>>`) where CSS
+/// reads it as syntax: outside quoted strings, `[...]` and backslash escapes, all of which can hold those
+/// characters in valid CSS (`[aria-label=">> next"]`).
+fn is_playwright(selector: &str) -> bool {
+    let mut syntax = String::with_capacity(selector.len());
+    let mut chars = selector.trim_start().chars();
+    while let Some(c) = chars.next() {
+        let close = match c {
+            '\\' => {
+                chars.next();
+                None
+            }
+            '"' | '\'' => Some(c),
+            '[' => Some(']'),
+            c => {
+                syntax.push(c);
+                continue;
+            }
+        };
+        if let Some(close) = close {
+            chars.by_ref().find(|&q| q == close);
+        }
+        syntax.push(' ');
+    }
+    syntax.starts_with("text=")
+        || syntax.contains(":has-text(")
+        || syntax.contains(":text(")
+        || syntax.contains(">>")
+}
+
+/// `said`, with what a selector must be, when a selector the agent wrote is Playwright's and `error` is
+/// Chrome's refusal of that very selector (`'<selector>' is not a valid selector`). The decision rests on
+/// the agent's own selector: an error's text can carry words the page chose (a covering element's id, a
+/// select's option labels), so a page could otherwise add the hint to a failure that had nothing to do
+/// with a selector. Other invalid CSS keeps Chrome's message alone.
+fn with_selector_hint(said: String, selectors: &[&str], error: &str) -> String {
+    let refused = |s: &&str| is_playwright(s) && error.contains(&format!("'{s}' is not a valid selector"));
+    if selectors.iter().any(refused) { format!("{said} {NOT_CSS}") } else { said }
 }
 
 /// What `act`'s `steps` must be, said when they are not.
@@ -969,7 +997,12 @@ impl Server {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
-            let selector = step.get("selector").and_then(Value::as_str).map(str::to_owned);
+            // A drag's `to` is a selector too.
+            let selectors: Vec<String> = ["selector", "to"]
+                .into_iter()
+                .filter_map(|k| step.get(k).and_then(Value::as_str))
+                .map(str::to_owned)
+                .collect();
             let e = match rpc("act", Value::Object(step), &self.client, true).await {
                 Ok(value) => {
                     lines.push(self.answer("act", value, page.clone(), false));
@@ -987,7 +1020,8 @@ impl Server {
                 };
                 format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
             };
-            let said = with_selector_hint(said, selector.as_deref(), &e);
+            let said =
+                with_selector_hint(said, &selectors.iter().map(String::as_str).collect::<Vec<_>>(), &e);
             // The snapshot asked for comes after a failure too: in climb
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
@@ -1199,7 +1233,11 @@ impl Server {
             // browser_wait and browser_screenshot take a selector too; no other tool's failure gets the hint.
             Err(e) if matches!(method, "wait" | "screenshot") => {
                 let e = e.to_string();
-                failed(name, &with_selector_hint(e.clone(), selector.as_deref(), &e), opened_first)
+                failed(
+                    name,
+                    &with_selector_hint(e.clone(), &selector.as_deref().into_iter().collect::<Vec<_>>(), &e),
+                    opened_first,
+                )
             }
             Err(e) => failed(name, &e.to_string(), opened_first),
         }
@@ -1630,37 +1668,53 @@ mod tests {
     /// Chrome's refusal of a Playwright selector says what a selector is; any other failure is as it was.
     #[test]
     fn a_refused_selector_says_it_must_be_css() {
-        let chrome = "SyntaxError: Failed to execute 'querySelector' on 'Document': 'text=Delete product' is not a valid selector.";
-        for playwright in
-            ["text=Delete product", "button:has-text('Release')", "li >> nth=5", "a:text(\"Go\")"]
-        {
+        let refusal = |s: &str| {
+            format!(
+                "SyntaxError: Failed to execute 'querySelector' on 'Document': '{s}' is not a valid selector."
+            )
+        };
+        for playwright in [
+            "text=Delete product",
+            "button:has-text('Release')",
+            "li >> nth=5",
+            "a:text(\"Go\")",
+            "  text=\"x\"",
+        ] {
+            let chrome = refusal(playwright);
             assert_eq!(
-                with_selector_hint(chrome.to_owned(), Some(playwright), chrome),
-                format!("{chrome} {NOT_CSS}")
+                with_selector_hint(chrome.clone(), &[playwright], &chrome),
+                format!("{chrome} {NOT_CSS}"),
+                "{playwright}"
             );
         }
-        // A step's failure is read by its own error, not by the "Step 2 of 3" line around it.
-        let said =
-            format!("Step 2 of 3 (click text=Delete product) failed, the 1 before it was done: {chrome}");
-        assert_eq!(
-            with_selector_hint(said.clone(), Some("text=Delete product"), chrome),
-            format!("{said} {NOT_CSS}")
-        );
+        // A step's failure is read by its own error, not by the "Step 2 of 3" line around it; a drag's `to`
+        // counts.
+        let chrome = refusal("text=B");
+        let said = format!("Step 2 of 3 (drag #a) failed, the 1 before it was done: {chrome}");
+        assert_eq!(with_selector_hint(said.clone(), &["#a", "text=B"], &chrome), format!("{said} {NOT_CSS}"));
         // Another failure, or a refused selector that is not Playwright's, keeps its own message.
         let none = "text=Delete product: not found";
-        assert_eq!(with_selector_hint(none.to_owned(), Some("text=Delete product"), none), none);
-        let bad = "SyntaxError: '#[' is not a valid selector.";
-        assert_eq!(with_selector_hint(bad.to_owned(), Some("#["), bad), bad);
-        assert_eq!(with_selector_hint(bad.to_owned(), None, bad), bad);
-        // Page-chosen words in an error never add it to a CSS selector's failure: a covering element's id,
-        // or a select's option label.
-        let covered = format!(
-            "{}<div#is not a valid selector>, so the click was not sent.",
-            phantab_cdp::COVERED_PREFIX
-        );
-        assert_eq!(with_selector_hint(covered.clone(), Some("#pay"), &covered), covered);
-        let options = r#"#size: no option "XL"; the options are "is not a valid selector" (value "s")"#;
-        assert_eq!(with_selector_hint(options.to_owned(), Some("#size"), options), options);
+        assert_eq!(with_selector_hint(none.to_owned(), &["text=Delete product"], none), none);
+        let bad = refusal("#[");
+        assert_eq!(with_selector_hint(bad.clone(), &["#["], &bad), bad);
+        assert_eq!(with_selector_hint(bad.clone(), &[], &bad), bad);
+        // Playwright's characters inside quotes, brackets or escapes are valid CSS.
+        for css in [r#"[aria-label=">> next"]"#, r"[title=':has-text(x)']", r"a\>>b", r#"a[href="text=x"]"#] {
+            assert!(!is_playwright(css), "{css}");
+        }
+        // Page-chosen words in an error never add it: a covering element's id or a select's option label,
+        // whether the agent's selector is plain CSS or holds Playwright's characters where CSS allows them.
+        for selector in ["#pay", r#"[aria-label=">> next"]"#] {
+            let covered = format!(
+                "{}<div#is not a valid selector>, so the click was not sent.",
+                phantab_cdp::COVERED_PREFIX
+            );
+            assert_eq!(with_selector_hint(covered.clone(), &[selector], &covered), covered);
+            let options = format!(
+                r#"{selector}: no option "XL"; the options are "'{selector}' is not a valid selector" (value "s")"#
+            );
+            assert_eq!(with_selector_hint(options.clone(), &[selector], &options), options);
+        }
     }
 
     /// The steps phase 4 added: an upload's paths become files, a dialog's third item its text.
