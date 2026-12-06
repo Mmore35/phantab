@@ -636,6 +636,8 @@ impl Conn {
 struct Link {
     conn: Arc<Conn>,
     instance: String,
+    /// The version its hello named, `None` for none.
+    version: Option<String>,
 }
 
 type Reply = Result<Option<Box<RawValue>>, BridgeError>;
@@ -780,6 +782,17 @@ impl Bridge {
     #[must_use]
     pub fn link_id_in(&self, profile: &str) -> Option<u64> {
         lock(&self.state).links.get(profile).map(|link| link.conn.id)
+    }
+
+    /// Whether `profile`'s link is an extension of at least `version` (numbers, as `[0, 6, 3]`). False with
+    /// no link, or one whose hello named no version.
+    #[must_use]
+    pub fn extension_at_least(&self, profile: &str, version: &[u64]) -> bool {
+        lock(&self.state)
+            .links
+            .get(profile)
+            .and_then(|link| link.version.as_deref())
+            .is_some_and(|v| crate::mcp::version_numbers(v).as_slice() >= version)
     }
 
     /// True once `profile` has a link other than `before` (an id [`Self::link_id_in`] gave earlier),
@@ -957,9 +970,11 @@ impl Bridge {
         if self.connected_in(&profile) {
             self.drop_link(&profile, "replaced by a newer bridge connection");
         }
-        lock(&self.state)
-            .links
-            .insert(Arc::clone(&profile), Link { conn: Arc::clone(conn), instance: instance.to_owned() });
+        let version = hello.get("version").and_then(Value::as_str).map(str::to_owned);
+        lock(&self.state).links.insert(
+            Arc::clone(&profile),
+            Link { conn: Arc::clone(conn), instance: instance.to_owned(), version: version.clone() },
+        );
         // `events`: the CDP events to forward (perf-data-3). An extension that predates the list ignores it
         // and forwards every event, which `receive` then drops; one that reads it forwards only these.
         // `devTools` (SR-90): declared only while the setting is on; without it the extension refuses the
@@ -974,11 +989,7 @@ impl Bridge {
         self.connected.send_modify(|c| {
             c.insert(Arc::clone(&profile));
         });
-        self.emit(BridgeEvent::Connect {
-            profile,
-            version: hello.get("version").and_then(Value::as_str).map(str::to_owned),
-            instance: instance.to_owned(),
-        });
+        self.emit(BridgeEvent::Connect { profile, version, instance: instance.to_owned() });
         Ok(())
     }
 

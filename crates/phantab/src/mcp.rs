@@ -574,7 +574,7 @@ fn word(s: &str) -> String {
 }
 
 /// A version's numbers, so `0.10.0` reads as newer than `0.9.1`. Text past the numbers is ignored.
-fn version_numbers(v: &str) -> Vec<u64> {
+pub(crate) fn version_numbers(v: &str) -> Vec<u64> {
     v.split('.')
         .map(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0))
         .collect()

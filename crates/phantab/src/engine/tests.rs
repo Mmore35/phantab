@@ -51,6 +51,11 @@ impl Ext {
     /// [`Ext::connect`] for the copy of the bridge in Chrome profile `profile` (SR-76), the usual one when
     /// `None`.
     async fn connect_as(bridge: &Arc<Bridge>, profile: Option<&str>) -> Self {
+        Self::connect_version(bridge, profile, "1.0.0").await
+    }
+
+    /// [`Ext::connect_as`] for an extension of `version`.
+    async fn connect_version(bridge: &Arc<Bridge>, profile: Option<&str>, version: &str) -> Self {
         let (ours, theirs) = tokio::io::duplex(4 * 1024 * 1024);
         bridge.accept(ours);
         let (mut rd, mut wr) = tokio::io::split(theirs);
@@ -99,7 +104,7 @@ impl Ext {
             })
         };
         let ext = Self { calls, handler, out, tasks: vec![writer, reader] };
-        let mut hello = json!({ "version": "1.0.0", "protocol": 1, "instance": "test" });
+        let mut hello = json!({ "version": version, "protocol": 1, "instance": "test" });
         if let Some(p) = profile {
             hello["profile"] = json!(p);
         }
@@ -1565,6 +1570,34 @@ async fn a_shown_window_still_behind_another_says_so_and_what_to_tell_the_owner(
     assert!(note.contains("flashing"), "{note}");
 }
 
+/// An extension from before 0.6.3 would ignore `window: false` and focus the window, taking the owner's
+/// typing from their own Chrome window; it is not asked to focus at all.
+#[tokio::test]
+async fn an_older_extension_is_not_asked_to_focus_a_window_the_os_hook_showed() {
+    let f = fixture(Recording::new().with_arm_answer(Some(NativeHandle(7))));
+    let ext = Ext::connect_version(f.engine.bridge(), None, "0.6.2").await;
+    f.engine.require_browser(&usual()).await.unwrap();
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    let shown = e.show("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+    assert_eq!(shown["onScreen"], true);
+    assert!(window_ops(&ext).iter().all(|(op, _)| op != "focus"), "{:?}", window_ops(&ext));
+}
+
+/// A page given to the owner for good still says whether its window came up in front.
+#[tokio::test]
+async fn a_released_window_still_behind_another_says_so() {
+    let (f, _ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    f.windows.show_behind(true);
+    let id = json!({ "pageId": opened["pageId"], "release": true, "ownerConfirmed": true });
+    let released = e.show("a", &id).await.unwrap();
+    assert_eq!(released["handoff"], "released");
+    assert_eq!(released["onScreen"], false);
+    assert!(released["note"].as_str().unwrap().contains("flashing"), "{released}");
+}
+
 #[tokio::test]
 async fn no_window_strategy_does_no_window_work() {
     let (f, ext) = connected(Recording::new().with_strategy(HideStrategy::None)).await;
@@ -1717,6 +1750,7 @@ fn check_on(r: &Rec, origin: &str) {
         state: tokio::sync::watch::channel(super::record::CheckState::Checking).0,
         prior_paused: false,
         shown: false,
+        on_screen: None,
         origin: origin.into(),
         link_token: None,
         watch_token: None,

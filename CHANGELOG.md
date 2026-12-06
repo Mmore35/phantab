@@ -16,7 +16,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   foreground, and Chrome's focus with it. The window now comes up above the owner's other windows
   without taking their keyboard, even from their own Chrome window, and fills the screen without being
   maximized. When something still covers it, its taskbar button flashes and the result says
-  `onScreen: false`, with a `note` on what to tell the owner [32].
+  `onScreen: false`, with a `note` on what to tell the owner [33].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].

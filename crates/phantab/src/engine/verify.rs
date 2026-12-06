@@ -257,6 +257,11 @@ impl Engine {
             }
         }
         m.insert("next".into(), Value::String(next_line(v.kind, state, v.link_token.is_some()).to_owned()));
+        if state.live()
+            && let Some(front) = v.on_screen
+        {
+            super::ops::on_screen_fields(&mut m, front);
+        }
         if consume && !state.live() {
             s.verification = None;
         }
@@ -387,6 +392,7 @@ impl Engine {
                 state,
                 prior_paused,
                 shown: prior_paused,
+                on_screen: None,
                 origin,
                 link_token: None,
                 watch_token: None,
@@ -532,7 +538,11 @@ impl Engine {
             .serializer
             .run(async {
                 let shown = self.show_inner(r, workspace).await;
-                if shown.is_ok() {
+                if let Ok(out) = &shown {
+                    let front = out.get("onScreen").and_then(Value::as_bool);
+                    if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                        v.on_screen = front;
+                    }
                     self.hand_to_owner(r).await;
                 }
                 shown
