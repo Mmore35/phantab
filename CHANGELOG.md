@@ -39,8 +39,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   thrown error took Chrome's "is not a valid selector" off the end. The cut now shortens the echoed
   selector and keeps Chrome's words after it [40].
 - A refused `phantab shutdown` said "Active pages remain." without naming them. It now gives their
-  count and the first five pageIds, marks an orphaned hand-off, and says how any agent clears one
-  (`browser_resume` with `ownerConfirmed`, then `browser_close`) [40].
+  count and the first five pageIds, marks an orphaned hand-off, and says to ask the owner, then clear it
+  with `browser_resume` and `ownerConfirmed` once they confirm, then `browser_close` [40].
 - `fill` on a React-controlled input appended to the old text: the clear before typing did not reach
   React, whose re-render on focus put the old value back. The clear now goes through the input's own
   value setter and is followed by an `input` event, as a clear that is the whole fill is by `input`

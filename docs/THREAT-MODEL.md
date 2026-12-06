@@ -757,7 +757,11 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   (`phantab-cdp/tests/chrome.rs`) opens a popup each way and checks it is a tab of the page's window.*
 - **SR-37** `shutdown` refuses while records remain; the service refuses to stop during a takeover.
   The refusal names how many remain and the first five pageIds, marking an orphaned hand-off, with no
-  URL or title; a pageId alone reaches nothing another client owns (SR-27).
+  URL or title. Any holder of the service's token can ask, so it lists other sessions' live pageIds:
+  each a random UUIDv4 that every page call checks against its owner (SR-27), so it reaches nothing
+  another client owns, except an orphan's, which `adopt` and `browser_resume` take only with the
+  owner's confirmation (SR-27's one exception). For an orphan the refusal tells the agent to ask the
+  owner first, never to assert `ownerConfirmed` itself (T5).
   MCP clients with no heartbeat for 10 minutes are released (not `cli:` clients). *L3.*
 - **SR-77** The sensitive-set check (`guardrails` `light` and `full`, `docs/GUARDRAILS.md`) is a script
   of phantab's own, `page_js/sensitive.js`. It runs in the isolated world like the scripts of SR-34 and,

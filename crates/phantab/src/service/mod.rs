@@ -460,8 +460,9 @@ const NAMED_PAGES: usize = 5;
 
 /// `shutdown`'s refusal while `remaining` (pageId, orphaned) are open: it names the first
 /// [`NAMED_PAGES`] of them, so whoever stops the service knows which pages hold it. An orphaned hand-off
-/// has no agent left to finish it, so the refusal says how one is cleared. A pageId opens nothing for
-/// another session (SR-27) and says nothing of where its page is (SR-29).
+/// has no agent left to finish it, so the refusal says how one is cleared, once the owner is asked (T5).
+/// A pageId opens nothing for another session but an orphan, and that only with the owner's confirmation
+/// (SR-27), and says nothing of where its page is (SR-29).
 fn pages_remain(remaining: &[(String, bool)]) -> String {
     let mut named: Vec<String> = remaining
         .iter()
@@ -472,7 +473,7 @@ fn pages_remain(remaining: &[(String, bool)]) -> String {
         named.push(format!("and {} more", remaining.len() - NAMED_PAGES));
     }
     let orphan = if remaining.iter().any(|(_, orphaned)| *orphaned) {
-        " An orphaned hand-off's agent is gone: once the owner is done with that page, any agent clears it          with browser_resume {pageId, ownerConfirmed: true}, then browser_close."
+        " An orphaned hand-off's agent is gone: ask the owner; once they confirm they are done with that page, browser_resume {pageId, ownerConfirmed: true} then browser_close clears it."
     } else {
         ""
     };
@@ -582,7 +583,6 @@ mod tests {
         assert_eq!(clients.len(), 2);
     }
 
-    /// SR-11, SR-12: a stop removes the endpoint only when it is this service's.
     /// A refused shutdown names the pages that hold it, the first five of them, marks an orphaned
     /// hand-off and says how one is cleared; it used to name none.
     #[test]
@@ -594,17 +594,17 @@ mod tests {
         );
         let pages: Vec<(String, bool)> = (1..=7).map(|i| (format!("p{i}"), i == 2)).collect();
         let many = pages_remain(&pages);
-        assert!(
-            many.starts_with("Active pages remain (7: p1, p2 (orphaned hand-off), p3, p4, p5, and 2 more)."),
-            "{many}"
-        );
-        assert!(!many.contains("p6"), "{many}");
-        assert!(
-            many.contains("browser_resume {pageId, ownerConfirmed: true}, then browser_close."),
-            "{many}"
+        // The whole text: the owner is asked before an agent says they confirmed (T5).
+        assert_eq!(
+            many,
+            "Active pages remain (7: p1, p2 (orphaned hand-off), p3, p4, p5, and 2 more). Close agent work \
+             and finish owner handoffs before maintenance. An orphaned hand-off's agent is gone: ask the \
+             owner; once they confirm they are done with that page, browser_resume {pageId, ownerConfirmed: \
+             true} then browser_close clears it."
         );
     }
 
+    /// SR-11, SR-12: a stop removes the endpoint only when it is this service's.
     #[test]
     fn a_stop_removes_only_its_own_endpoint() {
         let dir = tempfile::tempdir().unwrap();

@@ -2252,16 +2252,18 @@ async fn fill_reads_in_the_isolated_world_and_writes_in_the_page_world() {
     // (text in the field, value, the main world's writes, the events that follow them, the keys typed)
     // A clear before typing is followed by an input, so a framework that holds the field's value (React)
     // takes it before the focus; a clear that is the whole fill by a change too.
+    // A contenteditable's clear (through innerText) is followed by the same input.
     let cases = [
-        ("", "Ada", json!([""]), json!([]), "Ada"),
-        ("Ad", "Ada", json!(["", "Ad"]), json!([]), "a"),
-        ("xyz", "Ada", json!([""]), json!(["input"]), "Ada"),
-        ("xyz", "", json!([""]), json!(["input", "change"]), ""),
-        ("Ada", "Ada", Value::Null, json!([]), ""),
-        ("", long.as_str(), json!([long]), json!(["input", "change"]), ""),
+        ("", "Ada", json!([""]), json!([]), "Ada", false),
+        ("Ad", "Ada", json!(["", "Ad"]), json!([]), "a", false),
+        ("xyz", "Ada", json!([""]), json!(["input"]), "Ada", false),
+        ("xyz", "Ada", json!([""]), json!(["input"]), "Ada", true),
+        ("xyz", "", json!([""]), json!(["input", "change"]), "", false),
+        ("Ada", "Ada", Value::Null, json!([]), "", false),
+        ("", long.as_str(), json!([long]), json!(["input", "change"]), "", false),
     ];
-    for (now, value, writes, events, keys) in cases {
-        let rig = Rig::new(dom_handler_with(Value::Null, json!({"editable": false, "text": now}))).await;
+    for (now, value, writes, events, keys, editable) in cases {
+        let rig = Rig::new(dom_handler_with(Value::Null, json!({"editable": editable, "text": now}))).await;
         rig.context(None, "MAIN", 7);
         rig.settle().await;
         rig.page.fill("#name", value).await.unwrap();
@@ -2289,7 +2291,7 @@ async fn fill_reads_in_the_isolated_world_and_writes_in_the_page_world() {
         assert_eq!(write["executionContextId"], 7, "the write alone is in the main world");
         assert_eq!(
             write["arguments"],
-            json!([{"objectId": "el-main"}, {"value": false}, {"value": writes}, {"value": events}])
+            json!([{"objectId": "el-main"}, {"value": editable}, {"value": writes}, {"value": events}])
         );
         if value.is_empty() {
             assert!(

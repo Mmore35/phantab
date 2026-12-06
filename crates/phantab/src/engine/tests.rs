@@ -1117,8 +1117,6 @@ async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     assert!(took + Duration::from_millis(50) < delay * 3, "{took:?}");
 }
 
-// perf-ops-2: a refused argument or the page's own error comes back at once; a failure a detach may be
-// behind still waits up to 500 ms for Chrome to report it.
 /// SR-32's cut of a thrown error shortens a refused selector, not Chrome's words after it, so a long
 /// Playwright selector still gets the client's hint; any other long error is cut at the end, as before.
 #[test]
@@ -1143,6 +1141,8 @@ fn a_long_refused_selector_is_cut_and_the_refusal_kept() {
     assert_eq!(thrown(tail.clone()), tail.chars().take(PAGE_TEXT_LIMIT).collect::<String>());
 }
 
+// perf-ops-2: a refused argument or the page's own error comes back at once; a failure a detach may be
+// behind still waits up to 500 ms for Chrome to report it.
 #[tokio::test]
 async fn failures_no_detach_can_cause_return_at_once_and_the_rest_wait_for_one() {
     let f = fixture(Recording::new());
