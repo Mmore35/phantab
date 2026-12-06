@@ -3,6 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Changed
+- The install guides' Update step says how to see which build runs: `phantab status` for the
+  service, the extension's details page for the bridge. `phantab --version` is not a flag [28].
+
 ## 0.6.2 (2026-11-30)
 
 ### Fixed
