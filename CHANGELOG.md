@@ -3,15 +3,24 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.3 (unreleased)
 
 ### Added
 - `phantab --version` prints the installed build and exits. It needs no `PHANTAB_CLIENT` and starts
   no service; before, it asked for a client ID. The install guides' Update step names it beside
   `phantab status`, which gives the running service's `version` [28].
 
-### Changed
-- pin-project-lite 0.2.19. crates.io yanked 0.2.17, which failed cargo deny and cargo audit [28].
+### Fixed
+- `browser_sign_in` refused a sign-in form that shares its page with a separate sign-up form, as Hacker
+  News's login page does, as `new-password`: it read the new-password and two-passwords signs across the
+  whole page. It now leaves out only another form that itself asks for a new password, and picks a
+  field that is not a new password first. Any other second password field, a new password in the same
+  form, in no form or in another frame, is still refused [29].
+
+### Security
+- pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
+
+### Tests
 - The DevTools acceptance test expects a page handed to the owner to refuse its agent's snapshot, as
   it has since the detach on handover [27], and reads the draft back after `browser_resume` [28].
 
