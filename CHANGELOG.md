@@ -5,9 +5,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Added
+- `phantab --version` prints the installed build and exits. It needs no `PHANTAB_CLIENT` and starts
+  no service; before, it asked for a client ID. The install guides' Update step names it beside
+  `phantab status`, which gives the running service's `version` [28].
+
 ### Changed
-- The install guides' Update step says how to see which build runs: `phantab status` for the
-  service, the extension's details page for the bridge. `phantab --version` is not a flag [28].
 - pin-project-lite 0.2.19. crates.io yanked 0.2.17, which failed cargo deny and cargo audit [28].
 
 ## 0.6.2 (2026-11-30)

@@ -159,6 +159,11 @@ async fn chrome(args: &[String]) -> i32 {
 #[allow(clippy::print_stdout)] // stdout is the result
 pub async fn run(args: &[String]) -> i32 {
     let method = args.first().map_or("doctor", String::as_str);
+    // The installed build, not the running service's (`phantab status` names that): no client, no service.
+    if method == "--version" {
+        println!("phantab {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
     let json = args.get(1).map_or("{}", String::as_str);
     // A plain host or `all`, not JSON. Reads no service: a damaged guard file is one reason to run it.
     // Only on the owner's word.
