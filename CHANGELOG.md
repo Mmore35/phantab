@@ -26,6 +26,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   it ran. Beside other gates' browser profiles, that grew past 10 GB and the test never ended. It now
   reads only temp entries made during the test, which is where anything Phantab wrote would be. A
   canary planted there still fails it [35].
+- The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
+  detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
+  and reads the draft after `browser_resume` [36].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
