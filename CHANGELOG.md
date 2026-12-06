@@ -3,6 +3,11 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.3 (unreleased)
+
+### Security
+- pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps.
+
 ## 0.6.2 (2026-11-30)
 
 ### Fixed
