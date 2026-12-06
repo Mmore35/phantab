@@ -27,6 +27,7 @@ use sha2::Digest as _;
 
 use crate::extension_files::{self, Verdict};
 use crate::paths;
+use crate::runtime::StaleService;
 use crate::signin::source;
 pub use drift::drift;
 
@@ -319,8 +320,46 @@ fn execute(
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
     if !args.uninstall {
         install_quiet(args, &runtime, &places, out, terminal)?;
+        restart_stale(&runtime, out)?;
     }
     Ok(())
+}
+
+/// After an install: a service that runs another build is stopped, so its next start runs the one just
+/// installed (`runtime::stop_stale_service` says why the swap alone is not enough). One that still has
+/// pages stays, and the owner is told when to stop it.
+fn restart_stale(runtime: &Path, out: &mut dyn Write) -> Result<()> {
+    let ours = env!("CARGO_PKG_VERSION");
+    let endpoint = runtime.join("endpoint.json");
+    // On a runtime of its own thread, as `quiet::apply`, so it works from any caller.
+    let found = std::thread::scope(|scope| {
+        scope
+            .spawn(|| -> Result<_> {
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours)))
+            })
+            .join()
+            .map_err(|_| anyhow!("the check of the running service stopped unexpectedly"))?
+    })?;
+    if let Some(found) = found {
+        writeln!(out, "{}", stale_line(&found, ours))?;
+    }
+    Ok(())
+}
+
+/// What the install says of a service of another build: stopped, or kept with its reason.
+fn stale_line(found: &StaleService, ours: &str) -> String {
+    match found {
+        StaleService::Stopped { was } => format!(
+            "The browser service ran {}; it was stopped, so its next start runs {ours}.",
+            was.as_deref().unwrap_or("an older build")
+        ),
+        StaleService::Kept { was, why } => format!(
+            "The browser service still runs {} ({why}): run phantab shutdown once its pages are drained, so \
+             it starts as {ours}; never close Chrome.",
+            was.as_deref().unwrap_or("an older build")
+        ),
+    }
 }
 
 /// After an install: `--quiet-debugging`, else the owner's earlier answer (on is applied again, as the
@@ -1211,6 +1250,22 @@ fn pretty(value: &Value) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each line about a service of another build is one sentence, without a gap.
+    #[test]
+    fn a_stale_service_is_named_in_one_sentence() {
+        let stopped = StaleService::Stopped { was: Some("0.5.0".to_owned()) };
+        assert_eq!(
+            stale_line(&stopped, "0.6.2"),
+            "The browser service ran 0.5.0; it was stopped, so its next start runs 0.6.2."
+        );
+        let kept = StaleService::Kept { was: None, why: "2 agent pages are open".to_owned() };
+        assert_eq!(
+            stale_line(&kept, "0.6.2"),
+            "The browser service still runs an older build (2 agent pages are open): run phantab shutdown \
+             once its pages are drained, so it starts as 0.6.2; never close Chrome."
+        );
+    }
 
     #[test]
     fn extension_id_matches_the_checked_in_manifest() {

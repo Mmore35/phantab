@@ -62,7 +62,12 @@ struct State {
     streams: HashMap<i64, String>,
     /// tabId → what Chrome sent this extension, and what it forwarded.
     traffic: HashMap<i64, Traffic>,
+    /// Tabs detached to hand them to the owner (`detach` with `handed`): only these answer `lookQuiet`.
+    handed: HashSet<i64>,
 }
+
+/// The extension's own in-page read for `lookQuiet`, run here as it is.
+const LOOK_QUIET: &str = include_str!("../../../../extension/src/look-quiet.js");
 
 impl State {
     /// Ends the tab's recordings and forgets its trace's stream (`background.ts`, `stopRecording`).
@@ -420,6 +425,7 @@ impl Ext {
         self.cdp(None, "Target.closeTarget", json!({ "targetId": target })).await?;
         lock(&self.state).tabs.remove(&tab);
         lock(&self.state).stop_recording(tab);
+        lock(&self.state).handed.remove(&tab);
         let _ = self.out.send(json!({ "event": "removed", "tabId": tab }));
         Ok(json!({}))
     }
@@ -614,15 +620,60 @@ impl Ext {
         Ok(json!({}))
     }
 
+    /// `lookQuiet`: look-quiet.js in the main frame's isolated world, as `chrome.scripting.executeScript`
+    /// runs it, through a session of the test's own (a test's reads are not the service's debugger).
+    /// `chrome.dom.openOrClosedShadowRoot` reaches only open roots here.
+    async fn look_quiet(&self, tab: i64) -> Result<Value, String> {
+        if !lock(&self.state).handed.contains(&tab) {
+            return Err(format!("Tab {tab} was not handed to its owner; it is read through the debugger."));
+        }
+        let target = self.target(tab)?;
+        let s =
+            self.cdp(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await?;
+        let sid = SessionId::new(s["sessionId"].as_str().unwrap_or_default());
+        let _events = self.browser.connection().take_events(&sid);
+        let read = async {
+            let tree = self.cdp(Some(&sid), "Page.getFrameTree", json!({})).await?;
+            let frame = tree["frameTree"]["frame"]["id"].clone();
+            let world = self
+                .cdp(Some(&sid), "Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": "lookQuiet" }))
+                .await?;
+            let script = LOOK_QUIET.replacen("export const lookQuiet", "const lookQuiet", 1);
+            let expression = format!(
+                "(() => {{ const chrome = {{ dom: {{ openOrClosedShadowRoot: e => e.shadowRoot }} }}; {script}; return lookQuiet(); }})()"
+            );
+            let r = self
+                .cdp(
+                    Some(&sid),
+                    "Runtime.evaluate",
+                    json!({ "expression": expression, "contextId": world["executionContextId"], "returnByValue": true }),
+                )
+                .await?;
+            if let Some(e) = r.get("exceptionDetails") {
+                return Err(format!("lookQuiet failed in the page: {e}"));
+            }
+            Ok::<_, String>(r["result"]["value"].clone())
+        }
+        .await;
+        let _ = self.cdp(None, "Target.detachFromTarget", json!({ "sessionId": sid.as_str() })).await;
+        read
+    }
+
     async fn run(&self, op: &str, a: &Value) -> Result<Value, String> {
         let tab = a["tabId"].as_i64().unwrap_or(-1);
         match op {
             "ping" | "keepRendering" => Ok(json!({})),
-            "attach" => self.attach(tab).await,
+            "attach" => {
+                lock(&self.state).handed.remove(&tab);
+                self.attach(tab).await
+            }
             "detach" => {
                 // An extension's own detach fires no onDetach.
                 let entry = lock(&self.state).attached.remove(&tab);
                 lock(&self.state).stop_recording(tab);
+                if a["handed"] == true {
+                    lock(&self.state).handed.insert(tab);
+                }
                 if let Some((sid, forward)) = entry {
                     forward.abort();
                     self.cdp(None, "Target.detachFromTarget", json!({ "sessionId": sid.as_str() })).await?;
@@ -689,6 +740,7 @@ impl Ext {
                 }
                 Ok(json!({ "removed": [], "errors": [] }))
             }
+            "lookQuiet" => self.look_quiet(tab).await,
             other => Err(format!("Unknown bridge operation: {other}")),
         }
     }

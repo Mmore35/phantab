@@ -1,0 +1,2 @@
+<!doctype html><title>Sign in</title><body style="margin:0;font:16px sans-serif"><iframe id=w src="/verify/nested-widget" style="width:360px;height:120px;border:0"></iframe><p id=p></p>
+<script>addEventListener('message', e => { if (typeof e.data === 'string' && e.data.startsWith('verify-passed')) { w.remove(); p.textContent = 'passed via ' + e.data; } });</script></body>

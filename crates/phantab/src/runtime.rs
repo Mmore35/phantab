@@ -734,6 +734,35 @@ async fn rpc_at(
 /// How long a call refused by a service handing over keeps being sent again.
 const HANDOVER_RETRY_FOR: Duration = Duration::from_secs(30);
 
+/// What an install did about a service running another build than the one it installed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StaleService {
+    /// It was asked to stop, so its next start runs the installed build. `was` is the version it named.
+    Stopped { was: Option<String> },
+    /// It refused to stop (it still has pages), with its reason.
+    Kept { was: Option<String>, why: String },
+}
+
+/// Stops the service at `endpoint_path` when it runs another build than `ours`, so its next start runs
+/// the binary just installed. Nothing happens when no service answers or it already runs `ours`.
+///
+/// Why an install does this: a running service keeps the build it started from, and the install swaps
+/// the file under it. The swap is not enough even when nothing was running: Chrome's native host starts
+/// the service again within about a second of it stopping, so a service stopped just before an install
+/// can start from the old file a moment before the swap, then run the old build for as long as it lives.
+/// A service from before `version` was in its status names none, and counts as another build.
+pub async fn stop_stale_service(endpoint_path: &Path, ours: &str) -> Option<StaleService> {
+    let status = rpc_at(endpoint_path, "status", json!({}), "operator", false).await.ok()?;
+    let was = status.get("version").and_then(Value::as_str).map(str::to_owned);
+    if was.as_deref() == Some(ours) {
+        return None;
+    }
+    Some(match rpc_at(endpoint_path, "shutdown", json!({}), "operator", false).await {
+        Ok(_) => StaleService::Stopped { was },
+        Err(e) => StaleService::Kept { was, why: e.to_string() },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -759,6 +788,8 @@ mod tests {
     struct Fake {
         port: u16,
         token: String,
+        /// Whole answers for named methods, in place of `{"result": <its method>}`.
+        answers: Arc<Mutex<std::collections::HashMap<String, Value>>>,
         seen: Arc<Mutex<Vec<(usize, String, bool)>>>,
         connections: Arc<AtomicUsize>,
         task: tokio::task::JoinHandle<()>,
@@ -769,18 +800,19 @@ mod tests {
             let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let seen: Arc<Mutex<Vec<(usize, String, bool)>>> = Arc::default();
+            let answers: Arc<Mutex<std::collections::HashMap<String, Value>>> = Arc::default();
             let connections = Arc::new(AtomicUsize::new(0));
-            let (seen2, connections2, token2) =
-                (Arc::clone(&seen), Arc::clone(&connections), token.to_owned());
+            let (seen2, connections2, token2, answers2) =
+                (Arc::clone(&seen), Arc::clone(&connections), token.to_owned(), Arc::clone(&answers));
             let task = tokio::spawn(async move {
                 // Aborting this task drops the set, which closes every connection: a service exiting.
                 let mut open = tokio::task::JoinSet::new();
                 loop {
                     let (stream, _) = listener.accept().await.unwrap();
                     let n = connections2.fetch_add(1, Ordering::SeqCst);
-                    let (seen, token) = (Arc::clone(&seen2), token2.clone());
+                    let (seen, token, answers) = (Arc::clone(&seen2), token2.clone(), Arc::clone(&answers2));
                     let handler = hyper::service::service_fn(move |req: Request<Incoming>| {
-                        let (seen, token) = (Arc::clone(&seen), token.clone());
+                        let (seen, token, answers) = (Arc::clone(&seen), token.clone(), Arc::clone(&answers));
                         async move {
                             let target = req.uri().to_string();
                             let auth = req.headers().contains_key("authorization");
@@ -798,7 +830,11 @@ mod tests {
                                 if let Some(ms) = call["args"]["delay"].as_u64() {
                                     tokio::time::sleep(Duration::from_millis(ms)).await;
                                 }
-                                let answer = json!({ "result": call["method"] }).to_string();
+                                let given = call["method"]
+                                    .as_str()
+                                    .and_then(|m| crate::util::lock(&answers).get(m).cloned());
+                                let answer =
+                                    given.unwrap_or_else(|| json!({ "result": call["method"] })).to_string();
                                 Response::new(Full::new(Bytes::from(answer)))
                             };
                             if behaviour == Behaviour::ClosesAfterHello && target.starts_with("/hello") {
@@ -813,7 +849,12 @@ mod tests {
                     );
                 }
             });
-            Self { port, token: token.to_owned(), seen, connections, task }
+            Self { port, token: token.to_owned(), answers, seen, connections, task }
+        }
+
+        /// From now on `method` is answered with `answer`, whole.
+        fn answers(&self, method: &str, answer: Value) {
+            crate::util::lock(&self.answers).insert(method.to_owned(), answer);
         }
 
         /// Points `dir`'s endpoint at this service.
@@ -854,6 +895,33 @@ mod tests {
             self.task.abort();
             let _ = self.task.await;
         }
+    }
+
+    /// An install stops a service of another build, or of none named, and says why one stayed; one of
+    /// this build, or none running, is left alone.
+    #[tokio::test]
+    async fn an_install_stops_a_service_of_another_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::start(&"ef".repeat(32), Behaviour::Keeps).await;
+        let path = fake.advertise(dir.path());
+        // The fake's status names no version: a service from before the field.
+        assert_eq!(stop_stale_service(&path, "0.6.2").await, Some(StaleService::Stopped { was: None }));
+        fake.answers("status", json!({ "result": { "version": "0.6.2" } }));
+        let before = fake.calls();
+        assert_eq!(stop_stale_service(&path, "0.6.2").await, None, "the same build is left running");
+        assert_eq!(fake.calls(), before + 1, "a status only, no shutdown");
+        fake.answers("status", json!({ "result": { "version": "0.5.0" } }));
+        fake.answers("shutdown", json!({ "error": "Active pages remain." }));
+        assert_eq!(
+            stop_stale_service(&path, "0.6.2").await,
+            Some(StaleService::Kept {
+                was: Some("0.5.0".to_owned()),
+                why: "Active pages remain.".to_owned()
+            })
+        );
+        fake.stop().await;
+        assert_eq!(stop_stale_service(&path, "0.6.2").await, None, "no service answers");
+        assert_eq!(stop_stale_service(&dir.path().join("none.json"), "0.6.2").await, None, "no endpoint");
     }
 
     /// perf-idle-1, perf-ops-7: one connection, one hello, then every call on it.

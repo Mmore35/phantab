@@ -197,7 +197,8 @@ argument is `mcp`:
 
 Run the installer once first (with a Claude Code config, an empty `{}` file will do), so the Chrome
 profile, the extension and the native messaging host are set up. `phantab doctor` says what is set up
-and what is not.
+and what is not. Its status names the `version` the service runs; when that is not the client's own,
+`browser_status` adds `serviceStale`, which says how to restart the service.
 
 The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
 `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`,
@@ -209,8 +210,8 @@ element, at a view size of your choosing (390 wide for a phone), and with `path`
 answers only the path and size, so an image costs the agent no tokens. `browser_snapshot` with `path`
 saves the whole snapshot as JSON. The path must be absolute and its folder must exist; an existing
 file is replaced only with `overwrite: true`. While you hold a page (`browser_show`), its view is
-your window, so the agent gets only the plain picture of it: no full page, element or view size
-until you hand it back. When the agent's work is done and you are to finish it
+your window, so the agent gets no full page, element or view size until you hand it back, and
+usually no picture at all: phantab detaches from the tab while you have it (below). When the agent's work is done and you are to finish it
 yourself, `browser_show` with `release: true` gives you the tab for good: it stays open as your
 ordinary tab and leaves the agent's list.
 
@@ -271,6 +272,15 @@ a page it reads, it can do as you, on every site you are signed in to. Read this
 The page pops up after a few seconds so you can do the check, and hides itself once it clears. The agent
 keeps working meanwhile. With a remote view set up, the agent can also post a link so you can do it from
 your phone or another computer (`docs/REMOTE.md`). phantab never does the check for you.
+
+While you have the page, phantab is not attached to it: the debugger lets go of the tab, so you work
+in an ordinary Chrome tab, and the site sees the same tab you would have opened yourself. phantab
+watches for the check to end with a small read of the page's own document, never of the check's frame,
+and attaches again when it hands the page back. The same goes for any page you hold through
+`browser_show`. This is not a way past a check: you still do every one. With the remote view set up,
+a page with a check stays attached, since the view streams it through the debugger; so does a passkey
+request, which is read through it, and a check inside another site's frame, which the small read
+cannot see.
 
 A check only counts when a person could act on it. Invisible checks (reCAPTCHA scores, hCaptcha and
 Turnstile in their invisible modes) sit in zero-size, hidden or offscreen frames on ordinary sign-in

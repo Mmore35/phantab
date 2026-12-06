@@ -3,6 +3,7 @@
 // in host mode) pipes these messages to the service; nothing here is reachable
 // from web pages.
 import { CDP_METHODS, DEVTOOLS_EVENTS, DEVTOOLS_METHODS } from './cdp-methods.js';
+import { lookQuiet } from './look-quiet.js';
 
 const HOST = 'dev.phantab.bridge';
 const PROTOCOL = 1; // the service's bridge protocol (docs/ARCHITECTURE.md, Names and constants)
@@ -32,6 +33,9 @@ const handedOver = new Set<number>();
 const fresh = new Set<number>();
 // The version of the service that last welcomed this copy: another version reloads it, once nothing is lost.
 let reloadFor: string | null = null;
+// Tabs the service detached to hand them to the owner (`detach` with `handed`, THREAT-MODEL SR-69): only
+// these can be read by lookQuiet. A tab leaves the set when it is attached again or closed.
+const handed = new Set<number>();
 
 interface ForeignFrame { id: string; url: string | null; at: number }
 // Chrome detaches every debugger from a tab that shows another extension's page
@@ -108,6 +112,7 @@ interface Args {
   state?: string;
   accept?: boolean;
   promptText?: string;
+  handed?: boolean;
 }
 interface ServiceMessage { welcome?: unknown; version?: unknown; events?: unknown; devTools?: unknown; refused?: unknown; id?: unknown; op?: string; args?: Args }
 /** The CDP event params this worker reads itself; everything else is passed through untouched. */
@@ -480,7 +485,7 @@ const ops: Record<string, (args: Args) => unknown> = {
         await chrome.debugger.attach({ tabId }, '1.3');
       }
     }
-    attached.set(tabId, ++attaches); fresh.add(tabId); foreign.delete(tabId); stopRecording(tabId); showWorking(); return {};
+    attached.set(tabId, ++attaches); fresh.add(tabId); handed.delete(tabId); foreign.delete(tabId); stopRecording(tabId); showWorking(); return {};
   },
   // The service is about to hand its pages to the next one: its link's drop within `ms` is not cleaned up.
   async handover({ ms }) {
@@ -490,7 +495,13 @@ const ops: Record<string, (args: Args) => unknown> = {
   },
   // The next service has taken back what it could; the rest is cleaned up now.
   async handoverDone() { await endHandover(); return {}; },
-  async detach({ tabId }) { ownTab(tabId); attached.delete(tabId); casting.delete(tabId); stopRecording(tabId); showWorking(); await chrome.debugger.detach({ tabId }); return {}; },
+  async detach({ tabId, handed: toOwner }) { ownTab(tabId); attached.delete(tabId); casting.delete(tabId); stopRecording(tabId); if (toOwner) handed.add(tabId); showWorking(); await chrome.debugger.detach({ tabId }); return {}; },
+  // A handed tab's check, read with no debugger attached: what src/look-quiet.js says it reads.
+  async lookQuiet({ tabId }) {
+    if (!handed.has(tabId)) throw Error(`Tab ${tabId} was not handed to its owner; it is read through the debugger.`);
+    const [frame] = await chrome.scripting.executeScript({ target: { tabId }, func: lookQuiet });
+    return frame?.result ?? null;
+  },
   // Only the methods phantab-cdp needs (SR-20): never cookies, storage, network or browser-wide commands.
   // The developer-tools part (SR-90) only on a connection whose welcome declared `devTools`.
   send: async ({ tabId, sessionId, method, params }) => {
@@ -797,7 +808,7 @@ async function quietNewTab(tab: chrome.tabs.Tab): Promise<void> {
   if (tab.active && tab.openerTabId !== undefined && attached.has(tab.openerTabId)) await chrome.tabs.update(tab.openerTabId, { active: true });
   await kept;
 }
-chrome.tabs.onRemoved.addListener(tabId => { foreign.delete(tabId); handedOver.delete(tabId); stopRecording(tabId); post({ event: 'removed', tabId }); });
+chrome.tabs.onRemoved.addListener(tabId => { foreign.delete(tabId); handedOver.delete(tabId); handed.delete(tabId); stopRecording(tabId); post({ event: 'removed', tabId }); });
 chrome.windows.onRemoved.addListener(windowId => { setAgentWindow(windowId).then(() => setMinimized(windowId, false)).catch(() => {}); });
 chrome.runtime.onStartup.addListener(connect);
 chrome.alarms.onAlarm.addListener(alarm => {

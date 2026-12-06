@@ -245,10 +245,12 @@ fn routes_headers_and_request_checks() {
             "connectionPolicy",
             "protocol",
             "source",
-            "pid"
+            "pid",
+            "version"
         ]
     );
     assert_eq!(status["pid"], json!(svc.endpoint.pid));
+    assert_eq!(status["version"], json!(env!("CARGO_PKG_VERSION")));
     assert_eq!(svc.rpc("heartbeat", &json!({}), "test"), json!({ "result": { "ok": true } }));
     assert_eq!(svc.rpc("disconnect", &json!({}), "test"), json!({ "result": { "retainedForResume": true } }));
     assert_eq!(svc.rpc("release", &json!({}), "test"), json!({ "result": { "released": true } }));

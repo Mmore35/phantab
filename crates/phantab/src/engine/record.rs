@@ -21,8 +21,9 @@ use crate::util::lock;
 pub(crate) struct Detached {
     pub message: String,
     pub at: Instant,
-    /// The other extension's name, or `The other extension`.
-    pub name: String,
+    /// The other extension's name, or `The other extension`; `None` for a hand-off to the owner
+    /// (`Engine::hand_to_owner`), which no other extension caused.
+    pub name: Option<String>,
     /// `autofill menu` or `frame`.
     pub menu: &'static str,
 }
@@ -72,6 +73,9 @@ pub(crate) struct RecState {
     pub viewer_token: Option<String>,
     pub viewer_tab: Option<TabId>,
     pub detached: Option<Detached>,
+    /// Handed to the owner with the debugger detached (`Engine::hand_to_owner`, THREAT-MODEL SR-69): every
+    /// read is refused until the hand-back re-attaches it. `detached` is set beside it.
+    pub handed: bool,
     pub recovering: Option<Recovery>,
     pub recoveries: Vec<Instant>,
     /// Calls in flight on the page (`r.calls`): sending `true` aborts one.
@@ -258,6 +262,7 @@ impl Rec {
                 viewer_token: None,
                 viewer_tab: None,
                 detached: None,
+                handed: false,
                 recovering: None,
                 recoveries: Vec::new(),
                 calls: HashMap::new(),

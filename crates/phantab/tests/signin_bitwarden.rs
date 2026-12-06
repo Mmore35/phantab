@@ -4,6 +4,10 @@
 //! no value reaches a label, an error or the fake's log. Then `phantab bitwarden connect`, `status` and
 //! `disconnect` over an in-memory session store, and that a stored key goes only to the `bw` it was made
 //! with.
+//!
+//! Each call here runs the fake within a 20 s budget. On a machine busy with other builds a run can
+//! outlast it and answer `busy`, or leave no time for a write's closing `bw sync`; run this file alone
+//! before taking such a failure for the change's.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt::Write as _;

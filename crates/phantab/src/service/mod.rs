@@ -379,6 +379,8 @@ impl Service {
         m.insert("protocol".into(), json!(SERVICE_PROTOCOL));
         m.insert("source".into(), json!(self.source));
         m.insert("pid".into(), json!(std::process::id()));
+        // The build that runs, so a client of a newer build can tell the service predates it (`serviceStale`).
+        m.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
         // Absent when it is not set up, so a status without it reads as before.
         match &self.remote {
             RemoteState::Off => {}

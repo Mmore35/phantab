@@ -17,7 +17,9 @@
     "types": ["chrome"],
     "rootDir": "src",
     "outDir": "dist",
-    "newLine": "lf"
+    "newLine": "lf",
+    // src/look-quiet.js is plain JavaScript: the service's tests run its text in a page as it is.
+    "allowJs": true
   },
-  "include": ["src/*.ts"]
+  "include": ["src/*.ts", "src/*.js"]
 }

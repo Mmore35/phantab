@@ -140,13 +140,40 @@ async fn passkey_seen(page: &Page, from: &PasskeyFrom, budget: Duration) -> Seen
     }
 }
 
-/// What the watcher sees on a hand-off's page: its own detector for a passkey, else the check's.
-async fn seen_for(page: &Page, from: Option<&PasskeyFrom>, budget: Duration) -> Seen {
-    match from {
-        Some(from) => passkey_seen(page, from, budget).await,
-        None => detect_within(page, budget).await,
+/// [`detect`]'s rules over what the extension's `lookQuiet` read on a page with no debugger attached
+/// (`extension/src/look-quiet.js`): `VERIFY_STATE`'s fields, and each frame element's source and whether
+/// it shows. A frame is known only by its element in the main document, so a check inside another
+/// site's frame is not seen there: [`quiet_blind`] keeps such a page attached.
+fn quiet_seen(look: &Value) -> Seen {
+    if !look.is_object() {
+        return Seen::Unknown;
     }
+    let visible = look.get("frames").and_then(Value::as_array).into_iter().flatten().any(|f| {
+        f.get("shows").and_then(Value::as_bool) == Some(true)
+            && f.get("src").and_then(Value::as_str).is_some_and(challenge_frame)
+    });
+    classify(look, visible)
 }
+
+/// Whether `lookQuiet` could miss a check on this page: a challenge frame nested inside another frame
+/// (it reads only the main document's frame elements), or more frames than the 100 it reads. Its
+/// "nothing" there would end the hand-off while the owner is still solving it, so the page stays
+/// attached and the debugger watches it, as before the detached hand-off (THREAT-MODEL SR-69). It is
+/// decided at the hand-off: a nested check that first appears while the owner holds the page is still
+/// read quietly, and the agent's next call, attached again, finds it.
+pub(super) fn quiet_blind(page: &Page) -> bool {
+    let Ok(main) = page.main_frame() else { return true };
+    frames_hide_a_check(&page.frames(), &main)
+}
+
+fn frames_hide_a_check(frames: &[phantab_cdp::FrameInfo], main: &phantab_cdp::FrameId) -> bool {
+    let top = frames.iter().filter(|f| f.parent.as_ref() == Some(main)).count();
+    top >= QUIET_FRAMES
+        || frames.iter().any(|f| f.parent.as_ref().is_some_and(|p| p != main) && challenge_frame(&f.url))
+}
+
+/// The frame elements `lookQuiet` reads at most (`extension/src/look-quiet.js`).
+const QUIET_FRAMES: usize = 100;
 
 /// The visible challenge frame's box, for the viewer's zoom.
 pub(crate) async fn challenge_box(page: &Page) -> Option<BoundingBox> {
@@ -178,6 +205,28 @@ fn prune(times: &mut std::collections::VecDeque<Instant>, window: Duration) {
 }
 
 impl Engine {
+    /// What the page shows now: through the extension's `lookQuiet` while it is with its owner with no
+    /// debugger attached ([`Engine::hand_to_owner`]), else through the debugger ([`detect`]).
+    async fn look_now(&self, r: &Rec, page: &Page, budget: Duration) -> Seen {
+        let (handed, tab) = {
+            let s = r.lock();
+            (s.handed, s.tab_id)
+        };
+        if !handed {
+            return detect_within(page, budget).await;
+        }
+        let Some(tab) = tab else { return Seen::Unknown };
+        match tokio::time::timeout(
+            budget,
+            self.bridge().op_in(&r.profile, "lookQuiet", json!({ "tabId": tab })),
+        )
+        .await
+        {
+            Ok(Ok(look)) => quiet_seen(&look),
+            Ok(Err(_)) | Err(_) => Seen::Unknown,
+        }
+    }
+
     fn remote_link(&self, token: &str) -> Option<String> {
         self.setup.remote_base.as_ref().map(|base| format!("{base}/view#{token}"))
     }
@@ -274,7 +323,7 @@ impl Engine {
             (s.page.clone(), s.verification.as_ref().is_some_and(|v| v.current().live()), s.closed)
         };
         if !live && !closed && is_website(&page.url()) {
-            match detect_within(&page, CALL_BUDGET).await {
+            match self.look_now(r, &page, CALL_BUDGET).await {
                 Seen::Check(CheckKind::Wall) => self.begin(r, CheckKind::Wall, false),
                 Seen::Check(CheckKind::Widget) => {
                     return Some(json!({
@@ -379,7 +428,11 @@ impl Engine {
                 self.end_check(&r, id, CheckState::Expired).await;
                 return;
             }
-            match seen_for(&page, from.as_ref(), WATCH_BUDGET).await {
+            let seen = match &from {
+                Some(from) => passkey_seen(&page, from, WATCH_BUDGET).await,
+                None => self.look_now(&r, &page, WATCH_BUDGET).await,
+            };
+            match seen {
                 Seen::Nothing => {
                     let since = *clear_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= STEADY {
@@ -435,7 +488,10 @@ impl Engine {
 
     /// The show step: the same window path as `browser_show`, and the remote link's token.
     pub(super) async fn pop_up(&self, r: &Arc<Rec>, id: u64) {
-        let link_token = if self.setup.remote_base.is_some() { random_hex(24).ok() } else { None };
+        // A page the owner already holds with no debugger attached gets no link: the viewer streams through
+        // the debugger, and the owner has the page on their own screen.
+        let link_token =
+            if self.setup.remote_base.is_some() && !Self::handed(r) { random_hex(24).ok() } else { None };
         // The wake token comes with the link: an agent that posts a link ends its turn, so it needs a wake.
         let watch_token = link_token.as_ref().and_then(|_| random_hex(24).ok());
         // The link works before anyone hears of it: a `browser_wait` wakes on `WithOwner` and posts it.
@@ -470,7 +526,18 @@ impl Engine {
             st.watches.push(w);
         }
         let Some(workspace) = workspace else { return };
-        let shown = self.setup.serializer.run(self.show_inner(r, workspace)).await;
+        // In the same slot as the reveal, so a hand-back queued behind it finds the page handed (SR-69).
+        let shown = self
+            .setup
+            .serializer
+            .run(async {
+                let shown = self.show_inner(r, workspace).await;
+                if shown.is_ok() {
+                    self.hand_to_owner(r).await;
+                }
+                shown
+            })
+            .await;
         if let Err(e) = shown {
             // The link still works; the agent posts it. The window may show at the owner's next look.
             tracing::warn!(page = %r.id, error = %e.0, "verification pop-up failed");
@@ -580,7 +647,7 @@ impl Engine {
             self.start_passkey(r).await;
             return Ok(Value::Object(self.with_verification(r, Self::describe(r))));
         }
-        let kind = match detect_within(&page, WATCH_BUDGET).await {
+        let kind = match self.look_now(r, &page, WATCH_BUDGET).await {
             Seen::Check(kind) => kind,
             Seen::Nothing => return Err(EngineError("No verification check is on this page.".to_owned())),
             Seen::Unknown => {
@@ -826,6 +893,67 @@ mod tests {
         assert_eq!(classify(&state(false, 0, 0, 12), false), Seen::Nothing);
         // A page that did not answer the evaluate in shape counts as nothing, not a check.
         assert_eq!(classify(&json!(null), false), Seen::Nothing);
+    }
+
+    // SR-69: a page with its owner and no debugger is watched through `lookQuiet`, with the same rules.
+    #[test]
+    fn a_quiet_look_follows_the_detector_rules() {
+        let turnstile = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2";
+        let look = |title: bool, usable: u64, frames: Value| json!({ "wallTitle": title, "fields": { "total": 0, "empty": 0 }, "usable": usable, "frames": frames });
+        // A wall by its title, whatever its frames.
+        assert_eq!(quiet_seen(&look(true, 3, json!([]))), Seen::Check(CheckKind::Wall));
+        // A check's frame that shows: a wall when nothing else can be used, else a widget.
+        let shown = json!([{ "src": turnstile, "shows": true }]);
+        assert_eq!(quiet_seen(&look(false, 0, shown.clone())), Seen::Check(CheckKind::Wall));
+        assert_eq!(quiet_seen(&look(false, 4, shown)), Seen::Check(CheckKind::Widget));
+        // Parked offscreen or hidden, or not a check's frame at all: nothing.
+        assert_eq!(quiet_seen(&look(false, 0, json!([{ "src": turnstile, "shows": false }]))), Seen::Nothing);
+        assert_eq!(
+            quiet_seen(&look(false, 0, json!([{ "src": "https://ads.example/frame", "shows": true }]))),
+            Seen::Nothing
+        );
+        // Solved: every response field filled.
+        let mut solved = look(true, 0, json!([{ "src": turnstile, "shows": true }]));
+        solved["fields"] = json!({ "total": 1, "empty": 0 });
+        assert_eq!(quiet_seen(&solved), Seen::Nothing);
+        // No answer (a page Chrome would not script, or the op failed): neither a check nor its absence.
+        assert_eq!(quiet_seen(&json!(null)), Seen::Unknown);
+    }
+
+    // SR-69: a check `lookQuiet` cannot see keeps its page attached, so the watcher's "nothing" there
+    // never ends a hand-off the owner is still on.
+    #[test]
+    fn a_check_the_quiet_look_cannot_see_keeps_the_page_attached() {
+        let id = |s: &str| phantab_cdp::FrameId(s.to_owned());
+        let frame = |me: &str, parent: Option<&str>, url: &str| phantab_cdp::FrameInfo {
+            id: id(me),
+            url: url.to_owned(),
+            parent: parent.map(id),
+            detached: false,
+        };
+        let turnstile = "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2";
+        let main = frame("main", None, "https://shop.example/");
+        // A check's frame in the main document: its element is read, so the page goes detached.
+        let direct = [main.clone(), frame("c", Some("main"), turnstile)];
+        assert!(!frames_hide_a_check(&direct, &id("main")));
+        // The same check inside another site's frame (a login or checkout widget): stays attached.
+        let nested = [
+            main.clone(),
+            frame("w", Some("main"), "https://login.example/widget"),
+            frame("c", Some("w"), turnstile),
+        ];
+        assert!(frames_hide_a_check(&nested, &id("main")));
+        // Another frame nested anywhere, with no check in it, changes nothing.
+        let ads = [
+            main.clone(),
+            frame("w", Some("main"), "https://ads.example/slot"),
+            frame("x", Some("w"), "https://ads.example/inner"),
+        ];
+        assert!(!frames_hide_a_check(&ads, &id("main")));
+        // More frames than the quiet read lists: one past them could be the check.
+        let mut many = vec![main];
+        many.extend((0..QUIET_FRAMES).map(|i| frame(&format!("f{i}"), Some("main"), "https://ads.example/")));
+        assert!(frames_hide_a_check(&many, &id("main")));
     }
 
     #[test]
