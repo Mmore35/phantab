@@ -31,7 +31,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   `browser_wait` or `browser_screenshot`, now says a selector is CSS
   and to use the snapshot's x,y with `click_xy` for a control found by its text; a wait step says to
   call `browser_wait` between two acts, and a two-number scroll says it takes deltaY alone. The tool's
-  description says a selector is CSS.
+  description says a selector is CSS [38].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
