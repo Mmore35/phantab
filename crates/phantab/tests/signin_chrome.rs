@@ -264,6 +264,34 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         assert_eq!(cx.requests().len(), 0);
     });
 
+    case!(
+        "a username step whose button is named by aria-labelledby (Amazon's Continue) is a sign-in",
+        async {
+            cx.fx.reset();
+            let r = cx.open("labelledby").await;
+            assert_eq!(cx.sign(&r).await, status("next-step"));
+            assert_eq!(cx.requests()[0]["want"], json!(["username"]));
+            assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
+        "a login-link button with its own formaction beside \"Log in\" (Craigslist) is passed over",
+        async {
+            assert_eq!(cx.once("linkbutton").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert!(cx.posted(0, "pass", PASSWORD), "the value was not posted");
+        }
+    );
+
+    case!("two of the form's own submits with different words are still a wall", async {
+        assert_eq!(cx.once("twosubmits").await, status_reason("wall", "no-clear-submit"));
+        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(cx.posts().len(), 0);
+    });
+
     case!("another form's button is never taken for this form's", async {
         assert_eq!(cx.once("otherform").await, status("submitted"));
         assert_eq!(cx.posts().len(), 1);

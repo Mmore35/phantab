@@ -93,7 +93,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "wait",
-            "Wait for a CSS selector or visible text in the assigned page without stealing focus, for up to seconds (default 15, at most 60); or, with only seconds, just pause. With verification true, wait instead for the page's verification check to reach the owner or end (up to seconds, at most 60): its verification.state says how, and its next says what to do; while the owner has it, verification.wake is a command to start in the background before you end your turn, which exits once the check ends. Leave pageId out for the page your last call named.",
+            "Wait for a CSS selector or visible text in the assigned page without stealing focus, for up to seconds (default 15, at most 60); or, with only seconds (up to 60), just pause. With verification true, wait instead for the page's verification check to reach the owner or end (up to seconds, at most 60): its verification.state says how, and its next says what to do; while the owner has it, verification.wake is a command to start in the background before you end your turn, which exits once the check ends. Leave pageId out for the page your last call named.",
             json!({ "pageId": s(), "selector": s(), "text": s(), "seconds": { "type": "number" }, "verification": { "type": "boolean" } }),
             &[],
         ),
