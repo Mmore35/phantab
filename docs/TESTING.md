@@ -118,11 +118,12 @@ otherwise read it. Removing the stray `~/node_modules` also works.
   yesterday can fail today with no change of its own (RUSTSEC-2026-0462 failed every branch at once). Run
   `cargo audit` on main first: if main fails too, the fix is a dependency PR to main, not a branch change.
 - Two Chrome-lane cases are bounded in time and can fail when other gates share the machine.
-  `verification`'s `a_check_that_clears_by_itself_never_pops_up` times its fixture's clear from before
-  the open against the 8 s grace. The fixture clears 3 s after load, and on a machine at full CPU that
-  came 4.7 to 6.4 s after the open. `engine_chrome`'s `recording_traffic_is_counted` compares event
-  counts within a tolerance. Both failed in a run beside other gates, and both passed alone five times
-  out of five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's.
+  `verification`'s `a_check_that_clears_by_itself_never_pops_up` must see its fixture clear within the
+  8 s grace, timed from before the first of its two opens. The fixture clears 3 s after it loads, so
+  both opens' time counts against the grace. On a machine at full CPU it cleared 4.7 to 6.4 s in, in
+  runs that passed. `engine_chrome`'s `recording_traffic_is_counted` compares counts of Chrome's events
+  within a tolerance. Both failed in a run beside other gates, and both passed alone five times out of
+  five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's.
 
 ## 3. Checks
 No CI runs the checks on a push or a PR: `scripts/check.sh` runs them by hand, once on Windows and once

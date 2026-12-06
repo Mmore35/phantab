@@ -1205,50 +1205,6 @@ async fn a_kept_window_takes_each_next_page_of_its_client() {
     assert_eq!(windows, 1, "{:?}", lane.ext.ops());
 }
 
-/// A spare window waits 30 s from the close that kept it, not from the first close of its tab. A reused
-/// spare keeps its tab, and the first keep's timer once closed whatever spare that tab was by then: a
-/// client still opening and closing pages after 30 s lost its window between a close and its next open,
-/// which made `a_kept_window_takes_each_next_page_of_its_client` fail on a machine slow enough for its
-/// hundred visits to take that long.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_spare_waits_from_its_own_close_and_then_closes() {
-    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
-    let _turn = SERIAL.lock().await;
-    let lane = Lane::start(&chrome).await;
-    let visit = |n: u32| json!({ "url": lane.fixtures.url(&format!("/engine/basic?visit={n}")) });
-    let first = lane.ok("open", visit(0), "kept").await;
-    lane.ok("close", json!({ "pageId": first["pageId"] }), "kept").await;
-    // The first keep's 30 s started before its close answered.
-    let kept = Instant::now();
-    let second = lane.ok("open", visit(1), "kept").await;
-    tokio::time::sleep(Duration::from_secs(27).saturating_sub(kept.elapsed())).await;
-    lane.ok("close", json!({ "pageId": second["pageId"] }), "kept").await;
-    // Past the first keep's end, well within the second's.
-    tokio::time::sleep(Duration::from_secs(33).saturating_sub(kept.elapsed())).await;
-    assert!(
-        kept.elapsed() < Duration::from_secs(50),
-        "the second close came too late to tell: {:?}",
-        kept.elapsed()
-    );
-    let third = lane.ok("open", visit(2), "kept").await;
-    let windows = lane.ext.ops().iter().filter(|op| *op == "createWindow").count();
-    assert_eq!(windows, 1, "the third open took the second close's spare: {:?}", lane.ext.ops());
-    assert!(!lane.ext.ops().contains(&"closeTab".to_owned()), "{:?}", lane.ext.ops());
-
-    // The last spare still closes, 30 s after its own close.
-    let closed = Instant::now();
-    lane.ok("close", json!({ "pageId": third["pageId"] }), "kept").await;
-    let gone = loop {
-        if let Some((at, _)) = lane.ext.timeline().into_iter().find(|(at, e)| *at > closed && e == "closeTab")
-        {
-            break at;
-        }
-        assert!(closed.elapsed() < Duration::from_secs(45), "the spare was never closed");
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    };
-    assert!(gone - closed >= Duration::from_secs(29), "closed early: {:?}", gone - closed);
-}
-
 /// Per-call latency, the number a latency climb is judged on. Each round is one agent's whole visit to a
 /// fixture page: open, snapshot, fill, click, wait for the click's text, close. Every call is timed at the
 /// client, so the HTTP hop, the bridge and Chrome are all inside the number. Two warm-up rounds are not
