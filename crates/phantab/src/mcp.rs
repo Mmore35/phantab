@@ -721,15 +721,16 @@ fn act_plan(
 /// that it is not valid.
 const NOT_CSS: &str = "A selector is CSS, as document.querySelector reads it: Playwright's text=, :has-text() and >> nth= are not. For a control found by its text, take its x,y from browser_snapshot and use [\"click_xy\", x, y] (scroll to it first if it is marked offscreen).";
 
-/// `said`, with what a selector must be when `error` says Chrome refused one. Only Chrome's refusal is
-/// read: a covered click's error names what covers the element, which the page chose (an `id` can read
-/// "is not a valid selector"), as `engine::ops::unconfirmed` also says.
-fn with_selector_hint(said: String, error: &str) -> String {
-    if !error.contains(phantab_cdp::COVERED_PREFIX) && error.contains("is not a valid selector") {
-        format!("{said} {NOT_CSS}")
-    } else {
-        said
-    }
+/// `said`, with what a selector must be, when the selector the agent wrote is Playwright's and `error`
+/// says it was refused. The decision rests on the agent's own selector: an error's text can carry words
+/// the page chose (a covering element's id, a select's option labels), so a page could otherwise add the
+/// hint to a failure that had nothing to do with a selector. Other invalid CSS keeps Chrome's message.
+fn with_selector_hint(said: String, selector: Option<&str>, error: &str) -> String {
+    let playwright = selector.is_some_and(|s| {
+        let s = s.trim_start();
+        s.starts_with("text=") || s.contains(":has-text(") || s.contains(":text(") || s.contains(">>")
+    });
+    if playwright && error.contains("is not a valid selector") { format!("{said} {NOT_CSS}") } else { said }
 }
 
 /// What `act`'s `steps` must be, said when they are not.
@@ -968,6 +969,7 @@ impl Server {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
+            let selector = step.get("selector").and_then(Value::as_str).map(str::to_owned);
             let e = match rpc("act", Value::Object(step), &self.client, true).await {
                 Ok(value) => {
                     lines.push(self.answer("act", value, page.clone(), false));
@@ -985,7 +987,7 @@ impl Server {
                 };
                 format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
             };
-            let said = with_selector_hint(said, &e);
+            let said = with_selector_hint(said, selector.as_deref(), &e);
             // The snapshot asked for comes after a failure too: in climb
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
@@ -1151,6 +1153,8 @@ impl Server {
         if let (Some((then, snapshot)), Some(a)) = (plan, arguments.as_ref()) {
             return self.act(a.clone(), then, snapshot, page).await;
         }
+        let selector =
+            arguments.as_ref().and_then(|a| a.get("selector")).and_then(Value::as_str).map(str::to_owned);
         let args = arguments.map_or_else(|| json!({}), Value::Object);
         match rpc(method, args, &self.client, true).await {
             Ok(mut value) => {
@@ -1195,7 +1199,7 @@ impl Server {
             // browser_wait and browser_screenshot take a selector too; no other tool's failure gets the hint.
             Err(e) if matches!(method, "wait" | "screenshot") => {
                 let e = e.to_string();
-                failed(name, &with_selector_hint(e.clone(), &e), opened_first)
+                failed(name, &with_selector_hint(e.clone(), selector.as_deref(), &e), opened_first)
             }
             Err(e) => failed(name, &e.to_string(), opened_first),
         }
@@ -1627,21 +1631,36 @@ mod tests {
     #[test]
     fn a_refused_selector_says_it_must_be_css() {
         let chrome = "SyntaxError: Failed to execute 'querySelector' on 'Document': 'text=Delete product' is not a valid selector.";
-        assert_eq!(with_selector_hint(chrome.to_owned(), chrome), format!("{chrome} {NOT_CSS}"));
+        for playwright in
+            ["text=Delete product", "button:has-text('Release')", "li >> nth=5", "a:text(\"Go\")"]
+        {
+            assert_eq!(
+                with_selector_hint(chrome.to_owned(), Some(playwright), chrome),
+                format!("{chrome} {NOT_CSS}")
+            );
+        }
         // A step's failure is read by its own error, not by the "Step 2 of 3" line around it.
         let said =
             format!("Step 2 of 3 (click text=Delete product) failed, the 1 before it was done: {chrome}");
-        assert_eq!(with_selector_hint(said.clone(), chrome), format!("{said} {NOT_CSS}"));
         assert_eq!(
-            with_selector_hint("#nowhere: not found".to_owned(), "#nowhere: not found"),
-            "#nowhere: not found"
+            with_selector_hint(said.clone(), Some("text=Delete product"), chrome),
+            format!("{said} {NOT_CSS}")
         );
-        // What covers the element is named by the page, which can give an overlay this id.
+        // Another failure, or a refused selector that is not Playwright's, keeps its own message.
+        let none = "text=Delete product: not found";
+        assert_eq!(with_selector_hint(none.to_owned(), Some("text=Delete product"), none), none);
+        let bad = "SyntaxError: '#[' is not a valid selector.";
+        assert_eq!(with_selector_hint(bad.to_owned(), Some("#["), bad), bad);
+        assert_eq!(with_selector_hint(bad.to_owned(), None, bad), bad);
+        // Page-chosen words in an error never add it to a CSS selector's failure: a covering element's id,
+        // or a select's option label.
         let covered = format!(
             "{}<div#is not a valid selector>, so the click was not sent.",
             phantab_cdp::COVERED_PREFIX
         );
-        assert_eq!(with_selector_hint(covered.clone(), &covered), covered);
+        assert_eq!(with_selector_hint(covered.clone(), Some("#pay"), &covered), covered);
+        let options = r#"#size: no option "XL"; the options are "is not a valid selector" (value "s")"#;
+        assert_eq!(with_selector_hint(options.to_owned(), Some("#size"), options), options);
     }
 
     /// The steps phase 4 added: an upload's paths become files, a dialog's third item its text.
