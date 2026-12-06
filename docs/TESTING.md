@@ -117,6 +117,12 @@ otherwise read it. Removing the stray `~/node_modules` also works.
 - `cargo deny` and `cargo audit` fetch the RustSec advisory database on each run, so a tree that passed
   yesterday can fail today with no change of its own (RUSTSEC-2026-0462 failed every branch at once). Run
   `cargo audit` on main first: if main fails too, the fix is a dependency PR to main, not a branch change.
+- The provider files (`signin_bitwarden`, `signin_provider`, `signin_chain`, `provider_conformance`) run
+  each call within a deadline of seconds. On a machine busy with other builds, a `scripts/check.sh` run
+  can see their stand-ins outlast it: `busy` where a test wants `ok` or `provider-failed`, a `locked`
+  chain that never reaches its next vault, or "the grandchild never ran". Run each failing file alone
+  (`cargo test -p phantab --locked --test <file>`) before taking that for the change's: all four passed
+  alone after failing that way in a gate run beside three others.
 
 ## 3. Checks
 No CI runs the checks on a push or a PR: `scripts/check.sh` runs them by hand, once on Windows and once
