@@ -34,19 +34,19 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   selector is CSS [38].
 - A drag whose `to` selector Chrome refused retried it for the locator's 10 s and then said the drag
   "may still have landed". A refused selector, the drag's `from` or `to` or any act's, now fails at
-  once with Chrome's words, and a refused Playwright `to` gets [38]'s hint too [39].
+  once with Chrome's words, and a refused Playwright `to` gets [38]'s hint too [40].
 - A Playwright selector longer than about 225 characters lost [38]'s hint: the 300-character cut of a
   thrown error took Chrome's "is not a valid selector" off the end. The cut now shortens the echoed
-  selector and keeps Chrome's words after it [39].
+  selector and keeps Chrome's words after it [40].
 - A refused `phantab shutdown` said "Active pages remain." without naming them. It now gives their
   count and the first five pageIds, marks an orphaned hand-off, and says how any agent clears one
-  (`browser_resume` with `ownerConfirmed`, then `browser_close`) [39].
+  (`browser_resume` with `ownerConfirmed`, then `browser_close`) [40].
 - `fill` on a React-controlled input appended to the old text: the clear before typing did not reach
   React, whose re-render on focus put the old value back. The clear now goes through the input's own
   value setter and is followed by an `input` event, as a clear that is the whole fill is by `input`
-  and `change` [39].
+  and `change` [40].
 - A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
-  test run; each run now has its own [39].
+  test run; each run now has its own [40].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
@@ -322,7 +322,7 @@ Smaller, cheaper tool results.
 ### Changed
 - MCP snapshots are plain lines, not JSON [37].
 - A repeat snapshot of a page shows only what changed [38].
-- Page ids are shown short, and unchanged page fields only once [39].
+- Page ids are shown short, and unchanged page fields only once [40].
 - Snapshot links on the page's own origin are written as paths [36].
 
 ### Added
