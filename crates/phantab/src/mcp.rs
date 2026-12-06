@@ -1007,12 +1007,9 @@ impl Server {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
-            // A drag's `to` is a selector too.
-            let selectors: Vec<String> = ["selector", "to"]
-                .into_iter()
-                .filter_map(|k| step.get(k).and_then(Value::as_str))
-                .map(str::to_owned)
-                .collect();
+            // Only the step's `selector`: a drag's `to` is looked up through a retry that turns Chrome's refusal
+            // into a timeout (`with_located`), so no refusal of it reaches here.
+            let selector = step.get("selector").and_then(Value::as_str).map(str::to_owned);
             let e = match rpc("act", Value::Object(step), &self.client, true).await {
                 Ok(value) => {
                     lines.push(self.answer("act", value, page.clone(), false));
@@ -1030,8 +1027,7 @@ impl Server {
                 };
                 format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
             };
-            let said =
-                with_selector_hint(said, &selectors.iter().map(String::as_str).collect::<Vec<_>>(), &e);
+            let said = with_selector_hint(said, &selector.as_deref().into_iter().collect::<Vec<_>>(), &e);
             // The snapshot asked for comes after a failure too: in climb
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
@@ -1697,11 +1693,10 @@ mod tests {
                 "{playwright}"
             );
         }
-        // A step's failure is read by its own error, not by the "Step 2 of 3" line around it; a drag's `to`
-        // counts.
+        // A step's failure is read by its own error, not by the "Step 2 of 3" line around it.
         let chrome = refusal("text=B");
-        let said = format!("Step 2 of 3 (drag #a) failed, the 1 before it was done: {chrome}");
-        assert_eq!(with_selector_hint(said.clone(), &["#a", "text=B"], &chrome), format!("{said} {NOT_CSS}"));
+        let said = format!("Step 2 of 3 (click text=B) failed, the 1 before it was done: {chrome}");
+        assert_eq!(with_selector_hint(said.clone(), &["text=B"], &chrome), format!("{said} {NOT_CSS}"));
         // Another failure, or a refused selector that is not Playwright's, keeps its own message.
         let none = "text=Delete product: not found";
         assert_eq!(with_selector_hint(none.to_owned(), &["text=Delete product"], none), none);
