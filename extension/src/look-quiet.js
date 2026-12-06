@@ -56,6 +56,11 @@ export const lookQuiet = () => {
   try {
     const flat = t => String(t ?? '').replace(/\s+/g, ' ').trim();
     const says = /\b(i am|i.m) (a )?human\b|\b(i am|i.m) not a (ro)?bot\b/i;
+    const boxes = [...document.querySelectorAll('input[type="checkbox"],[role="checkbox"]')];
+    // How many boxes each element holds, counted once per read: in a list of a thousand row boxes, every
+    // box searching the whole list again would outrun the 300 ms a call's read has (engine::verify).
+    const held = new Map();
+    for (const b of boxes) for (let p = b.parentElement; p; p = p.parentElement) held.set(p, (held.get(p) || 0) + 1);
     const words = e => {
       const out = [e.getAttribute('aria-label'), ...(e.labels ? [...e.labels].map(l => l.innerText) : [])];
       for (const id of (e.getAttribute('aria-labelledby') || '').split(/\s+/)) if (id) out.push(document.getElementById(id)?.innerText);
@@ -63,13 +68,15 @@ export const lookQuiet = () => {
       // Text set beside the box, as in <div><input type=checkbox> I am human</div>: its near ancestors while short
       // and holding no other box, so a newsletter box beside a human one does not take its words.
       for (let p = e.parentElement, i = 0; p && i < 3; p = p.parentElement, i++) {
-        if ([...p.querySelectorAll('input[type="checkbox"],[role="checkbox"]')].some(b => b !== e)) break;
+        if (held.get(p) > 1) break;
+        // innerText lays text out, so it is read only where the plain text names a human or a bot at all.
+        if (!/human|bot/i.test(p.textContent)) continue;
         const t = flat(p.innerText); if (t.length > 80) break; out.push(t);
       }
       return out.map(flat);
     };
     const entry = 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]),textarea,select';
-    for (const e of document.querySelectorAll('input[type="checkbox"],[role="checkbox"]')) {
+    for (const e of boxes) {
       if (!(seen(e) || (e.labels && [...e.labels].some(seen)))) continue;
       if (!words(e).some(t => says.test(t))) continue;
       const form = e.form || e.closest('form');
