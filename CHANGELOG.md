@@ -22,6 +22,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   to `seconds` (at most 60, as a plain pause), 15 s when left out [33].
 - A Bitwarden sign-in whose `bw sync` hung answered `busy` although the local copy could answer. The
   sync now stops with 20 s left, as much as the list after it needs, and the local copy answers [33].
+- A closed page's hidden window, kept 30 s for its client's next open, was closed 30 s after the first
+  close of its tab instead of its own: a client still opening and closing pages after that lost the
+  window between a close and its next open, and waited for a new one. Each keep now ends on its own
+  timer. It made the Chrome lane's `a_kept_window_takes_each_next_page_of_its_client` fail on a busy
+  machine.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
