@@ -403,8 +403,9 @@ fn a_same_id_extension_from_another_folder_is_refused() {
     prefs("Preferences", &json!({}));
     assert_eq!(check(), ProfileCheck::Ok);
 
-    // Listed without a folder: Chrome has not written it yet, so wait; or Chrome reset its protected
-    // settings, which waiting never ends, so the error also names the owner's fix and the folder to load.
+    // Listed without a folder: Chrome has not written it yet, or reset its protected settings, which
+    // waiting never ends. Not final, so it passes once Chrome writes the folder; the error names the
+    // owner's fix and the folder to load.
     prefs("Secure Preferences", &json!({ "location": 4 }));
     let ProfileCheck::Failed { final_, error } = check() else { panic!("a record without a folder passed") };
     assert!(!final_, "{error}");
@@ -666,6 +667,19 @@ fn every_allowed_profile_uses_its_own_copy_and_no_other_profile_lists_one() {
     assert_eq!(check("Default"), ProfileCheck::Ok, "an allowed profile need not have its copy loaded");
     let ProfileCheck::Failed { final_, error } = check("Profile 2") else { panic!("unlisted passed") };
     assert!(!final_ && error.contains(&work.display().to_string()), "not loaded yet, so wait: {error}");
+
+    // An extra profile listing its copy without a folder (Chrome reset its settings) names that profile's
+    // own copy to load again, never the usual one.
+    let no_folder = json!({ (EXTENSION_ID.as_str()): { "location": 4 } });
+    write(
+        &dir.path().join("Profile 2").join("Preferences"),
+        &json!({ "extensions": { "settings": no_folder } }),
+    );
+    let ProfileCheck::Failed { final_, error } = check("Profile 2") else { panic!("no folder passed") };
+    assert!(!final_, "{error}");
+    let (work_dir, usual_dir) = (work.display().to_string(), usual.display().to_string());
+    assert!(error.contains("Chrome profile folder Profile 2") && error.contains(&work_dir), "{error}");
+    assert!(!error.replace(&work_dir, "").contains(&usual_dir), "{error}");
 
     prefs("Profile 2", Some(&work));
     assert_eq!((check("Default"), check("Profile 2")), (ProfileCheck::Ok, ProfileCheck::Ok));

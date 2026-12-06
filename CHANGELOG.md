@@ -32,11 +32,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   snapshot's x,y with `click_xy` for a control found by its text; a wait step says to call `browser_wait`
   between two acts, and a two-number scroll says it takes deltaY alone. The tool's description says a
   selector is CSS [38].
-- After Chrome reset its protected settings, which it did once at a restart, every tool was refused
-  with "lists the phantab bridge without its folder yet. Wait a few seconds after installing". Waiting
-  never ends that: the reset removes every extension's folder from the profile and turns Developer mode
-  off. The error now also says to turn Developer mode on and press Reload on the bridge at
-  chrome://extensions, or to load the bridge's folder again, before Chrome restarts.
+- After Chrome reset its protected settings, as it did once at a restart, every tool was refused with
+  "lists the phantab bridge without its folder yet. Wait a few seconds after installing". Waiting never
+  ends that: the reset removes every extension's folder from the profile and turns Developer mode off.
+  The error now says to turn Developer mode on and press Reload on the bridge at chrome://extensions,
+  or to load the bridge's folder again, before Chrome restarts [39].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
