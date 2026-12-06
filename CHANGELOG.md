@@ -13,7 +13,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   form, in no form or in another frame, is still refused [29].
 - `cargo clippy --workspace --locked -- -D warnings` failed on main: `ask_provider` had only a
   test-seams caller left, so it was dead code in the release build. It is now built with test-seams
-  only, and `scripts/check.sh` runs that clippy too, so the gate catches the next one.
+  only, and `scripts/check.sh` runs that clippy too, so the gate catches the next one [32].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
