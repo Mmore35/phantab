@@ -403,9 +403,16 @@ fn a_same_id_extension_from_another_folder_is_refused() {
     prefs("Preferences", &json!({}));
     assert_eq!(check(), ProfileCheck::Ok);
 
-    // Listed without a folder: Chrome has not written it yet, so wait.
+    // Listed without a folder: Chrome has not written it yet, so wait; or Chrome reset its protected
+    // settings, which waiting never ends, so the error also names the owner's fix and the folder to load.
     prefs("Secure Preferences", &json!({ "location": 4 }));
-    assert!(matches!(check(), ProfileCheck::Failed { final_: false, .. }));
+    let ProfileCheck::Failed { final_, error } = check() else { panic!("a record without a folder passed") };
+    assert!(!final_, "{error}");
+    assert!(
+        error.contains("turn on Developer mode and press Reload")
+            && error.contains(&ext.display().to_string()),
+        "{error}"
+    );
 
     // The installed folder is gone: nothing can match it.
     prefs("Secure Preferences", &json!({ "path": ext }));

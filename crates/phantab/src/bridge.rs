@@ -495,12 +495,17 @@ pub fn profiles_check(
             return Ok(ProfileCheck::Failed { final_: false, error });
         }
         match installed_from(&entries, a.extension_dir) {
+            // Not only a just-installed bridge: when Chrome resets its protected settings (seen at a restart,
+            // 2026-12-06), every extension's record loses its folder and Developer mode goes off, while the
+            // already-loaded bridge keeps connecting. Waiting never ends that, and after the next restart
+            // the bridge no longer loads, so the error names the owner's fix as well.
             Installed::NoPath if here => {
                 return Ok(ProfileCheck::Failed {
                     final_: false,
                     error: format!(
-                        "{} lists the phantab bridge without its folder yet. Wait a few seconds after installing.",
-                        named(a.folder)
+                        "{} lists the phantab bridge without its folder. Just installed: wait a few seconds. Otherwise Chrome reset its protected settings: in that profile open chrome://extensions, turn on Developer mode and press Reload on the phantab bridge, or Load unpacked {} if it is not listed. Do it before Chrome restarts, or the bridge will not load.",
+                        named(a.folder),
+                        a.extension_dir.display()
                     ),
                 });
             }
