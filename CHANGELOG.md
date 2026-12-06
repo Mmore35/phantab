@@ -12,6 +12,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Changed
 - pin-project-lite 0.2.19. crates.io yanked 0.2.17, which failed cargo deny and cargo audit [28].
+- The DevTools acceptance test expects a page handed to the owner to refuse its agent's snapshot, as
+  it has since the detach on handover [27], and reads the draft back after `browser_resume` [28].
 
 ## 0.6.2 (2026-11-30)
 
