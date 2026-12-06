@@ -3,6 +3,14 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.3 (unreleased)
+
+### Fixed
+- `browser_sign_in` refused a sign-in form that shares its page with a separate sign-up form, as Hacker
+  News's login page does, as `new-password`: it read the new-password and two-passwords signs across the
+  whole page. It now reads them in the chosen field's form and picks a field that is not a new password
+  first; a new password in the same form, or in no form at all, is still refused.
+
 ## 0.6.2 (2026-11-30)
 
 ### Fixed
