@@ -99,7 +99,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "act",
-            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
+            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
             act,
             &[],
         ),
@@ -716,6 +716,16 @@ fn act_plan(
     Ok((steps, snapshot))
 }
 
+/// Added to an act's failure when Chrome refused its selector: agents wrote Playwright's selectors
+/// (`text=Delete product`, `button:has-text('Release')`, `>> nth=5`) and Chrome's own refusal says only
+/// that it is not valid.
+const NOT_CSS: &str = "A selector is CSS, as document.querySelector reads it: Playwright's text=, :has-text() and >> nth= are not. For a control found by its text, take its x,y from browser_snapshot and use [\"click_xy\", x, y].";
+
+/// `said`, with what a selector must be when it says Chrome refused one.
+fn with_selector_hint(said: String) -> String {
+    if said.contains("is not a valid selector") { format!("{said} {NOT_CSS}") } else { said }
+}
+
 /// What `act`'s `steps` must be, said when they are not.
 const STEPS_FORM: &str = "steps must be a list of actions, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key or combination such as Control+A], [\"type\", text], [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector], [\"hover_xy\", x, y], [\"drag\", selector, to selector], [\"drag_xy\", x, y, toX, toY], [\"upload\", selector, path, more paths], [\"dialog\", \"accept\" or \"dismiss\", prompt text], [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url].";
 
@@ -746,6 +756,12 @@ fn act_step(item: &Value, n: usize) -> Result<serde_json::Map<String, Value>, St
         "dialog" => &["answer"],
         "navigate" => &["url"],
         "back" | "forward" | "reload" => &[],
+        // Agents wrote a pause as a step, as Playwright scripts do, and retried with the whole list of forms.
+        "wait" => {
+            return Err(format!(
+                "steps item {n}: there is no wait step. End the steps before it, call browser_wait (a selector, text or seconds), then browser_act again with the rest."
+            ));
+        }
         _ => return Err(bad()),
     };
     // An upload takes one path or more after its selector; a dialog's answer may have a prompt's text.
@@ -755,6 +771,11 @@ fn act_step(item: &Value, n: usize) -> Result<serde_json::Map<String, Value>, St
         "dialog" => parts.len() <= fixed + 1,
         _ => parts.len() == fixed,
     };
+    if action == "scroll" && parts.len() == 3 {
+        return Err(format!(
+            "steps item {n}: scroll takes one number, deltaY (pixels down, negative for up): [\"scroll\", 400]."
+        ));
+    }
     if parts.len() < fixed || !fits {
         return Err(bad());
     }
@@ -956,6 +977,7 @@ impl Server {
                     format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
                 }
             };
+            let said = with_selector_hint(said);
             // The snapshot asked for comes after a failure too: in climb
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
@@ -1544,6 +1566,18 @@ mod tests {
             assert_eq!(refused(compact(bad)).await, json!(format!("steps item 2: each must be {form}")));
         }
         assert_eq!(
+            refused(compact(json!([["click_xy", 1, 2], ["wait", 2500]]))).await,
+            json!(
+                "steps item 2: there is no wait step. End the steps before it, call browser_wait (a selector, text or seconds), then browser_act again with the rest."
+            )
+        );
+        assert_eq!(
+            refused(compact(json!([["scroll", 0, 400]]))).await,
+            json!(
+                "steps item 1: scroll takes one number, deltaY (pixels down, negative for up): [\"scroll\", 400]."
+            )
+        );
+        assert_eq!(
             refused(json!({ "pageId": "p" })).await,
             json!("browser_act needs steps, or action with its fields.")
         );
@@ -1572,6 +1606,14 @@ mod tests {
         assert!(!plan(json!({ "steps": [["click", "#a"]], "snapshot": false })).2);
         // The older form keeps its snapshot opt-in.
         assert!(!plan(json!({ "action": "click", "selector": "#a" })).2);
+    }
+
+    /// Chrome's refusal of a Playwright selector says what a selector is; any other failure is as it was.
+    #[test]
+    fn a_refused_selector_says_it_must_be_css() {
+        let chrome = "SyntaxError: Failed to execute 'querySelector' on 'Document': 'text=Delete product' is not a valid selector.";
+        assert_eq!(with_selector_hint(chrome.to_owned()), format!("{chrome} {NOT_CSS}"));
+        assert_eq!(with_selector_hint("#nowhere: not found".to_owned()), "#nowhere: not found");
     }
 
     /// The steps phase 4 added: an upload's paths become files, a dialog's third item its text.

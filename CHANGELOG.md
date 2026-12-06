@@ -11,6 +11,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
   field that is not a new password first. Any other second password field, a new password in the same
   form, in no form or in another frame, is still refused [29].
+- `browser_act` said only "not a valid selector" when an agent wrote a Playwright selector
+  (`text=`, `:has-text()`, `>> nth=`), and listed every step form for a `["wait", ms]` step or a
+  two-number `["scroll", 0, 400]`; agents retried by guessing. The refusal now says a selector is CSS
+  and to use the snapshot's x,y with `click_xy` for a control found by its text, a wait step says to
+  call `browser_wait` between two acts, and a two-number scroll says it takes deltaY alone. The tool's
+  description says a selector is CSS.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
