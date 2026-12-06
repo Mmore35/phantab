@@ -27,12 +27,15 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, EnumWindows, GA_ROOT,
-    GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjects, MsgWaitForMultipleObjectsEx,
-    OBJID_WINDOW, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SW_HIDE,
-    SW_MAXIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SetForegroundWindow, ShowWindow, WINEVENT_OUTOFCONTEXT,
-    WM_APP, WM_NULL, WM_QUIT,
+    CHILDID_SELF, DispatchMessageW, EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW, EnumWindows, FLASHW_TIMERNOFG,
+    FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GA_ROOT, GW_HWNDPREV, GWL_EXSTYLE, GetAncestor,
+    GetForegroundWindow, GetWindow, GetWindowInfo, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjects, MsgWaitForMultipleObjectsEx, OBJID_WINDOW,
+    PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SPI_GETWORKAREA, SW_HIDE,
+    SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, ShowWindow, SystemParametersInfoW, WINDOWINFO,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_NULL, WM_QUIT, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -96,17 +99,10 @@ impl WindowControl for Win32 {
         .await
     }
 
-    async fn show(&self, handle: NativeHandle, maximize: bool) -> Result<()> {
+    async fn show(&self, handle: NativeHandle, maximize: bool) -> Result<bool> {
         off_workers("show the window", move || {
             let h = chrome_window(handle)?;
-            let cmd = if maximize { SW_MAXIMIZE } else { SW_RESTORE };
-            // SAFETY: `h` was just validated as a live top-level window; both calls take it by value. Their
-            // return values are previous state and foreground-lock refusals, neither of which matters here.
-            unsafe {
-                let _ = ShowWindow(hwnd(h), cmd);
-                let _ = SetForegroundWindow(hwnd(h));
-            }
-            Ok(())
+            Ok(bring_forward(h, maximize))
         })
         .await
     }
@@ -810,6 +806,165 @@ unsafe extern "system" fn on_kept_event(
     }
 }
 
+// ---- show -------------------------------------------------------------------------------------------------
+//
+// A hand-off puts the agent's window in front of the owner without taking their keyboard. Windows refuses a
+// background process the foreground (the foreground lock): `SetForegroundWindow` from the service, and
+// Chrome's own `windows.update({focused})`, quietly do nothing while the owner works in another app, and the
+// window used to land maximized right behind that app, where the owner never saw it (seen 2026-12, under an
+// editor the owner was typing in). Z-order is not locked: a window raised into the topmost band and straight
+// back out sits above every ordinary window, and with `SWP_NOACTIVATE` the owner's app keeps the keyboard
+// (seen 2026-12 from a process with no foreground rights). No call here activates the window: `SW_MAXIMIZE`
+// and `SW_RESTORE` do, and while the owner works in another Chrome window, Chrome's thread is the foreground
+// one, so they would move the owner's typing into the agent's window. The owner clicks into it to take it.
+
+/// Shows `h` without activating it, raises it above every ordinary window, and says whether it ended up in
+/// front (see [`in_front`]). When it did not, its taskbar button flashes until the owner brings it up: the
+/// one signal Windows lets a background process give, and no new window.
+fn bring_forward(h: isize, maximize: bool) -> bool {
+    // SAFETY: the caller validated `h` as a live top-level window; every call takes it by value. A window
+    // that closes meanwhile only makes these calls fail, which the in_front read below then reports. The
+    // pool thread gets its DPI awareness back before the next call it runs.
+    let front = unsafe {
+        // Physical pixels, as the hook thread reads them: the work area and the window's rects then agree
+        // on a display scaled past 100%.
+        let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if maximize && IsZoomed(hwnd(h)).as_bool() {
+            // Already maximized (by an earlier hand-off, or by the owner): shown as it is.
+            let _ = ShowWindow(hwnd(h), SW_SHOWNA);
+        } else {
+            let _ = ShowWindow(hwnd(h), SW_SHOWNOACTIVATE);
+            if maximize {
+                fill_work_area(h);
+            }
+        }
+        let raise = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        let _ = SetWindowPos(hwnd(h), Some(HWND_TOPMOST), 0, 0, 0, 0, raise);
+        let _ = SetWindowPos(hwnd(h), Some(HWND_NOTOPMOST), 0, 0, 0, 0, raise);
+        let front = in_front(h);
+        if !before.is_invalid() {
+            SetThreadDpiAwarenessContext(before);
+        }
+        front
+    };
+    if !front {
+        let flash = FLASHWINFO {
+            cbSize: u32::try_from(std::mem::size_of::<FLASHWINFO>()).unwrap_or(0),
+            hwnd: hwnd(h),
+            // Until the window comes to the foreground.
+            dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG,
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        // SAFETY: `flash` is a fully initialized FLASHWINFO on this stack, read during the call only.
+        let _ = unsafe { FlashWindowEx(&raw const flash) };
+    }
+    front
+}
+
+/// Sizes `h` to the primary display's work area, where the agent window is made, without activating it:
+/// maximizing activates. Chrome draws its whole client area and nothing outside it, while the window rect
+/// also holds invisible resize borders (7 px left, right and bottom at 100% on Windows 11, seen 2026-12),
+/// so the window grows by them and what shows meets the work area's edges. DWM's frame bounds would say the
+/// same, at the cost of a dwmapi.dll import (SR-58 keeps load-time imports few).
+fn fill_work_area(h: isize) {
+    let mut work = RECT::default();
+    // SAFETY: SystemParametersInfoW writes one RECT into `work` and GetWindowInfo one WINDOWINFO into
+    // `info`, both on this stack; the other calls take the handle by value.
+    unsafe {
+        if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&raw mut work).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_err()
+        {
+            return;
+        }
+        let (width, height) = (work.right - work.left, work.bottom - work.top);
+        let size = SWP_NOZORDER | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd(h), None, work.left, work.top, width, height, size);
+        let mut info = WINDOWINFO {
+            cbSize: u32::try_from(std::mem::size_of::<WINDOWINFO>()).unwrap_or(0),
+            ..Default::default()
+        };
+        if GetWindowInfo(hwnd(h), &raw mut info).is_err() {
+            return;
+        }
+        let (w, c) = (info.rcWindow, info.rcClient);
+        let (left, top, right, bottom) =
+            (c.left - w.left, c.top - w.top, w.right - c.right, w.bottom - c.bottom);
+        // Borders, not a frame Chrome stopped drawing itself: anything larger is left as it is.
+        if [left, top, right, bottom].iter().all(|b| (0..=32).contains(b)) && left + top + right + bottom > 0
+        {
+            let _ = SetWindowPos(
+                hwnd(h),
+                None,
+                work.left - left,
+                work.top - top,
+                width + left + right,
+                height + top + bottom,
+                size,
+            );
+        }
+    }
+}
+
+/// Whether nothing the owner works in covers `h`: it is visible, not minimized, and either the foreground
+/// window or above every visible, unminimized window that overlaps it. Topmost windows (the taskbar,
+/// overlays) sit above every ordinary window whatever is done, and click-through ones show what is under
+/// them, so neither counts.
+fn in_front(h: isize) -> bool {
+    // SAFETY: by-value handle queries, and GetWindowRect writes one RECT it is given; a handle that went
+    // stale reads as not visible or as no rect.
+    unsafe {
+        if !IsWindowVisible(hwnd(h)).as_bool() || IsIconic(hwnd(h)).as_bool() {
+            return false;
+        }
+        if GetForegroundWindow().0 as isize == h {
+            return true;
+        }
+        let mut own = RECT::default();
+        if GetWindowRect(hwnd(h), &raw mut own).is_err() {
+            return false;
+        }
+        let mut above = GetWindow(hwnd(h), GW_HWNDPREV);
+        // Bounded: z-order changes while it is walked, and a cycle must not spin.
+        for _ in 0..4096 {
+            let Ok(w) = above else { return true };
+            if covers(w, &own) {
+                return false;
+            }
+            above = GetWindow(w, GW_HWNDPREV);
+        }
+        false
+    }
+}
+
+/// Whether `w`, a window above the one at `own`, hides part of it.
+fn covers(w: HWND, own: &RECT) -> bool {
+    // SAFETY: by-value handle queries on a handle GetWindow just gave, and one RECT written into `r`.
+    unsafe {
+        if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() {
+            return false;
+        }
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the extended style is the low 32 bits"
+        )]
+        let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+        if ex & (WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0) != 0 {
+            return false;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(w, &raw mut r).is_ok()
+            && r.left.max(own.left) < r.right.min(own.right)
+            && r.top.max(own.top) < r.bottom.min(own.bottom)
+    }
+}
+
 // ---- windows ----------------------------------------------------------------------------------------------
 
 fn hwnd(h: isize) -> HWND {
@@ -1082,6 +1237,55 @@ pub mod seams {
         String::from_utf16_lossy(&buf[..usize::try_from(len).unwrap_or(0).min(buf.len())])
     }
 
+    /// The desktop's foreground window, 0 for none.
+    #[must_use]
+    pub fn foreground() -> NativeHandle {
+        // SAFETY: no arguments; it only reads the foreground window.
+        let h = unsafe { super::GetForegroundWindow() };
+        NativeHandle(h.0 as i64)
+    }
+
+    /// Where `handle` draws on screen, as (left, top, right, bottom) of its client area, and the primary
+    /// display's work area, both in physical pixels; `None` when either cannot be read.
+    #[must_use]
+    pub fn client_and_work_area(handle: NativeHandle) -> Option<([i32; 4], [i32; 4])> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowInfo, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
+            WINDOWINFO,
+        };
+        let h = isize::try_from(handle.0).ok()?;
+        let mut info = WINDOWINFO {
+            cbSize: u32::try_from(std::mem::size_of::<WINDOWINFO>()).ok()?,
+            ..Default::default()
+        };
+        let mut work = RECT::default();
+        // SAFETY: one WINDOWINFO and one RECT on this stack, each written by its call; the awareness is put
+        // back before returning.
+        unsafe {
+            let before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let read = GetWindowInfo(super::hwnd(h), &raw mut info).is_ok()
+                && SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some((&raw mut work).cast()),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                )
+                .is_ok();
+            if !before.is_invalid() {
+                SetThreadDpiAwarenessContext(before);
+            }
+            let c = info.rcClient;
+            read.then_some((
+                [c.left, c.top, c.right, c.bottom],
+                [work.left, work.top, work.right, work.bottom],
+            ))
+        }
+    }
+
     /// When `pid` was created, in FILETIME units; `None` if it cannot be read.
     fn created(pid: u32) -> Option<u64> {
         let process = super::open_process(pid)?;
@@ -1264,7 +1468,7 @@ mod tests {
     use windows::Win32::Foundation::{LRESULT, POINT, RECT};
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DestroyWindow, GWLP_WNDPROC, GetMessageW, GetWindowRect,
-        MINMAXINFO, SW_MINIMIZE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
+        MINMAXINFO, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
         SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW,
         SetWindowPos, ShowWindowAsync, WINDOW_EX_STYLE, WM_GETMINMAXINFO, WNDPROC, WS_EX_NOACTIVATE,
         WS_EX_TOOLWINDOW, WS_POPUP,

@@ -360,8 +360,9 @@ impl Engine {
     }
 
     /// `visibility(r, action)`: shows or hides the record's own window, after checking the tab is still in
-    /// it.
-    pub(crate) async fn visibility(&self, r: &Arc<Rec>, show: bool) -> EngineResult<()> {
+    /// it. A window the OS hook shows answers whether it ended up in front of the owner's other windows
+    /// ([`WindowControl::show`]); every other case answers `None`.
+    pub(crate) async fn visibility(&self, r: &Arc<Rec>, show: bool) -> EngineResult<Option<bool>> {
         let (tab, window_id, native) = {
             let s = r.lock();
             (s.tab_id, s.window_id.clone(), s.native)
@@ -377,8 +378,9 @@ impl Engine {
                 let handle = native.ok_or(WindowError::InvalidHandle)?;
                 if show {
                     self.windows.keep_hidden(handle, false).await?;
-                    self.windows.show(handle, true).await?;
-                } else {
+                    return Ok(Some(self.windows.show(handle, true).await?));
+                }
+                {
                     // As at creation: hidden whatever the keep answers, then the keep's error, if any.
                     let kept = self.windows.keep_hidden(handle, true).await;
                     let hidden = self.windows.hide(handle).await;
@@ -394,6 +396,6 @@ impl Engine {
             }
             HideStrategy::None => {}
         }
-        Ok(())
+        Ok(None)
     }
 }

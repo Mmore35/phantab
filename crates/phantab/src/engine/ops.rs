@@ -32,6 +32,8 @@ const ZOOM_PAD: f64 = 40.0;
 const ZOOM_MAX: f64 = 3.0;
 /// The width a zoomed view aims for: a phone held upright.
 const ZOOM_WIDTH: f64 = 480.0;
+/// What the agent tells the owner when a shown window is still behind another (`onScreen: false`).
+const BEHIND_NOTE: &str = "The page's window opened behind the app the owner is using, and its Chrome button on the taskbar is flashing. Tell the owner to click that flashing button to bring the page up.";
 
 /// Spends one of `limit` a second from `times`, or refuses. "Too many …" is the wording the service
 /// maps to 429 (SR-8).
@@ -825,12 +827,27 @@ impl Engine {
                 }
             });
             let fitted = matches!(futures_util::poll!(fit.as_mut()), Poll::Ready(()));
-            self.visibility(r, true).await?;
-            self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;
+            let on_screen = self.visibility(r, true).await?;
+            // A window the OS hook showed is already above the owner's others. Chrome focusing it too would
+            // take the owner's typing when they work in another Chrome window, Chrome's thread being the
+            // foreground one then; so only its tab is made the active one. An extension from before 0.6.3
+            // ignores `window` and focuses it, as it always did.
+            let focus = match on_screen {
+                Some(_) => json!({ "tabId": tab, "window": false }),
+                None => json!({ "tabId": tab }),
+            };
+            self.bridge().op_in(&r.profile, "focus", focus).await?;
             if !fitted {
                 fit.await;
             }
-            return Ok(Self::handoff(r, "actual-tab", true));
+            let mut out = Self::handoff(r, "actual-tab", true);
+            if let (Value::Object(m), Some(front)) = (&mut out, on_screen) {
+                m.insert("onScreen".into(), Value::Bool(front));
+                if !front {
+                    m.insert("note".into(), Value::String(BEHIND_NOTE.to_owned()));
+                }
+            }
+            return Ok(out);
         }
         if mode == "existing-tab" || mode == "visible" {
             self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;

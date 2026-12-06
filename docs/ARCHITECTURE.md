@@ -157,7 +157,13 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
     DPI awareness.
   - The window is matched by rect at its DPI and by being a chrome.exe process. The token is confirmed
     in the title. A window that is never confirmed is restored with `SW_SHOWNOACTIVATE`.
-  - Show is `SW_MAXIMIZE`/`SW_RESTORE` + `SetForegroundWindow`; hide is `SW_HIDE`.
+  - Show never activates the window: `SW_SHOWNOACTIVATE` (or `SW_SHOWNA` when already maximized), sized
+    to the work area for a maximize, then `SetWindowPos` into the topmost band and straight back out with
+    `SWP_NOACTIVATE`, which puts it above every ordinary window without taking the owner's keyboard. The
+    foreground lock refuses a background process `SetForegroundWindow` and Chrome's focus, so the old
+    show left the window behind the owner's active app. `show` answers whether nothing the owner works in
+    still covers it; when something does, its taskbar button flashes (`FlashWindowEx`) and `browser_show`
+    says `onScreen: false`. The extension's `focus` op then gets `window: false`. Hide is `SW_HIDE`.
   - `keep_hidden` (SR-61): a keeper thread holds one `EVENT_OBJECT_DESTROY`..`EVENT_OBJECT_SHOW` hook
     per Chrome process that owns a kept window, scoped to that process, and hides a kept window again at
     its show. A process's hook goes when its last kept window is released or destroyed, or when the

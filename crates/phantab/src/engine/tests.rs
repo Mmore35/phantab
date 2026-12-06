@@ -1335,7 +1335,12 @@ async fn os_hook_arms_the_hide_before_the_window_exists_and_shows_after_marking_
     let id = json!({ "pageId": r.id });
     let shown = e.show("a", &id).await.unwrap();
     assert_eq!((shown["handoff"].clone(), shown["exactPage"].clone()), (json!("actual-tab"), json!(true)));
+    assert_eq!(shown["onScreen"], true);
+    assert!(shown.get("note").is_none(), "{shown}");
     assert!(shown_first.load(Ordering::SeqCst), "markShown(true) goes before the reveal");
+    // The OS hook already raised the window; Chrome focusing it would take the owner's typing.
+    let focus = window_ops(&ext).into_iter().find(|(op, _)| op == "focus").unwrap().1;
+    assert_eq!(focus["window"], false, "{focus}");
     e.resume("a", &json!({ "pageId": r.id, "ownerConfirmed": true })).await.unwrap();
     let calls = f.windows.calls();
     assert!(matches!(calls[0], Call::Arm(_)));
@@ -1541,6 +1546,23 @@ async fn extension_minimize_creates_the_window_minimized_and_shows_and_rehides_t
         ]
     );
     assert_eq!(ops[3].1["windowId"], 3);
+    // A minimized window needs Chrome's focus to come up, and the OS hook reported nothing.
+    assert!(ops[4].1.get("window").is_none(), "{:?}", ops[4]);
+}
+
+/// A window the OS hook showed but that something the owner works in still covers: the agent hears so, and
+/// what to tell the owner, rather than a hand-off that looks done.
+#[tokio::test]
+async fn a_shown_window_still_behind_another_says_so_and_what_to_tell_the_owner() {
+    let (f, _ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    f.windows.show_behind(true);
+    let shown = e.show("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+    assert_eq!(shown["handoff"], "actual-tab");
+    assert_eq!(shown["onScreen"], false);
+    let note = shown["note"].as_str().unwrap();
+    assert!(note.contains("flashing"), "{note}");
 }
 
 #[tokio::test]
