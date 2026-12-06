@@ -26,7 +26,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   close of its tab instead of its own: a client still opening and closing pages after that lost the
   window between a close and its next open, and waited for a new one. Each keep now ends on its own
   timer. It made the Chrome lane's `a_kept_window_takes_each_next_page_of_its_client` fail on a busy
-  machine.
+  machine [37].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
