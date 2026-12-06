@@ -6,21 +6,29 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## 0.6.3 (unreleased)
 
 ### Fixed
+- `browser_sign_in` refused a sign-in form that shares its page with a separate sign-up form, as Hacker
+  News's login page does, as `new-password`: it read the new-password and two-passwords signs across the
+  whole page. It now leaves out only another form that itself asks for a new password, and picks a
+  field that is not a new password first. Any other second password field, a new password in the same
+  form, in no form or in another frame, is still refused [29].
 - A site's own "I am human" box is a check for the owner, as on Amazon's `/checkpoint/continue`, which
   has no provider frame and only the site's name for a title. `browser_show {verification:true}` said
   "No verification check is on this page." there, and nothing popped up. Now it is a wall when nothing
   else in its form asks to be filled, which pops up after its grace and goes back once the owner
   continues the page, and a widget in a form of fields until it is ticked. Both the debugger's read and
   the detached hand-off's `lookQuiet` see it. A "Keep me signed in" box is not one. Phantab still never
-  ticks it.
+  ticks it [31].
 - A click by selector in a hidden agent window was a DOM `click()`: an untrusted click at 0,0 with no
   pointer events, which sites' bot checks score, and Amazon walled the owner's account pages after a
-  run of them. It is now the same pressed and released pointer as in every other window.
+  run of them. It is now the same pressed and released pointer as in every other window [31].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
   what it still cannot hide (an emulated viewport's window size, a pointer with no path, a navigation's
-  `Sec-Fetch-Site`).
+  `Sec-Fetch-Site`) [31].
+
+### Security
+- pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
 
 ## 0.6.2 (2026-11-30)
 

@@ -24,7 +24,11 @@
   const inputs=all('input').filter(shows);
   const passwords=inputs.filter(el=>type(el)==='password'&&!isCode(el));
   const editable=el=>!el.disabled&&!el.readOnly;
-  const password=passwords.find(editable)||null;
+  const fresh=el=>auto(el).includes('new-password');
+  // phantab: a page can hold a sign-in form beside a sign-up form (Hacker News's /login): take the field that is not a new password first.
+  const password=passwords.find(el=>editable(el)&&!fresh(el))||passwords.find(editable)||null;
+  // phantab: what says this is no sign-in leaves out only another form that itself asks for a new password; every other password field on the page, one in no form among them, still counts.
+  const mine=passwords.filter(el=>!password?.form||el.form===password.form||!el.form||!passwords.some(o=>o.form===el.form&&fresh(o)));
   const codes=inputs.filter(el=>['text','tel','number','password'].includes(type(el))&&isCode(el)&&editable(el));
   const code=codes[0]||null;
   const hinted=el=>auto(el).includes('username')||auto(el).includes('email')||type(el)==='email'||USER.test(named(el));
@@ -33,7 +37,7 @@
   const username=texts.find(el=>auto(el).includes('username'))||texts.find(el=>auto(el).includes('email')||type(el)==='email')||texts.find(el=>USER.test(named(el)))||before||null;
   const primary=password||code||username;
   const form=primary?.form||null;
-  const report={passwordCount:passwords.length,password:!!password,code:!!code,username:!!username,newPassword:passwords.some(el=>auto(el).includes('new-password')),
+  const report={passwordCount:mine.length,password:!!password,code:!!code,username:!!username,newPassword:mine.some(fresh),
     cards:all('input,select').some(el=>auto(el).some(t=>t.startsWith('cc-')))||inputs.some(el=>CARD.test(named(el))),
     passkey:!primary&&/passkey|security key|use your (fingerprint|face)/i.test(doc('body')?.innerText||''),
     captchaPage:/just a moment|are you (a )?(human|robot)|captcha/i.test(doc('title'))};
