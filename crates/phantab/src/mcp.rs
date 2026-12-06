@@ -719,9 +719,10 @@ fn act_plan(
 /// Added to an act's failure when Chrome refused its selector: agents wrote Playwright's selectors
 /// (`text=Delete product`, `button:has-text('Release')`, `>> nth=5`) and Chrome's own refusal says only
 /// that it is not valid.
-const NOT_CSS: &str = "A selector is CSS, as document.querySelector reads it: Playwright's text=, :has-text() and >> nth= are not. For a control found by its text, take its x,y from browser_snapshot and use [\"click_xy\", x, y].";
+const NOT_CSS: &str = "A selector is CSS, as document.querySelector reads it: Playwright's text=, :has-text() and >> nth= are not. For a control found by its text, take its x,y from browser_snapshot and use [\"click_xy\", x, y] (scroll to it first if it is marked offscreen).";
 
-/// `said`, with what a selector must be when it says Chrome refused one.
+/// `said`, with what a selector must be when it says Chrome refused one. A page cannot write this
+/// message: phantab's page scripts run in an isolated world.
 fn with_selector_hint(said: String) -> String {
     if said.contains("is not a valid selector") { format!("{said} {NOT_CSS}") } else { said }
 }
@@ -759,7 +760,7 @@ fn act_step(item: &Value, n: usize) -> Result<serde_json::Map<String, Value>, St
         // Agents wrote a pause as a step, as Playwright scripts do, and retried with the whole list of forms.
         "wait" => {
             return Err(format!(
-                "steps item {n}: there is no wait step. End the steps before it, call browser_wait (a selector, text or seconds), then browser_act again with the rest."
+                "steps item {n}: there is no wait step. Call browser_wait (a selector, text or seconds) between two browser_act calls."
             ));
         }
         _ => return Err(bad()),
@@ -1184,7 +1185,8 @@ impl Server {
                 };
                 result(json!({ "content": [content] }))
             }
-            Err(e) => failed(name, &e.to_string(), opened_first),
+            // browser_wait and browser_screenshot take a selector too.
+            Err(e) => failed(name, &with_selector_hint(e.to_string()), opened_first),
         }
     }
 }
@@ -1566,18 +1568,6 @@ mod tests {
             assert_eq!(refused(compact(bad)).await, json!(format!("steps item 2: each must be {form}")));
         }
         assert_eq!(
-            refused(compact(json!([["click_xy", 1, 2], ["wait", 2500]]))).await,
-            json!(
-                "steps item 2: there is no wait step. End the steps before it, call browser_wait (a selector, text or seconds), then browser_act again with the rest."
-            )
-        );
-        assert_eq!(
-            refused(compact(json!([["scroll", 0, 400]]))).await,
-            json!(
-                "steps item 1: scroll takes one number, deltaY (pixels down, negative for up): [\"scroll\", 400]."
-            )
-        );
-        assert_eq!(
             refused(json!({ "pageId": "p" })).await,
             json!("browser_act needs steps, or action with its fields.")
         );
@@ -1606,6 +1596,20 @@ mod tests {
         assert!(!plan(json!({ "steps": [["click", "#a"]], "snapshot": false })).2);
         // The older form keeps its snapshot opt-in.
         assert!(!plan(json!({ "action": "click", "selector": "#a" })).2);
+    }
+
+    /// A pause written as a step, and a scroll with two numbers, say what to do instead of listing every form.
+    #[test]
+    fn a_wait_step_or_two_number_scroll_says_what_to_do() {
+        assert_eq!(
+            act_step(&json!(["wait", 2500]), 2).unwrap_err(),
+            "steps item 2: there is no wait step. Call browser_wait (a selector, text or seconds) between two browser_act calls."
+        );
+        assert_eq!(
+            act_step(&json!(["scroll", 0, 400]), 1).unwrap_err(),
+            "steps item 1: scroll takes one number, deltaY (pixels down, negative for up): [\"scroll\", 400]."
+        );
+        assert_eq!(act_step(&json!(["scroll", 400]), 1).unwrap()["deltaY"], json!(400));
     }
 
     /// Chrome's refusal of a Playwright selector says what a selector is; any other failure is as it was.
