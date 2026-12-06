@@ -327,8 +327,8 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   `PHANTAB_TEST_*`. `RUST_LOG` is not passed. Unless the Bitwarden config sets `proxy`, which replaces
   them for every `bw`, whoever set the environment of the client that starts the service chooses the
   proxy every sign-in's `bw` uses until the service stops. That proxy sees the server's name and when
-  `bw` syncs. It can stall a sync, and the sign-in is `busy`, or refuse it, and the local copy
-  answers, not refreshed, until the service restarts. `bw`'s TLS checks still hold (SR-65), so over an
+  `bw` syncs. It can stall or refuse a sync, and the local copy answers, not refreshed, until the
+  service restarts. `bw`'s TLS checks still hold (SR-65), so over an
   `https` server it reads no vault data (phantab's `server` setting must be `https`, but a reused CLI
   login keeps the server it had). That is someone who can already run programs as the owner. It runs
   in the runtime dir, not the client's folder (a `PHANTAB_RUNTIME` given relative is passed in full),
