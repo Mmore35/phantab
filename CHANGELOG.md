@@ -11,6 +11,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
   field that is not a new password first. Any other second password field, a new password in the same
   form, in no form or in another frame, is still refused [29].
+- The gate's `provider_conformance` canary test read every file changed in the shared temp folder while
+  it ran. Beside other gates' browser profiles, that grew past 10 GB and the test never ended. It now
+  reads only temp entries made during the test, which is where anything Phantab wrote would be. A
+  canary planted there still fails it.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
