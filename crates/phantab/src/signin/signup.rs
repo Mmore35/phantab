@@ -98,8 +98,9 @@ fn choose(s: Scan) -> Result<Found, Outcome> {
     Err(Outcome::with("not-a-sign-up", refused.unwrap_or("no-field")))
 }
 
-/// Whether `action` sends to `page`'s host or a host above or below it (`www.` and `accounts.` of one
-/// site). Never a bare top-level name: `co.uk` is not a site.
+/// Whether `action` sends to `page`'s host or a host above or below it (`a.test` and `accounts.a.test`).
+/// Two hosts beside each other, `www.a.test` and `accounts.a.test`, are not. Never a bare top-level name:
+/// `co.uk` is not a site.
 fn same_site(action: &str, page: &str) -> bool {
     let under =
         |a: &str, b: &str| b.contains('.') && a.strip_suffix(b).is_some_and(|rest| rest.ends_with('.'));

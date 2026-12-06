@@ -11,6 +11,17 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
   field that is not a new password first. Any other second password field, a new password in the same
   form, in no form or in another frame, is still refused [29].
+- `browser_sign_in` refused Amazon's email step as `not-sign-in-step`: its Continue is a submit with
+  no words of its own, named by `aria-labelledby`. A control's name now includes the text its
+  `aria-labelledby` points to, as a screen reader reads it [33].
+- `browser_sign_in` called Craigslist's login form a `no-clear-submit` wall because "E-mail a login link"
+  sat beside "Log in". A submit with its own `formaction` posts somewhere other than the form, so among
+  several sign-in submits it is now passed over; two of the form's own submits with different words
+  are still a wall [33].
+- `browser_wait` for a selector or text gave up after 15 s whatever `seconds` asked for. It now waits up
+  to `seconds` (at most 60, as a plain pause), 15 s when left out [33].
+- A Bitwarden sign-in whose `bw sync` hung answered `busy` although the local copy could answer. The
+  sync now stops with 20 s left, as much as the list after it needs, and the local copy answers [33].
 - The gate's `provider_conformance` canary test read every file changed in the shared temp folder while
   it ran. Beside other gates' browser profiles, that grew past 10 GB and the test never ended. It now
   reads only temp entries made during the test, which is where anything Phantab wrote would be. A
