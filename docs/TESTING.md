@@ -49,7 +49,7 @@ between the trees, before trusting a result: going back is the same trap the oth
 |---|---|
 | Format check | `cargo fmt --all --check` |
 | Everything `scripts/check.sh` gates (§ 3) | `scripts/check.sh` (Git Bash or macOS bash) |
-| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, then `cargo clippy --workspace --locked -- -D warnings` (test-seams off, as released) |
 | Lanes 1 and 3 (no Chrome) | `cargo test --workspace` |
 | One crate | `cargo test -p phantab-testkit` (or `-p phantab-cdp`, `-p phantab-window`, `-p phantab`) |
 | One file | `cargo test -p phantab --test bridge` |
@@ -150,6 +150,7 @@ repository's common git dir, so they stay after `git worktree remove`. The table
 |---|---|
 | format | `cargo fmt --all --check` |
 | lints | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| lints, release build | `cargo clippy --workspace --locked -- -D warnings`: test-seams off, so an item only test-seams code uses is caught |
 | SR-58 | every crate root outside `phantab-window` has `#![forbid(unsafe_code)]`; no `unsafe` block, fn, impl, extern or trait, and no `allow(unsafe_code)`, outside `phantab-window` |
 | SR-73 | `cargo tree -p phantab -e normal,build,features --target all` names no `test-seams`: the release build leaves the feature off |
 | SR-55 | `cargo deny check` |
