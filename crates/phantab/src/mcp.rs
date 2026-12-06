@@ -721,10 +721,15 @@ fn act_plan(
 /// that it is not valid.
 const NOT_CSS: &str = "A selector is CSS, as document.querySelector reads it: Playwright's text=, :has-text() and >> nth= are not. For a control found by its text, take its x,y from browser_snapshot and use [\"click_xy\", x, y] (scroll to it first if it is marked offscreen).";
 
-/// `said`, with what a selector must be when it says Chrome refused one. A page cannot write this
-/// message: phantab's page scripts run in an isolated world.
-fn with_selector_hint(said: String) -> String {
-    if said.contains("is not a valid selector") { format!("{said} {NOT_CSS}") } else { said }
+/// `said`, with what a selector must be when `error` says Chrome refused one. Only Chrome's refusal is
+/// read: a covered click's error names what covers the element, which the page chose (an `id` can read
+/// "is not a valid selector"), as `engine::ops::unconfirmed` also says.
+fn with_selector_hint(said: String, error: &str) -> String {
+    if !error.contains(phantab_cdp::COVERED_PREFIX) && error.contains("is not a valid selector") {
+        format!("{said} {NOT_CSS}")
+    } else {
+        said
+    }
 }
 
 /// What `act`'s `steps` must be, said when they are not.
@@ -963,22 +968,24 @@ impl Server {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
-            let said = match rpc("act", Value::Object(step), &self.client, true).await {
+            let e = match rpc("act", Value::Object(step), &self.client, true).await {
                 Ok(value) => {
                     lines.push(self.answer("act", value, page.clone(), false));
                     continue;
                 }
-                Err(e) if total == 1 => e.to_string(),
-                Err(e) => {
-                    let done = match i {
-                        0 => "none before it was done".to_owned(),
-                        1 => "the 1 before it was done".to_owned(),
-                        n => format!("the {n} before it were done"),
-                    };
-                    format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
-                }
+                Err(e) => e.to_string(),
             };
-            let said = with_selector_hint(said);
+            let said = if total == 1 {
+                e.clone()
+            } else {
+                let done = match i {
+                    0 => "none before it was done".to_owned(),
+                    1 => "the 1 before it was done".to_owned(),
+                    n => format!("the {n} before it were done"),
+                };
+                format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
+            };
+            let said = with_selector_hint(said, &e);
             // The snapshot asked for comes after a failure too: in climb
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
@@ -1185,8 +1192,12 @@ impl Server {
                 };
                 result(json!({ "content": [content] }))
             }
-            // browser_wait and browser_screenshot take a selector too.
-            Err(e) => failed(name, &with_selector_hint(e.to_string()), opened_first),
+            // browser_wait and browser_screenshot take a selector too; no other tool's failure gets the hint.
+            Err(e) if matches!(method, "wait" | "screenshot") => {
+                let e = e.to_string();
+                failed(name, &with_selector_hint(e.clone(), &e), opened_first)
+            }
+            Err(e) => failed(name, &e.to_string(), opened_first),
         }
     }
 }
@@ -1616,8 +1627,21 @@ mod tests {
     #[test]
     fn a_refused_selector_says_it_must_be_css() {
         let chrome = "SyntaxError: Failed to execute 'querySelector' on 'Document': 'text=Delete product' is not a valid selector.";
-        assert_eq!(with_selector_hint(chrome.to_owned()), format!("{chrome} {NOT_CSS}"));
-        assert_eq!(with_selector_hint("#nowhere: not found".to_owned()), "#nowhere: not found");
+        assert_eq!(with_selector_hint(chrome.to_owned(), chrome), format!("{chrome} {NOT_CSS}"));
+        // A step's failure is read by its own error, not by the "Step 2 of 3" line around it.
+        let said =
+            format!("Step 2 of 3 (click text=Delete product) failed, the 1 before it was done: {chrome}");
+        assert_eq!(with_selector_hint(said.clone(), chrome), format!("{said} {NOT_CSS}"));
+        assert_eq!(
+            with_selector_hint("#nowhere: not found".to_owned(), "#nowhere: not found"),
+            "#nowhere: not found"
+        );
+        // What covers the element is named by the page, which can give an overlay this id.
+        let covered = format!(
+            "{}<div#is not a valid selector>, so the click was not sent.",
+            phantab_cdp::COVERED_PREFIX
+        );
+        assert_eq!(with_selector_hint(covered.clone(), &covered), covered);
     }
 
     /// The steps phase 4 added: an upload's paths become files, a dialog's third item its text.
