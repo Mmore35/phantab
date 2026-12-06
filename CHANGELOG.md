@@ -22,6 +22,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   to `seconds` (at most 60, as a plain pause), 15 s when left out [33].
 - A Bitwarden sign-in whose `bw sync` hung answered `busy` although the local copy could answer. The
   sync now stops with 20 s left, as much as the list after it needs, and the local copy answers [33].
+- The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
+  detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
+  and reads the draft after `browser_resume` [36].
 - A closed page's hidden window, kept 30 s for its client's next open, was closed 30 s after the first
   close of its tab instead of its own: a client still opening and closing pages after that lost the
   window between a close and its next open, and waited for a new one. Each keep now ends on its own
