@@ -14,6 +14,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt as _};
 use serde_json::{Value, json};
 
+use crate::engine::NOT_A_SELECTOR;
 use crate::paths;
 use crate::runtime::rpc;
 
@@ -765,10 +766,30 @@ fn is_playwright(selector: &str) -> bool {
 /// Chrome's refusal of that very selector (`'<selector>' is not a valid selector`). The decision rests on
 /// the agent's own selector: an error's text can carry words the page chose (a covering element's id, a
 /// select's option labels), so a page could otherwise add the hint to a failure that had nothing to do
-/// with a selector. Other invalid CSS keeps Chrome's message alone.
+/// with a selector. Other invalid CSS keeps Chrome's message alone. A refusal too long for the service's
+/// limit echoes only the selector's start, ending in `…` (`engine::cut_thrown`); that start, at least
+/// [`CUT_SELECTOR_MIN`] characters of it, counts as the selector.
 fn with_selector_hint(said: String, selectors: &[&str], error: &str) -> String {
-    let refused = |s: &&str| is_playwright(s) && error.contains(&format!("'{s}' is not a valid selector"));
+    let refused = |s: &&str| {
+        is_playwright(s) && (error.contains(&format!("'{s}{NOT_A_SELECTOR}")) || refused_cut(s, error))
+    };
     if selectors.iter().any(refused) { format!("{said} {NOT_CSS}") } else { said }
+}
+
+/// The fewest characters of a selector a cut refusal must echo to count as that selector's.
+const CUT_SELECTOR_MIN: usize = 100;
+
+/// Whether `error` holds `'<start>…' is not a valid selector`, `<start>` being the first
+/// [`CUT_SELECTOR_MIN`] or more characters of `selector` (and not all of it).
+fn refused_cut(selector: &str, error: &str) -> bool {
+    let Some(end) = error.find(&format!("…{NOT_A_SELECTOR}")) else { return false };
+    let before = &error[..end];
+    before.match_indices('\'').any(|(q, _)| {
+        let start = &before[q + 1..];
+        start.len() < selector.len()
+            && selector.starts_with(start)
+            && start.chars().count() >= CUT_SELECTOR_MIN
+    })
 }
 
 /// What `act`'s `steps` must be, said when they are not.
@@ -1007,9 +1028,10 @@ impl Server {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
-            // Only the step's `selector`: a drag's `to` is looked up through a retry that turns Chrome's refusal
-            // into a timeout (`with_located`), so no refusal of it reaches here.
-            let selector = step.get("selector").and_then(Value::as_str).map(str::to_owned);
+            // The step's `selector` and a drag's `to`: Chrome's refusal of either reaches here as it is
+            // (`with_located` fails at once on it).
+            let selectors: Vec<String> =
+                ["selector", "to"].iter().filter_map(|k| step.get(*k)?.as_str().map(str::to_owned)).collect();
             let e = match rpc("act", Value::Object(step), &self.client, true).await {
                 Ok(value) => {
                     lines.push(self.answer("act", value, page.clone(), false));
@@ -1027,7 +1049,8 @@ impl Server {
                 };
                 format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
             };
-            let said = with_selector_hint(said, &selector.as_deref().into_iter().collect::<Vec<_>>(), &e);
+            let said =
+                with_selector_hint(said, &selectors.iter().map(String::as_str).collect::<Vec<_>>(), &e);
             // The snapshot asked for comes after a failure too: in climb
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
@@ -1697,11 +1720,26 @@ mod tests {
         let chrome = refusal("text=B");
         let said = format!("Step 2 of 3 (click text=B) failed, the 1 before it was done: {chrome}");
         assert_eq!(with_selector_hint(said.clone(), &["text=B"], &chrome), format!("{said} {NOT_CSS}"));
+        // A drag's `to` is a selector too: its refusal gets the hint whichever of the two it was.
+        assert_eq!(
+            with_selector_hint(chrome.clone(), &["#a", "text=B"], &chrome),
+            format!("{chrome} {NOT_CSS}")
+        );
         // Another failure, or a refused selector that is not Playwright's, keeps its own message.
         let none = "text=Delete product: not found";
         assert_eq!(with_selector_hint(none.to_owned(), &["text=Delete product"], none), none);
         let bad = refusal("#[");
         assert_eq!(with_selector_hint(bad.clone(), &["#["], &bad), bad);
+        // A selector too long for the service's limit is echoed cut short (`engine::cut_thrown`), and
+        // still gets the hint; a cut start that is not the selector's, or too short, does not.
+        let long = format!("button:has-text('{}')", "x".repeat(300));
+        let cut = crate::engine::cut_thrown(&refusal(&long));
+        assert!(cut.contains("…' is not a valid selector"), "{cut}");
+        assert_eq!(with_selector_hint(cut.clone(), &[&long], &cut), format!("{cut} {NOT_CSS}"));
+        let other = format!("button:has-text('{}')", "y".repeat(300));
+        assert_eq!(with_selector_hint(cut.clone(), &[&other], &cut), cut);
+        let stub = refusal("button:has-text('x…");
+        assert_eq!(with_selector_hint(stub.clone(), &[&long], &stub), stub);
         assert_eq!(with_selector_hint(bad.clone(), &[], &bad), bad);
         // Playwright's characters inside quotes, brackets or escapes are valid CSS.
         for css in [
