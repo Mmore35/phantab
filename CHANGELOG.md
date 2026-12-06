@@ -22,6 +22,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   to `seconds` (at most 60, as a plain pause), 15 s when left out [33].
 - A Bitwarden sign-in whose `bw sync` hung answered `busy` although the local copy could answer. The
   sync now stops with 20 s left, as much as the list after it needs, and the local copy answers [33].
+- The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
+  detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
+  and reads the draft after `browser_resume` [36].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
