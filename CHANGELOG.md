@@ -25,6 +25,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
   detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
   and reads the draft after `browser_resume` [36].
+- `browser_act` said only "not a valid selector" when an agent wrote a Playwright selector
+  (`text=`, `:has-text()`, `>> nth=`), and listed every step form for a `["wait", ms]` step or a
+  two-number `["scroll", 0, 400]`; agents retried by guessing. A refused Playwright selector, in
+  `browser_act`, `browser_wait` or `browser_screenshot`, now says a selector is CSS and to use the
+  snapshot's x,y with `click_xy` for a control found by its text; a wait step says to call `browser_wait`
+  between two acts, and a two-number scroll says it takes deltaY alone. The tool's description says a
+  selector is CSS [38].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
