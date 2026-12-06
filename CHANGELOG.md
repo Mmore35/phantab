@@ -34,9 +34,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   selector is CSS [38].
 - After Chrome reset its protected settings, as it did once at a restart, every tool was refused with
   "lists the phantab bridge without its folder yet. Wait a few seconds after installing". Waiting never
-  ends that: the reset removes every extension's folder from the profile and turns Developer mode off.
-  The error now says to turn Developer mode on and press Reload on the bridge at chrome://extensions,
-  or to load the bridge's folder again, before Chrome restarts [39].
+  ends that: the reset drops every extension's folder from the profile's settings and turns Developer
+  mode off. The error now says to turn Developer mode on and click the bridge's reload button at
+  chrome://extensions, or to load the bridge's folder again, before Chrome restarts [39].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].

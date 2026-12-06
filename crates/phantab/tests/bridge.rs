@@ -410,7 +410,7 @@ fn a_same_id_extension_from_another_folder_is_refused() {
     let ProfileCheck::Failed { final_, error } = check() else { panic!("a record without a folder passed") };
     assert!(!final_, "{error}");
     assert!(
-        error.contains("turn on Developer mode and press Reload")
+        error.contains("turn on Developer mode and click the phantab bridge's reload button")
             && error.contains(&ext.display().to_string()),
         "{error}"
     );
@@ -678,7 +678,11 @@ fn every_allowed_profile_uses_its_own_copy_and_no_other_profile_lists_one() {
     let ProfileCheck::Failed { final_, error } = check("Profile 2") else { panic!("no folder passed") };
     assert!(!final_, "{error}");
     let (work_dir, usual_dir) = (work.display().to_string(), usual.display().to_string());
-    assert!(error.contains("Chrome profile folder Profile 2") && error.contains(&work_dir), "{error}");
+    assert!(
+        error.contains("Chrome profile folder Profile 2 lists the phantab bridge without its folder")
+            && error.contains(&work_dir),
+        "{error}"
+    );
     assert!(!error.replace(&work_dir, "").contains(&usual_dir), "{error}");
 
     prefs("Profile 2", Some(&work));
