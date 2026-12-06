@@ -18,6 +18,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   and to use the snapshot's x,y with `click_xy` for a control found by its text; a wait step says to
   call `browser_wait` between two acts, and a two-number scroll says it takes deltaY alone. The tool's
   description says a selector is CSS.
+- `browser_wait` for a selector or text gave up after 15 s whatever `seconds` said, though agents asked
+  for 20 to 60 s on slow pages (41 such calls in a week of transcripts), and a short `seconds` still waited
+  15 s. `seconds` now bounds that wait too (default 15, at most 60), and the description says so.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].

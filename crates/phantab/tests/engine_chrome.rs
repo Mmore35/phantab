@@ -355,6 +355,10 @@ async fn shared_pages_through_the_service_ownership_site_locks_waits_actions_and
     assert!(
         lane.err("wait", json!({ "pageId": w }), "c").await.contains("selector, visible text or seconds")
     );
+    // seconds bounds a selector wait too: a 1 s wait for what never comes gives up well before the 15 s default.
+    let t = Instant::now();
+    let gave_up = lane.err("wait", json!({ "pageId": w, "selector": "#never", "seconds": 1 }), "c").await;
+    assert!(t.elapsed() < Duration::from_secs(8), "{gave_up} after {:?}", t.elapsed());
     // A page closed during a wait says so promptly.
     let waiting = {
         let (port, token) = (lane.svc.endpoint.port, lane.svc.endpoint.token.clone());

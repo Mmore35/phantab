@@ -631,14 +631,14 @@ impl Engine {
             .collect::<Vec<_>>()
             .join(" + ");
         let check_args = [selector.unwrap_or(Value::Null), text.unwrap_or(Value::Null)];
+        // seconds bounds a selector or text wait too: agents ask for 20 to 60 s on slow pages, and a fixed 15 s
+        // gave up on them early (2026-12-06 transcript sweep: 41 such calls).
+        let within = seconds.map_or(Duration::from_secs(15), |s| Duration::from_secs_f64(s.min(60.0)));
         let waited = self
             .cdp(&r, None, |page, signal| {
                 let label = label.clone();
                 let check_args = check_args.clone();
-                async move {
-                    poll_until(&page, &label, PRESENT, &check_args, Duration::from_secs(15), Some(&signal))
-                        .await
-                }
+                async move { poll_until(&page, &label, PRESENT, &check_args, within, Some(&signal)).await }
             })
             .await;
         if let Err(e) = waited {
