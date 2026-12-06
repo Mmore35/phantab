@@ -359,6 +359,7 @@ async fn shared_pages_through_the_service_ownership_site_locks_waits_actions_and
     let t = Instant::now();
     let gave_up = lane.err("wait", json!({ "pageId": w, "selector": "#never", "seconds": 1 }), "c").await;
     assert!(t.elapsed() < Duration::from_secs(8), "{gave_up} after {:?}", t.elapsed());
+    assert!(gave_up.contains("not found after 1 s"), "{gave_up}");
     // A page closed during a wait says so promptly.
     let waiting = {
         let (port, token) = (lane.svc.endpoint.port, lane.svc.endpoint.token.clone());
