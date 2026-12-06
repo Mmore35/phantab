@@ -579,6 +579,13 @@ async fn an_old_copy_syncs_first_and_a_failed_sync_still_answers() {
     h.control(&json!({"lastSync": null}));
     assert_eq!(h.ask(vec!["password"]).await, json!({"status": "ok"}));
     assert_eq!(h.commands(), ["status", "list"]);
+    // A sync that hangs is cut off with 20 s left, and the local copy answers instead of `busy`.
+    let k = Fake::new();
+    k.control(&json!({"lastSync": null, "delayMs": {"sync": 60_000}}));
+    let started = Instant::now();
+    let (label, _) = k.ask_with(&json!({}), &[PAGE], None, None, vec!["password"], 23_000).await;
+    assert_eq!(label, json!({"status": "ok"}), "a slow sync: the local copy answers");
+    assert!(started.elapsed().as_secs() < 15, "the sync was cut off early: {:?}", started.elapsed());
 }
 
 #[tokio::test]
