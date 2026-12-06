@@ -725,23 +725,33 @@ const NOT_CSS: &str = "A selector is CSS, as document.querySelector reads it: Pl
 /// reads it as syntax: outside quoted strings, `[...]` and backslash escapes, all of which can hold those
 /// characters in valid CSS (`[aria-label=">> next"]`).
 fn is_playwright(selector: &str) -> bool {
+    /// Moves past the `close` that ends what was just opened. An escaped character never closes it, and
+    /// inside `[...]` neither does a `]` in a quoted value (`[title="[1] >> Next"]`).
+    fn skip(chars: &mut std::str::Chars, close: char) {
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                c if c == close => return,
+                '"' | '\'' if close == ']' => skip(chars, c),
+                _ => {}
+            }
+        }
+    }
     let mut syntax = String::with_capacity(selector.len());
     let mut chars = selector.trim_start().chars();
     while let Some(c) = chars.next() {
-        let close = match c {
+        match c {
             '\\' => {
                 chars.next();
-                None
             }
-            '"' | '\'' => Some(c),
-            '[' => Some(']'),
+            '"' | '\'' => skip(&mut chars, c),
+            '[' => skip(&mut chars, ']'),
             c => {
                 syntax.push(c);
                 continue;
             }
-        };
-        if let Some(close) = close {
-            chars.by_ref().find(|&q| q == close);
         }
         syntax.push(' ');
     }
@@ -1699,8 +1709,20 @@ mod tests {
         assert_eq!(with_selector_hint(bad.clone(), &["#["], &bad), bad);
         assert_eq!(with_selector_hint(bad.clone(), &[], &bad), bad);
         // Playwright's characters inside quotes, brackets or escapes are valid CSS.
-        for css in [r#"[aria-label=">> next"]"#, r"[title=':has-text(x)']", r"a\>>b", r#"a[href="text=x"]"#] {
+        for css in [
+            r#"[aria-label=">> next"]"#,
+            r"[title=':has-text(x)']",
+            r"a\>>b",
+            r#"a[href="text=x"]"#,
+            r#"a[title="[1] >> Next"]"#,
+            r#"[title="a] >> b"]"#,
+            r#"[title="a\" >> b"]"#,
+        ] {
             assert!(!is_playwright(css), "{css}");
+        }
+        // A `]` or a quote inside a quoted value does not end it, so what follows is still read as syntax.
+        for playwright in [r#"[title="]"] >> nth=0"#, r"[title='it\'s'] >> nth=0"] {
+            assert!(is_playwright(playwright), "{playwright}");
         }
         // Page-chosen words in an error never add it: a covering element's id or a select's option label,
         // whether the agent's selector is plain CSS or holds Playwright's characters where CSS allows them.
