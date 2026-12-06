@@ -11,6 +11,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
   field that is not a new password first. Any other second password field, a new password in the same
   form, in no form or in another frame, is still refused [29].
+- A hand-off's window (`browser_show`, a verification check) could open right behind the app the owner
+  was using, out of sight, while the result read as shown: Windows refuses a background program the
+  foreground, and Chrome's focus with it. The window now comes up above the owner's other windows
+  without taking their keyboard, even from their own Chrome window, and fills the screen without being
+  maximized. When something still covers it, its taskbar button flashes and the result says
+  `onScreen: false`, with a `note` on what to tell the owner [32].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
