@@ -3,6 +3,25 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.3 (unreleased)
+
+### Fixed
+- A site's own "I am human" box is a check for the owner, as on Amazon's `/checkpoint/continue`, which
+  has no provider frame and only the site's name for a title. `browser_show {verification:true}` said
+  "No verification check is on this page." there, and nothing popped up. Now it is a wall when nothing
+  else in its form asks to be filled, which pops up after its grace and goes back once the owner
+  continues the page, and a widget in a form of fields until it is ticked. Both the debugger's read and
+  the detached hand-off's `lookQuiet` see it. A "Keep me signed in" box is not one. Phantab still never
+  ticks it.
+- A click by selector in a hidden agent window was a DOM `click()`: an untrusted click at 0,0 with no
+  pointer events, which sites' bot checks score, and Amazon walled the owner's account pages after a
+  run of them. It is now the same pressed and released pointer as in every other window.
+
+### Changed
+- `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
+  what it still cannot hide (an emulated viewport's window size, a pointer with no path, a navigation's
+  `Sec-Fetch-Site`).
+
 ## 0.6.2 (2026-11-30)
 
 ### Fixed

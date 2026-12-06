@@ -13,5 +13,35 @@
     const found = every.filter(f => f.name === name);
     byName[name] = { total: found.length, empty: found.filter(f => f.value.length === 0).length };
   }
-  return { wallTitle, fields: { total: fields.length, empty: fields.filter(f => f.value.length === 0).length }, byName, usable };
+  // A site's own "I am human" box, with no provider frame (Amazon's /checkpoint/continue, whose title is
+  // just the site's name): 'wall' when nothing else in its form asks to be filled, ticked or not, since such
+  // a page goes on only once the owner continues it; 'widget' in a form of fields until he ticks it.
+  let humanCheck = null;
+  try {
+    const flat = t => String(t ?? '').replace(/\s+/g, ' ').trim();
+    const says = /\b(i am|i.m) (a )?human\b|\b(i am|i.m) not a (ro)?bot\b/i;
+    const words = e => {
+      const out = [e.getAttribute('aria-label'), ...(e.labels ? [...e.labels].map(l => l.innerText) : [])];
+      for (const id of (e.getAttribute('aria-labelledby') || '').split(/\s+/)) if (id) out.push(document.getElementById(id)?.innerText);
+      if (e.getAttribute('role') === 'checkbox') out.push(e.innerText);
+      // Text set beside the box, as in <div><input type=checkbox> I am human</div>: its near ancestors while short
+      // and holding no other box, so a newsletter box beside a human one does not take its words.
+      for (let p = e.parentElement, i = 0; p && i < 3; p = p.parentElement, i++) {
+        if ([...p.querySelectorAll('input[type="checkbox"],[role="checkbox"]')].some(b => b !== e)) break;
+        const t = flat(p.innerText); if (t.length > 80) break; out.push(t);
+      }
+      return out.map(flat);
+    };
+    const entry = 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]),textarea,select';
+    for (const e of document.querySelectorAll('input[type="checkbox"],[role="checkbox"]')) {
+      if (!(seen(e) || (e.labels && [...e.labels].some(seen)))) continue;
+      if (!words(e).some(t => says.test(t))) continue;
+      const form = e.form || e.closest('form');
+      const others = form ? [...form.querySelectorAll(entry)].filter(f => f !== e && seen(f)).length : 0;
+      if (others === 0) { humanCheck = 'wall'; break; }
+      const ticked = e instanceof HTMLInputElement ? e.checked : e.getAttribute('aria-checked') === 'true';
+      if (!ticked) humanCheck = 'widget';
+    }
+  } catch { humanCheck = null; }
+  return { wallTitle, fields: { total: fields.length, empty: fields.filter(f => f.value.length === 0).length }, byName, usable, humanCheck };
 }
