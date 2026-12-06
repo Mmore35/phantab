@@ -25,10 +25,10 @@
   const passwords=inputs.filter(el=>type(el)==='password'&&!isCode(el));
   const editable=el=>!el.disabled&&!el.readOnly;
   const fresh=el=>auto(el).includes('new-password');
-  // A page can hold a sign-in form beside a sign-up form (Hacker News's /login): take the field that is not a new password first.
+  // phantab: a page can hold a sign-in form beside a sign-up form (Hacker News's /login): take the field that is not a new password first.
   const password=passwords.find(el=>editable(el)&&!fresh(el))||passwords.find(editable)||null;
-  // What says this is no sign-in is read in the chosen field's form, so the sign-up form beside it does not count; a field in no form still counts every password on the page.
-  const mine=password?.form?passwords.filter(el=>el.form===password.form):passwords;
+  // phantab: what says this is no sign-in leaves out only another form that itself asks for a new password; every other password field on the page, one in no form among them, still counts.
+  const mine=passwords.filter(el=>!password?.form||el.form===password.form||!el.form||!passwords.some(o=>o.form===el.form&&fresh(o)));
   const codes=inputs.filter(el=>['text','tel','number','password'].includes(type(el))&&isCode(el)&&editable(el));
   const code=codes[0]||null;
   const hinted=el=>auto(el).includes('username')||auto(el).includes('email')||type(el)==='email'||USER.test(named(el));

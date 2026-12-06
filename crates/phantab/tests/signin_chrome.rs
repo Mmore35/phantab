@@ -287,9 +287,16 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
     });
 
-    for page in ["change", "noform-signup"] {
-        case!(format!("/{page}, a new password in the same form or in no form, is still not a sign-in"), async {
-            let mut want = status_reason("not-a-sign-in", "new-password");
+    for (page, reason) in [
+        ("change", "new-password"),
+        ("noform-signup", "new-password"),
+        ("beside-loose", "new-password"),
+        ("form-attr", "new-password"),
+        ("framed-signup", "new-password"),
+        ("beside-unmarked", "two-passwords"),
+    ] {
+        case!(format!("/{page}, a new password or a second password that is not another sign-up form's, is still not a sign-in"), async {
+            let mut want = status_reason("not-a-sign-in", reason);
             want["next"] = json!("browser_sign_up");
             assert_eq!(cx.once(page).await, want);
             assert_eq!(cx.requests().len(), 0);
