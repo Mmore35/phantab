@@ -322,7 +322,7 @@ Smaller, cheaper tool results.
 ### Changed
 - MCP snapshots are plain lines, not JSON [37].
 - A repeat snapshot of a page shows only what changed [38].
-- Page ids are shown short, and unchanged page fields only once [40].
+- Page ids are shown short, and unchanged page fields only once [39].
 - Snapshot links on the page's own origin are written as paths [36].
 
 ### Added
