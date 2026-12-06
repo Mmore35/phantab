@@ -10,7 +10,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   News's login page does, as `new-password`: it read the new-password and two-passwords signs across the
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
   field that is not a new password first. Any other second password field, a new password in the same
-  form, in no form or in another frame, is still refused.
+  form, in no form or in another frame, is still refused [29].
+
+### Security
+- pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
 
 ## 0.6.2 (2026-11-30)
 
