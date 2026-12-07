@@ -79,8 +79,8 @@ deadline: the provider budget (45 s) or what is left of the fill budget, whichev
    starts with it (§ Running bw).
 4. `bw status --raw` with that session: anything but `unlocked` is `locked`.
 5. If the copy is older than `syncAfterSeconds` (or never synced) and more than 20 s are left,
-   `bw sync`. A failed sync is fine (offline: the local copy answers); one that runs out the clock is
-   `busy`.
+   `bw sync`, given all but the last 20 s. A failed sync is fine (offline: the local copy answers), and
+   so is a slow one: it is stopped there and the local copy answers.
 6. `bw list items --url <top page> --raw`. Parsed at once; the raw bytes are wiped, and the parsed list
    is wiped when the call ends.
 7. Choose one login (§ Matching).
@@ -313,7 +313,7 @@ device. Pointing `dataDir` at an existing CLI folder reuses that login instead.
   which has them only if the client that started it did (SR-14): an agent's MCP server (from its harness)
   or Chrome's native host (from Chrome's; on macOS a Chrome opened from the Dock has none of the shell's
   settings). `connect` runs in the owner's terminal, so it can sync while the service's `bw` cannot: a
-  sync the network refuses leaves the local copy answering, not refreshed, and one that stalls is `busy`.
+  sync the network refuses or stalls leaves the local copy answering, not refreshed.
   Restarting the service does not fix that, since the extension reconnects within a second and its native
   host starts the service again with Chrome's environment. So on a network that needs a proxy, set
   `proxy` (§ Config) and run `phantab shutdown`: every `bw` then gets it, on Windows and macOS alike,

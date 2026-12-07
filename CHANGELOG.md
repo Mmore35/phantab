@@ -16,13 +16,50 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
   field that is not a new password first. Any other second password field, a new password in the same
   form, in no form or in another frame, is still refused [29].
+- `browser_sign_in` refused Amazon's email step as `not-sign-in-step`: its Continue is a submit with
+  no words of its own, named by `aria-labelledby`. A control's name now includes the text its
+  `aria-labelledby` points to, as a screen reader reads it [33].
+- `browser_sign_in` called Craigslist's login form a `no-clear-submit` wall because "E-mail a login link"
+  sat beside "Log in". A submit with its own `formaction` posts somewhere other than the form, so among
+  several sign-in submits it is now passed over; two of the form's own submits with different words
+  are still a wall [33].
+- `browser_wait` for a selector or text gave up after 15 s whatever `seconds` asked for. It now waits up
+  to `seconds` (at most 60, as a plain pause), 15 s when left out [33].
+- A Bitwarden sign-in whose `bw sync` hung answered `busy` although the local copy could answer. The
+  sync now stops with 20 s left, as much as the list after it needs, and the local copy answers [33].
+- The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
+  detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
+  and reads the draft after `browser_resume` [36].
+- `browser_act` said only "not a valid selector" when an agent wrote a Playwright selector
+  (`text=`, `:has-text()`, `>> nth=`), and listed every step form for a `["wait", ms]` step or a
+  two-number `["scroll", 0, 400]`; agents retried by guessing. A refused Playwright selector, in
+  `browser_act`, `browser_wait` or `browser_screenshot`, now says a selector is CSS and to use the
+  snapshot's x,y with `click_xy` for a control found by its text; a wait step says to call `browser_wait`
+  between two acts, and a two-number scroll says it takes deltaY alone. The tool's description says a
+  selector is CSS [38].
+- After Chrome reset its protected settings, as it did once at a restart, every tool was refused with
+  "lists the phantab bridge without its folder yet. Wait a few seconds after installing". Waiting never
+  ends that: the reset drops every extension's folder from the profile's settings and turns Developer
+  mode off. The error now says to turn Developer mode on and click the bridge's reload button at
+  chrome://extensions, or to load the bridge's folder again, before Chrome restarts [39].
+- A drag whose `to` selector Chrome refused retried it for the locator's 10 s and then said the drag
+  "may still have landed". A refused selector, the drag's `from` or `to` or any act's, now fails at
+  once with Chrome's words, and a refused Playwright `to` gets [38]'s hint too [40].
+- A Playwright selector longer than about 225 characters lost [38]'s hint: the 300-character cut of a
+  thrown error took Chrome's "is not a valid selector" off the end. The cut now shortens the echoed
+  selector and keeps Chrome's words after it [40].
+- A refused `phantab shutdown` said "Active pages remain." without naming them. It now gives their
+  count and the first five pageIds, marks an orphaned hand-off, and says to ask the owner, then clear it
+  with `browser_resume` and `ownerConfirmed` once they confirm, then `browser_close` [40].
+- `fill` on a React-controlled input appended to the old text: the clear before typing did not reach
+  React, whose re-render on focus put the old value back. The clear now goes through the input's own
+  value setter and is followed by an `input` event, as a clear that is the whole fill is by `input`
+  and `change` [40].
+- A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
+  test run; each run now has its own [40].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
-
-### Tests
-- The DevTools acceptance test expects a page handed to the owner to refuse its agent's snapshot, as
-  it has since the detach on handover [27], and reads the draft back after `browser_resume` [28].
 
 ## 0.6.2 (2026-11-30)
 

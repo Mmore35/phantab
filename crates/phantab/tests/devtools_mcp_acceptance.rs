@@ -431,8 +431,8 @@ async fn agent_a_fills_saves_and_hands_over_a_framed_form_while_agent_b_fills_an
         assert!(!filled.contains("failed"), "{filled}");
         assert_shows(&b.ok("browser_snapshot", &json!({ "pageId": second, "full": true })), &b_fields);
         b.ok("browser_close", &json!({ "pageId": second }));
-        // The page stays the owner's until handback: A cannot read it (THREAT-MODEL SR-69: it is detached)
-        // or close it.
+        // The page stays the owner's until handback: detached, so A can neither read it (THREAT-MODEL
+        // SR-69) nor close it.
         let read = a.refused("browser_snapshot", &json!({ "pageId": page, "full": true }));
         assert!(read.contains("detached so the site sees an ordinary tab"), "{read}");
         let close = a.refused("browser_close", &json!({ "pageId": page }));

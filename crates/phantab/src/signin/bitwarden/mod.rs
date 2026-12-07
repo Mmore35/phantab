@@ -33,7 +33,8 @@ use super::seal::Request;
 use super::secret::{Scrubbed, Secret, Values};
 use super::source::{CreateRequest, Created, CredentialSource};
 
-/// The least time left in which a call still runs `bw sync` before it lists: the list after it must fit.
+/// The least time left in which a call still runs `bw sync` before it lists, and the time the sync leaves
+/// for the list after it.
 const SYNC_NEEDS: Duration = Duration::from_secs(20);
 
 /// What `bw status` says, without the email or server it also prints.
@@ -189,11 +190,12 @@ impl BitwardenSource {
             now_millis().saturating_sub(at) >= i64::try_from(c.sync_after.as_millis()).unwrap_or(i64::MAX)
         });
         if old_copy && deadline.saturating_duration_since(Instant::now()) > SYNC_NEEDS {
-            // Offline or refused, the local copy still answers; a sync that runs out the clock is `busy`.
-            match cli::run(c, &Call::new(&["sync"], Some(&session)), deadline).await {
-                Ran::TimedOut => return Err(Outcome::of("busy")),
+            // Offline, refused or slow, the local copy still answers. The sync gets only the time the list
+            // after it does not need: one given the whole deadline used it up and failed a sign-in that the
+            // local copy could have answered.
+            match cli::run(c, &Call::new(&["sync"], Some(&session)), deadline - SYNC_NEEDS).await {
                 Ran::Unpinned => return Err(Outcome::of("locked")),
-                Ran::Out(_) | Ran::Failed | Ran::TooBig => {}
+                Ran::Out(_) | Ran::Failed | Ran::TooBig | Ran::TimedOut => {}
             }
         }
         Ok(session)
