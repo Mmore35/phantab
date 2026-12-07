@@ -32,6 +32,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   snapshot's x,y with `click_xy` for a control found by its text; a wait step says to call `browser_wait`
   between two acts, and a two-number scroll says it takes deltaY alone. The tool's description says a
   selector is CSS [38].
+- After Chrome reset its protected settings, as it did once at a restart, every tool was refused with
+  "lists the phantab bridge without its folder yet. Wait a few seconds after installing". Waiting never
+  ends that: the reset drops every extension's folder from the profile's settings and turns Developer
+  mode off. The error now says to turn Developer mode on and click the bridge's reload button at
+  chrome://extensions, or to load the bridge's folder again, before Chrome restarts [39].
 - A drag whose `to` selector Chrome refused retried it for the locator's 10 s and then said the drag
   "may still have landed". A refused selector, the drag's `from` or `to` or any act's, now fails at
   once with Chrome's words, and a refused Playwright `to` gets [38]'s hint too [40].
