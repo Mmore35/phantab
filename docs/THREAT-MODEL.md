@@ -148,7 +148,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T46 | A provider's answer is replayed or rewritten. | SR-43 | L1, L6 |
 | T47 | The provider inherits secrets from the service's environment, or hangs, or floods. | SR-44 | L3 |
 | T48 | Any process asks the provider for a credential. | SR-11 (keep `pid`), SR-44 | L3 |
-| T49 | A *saved* credential is sent over HTTP, through a GET form, or into a pay or sign-up form. | SR-45; a sign-in button that also reads as paying ("Sign in and check out") is pressed at `parity` (the agent can press that button itself) and refused under `guardrails` `light` and `full`; `browser_sign_in` still refuses sign-up forms, and a sign-up's new password comes only from `browser_sign_up` (T90) | L3, L4 |
+| T49 | A *saved* credential is sent over HTTP, through a GET form, or into a pay or sign-up form. | SR-45; a sign-in button whose only pay word is "check out" ("Sign in and check out") is pressed at `parity` (the agent can press that button itself) and refused under `guardrails` `light` and `full`, and one that names a payment ("Log in and pay now") is refused at every setting; `browser_sign_in` still refuses sign-up forms, and a sign-up's new password comes only from `browser_sign_up` (T90) | L3, L4 |
 | T50 | The page moves between lookup and fill, and the value lands on another site. | SR-45 | L3 |
 | T51 | Repeated sends lock the account or brute-force it. | SR-46 | L3 |
 | T52 | The site echoes the value into the URL or page text. | SR-45 | L3 |
@@ -577,7 +577,8 @@ its anchored words and a test where it must not fire.
 - **SR-34** The page scripts read no `value` of an input
   or select, no textarea text, no frame that is not http(s), and keep the caps: 18000 text characters,
   180 elements, 500 shadow roots, 3 s per frame, reported through `framesUnread`, `framesSkipped` and
-  `elementsOmitted`. The caps are per call: a snapshot they cut says where the rest starts (`more`), and
+  `elementsOmitted`. The caps are per call: a snapshot whose text or controls they cut says where the
+  rest starts (`more`; a frame past the first 20 and a shadow root past 500 are not read on), and
   a call with its `textFrom` or `elementsFrom` reads the next part under the same caps and the same
   rules for what is read. A value SR-45 redacts is taken out of the text before the text is cut to a
   part, so no part starts or ends inside one and shows a piece of it. While a password is filled, reads and screenshots are blocked. The sign-in's scripts of
@@ -1069,9 +1070,10 @@ its anchored words and a test where it must not fire.
   pay, sign-up and new-password refused (each read from the forms sign-in types into or presses and
   the frame they are in, a card frame inside such a form included (a card field anywhere in that
   frame's document; while the frame's place cannot be read the answer is `not-ready`), never from a
-  form or frame it does not touch; a sign-in button that also reads as paying is pressed at `parity` alone and refused under
-  `guardrails` `light` and `full` before the provider is asked: *L4:
-  `sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_parity_and_never_one_that_only_pays`*),
+  form or frame it does not touch; a sign-in button whose only pay word is "check out" is pressed at
+  `parity` alone and refused under `guardrails` `light` and `full` before the provider is asked, and
+  one that names a payment is refused in every mode: *L4:
+  `sign_in_presses_a_sign_in_button_that_also_checks_out_only_at_parity_and_never_one_that_pays`*),
   `moved` re-check, owner-has-page re-check, the echo sweep,
   and stopped hosts checked before the provider is asked (the stops only under `guardrails: full`, as
   SR-46 says). phantab adds: the report's frame URL and ancestor origins must match Chrome's frame
@@ -1636,7 +1638,7 @@ These remain after every requirement holds. The README must say them in plain wo
 - **R7 Other extensions.** An extension with debugger or all-sites access can do anything phantab can
   in the profile. Quiet debugging hides its debugger use too (SR-49). An extension drawing into an
   open shadow root is read as page content.
-- **R8 Third-party frames and field values are read.** Snapshots read website frames, a payment frame included, and so do selector actions, which find their element in the main document first, then in each website frame. Displayed text is read, and so is whether a box or radio is ticked and which option a select shows. With `guardrails: parity` (the default), a snapshot also shows what each text field and editable area holds (`value=`, cut at 200 characters), so whatever a page or the owner typed there reaches the agent. It never shows a password field's value, nor any field whose `autocomplete` marks it as a password, card or one-time code, nor one whose name or id marks it as a secret: `pass`, `pwd`, `cvv`, `cvc` or a card number's spelling anywhere in it, unless the `pass` is inside one of a short list of ordinary words (`passengerName`, `passportNumber`, `bypassRoute` are shown), or `otp`, `ssn`, `secret` or `cc` with a number as a word of it (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`; `footprint`, `businessName` and `secretary` are shown, and so is a lower-case name with `otp` or `ssn` run into its middle, `myssnhere`), nor any field of a form that holds a new password, a card field, a code field or two password fields, in any mode. No value is shown while a sign-in's echo is marked (SR-45), while a sign-up's new password is on the page (SR-82), nor while a sign-in is under way on it. With `guardrails: light` or `full`, no value is read. *L1: `page_written_fields_are_cut`; L3: `framed_forms_are_filled_by_selector_and_show_their_values_at_parity`, `a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown`, `with_guardrails_on_no_value_is_shown_and_framed_controls_are_checked`.*
+- **R8 Third-party frames and field values are read.** Snapshots read website frames, a payment frame included, and so do selector actions, which find their element in the main document first, then in each website frame. Displayed text is read, and so is whether a box or radio is ticked and which option a select shows. With `guardrails: parity` (the default), a snapshot also shows what each text field and editable area holds (`value=`, cut at 200 characters), so whatever a page or the owner typed there reaches the agent. It never shows a password field's value, nor any field whose `autocomplete` marks it as a password, card or one-time code, nor one whose name or id marks it as a secret: `pwd`, `cvv`, `cvc` or a card number's spelling anywhere in it, or `pass` anywhere in it unless the word of the name it sits in is a whole ordinary word (`passengerName`, `passportNumber`, `bypassRoute` are shown; `passAgain`, `passagain`, `passEdit` and `lobbyPass` are hidden, though their letters spell `passage`, `passed` and `bypass`), or `otp`, `ssn`, `secret` or `cc` with a number as a word of it (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`; `footprint`, `businessName` and `secretary` are shown, and so is a lower-case name with `otp` or `ssn` run into its middle, `myssnhere`), nor any field of a form that holds a new password, a card field, a code field or two password fields, in any mode. No value is shown while a sign-in's echo is marked (SR-45), while a sign-up's new password is on the page (SR-82), nor while a sign-in is under way on it. With `guardrails: light` or `full`, no value is read. *L1: `page_written_fields_are_cut`; L3: `framed_forms_are_filled_by_selector_and_show_their_values_at_parity`, `a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown`, `with_guardrails_on_no_value_is_shown_and_framed_controls_are_checked`.*
 - **R9 Viewer fragment.** The viewer token sits in the `/view` URL fragment until the page strips it. An extension with access to that tab can read it first.
 - **R10 Provider parent check.** A provider that checks its parent process must expect
   `phantab serve`; one written for another parent fails closed, and sign-in answers `refused`.
