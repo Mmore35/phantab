@@ -1,0 +1,7 @@
+<!doctype html><title>Press</title><body style="font:16px sans-serif"><button id=b style="position:absolute;left:200px;top:150px;width:160px;height:50px">Press me</button><p id=out style="position:absolute;top:260px">none</p>
+<script>const seen = [];
+for (const t of ['pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) b.addEventListener(t, e => {
+  if (t === 'pointermove' && seen.some(s => s.startsWith('pointermove'))) return;
+  seen.push(t + ':' + e.isTrusted + (t === 'click' ? '@' + (e.clientX > 0 && e.clientY > 0 ? 'point' : 'none') + ' detail ' + e.detail : ''));
+  out.textContent = seen.join(' ');
+});</script></body>
