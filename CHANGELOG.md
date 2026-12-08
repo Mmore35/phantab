@@ -14,6 +14,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A call that reaches a service that is handing over is retried by the client for up to 30 s [24].
 - The extension reloads itself when a service of another version welcomes it and it holds nothing, so
   an update's extension files take effect without a trip to `chrome://extensions` [24].
+- `phantab --version` prints the installed build and exits. It needs no `PHANTAB_CLIENT` and starts
+  no service; before, it asked for a client ID. The install guides' Update step names it beside
+  `phantab status`, which gives the running service's `version` [28].
 
 ### Changed
 - The service and the bridge accept a range of protocol versions, so an older and a newer half keep
@@ -53,9 +56,18 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   to `seconds` (at most 60, as a plain pause), 15 s when left out [33].
 - A Bitwarden sign-in whose `bw sync` hung answered `busy` although the local copy could answer. The
   sync now stops with 20 s left, as much as the list after it needs, and the local copy answers [33].
+- The gate's `provider_conformance` canary test read every file changed in the shared temp folder while
+  it ran. Beside other gates' browser profiles, that grew past 10 GB and the test never ended. It now
+  reads only temp entries made during the test, which is where anything Phantab wrote would be. A
+  canary planted there still fails it [35].
 - The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
   detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
   and reads the draft after `browser_resume` [36].
+- A closed page's hidden window, kept 30 s for its client's next open, was closed 30 s after the first
+  close of its tab instead of its own: a client still opening and closing pages after that lost the
+  window between a close and its next open, and waited for a new one. Each keep now ends on its own
+  timer. It made the Chrome lane's `a_kept_window_takes_each_next_page_of_its_client` fail on a busy
+  machine [37].
 - `browser_act` said only "not a valid selector" when an agent wrote a Playwright selector
   (`text=`, `:has-text()`, `>> nth=`), and listed every step form for a `["wait", ms]` step or a
   two-number `["scroll", 0, 400]`; agents retried by guessing. A refused Playwright selector, in
@@ -83,6 +95,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   and `change` [40].
 - A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
   test run; each run now has its own [40].
+- `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
+  `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
