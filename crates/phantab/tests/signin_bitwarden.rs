@@ -350,6 +350,14 @@ async fn two_fits_are_ambiguous_until_the_agent_names_one() {
     let (label, opened) = f.ask_with(&json!({}), &[PAGE], Some("Home"), None, vec!["password"], 20_000).await;
     assert_eq!(label, json!({"status": "ok"}));
     assert_eq!(opened.unwrap().0, key_of(ID2));
+    // The owner knows the email he signs in with, not what he named the item: a username names it too.
+    let mut home = login(ID2, "Home", &json!([{"uri": "login.site.test"}]));
+    home["login"]["username"] = json!("owner@mail.test");
+    f.control(&json!({"items": [login(ID1, "Work", &json!([{"uri": "https://login.site.test"}])), home]}));
+    let (label, opened) =
+        f.ask_with(&json!({}), &[PAGE], Some("Owner@mail.test"), None, vec!["password"], 20_000).await;
+    assert_eq!(label, json!({"status": "ok"}));
+    assert_eq!(opened.unwrap().0, key_of(ID2));
     // A page that already used a login keeps it; another key is refused.
     let (label, _) = f.ask_with(&json!({}), &[PAGE], None, Some(key_of(ID1)), vec!["password"], 20_000).await;
     assert_eq!(label, json!({"status": "ok"}));
@@ -586,6 +594,33 @@ async fn an_old_copy_syncs_first_and_a_failed_sync_still_answers() {
     let (label, _) = k.ask_with(&json!({}), &[PAGE], None, None, vec!["password"], 23_000).await;
     assert_eq!(label, json!({"status": "ok"}), "a slow sync: the local copy answers");
     assert!(started.elapsed().as_secs() < 15, "the sync was cut off early: {:?}", started.elapsed());
+}
+
+/// Owner report 2026-12-08: a sync that never finished left `lastSync` old, so every call started another,
+/// spent the list's time on it and answered `busy`. A sync that did not finish waits `syncAfterSeconds`.
+#[tokio::test]
+async fn a_sync_that_did_not_finish_is_not_started_again_on_the_next_call() {
+    // Just over 20 s: a sync starts, and one that hangs is cut off after about 3 s.
+    let ms = 23_000;
+    for fields in [
+        json!({"lastSync": "2020-01-01T00:00:00.000Z", "fail": ["sync"]}),
+        json!({"lastSync": "2020-01-01T00:00:00.000Z", "delayMs": {"sync": 60_000}}),
+    ] {
+        let f = Fake::new();
+        f.control(&fields);
+        for _ in 0..2 {
+            let (label, _) = f.ask_with(&json!({}), &[PAGE], None, None, vec!["password"], ms).await;
+            assert_eq!(label, json!({"status": "ok"}), "{fields}");
+        }
+        assert_eq!(f.commands(), ["status", "sync", "list", "status", "list"], "{fields}");
+    }
+    // With `syncAfterSeconds` 0 the owner asked for a sync on every call, and gets one.
+    let g = Fake::new();
+    g.control(&json!({"lastSync": "2020-01-01T00:00:00.000Z", "fail": ["sync"]}));
+    for _ in 0..2 {
+        g.ask_with(&json!({"syncAfterSeconds": 0}), &[PAGE], None, None, vec!["password"], ms).await;
+    }
+    assert_eq!(g.commands(), ["status", "sync", "list", "status", "sync", "list"]);
 }
 
 #[tokio::test]

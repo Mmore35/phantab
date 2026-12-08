@@ -1244,6 +1244,32 @@ fn slow_world_handler(delay: Duration) -> Handler {
     })
 }
 
+/// A renderer at idle priority answers a new document's world late, as it answers an attach's set-up:
+/// the world gets `attach_timeout`, and any other command keeps `protocol_timeout`.
+#[tokio::test]
+async fn a_new_world_gets_the_attach_timeout() {
+    let slow = |attach_timeout| PageOptions {
+        attach_timeout,
+        default_timeout: Duration::from_secs(5),
+        ..quick_options()
+    };
+    let main = FrameId::from("MAIN");
+    // 600 ms is past the 300 ms protocol_timeout.
+    let rig =
+        Rig::with_options(slow_world_handler(Duration::from_millis(600)), slow(Duration::from_secs(2))).await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    rig.page.evaluate(&main, "() => 1", vec![]).await.unwrap();
+    assert_eq!(rig.mock.count("Page.createIsolatedWorld"), 1);
+    let rig =
+        Rig::with_options(slow_world_handler(Duration::from_millis(600)), slow(Duration::from_millis(300)))
+            .await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    let err = rig.page.evaluate(&main, "() => 1", vec![]).await.unwrap_err();
+    assert_eq!(err.to_string(), "Page.createIsolatedWorld timed out.");
+}
+
 #[tokio::test]
 async fn calls_at_once_share_one_new_world() {
     let rig = Rig::new(slow_world_handler(Duration::from_millis(40))).await;

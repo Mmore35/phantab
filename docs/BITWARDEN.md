@@ -80,7 +80,10 @@ deadline: the provider budget (45 s) or what is left of the fill budget, whichev
 4. `bw status --raw` with that session: anything but `unlocked` is `locked`.
 5. If the copy is older than `syncAfterSeconds` (or never synced) and more than 20 s are left,
    `bw sync`, given all but the last 20 s. A failed sync is fine (offline: the local copy answers), and
-   so is a slow one: it is stopped there and the local copy answers.
+   so is a slow one: it is stopped there and the local copy answers. Either way the service does not
+   start another sync for that data folder until `syncAfterSeconds` has passed, so the next call has its
+   whole time for the list. Before, a sync that never finished left the copy old, every call started one,
+   and on a slow machine each then ran out of time in its list and answered `busy`.
 6. `bw list items --url <top page> --raw`. Parsed at once; the raw bytes are wiped, and the parsed list
    is wiped when the call ends.
 7. Choose one login (§ Matching).
@@ -180,7 +183,8 @@ Kept from Bitwarden: the one base-domain exception, a `google.com` login never f
 no network, no file. A newer list arrives with a phantab update.
 
 Then: only live logins (type 1, not deleted, a UUID id) that fit the top page; an `account` from the
-agent keeps exact name matches; a held account key keeps that login (none left: `refused`); none left
+agent keeps the logins it names: by exact item name, or by username with ASCII case ignored (an owner
+knows the email he signs in with, not what he named the item, and an `ambiguous` answer shows neither); a held account key keeps that login (none left: `refused`); none left
 is `none`; every other URL (a frame, the form's target) must fit one of the login's entries under that
 entry's site rule, else `wall`/`form-posts-elsewhere` (only the top page is held to an entry's "exact"
 or "starts with" path, since a form posts to another path of its own site); more than one is
@@ -444,11 +448,11 @@ a real Bitwarden folder.
 Covered: one exact login and its account key; the environment a child sees (proxies in, `NODE_*` out);
 each entry by its own setting (a base-domain parent fits a subdomain, a host entry for a sibling, `http`,
 pattern and never entries do not; two base-domain fits are ambiguous; another site and a lookalike suffix
-are none); ambiguity, the account-name pick and held keys; a form that posts elsewhere; codes only when
+are none); ambiguity, the account pick by name or username, and held keys; a form that posts elsewhere; codes only when
 wanted, missing or failing; no session, a stale session, locked and logged-out vaults (no `bw` run
 without a session); inline and file ask-first sites, an over-long approval and a broken file; `http`
 pages, reprompt items, missing passwords; oversized, malformed and failed output, a non-list answer, and
-a slow CLI that ends at the deadline; sync when old, offline, and skipped when short of time; `connect`
+a slow CLI that ends at the deadline; sync when old, offline, and skipped when short of time or after one that did not finish; `connect`
 with a hidden password (the password only in `unlock`'s child, never in argv, logs or errors; a wrong one
 stores nothing), `connect` on a logged-out CLI (the password prompt never reached), `connect` showing the
 resolved program and its SHA-256 and stopping, with no `bw` run and nothing stored, unless the owner
@@ -560,8 +564,9 @@ phantab's security.
 1. Matching: each URI by its own setting, base domain by default, as the Bitwarden browser extension;
    kept stricter on `https`, IP and `localhost` hosts, the path settings' host and regular expressions
    (§ Matching). This replaces an earlier exact-origin rule.
-2. Sync: the local copy may be 300 s old before a call syncs first (skipped with 20 s or less left),
-   matching Bitwarden clients, which sync on unlock and then periodically.
+2. Sync: the local copy may be 300 s old before a call syncs first (skipped with 20 s or less left, or
+   within 300 s of a sync that did not finish), matching Bitwarden clients, which sync on unlock and then
+   periodically.
 3. macOS Keychain: the one prompt after an update is normal macOS behaviour for a re-signed binary;
    kept, with "Always Allow" to end it.
 4. Ctrl+C at the password prompt: echo is restored, the line ends, `connect` exits 130 (§ Connecting).

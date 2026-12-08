@@ -17,7 +17,8 @@ pub(crate) mod pin;
 pub(crate) mod policy;
 pub(crate) mod vault;
 
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -36,6 +37,30 @@ use super::source::{CreateRequest, Created, CredentialSource};
 /// The least time left in which a call still runs `bw sync` before it lists, and the time the sync leaves
 /// for the list after it.
 const SYNC_NEEDS: Duration = Duration::from_secs(20);
+
+/// When this process last started a `bw sync` for each CLI data folder. A source is made per call, so
+/// this outlives it. A sync that fails or is cut off leaves `lastSync` old, and without this record every
+/// call started another one, which spent the time its list needed: on a slow machine each call then
+/// answered `busy`, however often the agent called again.
+static SYNC_STARTED: LazyLock<Mutex<Vec<(PathBuf, Instant)>>> = LazyLock::new(Mutex::default);
+
+/// Whether a call may start a `bw sync` for `data_dir` now: none started for it in this process, or the
+/// last one at least `every` ago. A yes counts as the start.
+fn sync_due(data_dir: &std::path::Path, every: Duration) -> bool {
+    let now = Instant::now();
+    let mut started = SYNC_STARTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match started.iter_mut().find(|(dir, _)| dir == data_dir) {
+        Some((_, at)) if now.saturating_duration_since(*at) < every => false,
+        Some((_, at)) => {
+            *at = now;
+            true
+        }
+        None => {
+            started.push((data_dir.to_owned(), now));
+            true
+        }
+    }
+}
 
 /// What `bw status` says, without the email or server it also prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,10 +214,14 @@ impl BitwardenSource {
         let old_copy = last_sync.is_none_or(|at| {
             now_millis().saturating_sub(at) >= i64::try_from(c.sync_after.as_millis()).unwrap_or(i64::MAX)
         });
-        if old_copy && deadline.saturating_duration_since(Instant::now()) > SYNC_NEEDS {
+        if old_copy
+            && deadline.saturating_duration_since(Instant::now()) > SYNC_NEEDS
+            && sync_due(&c.data_dir, c.sync_after)
+        {
             // Offline, refused or slow, the local copy still answers. The sync gets only the time the list
             // after it does not need: one given the whole deadline used it up and failed a sign-in that the
-            // local copy could have answered.
+            // local copy could have answered. One that did not finish is not tried again until
+            // `sync_after` has passed ([`sync_due`]), so the next call has the whole time for its list.
             match cli::run(c, &Call::new(&["sync"], Some(&session)), deadline - SYNC_NEEDS).await {
                 Ran::Unpinned => return Err(Outcome::of("locked")),
                 Ran::Out(_) | Ran::Failed | Ran::TooBig | Ran::TimedOut => {}

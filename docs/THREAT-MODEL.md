@@ -1183,10 +1183,12 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   `http` entry never fits; an IP address, `localhost` or a public suffix compares host and port only;
   regular-expression and never entries never fit; `google.com` never fits `script.google.com`. Every
   URL of the request must fit one of the login's entries. More than one fit is `ambiguous` with the
-  count; an agent's account name must match exactly; a held account key must be the chosen login's,
-  else `refused`. A master-password-reprompt item is `refused`. *L1: matching rules, the suffix list's
-  private section, IP and `localhost` hosts, `http` pages; L3: base domain against host, `http`,
-  pattern and never entries, ambiguity, held keys, a form that posts elsewhere.*
+  count; an agent's `account` must be a login's exact item name or its whole username (ASCII case
+  ignored), and no name or username goes back to the agent (SR-40); a held account key must be the
+  chosen login's, else `refused`. A master-password-reprompt item is `refused`. *L1: matching rules,
+  the suffix list's private section, IP and `localhost` hosts, `http` pages; L3: base domain against
+  host, `http`, pattern and never entries, ambiguity, the account pick by name and by username, held
+  keys, a form that posts elsewhere.*
 
 ### Sign-up
 `browser_sign_up` (T90). The sign-in's requirements (SR-38 to SR-47) hold for it where

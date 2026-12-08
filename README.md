@@ -355,7 +355,7 @@ words from the lists below: nothing a page or a password manager wrote reaches t
 | `not-a-sign-in` | The page is not a sign-in form. The reason says why. | With `next: browser_sign_up`, call that. Otherwise carry on by hand or tell the owner. |
 | `not-ready` | The page was still loading or moved during the call. Nothing was sent. | Wait for the page, then call again. |
 | `none` | No saved login matches this site, or none of them has the name given in `account`. | Tell the owner. Never guess a password. |
-| `ambiguous` | More than one saved login matches; `count` says how many. | Ask the owner which, then call again with `account` set to its exact name. |
+| `ambiguous` | More than one saved login matches; `count` says how many. | Ask the owner which, then call again with `account` set to its username (the email he signs in with) or its exact item name. |
 | `refused` | The page or the login failed a safety check: a page not on HTTPS, a form phantab cannot trace, a login the password manager asks its own password for, a login other than the one this page already used, or a script (`browser_evaluate`) that ran on the page after the provider was asked. | Tell the owner. |
 | `ask-first` | The owner listed this site as one to be asked about first. | Ask the owner. |
 | `locked` | The password manager is locked. | Ask the owner to unlock it, then call again. |

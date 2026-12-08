@@ -214,11 +214,24 @@ fn fits_site(item: &Value, url: &str) -> bool {
     entries(item).iter().any(|(uri, kind)| entry_fits(uri, *kind, url, false))
 }
 
+/// Whether the agent's `account` names this item: its exact item name, or its username with ASCII case
+/// ignored (an email address, the one thing about a login an owner can always tell the agent). Nothing
+/// of the item goes back to the agent: an `ambiguous` answer carries only the count (SR-40), so an item's
+/// name, which the agent cannot see, was no way out of one (owner report 2026-12-08).
+fn names(item: &Value, account: &str) -> bool {
+    item.get("name").and_then(Value::as_str) == Some(account)
+        || item
+            .pointer("/login/username")
+            .and_then(Value::as_str)
+            .is_some_and(|u| !u.is_empty() && u.eq_ignore_ascii_case(account))
+}
+
 /// Picks the one login for the call, or the label that says why not. `urls[0]` is the page; the rest are
 /// the frames and the form's target, and the login must have an entry that fits each of them too (else
 /// the form would send it somewhere it was not saved for: `wall`/`form-posts-elsewhere`). Only the page
-/// is held to an entry's path rule. `account` is the agent's exact item name; `held` is the account key
-/// this page already used (a later step of the same sign-in must use the same login).
+/// is held to an entry's path rule. `account` is from the agent: a login's exact item name, or its
+/// username ([`names`]); `held` is the account key this page already used (a later step of the same
+/// sign-in must use the same login).
 pub(crate) fn choose(
     items: &[Value],
     urls: &[String],
@@ -229,7 +242,7 @@ pub(crate) fn choose(
     let mut found: Vec<usize> =
         items.iter().enumerate().filter(|(_, i)| login(i) && fits(i, page)).map(|(n, _)| n).collect();
     if let Some(name) = account {
-        found.retain(|n| items[*n].get("name").and_then(Value::as_str) == Some(name));
+        found.retain(|n| names(&items[*n], name));
     }
     if let Some(key) = held {
         found
@@ -382,6 +395,24 @@ mod tests {
         );
         assert_eq!(choose(&both, &page, Some("Home"), None), Ok(1));
         assert_eq!(choose(&both, &page, Some("home"), None), Err(Outcome::of("none")), "names are exact");
+        // A username names its login too, case aside; an empty account or username names nothing.
+        let mut one_user = one.clone();
+        one_user["login"]["username"] = json!("Owner@Mail.test");
+        let mut two_user = two.clone();
+        two_user["login"]["username"] = json!("");
+        let users = [one_user, two_user];
+        assert_eq!(choose(&users, &page, Some("owner@mail.test"), None), Ok(0));
+        assert_eq!(choose(&users, &page, Some("Owner@Mail.test"), None), Ok(0));
+        assert_eq!(choose(&users, &page, Some("Home"), None), Ok(1));
+        assert_eq!(choose(&users, &page, Some(""), None), Err(Outcome::of("none")));
+        assert_eq!(choose(&users, &page, Some("owner@mail"), None), Err(Outcome::of("none")), "whole");
+        // A name of one and a username of another: both, so still ambiguous.
+        let mut named_like = users[1].clone();
+        named_like["name"] = json!("owner@mail.test");
+        assert_eq!(
+            choose(&[users[0].clone(), named_like], &page, Some("owner@mail.test"), None),
+            Err(Outcome { count: Some(2), ..Outcome::of("ambiguous") })
+        );
         assert_eq!(choose(&both, &page, None, Some(&account_key(ID1))), Ok(0));
         assert_eq!(choose(&both, &page, None, Some("0".repeat(32).as_str())), Err(Outcome::of("refused")));
         // A frame or form target on another site needs an entry of its own; one on a subdomain is the site.
