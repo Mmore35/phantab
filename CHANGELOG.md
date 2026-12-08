@@ -105,6 +105,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   test run; each run now has its own [40].
 - `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
   `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
+- A hand-off's window (`browser_show`, a verification check) could open right behind the app the owner
+  was using, out of sight, while the result read as shown: Windows refuses a background program the
+  foreground, and Chrome's focus with it. The window now comes up above the owner's other windows
+  without taking their keyboard, even from their own Chrome window, and fills the screen without being
+  maximized. When something still covers it, its taskbar button flashes and the result says
+  `onScreen: false`, with a `note` on what to tell the owner [34].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and

@@ -432,7 +432,9 @@ and talks to the native program over Chrome's native messaging; the phantab serv
 127.0.0.1, behind a random token. The full path is in `docs/ARCHITECTURE.md`.
 
 **Will agent windows get in my way?** No. Agent pages open in hidden windows and never take focus. A
-page shows itself when it needs you for a check or a passkey, and you can take any page over yourself.
+page shows itself when it needs you for a check or a passkey: on Windows its window comes up above your
+other windows without taking your keyboard, and if something you use still covers it, its taskbar button
+flashes. You can take any page over yourself.
 
 **Which agents and clients does it work with?** Any MCP client over stdio. The installer sets up
 Claude Code and Codex; for others, point the client at `phantab mcp` (§ Connect your agent).

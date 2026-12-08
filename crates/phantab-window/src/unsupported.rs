@@ -38,7 +38,7 @@ impl WindowControl for Unsupported {
     async fn hide(&self, _handle: NativeHandle) -> Result<()> {
         self.fail()
     }
-    async fn show(&self, _handle: NativeHandle, _maximize: bool) -> Result<()> {
+    async fn show(&self, _handle: NativeHandle, _maximize: bool) -> Result<bool> {
         self.fail()
     }
     async fn is_visible(&self, _handle: NativeHandle) -> Result<bool> {
