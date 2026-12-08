@@ -1,4 +1,4 @@
-(values,textFrom,skip)=>{
+(values,textFrom,skip,pad)=>{
   const roots=[document];
   // phantab: through the prototypes, never a document's or a form's own properties, which markup such as <img name=body> or <img name=querySelectorAll> shadows, nor a <form role=button>'s, which its fields shadow.
   const get=(p,k)=>Object.getOwnPropertyDescriptor(p,k).get,shadowOf=get(Element.prototype,'shadowRoot'),tagOf=get(Element.prototype,'tagName'),idOf=get(Element.prototype,'id'),attr=Element.prototype.getAttribute,rects=Element.prototype.getClientRects,doc=k=>get(Document.prototype,k).call(document);
@@ -26,7 +26,9 @@
     const tag=tagOf.call(el);
     return {tag:tag.toLowerCase(),id:idOf.call(el)||undefined,name:attr.call(el,'name')||undefined,type:attr.call(el,'type')||undefined,text:((tag==='TEXTAREA'?'':inner(el))||attr.call(el,'aria-label')||attr.call(el,'placeholder')||'').slice(0,160),href:tag==='A'?el.href:undefined,...(el instanceof HTMLInputElement&&get(HTMLInputElement.prototype,'checked').call(el)?{checked:true}:{}),...(el instanceof HTMLSelectElement?{selected:Array.prototype.map.call(get(HTMLSelectElement.prototype,'selectedOptions').call(el),o=>get(HTMLOptionElement.prototype,'label').call(o)).join(', ')}:{}),...(values===true?shown(el):{}),x,y,...(inShadow?{inShadow:true}:{}),...(x<0||y<0||x>=innerWidth||y>=innerHeight?{offscreen:true}:{})};
   });
-  // phantab: a cut never ends on half a character (the first unit of a pair), so the next read starts on a whole one.
-  const whole=text.join('\n'),at=from(textFrom);let part=whole.slice(at,at+18000);if(/[\uD800-\uDBFF]$/.test(part))part=part.slice(0,-1);
-  return {title:doc('title'),text:part,textLength:whole.length,elements,omitted:found.length-kept.length,controls:controls.length,links:links.length,view:[innerWidth,innerHeight],shadowRoots:roots.length-1};
+  // phantab: the part is 18,000 units from textFrom, with pad units more at each end. phantab takes a password or code the site showed back out of the text (SR-45) before it cuts the text to the part, and it finds one that lies across the cut only whole. The part never starts or ends on half a character (one unit of a pair), and textAt says where it starts.
+  const whole=text.join('\n'),at=from(textFrom),more=from(pad);let textAt=Math.max(0,at-more),part=whole.slice(textAt,at+18000+more);
+  if(textAt>0&&/^[\uDC00-\uDFFF]/.test(part)&&/[\uD800-\uDBFF]/.test(whole[textAt-1])){part=part.slice(1);textAt++;}
+  if(/[\uD800-\uDBFF]$/.test(part))part=part.slice(0,-1);
+  return {title:doc('title'),text:part,textAt,textLength:whole.length,elements,omitted:found.length-kept.length,controls:controls.length,links:links.length,view:[innerWidth,innerHeight],shadowRoots:roots.length-1};
 }

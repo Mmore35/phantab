@@ -904,8 +904,9 @@ async fn connect_in_a_window_that_is_no_console_stops_before_its_first_question(
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!err.contains("Type yes"), "asked before it knew it could read the password: {err}");
     assert!(err.contains("not a Windows console"), "{err}");
-    let command = err.lines().last().unwrap_or_default();
-    assert!(command.contains("phantab") && command.contains("bitwarden connect"), "{err}");
+    // On any line: a path that needs quotes gets a line for each shell.
+    let command = |line: &str| line.contains("phantab") && line.contains("bitwarden connect");
+    assert!(err.lines().any(command), "{err}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
     assert_eq!(f.commands(), Vec::<String>::new(), "no bw ran");
 }

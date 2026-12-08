@@ -35,9 +35,9 @@ sign-in refused Hacker News, Amazon and Craigslist for reasons that protected no
 - **It refuses only when going on would break the property.** A page that is merely unclear gets a
   tiebreak, a fallback or a warning in the result, not a refusal.
 - **Its words are anchored or whole.** A word list matches whole words or whole name tokens. A list that
-  hides a secret has one exception, since a miss there shows a password: a word that is rarely anything
-  else (`passwd`, `cvv`) counts wherever it sits in a name, and the ordinary words that hold its letters
-  are listed beside it and let through (`passenger`, `compass`). A title is matched whole, and a phrase
+  hides a secret has one exception, since a miss there shows a password: a short word for a secret
+  (`pass`, `cvv`) counts wherever it sits in a name, and the ordinary words that hold its letters are
+  listed beside it and let through (`passenger`, `compass`). A title is matched whole, and a phrase
   that ordinary titles also hold counts only beside another sign of what the check looks for: `pass`
   must not hide `passengerName`, and "one more step" must not turn "One more step to finish signing up"
   into a human check.
