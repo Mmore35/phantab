@@ -107,6 +107,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
 | T24 | A second session claims another session's client id (X7). | SR-26; rest is residual R4 | L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
+| T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1, L4 |
 
 ### B5: extension, native host and bridge
 
@@ -339,6 +340,19 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   every name `bw` is given passes into the service, no loader or certificate variable does, a
   configured `proxy` is the only proxy `bw` gets, and Chrome's launch removes each proxy name in any
   case, through the one function that builds every process the browser module starts.*
+- **SR-92** A handover (docs/ARCHITECTURE.md § Handover) writes `<runtime>/handover.json` as the
+  endpoint is written (SR-11): a fresh temp file created owner-only, then renamed, inside the protected
+  runtime dir. It holds record IDs, owners, profiles, tabs, windows and flags, the shared-tab marks
+  (SR-90's script and fill marks, the echo marks) and client ages: no token, no page content, no
+  credential. A handover is refused while a sign-in, sign-up or verification hand-off is on a page, an
+  owner holds a page, or a sign-in left a secret's echo while pages remain, since redacting it needs the
+  value. The next service reads the file once and deletes it; it takes only a file of its format under
+  two minutes old and not from the future, and only record IDs that are phantab's UUIDs. Only the owner
+  can write the runtime dir (SR-10), so a file there was written by someone who could already run
+  phantab as the owner. *L1: a refused handover sends nothing to the extension and writes no
+  file; a handover's file names the record and no token, and the next service holds the same page ID;
+  a non-UUID record ID is not taken; a stale file is removed and nothing taken from it. L4: two
+  clients' hidden pages keep their IDs across `phantab handover`, and the file is gone after it.*
 
 ### Native host and bridge
 - **SR-15** In native-host mode, argv[1] must equal exactly `chrome-extension://<phantab id>/` (the

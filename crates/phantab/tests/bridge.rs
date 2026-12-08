@@ -57,7 +57,10 @@ fn link(bridge: &Arc<Bridge>) -> Ext {
 async fn extension(bridge: &Arc<Bridge>, instance: &str) -> Ext {
     let mut ext = link(bridge);
     ext.send(&json!({ "hello": { "version": "1.0.0", "protocol": 1, "instance": instance } })).await;
-    assert_eq!(ext.next().await, Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS })));
+    assert_eq!(
+        ext.next().await,
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
+    );
     ext
 }
 
@@ -335,6 +338,35 @@ async fn send_relays_only_listed_cdp_methods() {
 }
 
 #[tokio::test]
+async fn an_answer_serde_json_cannot_hold_fails_its_op_only_and_the_link_stays() {
+    let bridge = Arc::new(Bridge::new());
+    let mut ext = extension(&bridge, "one").await;
+    // serde_json 1.0.157 refuses a RawValue whose nested object starts with this key; a page can
+    // return such a value through browser_evaluate.
+    let marked = json!({ "$serde_json::private::RawValue": 1 });
+    let send = tokio::spawn({
+        let bridge = Arc::clone(&bridge);
+        async move {
+            bridge.op("send", json!({ "tabId": 7, "sessionId": "s", "method": "Runtime.callFunctionOn", "params": { "functionDeclaration": "() => 1" } })).await
+        }
+    });
+    let m = ext.next().await.unwrap();
+    ext.send(&json!({ "id": m["id"], "result": { "result": { "type": "object", "value": marked } } })).await;
+    let err = send.await.unwrap().unwrap_err();
+    assert!(matches!(&err, BridgeError::Remote(e) if e.contains("could not be read")), "{err}");
+    // The same value in an event is dropped, and the link still answers.
+    ext.send(&json!({ "event": "cdp", "tabId": 7, "method": "Page.frameNavigated", "params": marked })).await;
+    let tabs = tokio::spawn({
+        let bridge = Arc::clone(&bridge);
+        async move { bridge.op("tabs", json!({})).await }
+    });
+    let m = ext.next().await.unwrap();
+    ext.send(&json!({ "id": m["id"], "result": [] })).await;
+    assert_eq!(tabs.await.unwrap().unwrap(), json!([]));
+    bridge.close();
+}
+
+#[tokio::test]
 async fn a_silent_extension_times_out_the_op_and_frees_its_slot() {
     let bridge = Arc::new(Bridge::new());
     let _ext = extension(&bridge, "one").await;
@@ -552,7 +584,10 @@ async fn extension_in(bridge: &Arc<Bridge>, instance: &str, profile: &str) -> Ex
     let mut ext = link(bridge);
     let hello = json!({ "version": "1.0.0", "protocol": 1, "instance": instance, "profile": profile });
     ext.send(&json!({ "hello": hello })).await;
-    assert_eq!(ext.next().await, Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS })));
+    assert_eq!(
+        ext.next().await,
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
+    );
     ext
 }
 
@@ -758,7 +793,8 @@ async fn devtools_commands_are_relayed_only_with_the_setting() {
         let mut events = bridge.subscribe();
         let mut ext = link(&bridge);
         ext.send(&json!({ "hello": { "version": "1.0.0", "protocol": 1, "instance": "one" } })).await;
-        let mut welcome = json!({ "welcome": true, "events": phantab_cdp::EVENTS });
+        let mut welcome =
+            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") });
         if on {
             welcome["devTools"] = json!(true);
         }

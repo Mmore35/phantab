@@ -5,7 +5,28 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## 0.6.3 (unreleased)
 
+### Added
+- `phantab handover`: the running service passes its pages to the next start, so a restart keeps
+  every agent's page (same page IDs, tabs and hidden windows), and exits; the command then starts the
+  next service. It is refused, and the service keeps running, while an owner holds a page, a sign-in,
+  sign-up or verification hand-off is on one, an isolated page or a trace is open, or a call is running
+  (`docs/ARCHITECTURE.md` § Handover) [24].
+- A call that reaches a service that is handing over is retried by the client for up to 30 s [24].
+- The extension reloads itself when a service of another version welcomes it and it holds nothing, so
+  an update's extension files take effect without a trip to `chrome://extensions` [24].
+- `phantab --version` prints the installed build and exits. It needs no `PHANTAB_CLIENT` and starts
+  no service; before, it asked for a client ID. The install guides' Update step names it beside
+  `phantab status`, which gives the running service's `version` [28].
+
+### Changed
+- The service and the bridge accept a range of protocol versions, so an older and a newer half keep
+  talking during an update [24].
+
 ### Fixed
+- `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
+  out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
+  agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
+  now get 25 s, under the bridge's own 30 s, and an attach that still times out says why [43].
 - `browser_sign_in` refused a sign-in form that shares its page with a separate sign-up form, as Hacker
   News's login page does, as `new-password`: it read the new-password and two-passwords signs across the
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
@@ -61,6 +82,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
+- serde_json 1.0.157, past RUSTSEC-2026-0649 (a `RawValue` read from a map skipped JSON validation;
+  phantab turns `raw_value` on) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could
+  overflow the stack; phantab parses what Chrome and pages send). Both failed the gate's cargo-deny and
+  cargo-audit steps on main [41]. 1.0.157 refuses a value holding an object whose first key is its
+  private `RawValue` marker, which a page can return to `browser_evaluate`; the bridge dropped the whole
+  link on a frame it could not read, ending the profile's shared pages. Such an answer now fails only
+  its own call, and such an event is dropped [41].
 
 ## 0.6.2 (2026-11-30)
 

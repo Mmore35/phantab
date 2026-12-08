@@ -58,12 +58,19 @@ between the trees, before trusting a result: going back is the same trap the oth
 | Window lane only | `PHANTAB_TEST_CHROME=... cargo test -p phantab-window --test window_lane -- --nocapture` |
 | Extension unit tests | `cd extension && npm ci --ignore-scripts && npm run check && npm test` |
 | Lane 4 (real extension, shows a window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- --nocapture` |
+| Lane 4 handover only (shows no window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- a_handover_keeps --nocapture` |
 | Test build of the extension | `cd extension && npm run build:test -- --host dev.phantab.bridge_test_<pid> [--out <dir>]` |
 
 `PHANTAB_TEST_CHROME` may be branded Chrome, Chrome for Testing or Chromium. Branded Chrome 137+
 ignores `--load-extension`, so lane 4 loads the extension with `Extensions.loadUnpacked` over CDP
 (needs `--enable-unsafe-extension-debugging`; the test connects over `--remote-debugging-port=0`, no pipe
 needed), which works on all three.
+
+Lane 4's handover test (`docs/ARCHITECTURE.md` § Handover) runs `phantab handover` between two clients'
+hidden pages on one site and checks that the next service, a new process, answers both on the same page
+IDs, that both still act, and that no window was shown. The engine tests cover what it refuses and the
+file it leaves (`engine/tests.rs`, `handover`), the extension tests the extension's side
+(`extension/test/handover.test.mjs`).
 
 `npm run build:test` replaces the line `const HOST = 'dev.phantab.bridge';` in the built worker with
 the test name and keeps the manifest key, so the test build has the same extension ID. It refuses a
@@ -100,6 +107,11 @@ of any folder with a `node_modules` above it too, such as a home folder holding 
 `ERR_UNKNOWN_FILE_EXTENSION` and lane 4 panics in `npm run build:test`) while check.sh's Node check still
 passes. A folder under `/Users/Shared` avoids both; `chmod 700` it on a Mac with other accounts, which can
 otherwise read it. Removing the stray `~/node_modules` also works.
+After an Xcode update, the owner accepts its license once in Terminal (`sudo xcodebuild -license`):
+until then every build script fails to link (`linking with cc failed: exit status: 69`, "You have not
+agreed to the Xcode license agreements"), and only the steps that build no Rust pass. A node older
+than 22 first on PATH (a `/usr/local/bin/node` from an old installer, say) makes check.sh refuse; put
+nvm's or Homebrew's newer node first for the run.
 
 ### Environment
 | Variable | Read by | Meaning |
