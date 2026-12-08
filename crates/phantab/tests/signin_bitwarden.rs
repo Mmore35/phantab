@@ -5,9 +5,9 @@
 //! `disconnect` over an in-memory session store, and that a stored key goes only to the `bw` it was made
 //! with.
 //!
-//! Each call here runs the fake within a 20 s budget. On a machine busy with other builds a run can
-//! outlast it and answer `busy`, or leave no time for a write's closing `bw sync`; run this file alone
-//! before taking such a failure for the change's.
+//! Each call here runs the fake within a 20 s budget, a sign-up's write within 45 s. On a machine busy
+//! with other builds a run can outlast it and answer `busy`; run this file alone before taking such a
+//! failure for the change's.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt::Write as _;
@@ -1052,7 +1052,9 @@ impl Fake {
             username,
             ITEM_NAME,
             regenerate,
-            20_000,
+            // A write runs status, list, create or edit, get, then the closing sync, all inside this
+            // budget: 20 s left no time for the sync in a loaded full test run.
+            45_000,
         )
         .await
     }

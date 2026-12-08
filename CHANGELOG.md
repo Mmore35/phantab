@@ -53,6 +53,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
   test run; each run now has its own [40].
 
+- The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
+  sync; in a loaded full test run the sync found the time spent and was skipped, and
+  `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
+
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
 
