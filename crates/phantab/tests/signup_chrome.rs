@@ -366,6 +366,23 @@ async fn browser_sign_up_against_a_real_chrome_and_a_memory_source() {
         ] {
             rows.push((title, form(signin), "sign-in-form"));
         }
+        // A sign-in form that also offers to make an account, its sign-in button in the first person or
+        // the polite form: refused. It was taken for a sign-up form.
+        for (signin, join) in [
+            ("Me connecter", "Créer mon compte"),
+            ("Connectez-vous", "Créer un compte"),
+            ("M’identifier", "Créer mon compte"),
+            ("Inicie sesión", "Crear cuenta"),
+            ("Авторизоваться", "Создать аккаунт"),
+        ] {
+            rows.push((
+                "Plain",
+                format!(
+                    "<form action=/new method=post><input type=email name=email><input type=password name=p><button>{signin}</button><button>{join}</button></form>"
+                ),
+                "sign-in-form",
+            ));
+        }
         // A button that makes an account and pays is refused in each of them, as "Create account and pay"
         // is.
         for pay in [
@@ -381,6 +398,7 @@ async fn browser_sign_up_against_a_real_chrome_and_a_memory_source() {
             "가입 후 결제",
             "Konto erstellen und weiter zur Zahlungsart",
             "Account aanmaken en aankoop bevestigen",
+            "Account aanmaken en naar betaalmethode",
         ] {
             rows.push(("Plain", form(pay), "pay-button"));
         }

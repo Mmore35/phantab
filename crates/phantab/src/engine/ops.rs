@@ -42,6 +42,17 @@ const ZOOM_PAD: f64 = 40.0;
 const ZOOM_MAX: f64 = 3.0;
 /// The width a zoomed view aims for: a phone held upright.
 const ZOOM_WIDTH: f64 = 480.0;
+/// Adds whether a window the OS hook showed ended up in front (`onScreen`) to a result, with what to tell
+/// the owner when it did not.
+pub(super) fn on_screen_fields(m: &mut Map<String, Value>, front: bool) {
+    m.insert("onScreen".into(), Value::Bool(front));
+    if !front {
+        m.insert("note".into(), Value::String(BEHIND_NOTE.to_owned()));
+    }
+}
+
+/// What the agent tells the owner when a shown window is still behind another (`onScreen: false`).
+const BEHIND_NOTE: &str = "The page's window opened behind the app the owner is using, and its Chrome button on the taskbar is flashing. Tell the owner to click that flashing button to bring the page up.";
 
 /// Spends one of `limit` a second from `times`, or refuses. "Too many …" is the wording the service
 /// maps to 429 (SR-8).
@@ -756,7 +767,15 @@ impl Engine {
             (s.workspace, handback)
         };
         match self.show_inner(&r, workspace).await {
-            Ok(_) if release => Ok(self.let_go(&r)),
+            Ok(shown) if release => {
+                let mut out = self.let_go(&r);
+                if let (Value::Object(m), Some(front)) =
+                    (&mut out, shown.get("onScreen").and_then(Value::as_bool))
+                {
+                    on_screen_fields(m, front);
+                }
+                Ok(out)
+            }
             Ok(v) => {
                 // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
                 self.hand_to_owner(&r).await;
@@ -850,12 +869,30 @@ impl Engine {
                 }
             });
             let fitted = matches!(futures_util::poll!(fit.as_mut()), Poll::Ready(()));
-            self.visibility(r, true).await?;
-            self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;
+            let on_screen = self.visibility(r, true).await?;
+            // A window the OS hook showed is already above the owner's others. Chrome focusing it too would
+            // take the owner's typing when they work in another Chrome window, Chrome's thread being the
+            // foreground one then; so only its tab is made the active one. An extension from before 0.6.3
+            // ignores `window` and would focus it, so it is not asked at all: the page's tab is the one its
+            // agent window was made with.
+            let focus = match on_screen {
+                None => Some(json!({ "tabId": tab })),
+                Some(_) if self.bridge().extension_at_least(&r.profile, &[0, 6, 3]) => {
+                    Some(json!({ "tabId": tab, "window": false }))
+                }
+                Some(_) => None,
+            };
+            if let Some(focus) = focus {
+                self.bridge().op_in(&r.profile, "focus", focus).await?;
+            }
             if !fitted {
                 fit.await;
             }
-            return Ok(Self::handoff(r, "actual-tab", true));
+            let mut out = Self::handoff(r, "actual-tab", true);
+            if let (Value::Object(m), Some(front)) = (&mut out, on_screen) {
+                on_screen_fields(m, front);
+            }
+            return Ok(out);
         }
         if mode == "existing-tab" || mode == "visible" {
             self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;

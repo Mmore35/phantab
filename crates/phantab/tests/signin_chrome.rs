@@ -422,6 +422,11 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             ] {
                 rows.push((format!("<form action=/s>{user}<button>{go}</button></form>"), go));
             }
+            // The same step under "sign me in", or the polite form: pressed.
+            for go in ["Me connecter", "Connectez-vous", "M’identifier", "Inicie sesión", "Авторизоваться"]
+            {
+                rows.push((format!("<form action=/s>{user}<button>{go}</button></form>"), go));
+            }
             // A password form with a button to sign in and one to sign up: the first. It was a wall.
             for (go, up) in [
                 ("Iniciar sesión", "Registrarse"),
@@ -497,6 +502,12 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 ("メルマガ登録", "次へ"),
                 ("订阅", "下一步"),
                 ("뉴스레터 구독", "다음"),
+                // Beside "the address you registered" below: these ask for an address to sign up with.
+                ("Inscrivez-vous avec votre e-mail", "Suivant"),
+                ("E-mail para cadastro", "Avançar"),
+                ("Введите email для регистрации", "Далее"),
+                ("Correo para registrarse", "Siguiente"),
+                ("가입 시작하기", "다음"),
             ] {
                 rows.push((
                 format!(
@@ -533,6 +544,12 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 "Weiter zum Bezahlvorgang",
                 "Continuer vers la caisse",
                 "Valider et régler",
+                // Dutch builds them too, and an order is "completed" in German and Russian.
+                "Betaalopdracht bevestigen",
+                "Verder naar betaalmethode",
+                "Doorgaan naar betaalwijze",
+                "Weiter zum Bestellabschluss",
+                "Продолжить оформление заказа",
             ] {
                 rows.push((format!("<form action=/s>{user}<button>{pay}</button></form>"), "pay-button"));
             }
@@ -619,10 +636,43 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 ("ご登録のメールアドレス", "次へ"),
                 ("请输入注册邮箱", "下一步"),
                 ("가입한 이메일", "다음"),
+                ("登録時のメールアドレス", "次へ"),
+                ("가입 시 입력한 이메일", "다음"),
+                ("E-mail cadastrado", "Next"),
+                ("E-mail de cadastro", "Avançar"),
+                ("Email, указанный при регистрации", "Next"),
+                ("Votre e-mail d’inscription", "Next"),
+                ("Email di registrazione", "Avanti"),
+                ("Correo electrónico de registro", "Next"),
+                ("E-Mail-Adresse der Registrierung", "Weiter"),
             ] {
                 rows.push((
                     format!(
                         "<form action=/s><input type=email name=email placeholder=\"{says}\"><button>{go}</button></form>"
+                    ),
+                    go,
+                ));
+            }
+            // A noun that only holds a German stem is no way off the form: "Hersteller" (maker) holds
+            // "erstell", "Kleinanzeigen" (classifieds) "anzeigen", "Beihilfe" (an allowance) "hilfe". A
+            // clinic's front desk, "регистратура", is no registration. Each was a wall.
+            for go in [
+                "Hersteller-Login",
+                "Bei Kleinanzeigen einloggen",
+                "Im Beihilfe-Portal anmelden",
+                "Войти в регистратуру",
+            ] {
+                rows.push((format!("<form action=/s>{user}{pass}<button>{go}</button></form>"), go));
+            }
+            // The words themselves still lead off it: the button beside them is the one pressed.
+            for (go, other) in [
+                ("Anmelden", "Passwort anzeigen"),
+                ("Einloggen", "Login merken"),
+                ("Anmelden", "Konto erstellen"),
+            ] {
+                rows.push((
+                    format!(
+                        "<form action=/s>{user}{pass}<button>{go}</button><button>{other}</button></form>"
                     ),
                     go,
                 ));
