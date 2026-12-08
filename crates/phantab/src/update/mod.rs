@@ -363,14 +363,14 @@ fn recover(updates: &Path) -> Result<()> {
     }
     // `counted` is written only when the install failed and putting the old one back failed too.
     let counted = journal.get("counted") == Some(&Value::Bool(true));
-    let what =
-        if counted { "failed, and putting the old one back failed too" } else { "stopped mid-install" };
+    let (what, now) = if counted {
+        ("failed, and putting the old one back failed too", "trying that again failed")
+    } else {
+        ("stopped mid-install", "putting the old one back failed")
+    };
     eprintln!("phantab update: an earlier update of {tag} {what}; putting the old one back.");
     if let Err(e) = roll_back(updates, &flags) {
-        bail!(
-            "An earlier update of {tag} {what}, and putting the old one back failed again: {e:#}. {}",
-            way_out(updates)
-        );
+        bail!("An earlier update of {tag} {what}; {now}: {e:#}. {}", way_out(updates));
     }
     remove_journal(updates);
     if !tag.is_empty() && !counted {
@@ -498,9 +498,10 @@ struct Step<'a> {
 
 /// A failed run, and whether it counts against the release ([`QUARANTINE_AFTER`]). Only the release's
 /// checks and its install count: files that are not what it says they are, or an install of it that
-/// fails (for whatever reason) or installs another version than its tag. What may be this machine's or the network's does not: `gh`
-/// and the attestation lookup (an old `gh`, Sigstore out of reach), the install record, the rollback copy.
-/// Those change nothing, and the next run tries again, so a good release is never skipped for them.
+/// fails (for whatever reason) or installs another version than its tag. What may be this machine's or
+/// the network's, and comes before the install, does not: `gh` and the attestation lookup (an old `gh`,
+/// Sigstore out of reach), the install record, the rollback copy. Those change nothing, and the next
+/// run tries again, so a good release is never skipped for them.
 struct Failed {
     error: anyhow::Error,
     counts: bool,

@@ -157,7 +157,8 @@ impl Gh {
         ];
         self.run(&format!("verify the build attestation of {tag}"), &args).map(drop).with_context(|| {
             format!(
-                "{tag} has no build attestation from {}'s release.yml that gh could find (gh 2.68 or later;                  an updateRepository must be spelled in GitHub's own case)",
+                "{tag} has no build attestation from {}'s release.yml that gh could find (gh 2.68 or later; \
+                 an updateRepository must be spelled in GitHub's own case)",
                 self.repo
             )
         })

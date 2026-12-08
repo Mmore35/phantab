@@ -1503,8 +1503,8 @@ they apply; these are its own.
   with the same flags, one interrupted is put back at the next run, and so is a release whose build
   installs another version than its tag (`release.sh` also refuses to build a tag that is not
   `v<Cargo.toml's version>`). A release that fails three times here is skipped until a newer one is
-  published; only failures that are the release's own count (a digest, the sums, the bundle's shape, its
-  install), never `gh`, the attestation lookup, the record or the rollback copy, which may be the
+  published; only the release's checks and its install count (a digest, the sums, the bundle's shape, an
+  install that fails for whatever reason), never `gh`, the attestation lookup, the record or the rollback copy, which may be the
   machine's or the network's and change nothing. When the rollback fails too, the journal stays and
   every later run stops at it, naming the way out (a reinstall by hand, then deleting the journal); a
   journal with no install flags is refused. Only then is the running service asked to hand over

@@ -3,8 +3,8 @@
 //! (docs/INSTALL-WINDOWS.md § Updating; THREAT-MODEL SR-54): the digests and the attestation are checked
 //! before anything installs, and so are the bundle's shape and sums; a changed install is not kept to
 //! roll back to; a failed install is rolled back with the same flags, an interrupted one at the next run;
-//! a release that keeps failing is skipped, but only for failures that are its own; one update runs at a
-//! time; and a running service with no page held hands over to the new build.
+//! a release that keeps failing is skipped, but only for failures of its checks or its install; one
+//! update runs at a time; and a running service with no page held hands over to the new build.
 //!
 //! Only where a release bundle is built (Windows x64, macOS arm64): elsewhere `update` refuses at once.
 #![cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
@@ -328,7 +328,10 @@ fn a_zip_with_no_build_attestation_installs_nothing() {
     std::fs::write(s.gh.join("attest-fail"), "").unwrap();
     let (answer, code) = s.update();
     assert_eq!(answer["state"], "error", "{answer}");
-    assert!(answer["reason"].as_str().unwrap().contains("attestation"), "{answer}");
+    let reason = answer["reason"].as_str().unwrap();
+    assert!(reason.contains("has no build attestation"), "{answer}");
+    // What a person can fix is named: an older gh, or the repository's case.
+    assert!(reason.contains("(gh 2.68 or later; an updateRepository must be spelled in"), "{answer}");
     assert_eq!(code, 1);
     assert_eq!(s.installs(), [] as [Install; 0]);
     assert_eq!(s.installed_version(), json!("0.1.0"));
