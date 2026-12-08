@@ -205,6 +205,10 @@ The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_page
 `browser_screenshot`, `browser_close`, `browser_sign_in` and `browser_sign_up`, and three developer
 tools when you turn them on (below). Each tool describes itself to the agent.
 
+A snapshot holds at most 18,000 characters of text and 180 controls. A page with more says so and
+where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or `elementsFrom` reads
+the next part, so an agent can read a long page to its end.
+
 Results can be files. `browser_screenshot` takes a PNG or JPEG of the view, the full page or one
 element, at a view size of your choosing (390 wide for a phone), and with `path` saves it there and
 answers only the path and size, so an image costs the agent no tokens. `browser_snapshot` with `path`

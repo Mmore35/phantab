@@ -1105,7 +1105,7 @@ async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     let delay = Duration::from_millis(150);
     let page = framed_page(delay).await;
     let start = tokio::time::Instant::now();
-    let read = super::read::read_page(&page, false).await.unwrap();
+    let read = super::read::read_page(&page, false, None).await.unwrap();
     let took = start.elapsed();
     assert_eq!(read["text"], "main\n[frame https://child.invalid]\nchild");
     assert_eq!(

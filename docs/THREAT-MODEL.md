@@ -576,7 +576,9 @@ meets the guard rule in `CONTRIBUTING.md`: its scope, its anchored words and a t
 - **SR-34** The page scripts read no `value` of an input
   or select, no textarea text, no frame that is not http(s), and keep the caps: 18000 text characters,
   180 elements, 500 shadow roots, 3 s per frame, reported through `framesUnread`, `framesSkipped` and
-  `elementsOmitted`. While a password is filled, reads and screenshots are blocked. The sign-in's scripts of
+  `elementsOmitted`. The caps are per call: a snapshot they cut says where the rest starts (`more`), and
+  a call with its `textFrom` or `elementsFrom` reads the next part under the same caps and the same
+  rules for what is read. While a password is filled, reads and screenshots are blocked. The sign-in's scripts of
   phantab's own are `CONTROL`, which hands the locator click the control, and `WATCH_INPUT`,
   `INPUT_SEEN` and `STOP_WATCH`. They take no argument and read no field
   value: the last three listen for a trusted pointer move in the control's document;

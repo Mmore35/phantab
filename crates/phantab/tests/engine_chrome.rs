@@ -1048,6 +1048,90 @@ async fn a_click_waits_for_what_a_request_in_flight_brings_and_gives_up_early_on
     lane.finish().await;
 }
 
+/// A page past the snapshot's limits says where the rest starts (`more`), and reading on from there
+/// gives every control and all the text once. A page within them has no `more`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_past_the_limits_says_where_the_rest_starts_and_reads_on_to_the_end() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    let from = |page: &str, more: &Value| {
+        let mut args = more.clone();
+        args["pageId"] = json!(page);
+        args
+    };
+
+    // 200 links and a field, and a button in each of 20 frames read: 221 controls, 180 a call.
+    let many = lane.open("a", "/snapshot/many").await;
+    let mut first = Value::Null;
+    let read = lane
+        .until(Duration::from_secs(30), async || {
+            first = lane.snap("a", &many).await;
+            first["framesUnread"] == json!(0) && first["frames"] == json!(20)
+        })
+        .await;
+    assert!(read, "{first}");
+    assert_eq!(first["more"], json!({ "elementsFrom": 180 }), "{first}");
+    let rest = lane.ok("snapshot", from(&many, &first["more"]), "a").await;
+    assert_eq!(
+        (&rest["elementsLeft"], rest.get("more"), rest.get("text")),
+        (&json!(0), None, None),
+        "{rest}"
+    );
+    let all: Vec<&Value> = [&first, &rest].iter().flat_map(|s| s["elements"].as_array().unwrap()).collect();
+    assert_eq!(all.len(), 221, "{rest}");
+    assert_eq!(all.iter().filter(|e| e["tag"] == json!("a")).count(), 200);
+    let mut ids: Vec<&str> = all.iter().filter_map(|e| e["id"].as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 21, "the field and each frame's button once: {ids:?}");
+    // From the start it is every control, then every link; a framed one names its frame.
+    let start = lane.ok("snapshot", from(&many, &json!({ "elementsFrom": 0 })), "a").await;
+    let start_elements = start["elements"].as_array().unwrap();
+    assert_eq!((start_elements.len(), &start["elementsLeft"]), (180, &json!(41)), "{start}");
+    assert_eq!(start["more"], json!({ "elementsFrom": 180 }), "{start}");
+    assert!(start_elements[..21].iter().all(|e| e["tag"] != json!("a")), "{start}");
+    assert_eq!(start_elements[1]["frame"], json!(lane.fixtures.origin()), "{start}");
+    assert!(start_elements[21..].iter().all(|e| e["tag"] == json!("a")), "{start}");
+
+    // A text longer than a call gives: the parts end to end are the whole page.
+    let long = lane.open("a", "/snapshot/long-text").await;
+    let first = lane.snap("a", &long).await;
+    let mut whole = text(&first).to_owned();
+    assert_eq!(first["more"], json!({ "textFrom": whole.encode_utf16().count() }), "{}", first["more"]);
+    let mut more = first["more"].clone();
+    let mut parts = 1;
+    while !more.is_null() {
+        let part = lane.ok("snapshot", from(&long, &more), "a").await;
+        assert!(part.get("elements").is_none() && !text(&part).is_empty(), "{part}");
+        whole.push_str(text(&part));
+        more = part["more"].clone();
+        parts += 1;
+    }
+    assert_eq!(parts, 2);
+    assert!(whole.trim_end().ends_with("END-OF-LONG-TEXT"), "{}", &whole[whole.len() - 200..]);
+    for n in 1..=300 {
+        let line =
+            format!("Paragraph {n:03} of the long text fixture, written to pass the snapshot text cap.");
+        assert_eq!(whole.matches(&line).count(), 1, "{line}");
+    }
+
+    // A page within the limits has no more, and past its end there is nothing.
+    let small = lane.open("a", "/engine/basic").await;
+    let snap = lane.snap("a", &small).await;
+    assert!(snap.get("more").is_none() && snap["elementsOmitted"] == json!(0), "{snap}");
+    let past =
+        lane.ok("snapshot", from(&small, &json!({ "textFrom": 100_000, "elementsFrom": 500 })), "a").await;
+    assert_eq!(
+        (&past["text"], &past["elements"], past.get("more")),
+        (&json!(""), &json!([]), None),
+        "{past}"
+    );
+    let refused = lane.call("snapshot", json!({ "pageId": small, "textFrom": -1 }), "a").await.unwrap_err();
+    assert!(refused.starts_with("snapshot: textFrom is a whole number from 0"), "{refused}");
+    lane.finish().await;
+}
+
 /// With guardrails `light`, no snapshot shows a field's value (proof 5), and a framed control in the
 /// sensitive set is still asked about when it is clicked by selector.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

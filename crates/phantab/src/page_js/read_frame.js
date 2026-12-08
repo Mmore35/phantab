@@ -1,4 +1,4 @@
-(values)=>{
+(values,textFrom,skip)=>{
   const roots=[document];
   // phantab: through the prototypes, never a document's or a form's own properties, which markup such as <img name=body> or <img name=querySelectorAll> shadows, nor a <form role=button>'s, which its fields shadow.
   const get=(p,k)=>Object.getOwnPropertyDescriptor(p,k).get,shadowOf=get(Element.prototype,'shadowRoot'),tagOf=get(Element.prototype,'tagName'),idOf=get(Element.prototype,'id'),attr=Element.prototype.getAttribute,rects=Element.prototype.getClientRects,doc=k=>get(Document.prototype,k).call(document);
@@ -18,11 +18,15 @@
       const box=rects.call(el)[0];if(box)found.push({el,box,inShadow:i>0});
     }
   });
-  const kept=found.length>180?[...found.filter(f=>tagOf.call(f.el)!=='A'),...found.filter(f=>tagOf.call(f.el)==='A')].slice(0,180):found;
+  // phantab: reading on (browser_snapshot's textFrom and elementsFrom). Past 180 the order is every control, then every link; skip is how many of each to pass over, and textFrom where the text goes on. Both lists and the whole text are counted, so the caller can say what is left.
+  const isLink=f=>tagOf.call(f.el).toLowerCase()==='a',controls=found.filter(f=>!isLink(f)),links=found.filter(isLink),from=n=>Number.isInteger(n)&&n>0?n:0;
+  const kept=Array.isArray(skip)?[...controls.slice(from(skip[0])),...links.slice(from(skip[1]))].slice(0,180):found.length>180?[...controls,...links].slice(0,180):found;
   const elements=kept.map(({el,box,inShadow})=>{
     const x=Math.round(box.x+box.width/2),y=Math.round(box.y+box.height/2);
     const tag=tagOf.call(el);
     return {tag:tag.toLowerCase(),id:idOf.call(el)||undefined,name:attr.call(el,'name')||undefined,type:attr.call(el,'type')||undefined,text:((tag==='TEXTAREA'?'':inner(el))||attr.call(el,'aria-label')||attr.call(el,'placeholder')||'').slice(0,160),href:tag==='A'?el.href:undefined,...(el instanceof HTMLInputElement&&get(HTMLInputElement.prototype,'checked').call(el)?{checked:true}:{}),...(el instanceof HTMLSelectElement?{selected:Array.prototype.map.call(get(HTMLSelectElement.prototype,'selectedOptions').call(el),o=>get(HTMLOptionElement.prototype,'label').call(o)).join(', ')}:{}),...(values===true?shown(el):{}),x,y,...(inShadow?{inShadow:true}:{}),...(x<0||y<0||x>=innerWidth||y>=innerHeight?{offscreen:true}:{})};
   });
-  return {title:doc('title'),text:text.join('\n').slice(0,18000),elements,omitted:found.length-kept.length,view:[innerWidth,innerHeight],shadowRoots:roots.length-1};
+  // phantab: a cut never ends on half a character (the first unit of a pair), so the next read starts on a whole one.
+  const whole=text.join('\n'),at=from(textFrom);let part=whole.slice(at,at+18000);if(/[\uD800-\uDBFF]$/.test(part))part=part.slice(0,-1);
+  return {title:doc('title'),text:part,textLength:whole.length,elements,omitted:found.length-kept.length,controls:controls.length,links:links.length,view:[innerWidth,innerHeight],shadowRoots:roots.length-1};
 }
