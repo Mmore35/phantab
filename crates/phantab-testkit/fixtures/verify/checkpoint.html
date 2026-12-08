@@ -1,0 +1,4 @@
+<!doctype html><title>Shop</title><body style="font:16px sans-serif"><header><a href="/verify/shop">Home</a> <a href="/verify/shop?orders">Orders</a> <a href="/verify/shop?cart">Cart</a> <a href="/verify/shop?deals">Deals</a>
+<form id=search action="/verify/shop"><input name=q id=q placeholder="Search the shop"><button>Search</button></form></header>
+<main><p>Check the box to continue.</p><form id=f action="/verify/shop" onsubmit="if(!human.checked){event.preventDefault();said.textContent='Tick the box first.'}"><div><input type=checkbox id=human name=continueCheck> <span>I am human</span></div><button id=go>Continue shopping</button><p id=said></p></form></main>
+<footer><a href="/verify/shop?help">Help</a> <a href="/verify/shop?privacy">Privacy</a></footer></body>

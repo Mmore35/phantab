@@ -458,6 +458,69 @@ async fn a_check_inside_another_frame_stays_attached_until_the_owner_solves_it()
     lane.finish().await;
 }
 
+/// A site's own "I am human" box, as on Amazon's `/checkpoint/continue`: no provider frame, a plain title,
+/// and a page full of the site's links. It is a wall: the agent cannot tick it, it pops up after its
+/// grace, stays with the owner while the quiet read watches it (ticked but not yet continued, too), and
+/// goes back once they continue. In a form of fields it is a widget, which clears once ticked; a
+/// "Keep me signed in" box is not a check at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sites_own_human_box_goes_to_the_owner() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+
+    let (plain, _, _) = lane.open("a", "/verify/remember").await;
+    assert!(plain.get("verification").is_none(), "{plain}");
+
+    let began = Instant::now();
+    let (opened, a, a_tab) = lane.open("a", "/verify/checkpoint").await;
+    assert_eq!(opened["verification"]["state"], json!("checking"), "{opened}");
+    assert_eq!(opened["verification"]["kind"], json!("wall"), "{opened}");
+    let refused = lane.act("a", &a, json!({ "action": "click", "selector": "#human" })).await.unwrap_err();
+    assert!(refused.contains("giving itself a few seconds"), "{refused}");
+    let shown = lane.wait_logged("markShown true", began, GRACE + Duration::from_secs(3)).await;
+    let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
+    lane.wait_logged("detach", shown, Duration::from_secs(3)).await;
+    // Longer than a quiet "nothing" takes to end a check: the quiet read sees the box too.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(lane.logged("lookQuiet", shown).is_some(), "{:?}", lane.ext.ops());
+    assert!(lane.logged("markShown false", shown).is_none(), "hid mid-check: {:?}", lane.ext.timeline());
+    // Ticked is not passed: the site goes on only once the owner continues.
+    lane.ext.eval(a_tab, "document.getElementById('human').click(); true").await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(
+        lane.logged("markShown false", shown).is_none(),
+        "hid before continuing: {:?}",
+        lane.ext.timeline()
+    );
+    lane.ext.eval(a_tab, "document.getElementById('go').click(); true").await;
+    let continued = Instant::now();
+    let hidden = lane.wait_logged("markShown false", shown, Duration::from_secs(5)).await;
+    assert!(hidden - continued <= Duration::from_secs(3), "hid {:?} after the clear", hidden - continued);
+    let waited = waiting.await.unwrap().unwrap();
+    assert_eq!(waited["verification"]["state"], json!("cleared"), "{waited}");
+    assert!(lane.input_sent(a_tab, began, hidden).is_empty(), "Phantab touched the check");
+    assert!(lane.text("a", &a).await.contains("Order history"));
+
+    // The same box in a contact form is a widget: reported, shown when asked, cleared once ticked.
+    let (boxed, w, w_tab) = lane.open("a", "/verify/own-box").await;
+    assert_eq!(boxed["verification"]["state"], json!("widget"), "{boxed}");
+    lane.act("a", &w, json!({ "action": "fill", "selector": "#email", "text": "me@example.test" }))
+        .await
+        .unwrap();
+    let asked = Instant::now();
+    let shown = lane.ok("show", json!({ "pageId": w, "verification": true }), "a").await;
+    assert_eq!(shown["verification"]["state"], json!("with-owner"), "{shown}");
+    let popped = lane.wait_logged("markShown true", asked, Duration::from_secs(2)).await;
+    let waiting = lane.spawn_call("wait", json!({ "pageId": w, "verification": true }), "a");
+    lane.ext.eval(w_tab, "document.getElementById('human').click(); true").await;
+    let waited = waiting.await.unwrap().unwrap();
+    assert_eq!(waited["verification"]["state"], json!("cleared"), "{waited}");
+    let hidden = lane.wait_logged("markShown false", popped, Duration::from_secs(3)).await;
+    assert!(lane.input_sent(w_tab, asked, hidden).is_empty(), "Phantab touched the check");
+    lane.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_check_that_clears_by_itself_never_pops_up() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
