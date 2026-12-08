@@ -77,6 +77,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   returning-customer sign-in), a payment provider's card frame, or a sign-up widget in another frame,
   as `card-fields` or `new-password`. It now reads those signs only from the form and the frame it
   fills; a form that itself takes a card or asks for a new password is still refused [46].
+- `browser_sign_in` refused a sign-in form whose button reads as paying ("Sign in and check out") at
+  every `guardrails` setting. At `parity` it now presses it like any other submit; `light` and `full`
+  still answer `pay-button` before anything is filled, and a card field in the form still refuses at
+  every setting [47].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
