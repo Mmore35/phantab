@@ -158,7 +158,7 @@ impl From<CdpError> for EngineError {
     /// The error's text, with a page's own words (a thrown error) cut to [`PAGE_TEXT_LIMIT`] (SR-32).
     fn from(e: CdpError) -> Self {
         match e {
-            CdpError::Evaluation { message, .. } => EngineError(cut(&message, PAGE_TEXT_LIMIT)),
+            CdpError::Evaluation { message, .. } => EngineError(cut_thrown(&message)),
             other => EngineError(other.to_string()),
         }
     }
@@ -181,6 +181,27 @@ fn in_profile(mut d: Value, profile: &Profile) -> Value {
 /// The first `n` characters of `s`.
 pub(crate) fn cut(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
+}
+
+/// How Chrome's refusal of a selector it cannot parse goes on after the selector it echoes:
+/// `Failed to execute 'querySelector' on 'Document': '<selector>' is not a valid selector.`
+pub(crate) const NOT_A_SELECTOR: &str = "' is not a valid selector";
+
+/// A thrown error's `message` cut to [`PAGE_TEXT_LIMIT`] (SR-32). When it is Chrome's refusal of a
+/// selector, the echoed selector is what gets shorter, ending in `…`, so the words after it stay whole:
+/// cut at the end, a long selector lost them, and with them the hint the agent's client adds on reading
+/// them (`mcp::with_selector_hint`).
+pub(crate) fn cut_thrown(message: &str) -> String {
+    let long = message.chars().count() > PAGE_TEXT_LIMIT;
+    let shortened = long.then(|| {
+        let tail_at = message.rfind(NOT_A_SELECTOR)?;
+        let head_end = message[..tail_at].find(": '")? + ": '".len();
+        let (head, tail) = (&message[..head_end], &message[tail_at..]);
+        let room = PAGE_TEXT_LIMIT.checked_sub(head.chars().count() + tail.chars().count() + 1)?;
+        let kept: String = message[head_end..tail_at].chars().take(room).collect();
+        Some(format!("{head}{kept}…{tail}"))
+    });
+    shortened.flatten().unwrap_or_else(|| cut(message, PAGE_TEXT_LIMIT))
 }
 
 /// What a message calls an extension it cannot name.
@@ -618,6 +639,12 @@ impl PageService for Engine {
 
     fn take_handover(&self) -> Vec<(String, std::time::Duration)> {
         Engine::take_handover(self)
+    }
+
+    fn remaining_pages(&self) -> Vec<(String, bool)> {
+        // Cloned first, as `pages` does: a record is never locked while the state is.
+        let records = self.st().records.clone();
+        records.iter().map(|r| (r.id.clone(), r.lock().orphaned)).collect()
     }
 }
 

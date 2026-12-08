@@ -264,12 +264,81 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         assert_eq!(cx.requests().len(), 0);
     });
 
+    case!(
+        "a username step whose button is named by aria-labelledby (Amazon's Continue) is a sign-in",
+        async {
+            cx.fx.reset();
+            let r = cx.open("labelledby").await;
+            assert_eq!(cx.sign(&r).await, status("next-step"));
+            assert_eq!(cx.requests()[0]["want"], json!(["username"]));
+            assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
+        "a login-link button with its own formaction beside \"Log in\" (Craigslist) is passed over",
+        async {
+            assert_eq!(cx.once("linkbutton").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert!(cx.posted(0, "pass", PASSWORD), "the value was not posted");
+        }
+    );
+
+    case!("two of the form's own submits with different words are still a wall", async {
+        assert_eq!(cx.once("twosubmits").await, status_reason("wall", "no-clear-submit"));
+        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(cx.posts().len(), 0);
+    });
+
     case!("another form's button is never taken for this form's", async {
         assert_eq!(cx.once("otherform").await, status("submitted"));
         assert_eq!(cx.posts().len(), 1);
         assert!(cx.posted(0, "pass", PASSWORD), "the value was not posted");
         assert!(!cx.posts()[0].path.contains("wrong"));
     });
+
+    case!(
+        "a sign-in form beside a sign-up form (Hacker News's /login) signs in through its own form",
+        async {
+            assert_eq!(cx.once("beside-signup").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert_eq!(cx.post_field(0, "acct").as_deref(), Some(USERNAME));
+            assert!(cx.posted(0, "pw", PASSWORD), "the password was not posted");
+            assert_eq!(cx.post_field(0, "creating"), None, "the sign-up form's fields were sent");
+        }
+    );
+
+    case!("a sign-up form above the sign-in form is passed over for the sign-in form", async {
+        assert_eq!(cx.once("signup-first").await, status("submitted"));
+        assert_eq!(cx.posts().len(), 1);
+        assert_eq!(cx.posts()[0].path, "/post/ok");
+        assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
+    });
+
+    for (page, reason) in [
+        ("change", "new-password"),
+        ("noform-signup", "new-password"),
+        ("beside-loose", "new-password"),
+        ("form-attr", "new-password"),
+        ("framed-signup", "new-password"),
+        ("beside-unmarked", "two-passwords"),
+    ] {
+        case!(
+            format!(
+                "/{page}, a new password or a second password that is not another sign-up form's, is still not a sign-in"
+            ),
+            async {
+                let mut want = status_reason("not-a-sign-in", reason);
+                want["next"] = json!("browser_sign_up");
+                assert_eq!(cx.once(page).await, want);
+                assert_eq!(cx.requests().len(), 0);
+                assert_eq!(cx.posts().len(), 0);
+            }
+        );
+    }
 
     case!("no form and no button: a wall, with no fetch", async {
         assert_eq!(cx.once("nobutton").await, status_reason("wall", "no-clear-submit"));

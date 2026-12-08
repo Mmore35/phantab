@@ -25,7 +25,9 @@
 //! - **`status()`** is synchronous, never waits, and returns these keys in this order:
 //!   `connected, profile, profileVerified, agentPages, lastError, lastDisconnect, connectionPolicy` and
 //!   `quietDebugging` when on. The service appends `protocol, source, pid`.
-//! - **`active_pages()`** is `records.size`; `shutdown` refuses while it is above 0.
+//! - **`active_pages()`** is `records.size`. **`remaining_pages()`** names those records, oldest
+//!   first, each with whether it is an orphaned hand-off; `shutdown` refuses while there is one, naming
+//!   them.
 //! - **`release(client)`** closes or orphans that client's pages and answers `{released:true}`. The service
 //!   calls it, queued alone, for an MCP client silent for ten minutes, and for the `release` method.
 //! - **`viewer(token, action, args)`** checks the viewer token itself (constant time, THREAT-MODEL SR-8)
@@ -474,6 +476,9 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     }
     fn status(&self) -> Map<String, Value>;
     fn active_pages(&self) -> usize;
+    /// Each record's pageId, oldest first, with whether it is an orphaned hand-off: what `shutdown` names
+    /// when it refuses.
+    fn remaining_pages(&self) -> Vec<(String, bool)>;
 }
 
 /// The engine the service runs: [`crate::engine::Engine`]. [`StubEngine`] stays for the service's own
@@ -706,6 +711,10 @@ impl PageService for StubEngine {
 
     fn active_pages(&self) -> usize {
         0
+    }
+
+    fn remaining_pages(&self) -> Vec<(String, bool)> {
+        Vec::new()
     }
 }
 

@@ -24,7 +24,11 @@
   const inputs=all('input').filter(shows);
   const passwords=inputs.filter(el=>type(el)==='password'&&!isCode(el));
   const editable=el=>!el.disabled&&!el.readOnly;
-  const password=passwords.find(editable)||null;
+  const fresh=el=>auto(el).includes('new-password');
+  // phantab: a page can hold a sign-in form beside a sign-up form (Hacker News's /login): take the field that is not a new password first.
+  const password=passwords.find(el=>editable(el)&&!fresh(el))||passwords.find(editable)||null;
+  // phantab: what says this is no sign-in leaves out only another form that itself asks for a new password; every other password field on the page, one in no form among them, still counts.
+  const mine=passwords.filter(el=>!password?.form||el.form===password.form||!el.form||!passwords.some(o=>o.form===el.form&&fresh(o)));
   const codes=inputs.filter(el=>['text','tel','number','password'].includes(type(el))&&isCode(el)&&editable(el));
   const code=codes[0]||null;
   const hinted=el=>auto(el).includes('username')||auto(el).includes('email')||type(el)==='email'||USER.test(named(el));
@@ -33,11 +37,14 @@
   const username=texts.find(el=>auto(el).includes('username'))||texts.find(el=>auto(el).includes('email')||type(el)==='email')||texts.find(el=>USER.test(named(el)))||before||null;
   const primary=password||code||username;
   const form=primary?.form||null;
-  const report={passwordCount:passwords.length,password:!!password,code:!!code,username:!!username,newPassword:passwords.some(el=>auto(el).includes('new-password')),
+  const report={passwordCount:mine.length,password:!!password,code:!!code,username:!!username,newPassword:mine.some(fresh),
     cards:all('input,select').some(el=>auto(el).some(t=>t.startsWith('cc-')))||inputs.some(el=>CARD.test(named(el))),
     passkey:!primary&&/passkey|security key|use your (fingerprint|face)/i.test(doc('body')?.innerText||''),
     captchaPage:/just a moment|are you (a )?(human|robot)|captcha/i.test(doc('title'))};
-  const label=el=>((tagOf.call(el)==='INPUT'?el.value||attr.call(el,'alt'):inner(el))||attr.call(el,'aria-label')||attr.call(el,'title')||'').trim().toLowerCase().slice(0,80);
+  // A control whose words are elsewhere names them with aria-labelledby, as a screen reader reads it: Amazon's Continue is <input type=submit value="" aria-labelledby=…>.
+  const textOf=get(Node.prototype,'textContent'),byId=(r,id)=>(r instanceof Document?Document.prototype:DocumentFragment.prototype).getElementById.call(r,id);
+  const labelledBy=el=>{const ids=attr.call(el,'aria-labelledby'),r=rootOf.call(el);if(!ids||!(r instanceof Document||r instanceof ShadowRoot))return '';return ids.split(/\s+/).filter(Boolean).map(id=>{const n=byId(r,id);return n?textOf.call(n):'';}).join(' ').replace(/\s+/g,' ');};
+  const label=el=>((tagOf.call(el)==='INPUT'?el.value||attr.call(el,'alt'):inner(el))||labelledBy(el)||attr.call(el,'aria-label')||attr.call(el,'title')||'').trim().toLowerCase().slice(0,80);
   const typed=el=>tagOf.call(el)==='INPUT'?['submit','image'].includes(type(el)):tagOf.call(el)==='BUTTON'&&(!attr.call(el,'type')||type(el)==='submit');
   const clickable=el=>tagOf.call(el)==='INPUT'?['submit','image','button'].includes(type(el)):tagOf.call(el)==='BUTTON'?type(el)!=='reset':tagOf.call(el)==='A'?low(el,'role')==='button'||/^(#|javascript:)/.test(low(el,'href')):true;
   const inside=(box,el)=>{for(let n=el;n;n=hostAbove(n))if(contains.call(box,n))return true;return false;};
@@ -56,8 +63,10 @@
     const away=el=>AWAY.test(label(el));
     const go=pool.filter(reads),submits=pool.filter(typed),goSubmits=go.filter(typed),plain=submits.filter(el=>!away(el));
     const one=list=>new Set(list.map(label)).size===1?list[0]:null;
+    // A submit with its own formaction posts somewhere other than the form's sign-in (Craigslist's "E-mail a login link" beside "Log in"), so it never stands in for the form's own submit.
+    const own=el=>{const a=attr.call(el,'formaction');return a===null||!a.trim()||!!form&&a===attr.call(form,'action');};
     if(pool.some(el=>typed(el)&&PAY.test(label(el)))||go.some(el=>PAY.test(label(el))))report.refuse='pay-button';
-    else if(goSubmits.length){control=one(goSubmits);if(!control)report.wall='no-clear-submit';}
+    else if(goSubmits.length){control=one(goSubmits)||one(goSubmits.filter(own));if(!control)report.wall='no-clear-submit';}
     else if(form&&plain.length){control=plain.length===1?plain[0]:null;if(!control)report.wall='no-clear-submit';}
     else if(go.length){control=one(go);if(!control)report.wall='no-clear-submit';}
     else if(submits.length){if(submits.some(el=>SIGNUP.test(label(el))))report.refuse='sign-up';else report.wall='no-clear-submit';}

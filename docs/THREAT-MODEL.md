@@ -328,8 +328,8 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   `PHANTAB_TEST_*`. `RUST_LOG` is not passed. Unless the Bitwarden config sets `proxy`, which replaces
   them for every `bw`, whoever set the environment of the client that starts the service chooses the
   proxy every sign-in's `bw` uses until the service stops. That proxy sees the server's name and when
-  `bw` syncs. It can stall a sync, and the sign-in is `busy`, or refuse it, and the local copy
-  answers, not refreshed, until the service restarts. `bw`'s TLS checks still hold (SR-65), so over an
+  `bw` syncs. It can stall or refuse a sync, and the local copy answers, not refreshed, until the
+  service restarts. `bw`'s TLS checks still hold (SR-65), so over an
   `https` server it reads no vault data (phantab's `server` setting must be `https`, but a reused CLI
   login keeps the server it had). That is someone who can already run programs as the owner. It runs
   in the runtime dir, not the client's folder (a `PHANTAB_RUNTIME` given relative is passed in full),
@@ -770,6 +770,12 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   included, so an `open` taken from a fresh same-origin iframe is wrapped too. *The real-Chrome lane
   (`phantab-cdp/tests/chrome.rs`) opens a popup each way and checks it is a tab of the page's window.*
 - **SR-37** `shutdown` refuses while records remain; the service refuses to stop during a takeover.
+  The refusal names how many remain and the first five pageIds, marking an orphaned hand-off, with no
+  URL or title. Any holder of the service's token can ask, so it lists other sessions' live pageIds:
+  each a random UUIDv4 that every page call checks against its owner (SR-27), so it reaches nothing
+  another client owns, except an orphan's, which `adopt` and `browser_resume` take only with the
+  owner's confirmation (SR-27's one exception). For an orphan the refusal tells the agent to ask the
+  owner first, never to assert `ownerConfirmed` itself (T5).
   MCP clients with no heartbeat for 10 minutes are released (not `cli:` clients). *L3.*
 - **SR-77** The sensitive-set check (`guardrails` `light` and `full`, `docs/GUARDRAILS.md`) is a script
   of phantab's own, `page_js/sensitive.js`. It runs in the isolated world like the scripts of SR-34 and,

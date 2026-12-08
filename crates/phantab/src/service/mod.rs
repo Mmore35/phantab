@@ -436,10 +436,9 @@ impl Service {
     }
 
     fn shutdown(self: &Arc<Self>) -> EngineResult {
-        if self.engine.active_pages() > 0 {
-            return Err(
-                "Active pages remain. Close agent work and finish owner handoffs before maintenance.".into(),
-            );
+        let remaining = self.engine.remaining_pages();
+        if !remaining.is_empty() {
+            return Err(pages_remain(&remaining).into());
         }
         self.stopping.store(true, Ordering::SeqCst);
         let svc = Arc::clone(self);
@@ -507,6 +506,35 @@ impl Service {
     fn touch(&self, client: &str) {
         lock(&self.clients).insert(client.to_owned(), Instant::now());
     }
+}
+
+/// How many pages `shutdown`'s refusal names; the rest it counts.
+const NAMED_PAGES: usize = 5;
+
+/// `shutdown`'s refusal while `remaining` (pageId, orphaned) are open: it names the first
+/// [`NAMED_PAGES`] of them, so whoever stops the service knows which pages hold it. An orphaned hand-off
+/// has no agent left to finish it, so the refusal says how one is cleared, once the owner is asked (T5).
+/// A pageId opens nothing for another session but an orphan, and that only with the owner's confirmation
+/// (SR-27), and says nothing of where its page is (SR-29).
+fn pages_remain(remaining: &[(String, bool)]) -> String {
+    let mut named: Vec<String> = remaining
+        .iter()
+        .take(NAMED_PAGES)
+        .map(|(id, orphaned)| if *orphaned { format!("{id} (orphaned hand-off)") } else { id.clone() })
+        .collect();
+    if remaining.len() > NAMED_PAGES {
+        named.push(format!("and {} more", remaining.len() - NAMED_PAGES));
+    }
+    let orphan = if remaining.iter().any(|(_, orphaned)| *orphaned) {
+        " An orphaned hand-off's agent is gone: ask the owner; once they confirm they are done with that page, browser_resume {pageId, ownerConfirmed: true} then browser_close clears it."
+    } else {
+        ""
+    };
+    format!(
+        "Active pages remain ({}: {}). Close agent work and finish owner handoffs before maintenance.{orphan}",
+        remaining.len(),
+        named.join(", ")
+    )
 }
 
 /// Removes the endpoint file at `path` only when it names this service: `token` (compared in constant
@@ -606,6 +634,27 @@ mod tests {
         clients.insert("cli:fresh".to_owned(), recent);
         assert_eq!(expire(&mut clients, now), Vec::<String>::new());
         assert_eq!(clients.len(), 2);
+    }
+
+    /// A refused shutdown names the pages that hold it, the first five of them, marks an orphaned
+    /// hand-off and says how one is cleared; it used to name none.
+    #[test]
+    fn a_refused_shutdown_names_the_pages_that_hold_it() {
+        let one = pages_remain(&[("p1".to_owned(), false)]);
+        assert_eq!(
+            one,
+            "Active pages remain (1: p1). Close agent work and finish owner handoffs before maintenance."
+        );
+        let pages: Vec<(String, bool)> = (1..=7).map(|i| (format!("p{i}"), i == 2)).collect();
+        let many = pages_remain(&pages);
+        // The whole text: the owner is asked before an agent says they confirmed (T5).
+        assert_eq!(
+            many,
+            "Active pages remain (7: p1, p2 (orphaned hand-off), p3, p4, p5, and 2 more). Close agent work \
+             and finish owner handoffs before maintenance. An orphaned hand-off's agent is gone: ask the \
+             owner; once they confirm they are done with that page, browser_resume {pageId, ownerConfirmed: \
+             true} then browser_close clears it."
+        );
     }
 
     /// SR-11, SR-12: a stop removes the endpoint only when it is this service's.
@@ -761,6 +810,9 @@ mod tests {
         }
         fn active_pages(&self) -> usize {
             0
+        }
+        fn remaining_pages(&self) -> Vec<(String, bool)> {
+            Vec::new()
         }
     }
 
