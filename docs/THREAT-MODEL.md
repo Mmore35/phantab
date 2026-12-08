@@ -1064,8 +1064,9 @@ its anchored words and a test where it must not fire.
   reports its env; a grandchild is gone after timeout.*
 - **SR-45** Sign-in keeps these page guards: HTTPS at every level, GET-with-password blocked,
   pay, sign-up and new-password refused (each read from the forms sign-in types into or presses and
-  the frame they are in, a card frame inside such a form included, never from a form or frame it does
-  not touch; a sign-in button that also reads as paying is pressed at `parity` alone and refused under
+  the frame they are in, a card frame inside such a form included (a card field anywhere in that
+  frame's document; while the frame's place cannot be read the answer is `not-ready`), never from a
+  form or frame it does not touch; a sign-in button that also reads as paying is pressed at `parity` alone and refused under
   `guardrails` `light` and `full` before the provider is asked: *L4:
   `sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_parity_and_never_one_that_only_pays`*),
   `moved` re-check, owner-has-page re-check, the echo sweep,
