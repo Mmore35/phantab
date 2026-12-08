@@ -808,6 +808,10 @@ async fn network_idle_is_false_from_a_documents_init_until_chrome_says_it_and_tr
     }
     rig.settle().await;
     assert!(!rig.page.network_idle());
+    // A page that keeps a request open is never called idle: it counts as idle a while after its load.
+    let later = |s: u64| std::time::Instant::now() + Duration::from_secs(s);
+    assert!(!rig.page.network_idle_at(later(4)));
+    assert!(rig.page.network_idle_at(later(6)));
     life("networkIdle");
     rig.settle().await;
     assert!(rig.page.network_idle());
@@ -815,6 +819,8 @@ async fn network_idle_is_false_from_a_documents_init_until_chrome_says_it_and_tr
     life("init");
     rig.settle().await;
     assert!(!rig.page.network_idle());
+    // One that has not loaded is still loading, however long it takes.
+    assert!(!rig.page.network_idle_at(later(3600)));
     rig.event(
         None,
         "Page.frameNavigated",

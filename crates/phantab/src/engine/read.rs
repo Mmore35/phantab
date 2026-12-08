@@ -90,8 +90,9 @@ const QUICK_CHECK: Duration = Duration::from_millis(10);
 ///
 /// The time counts only while the document's own requests have ended ([`Page::network_idle`]): a loaded
 /// page still waiting for its data holds still too, and it is about to grow the element. So the wait
-/// costs a wrong selector more only on a page that really is busy; one that never goes idle waits out
-/// the caller's time, as every page did before this limit.
+/// costs a wrong selector more only on a page that really is busy, and on one that keeps a request
+/// open only in the first seconds after its load; a document that never loads waits out the caller's
+/// time, as every page did before this limit.
 const GIVE_UP_QUIET: Duration = Duration::from_millis(1500);
 
 /// [`until`] with the quick start, saying whether a detach can be behind its failure: a timeout whose last

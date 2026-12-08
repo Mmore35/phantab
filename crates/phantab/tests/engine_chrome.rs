@@ -1020,7 +1020,7 @@ async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_lette
 
 /// A loaded page that holds still while its data is on the way is not one that has stopped changing: a
 /// click on the button the answer brings waits for it. Once the page has gone idle, a selector it has no
-/// element for still fails early.
+/// element for still fails early, and so it does on a page whose request never ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_click_waits_for_what_a_request_in_flight_brings_and_gives_up_early_once_the_page_is_idle() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -1038,6 +1038,13 @@ async fn a_click_waits_for_what_a_request_in_flight_brings_and_gives_up_early_on
         "{absent}"
     );
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // A page that keeps a request open is never called idle by Chrome. A while after its load it counts
+    // as idle all the same, so a selector it has no element for fails early there too.
+    let open = lane.open("a", "/engine/late-data?ms=30000").await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let absent =
+        lane.act("a", &open, json!({ "action": "click", "selector": "#nowhere" })).await.unwrap_err();
+    assert!(absent.contains("stopped changing"), "{absent}");
     lane.finish().await;
 }
 

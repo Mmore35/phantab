@@ -271,12 +271,19 @@ pub(crate) struct ContextRef {
     pub unique: Option<String>,
 }
 
+/// How long after a document's `load` [`Page::network_idle`] still waits for Chrome to call it idle.
+/// A page's first data mostly answers within it; a request still open after it is taken for one that
+/// stays open.
+const NETWORK_IDLE_LIMIT: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone)]
 struct Frame {
     parent: Option<FrameId>,
     url: String,
     loader_id: String,
     lifecycle: HashSet<String>,
+    /// When this document's `load` came, for [`Page::network_idle`]'s limit.
+    loaded: Option<std::time::Instant>,
     started_loading: bool,
     /// The session whose events own this frame: the root, or the OOPIF session it moved to.
     session: Option<SessionId>,
@@ -304,6 +311,7 @@ impl Frame {
             url: String::new(),
             loader_id: String::new(),
             lifecycle: HashSet::new(),
+            loaded: None,
             started_loading: false,
             session,
             context: None,
@@ -681,6 +689,7 @@ impl State {
                 let f = self.frame_by_param(params)?;
                 f.lifecycle.insert("DOMContentLoaded".into());
                 f.lifecycle.insert("load".into());
+                f.loaded.get_or_insert_with(std::time::Instant::now);
             }
             "Page.lifecycleEvent" => {
                 let name = params.get("name").and_then(Value::as_str)?.to_owned();
@@ -689,6 +698,10 @@ impl State {
                 if name == "init" {
                     f.loader_id = loader;
                     f.lifecycle.clear();
+                    f.loaded = None;
+                }
+                if name == "load" {
+                    f.loaded.get_or_insert_with(std::time::Instant::now);
                 }
                 f.lifecycle.insert(name);
             }
@@ -1252,16 +1265,25 @@ impl Page {
 
     /// Whether the main frame's document has no request of its own still in flight, as far as Chrome
     /// says: its `networkIdle` lifecycle event, sent once for a document when half a second has passed
-    /// with none since it was parsed. False from a document's `init` until then. True for a document
+    /// with none since it was parsed. False from a document's `init` until then, or until
+    /// [`NETWORK_IDLE_LIMIT`] after its `load`: Chrome never sends the event to a page that keeps a
+    /// request open (a stream, a long poll, an answer whose body nobody reads), and such a page is not
+    /// still loading. True for a document
     /// whose `init` was never seen (one that was there before the attach, whose replayed events can
     /// arrive before its frame is known), so a caller that waits for this never waits on what it cannot
     /// know. A request the page starts after the event is not seen, nor is one in a child frame.
     pub fn network_idle(&self) -> bool {
+        self.network_idle_at(std::time::Instant::now())
+    }
+
+    /// [`Self::network_idle`] as it answers at `now`.
+    fn network_idle_at(&self, now: std::time::Instant) -> bool {
         let st = self.inner.state.lock();
-        st.main
-            .as_ref()
-            .and_then(|m| st.frames.get(m))
-            .is_none_or(|f| !f.lifecycle.contains("init") || f.lifecycle.contains("networkIdle"))
+        st.main.as_ref().and_then(|m| st.frames.get(m)).is_none_or(|f| {
+            !f.lifecycle.contains("init")
+                || f.lifecycle.contains("networkIdle")
+                || f.loaded.is_some_and(|at| now.saturating_duration_since(at) >= NETWORK_IDLE_LIMIT)
+        })
     }
 
     /// Attached frames in the main frame's tree: the main frame first, then the rest in the order they

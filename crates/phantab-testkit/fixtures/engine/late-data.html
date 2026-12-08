@@ -1,10 +1,10 @@
 <!doctype html><html><head><meta charset="utf-8"><title>Orders</title></head><body>
 <h1>Orders</h1>
-<!-- A loaded page that holds still while its data is on the way: the button comes with the answer. -->
+<!-- A loaded page that holds still while its data is on the way: the button comes with the answer. The answer is read to its end, as a page reads its data: Chrome counts a request whose body nobody reads as still in flight, and such a page never goes idle. -->
 <p id="state">loading orders</p>
 <div id="list"></div>
 <script>
-fetch('/slow?ms=' + (new URLSearchParams(location.search).get('ms') || 3000)).then(() => {
+fetch('/slow?ms=' + (new URLSearchParams(location.search).get('ms') || 3000)).then(r => r.text()).then(() => {
   const b = document.createElement('button');
   b.id = 'late';
   b.textContent = 'Open order 1';
