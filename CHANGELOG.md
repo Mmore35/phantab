@@ -89,6 +89,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   changing", whatever the wait asked for. The quiet time no longer counts while the document has a
   request in flight (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps one open.
   On an idle page a wrong selector still fails after 1.5 s [50].
+- A snapshot of a page longer than its limits (180 controls, 6,000 characters of text) had no way to
+  the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
+  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change [51].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
