@@ -469,7 +469,10 @@ mod tests {
         // No space, and still not a path either shell runs as written.
         let odd = no_hidden_input(&why, Some(Path::new(r"C:\Users\O'Brien\R&D\a$b(1)\phantab.exe")));
         assert!(odd.contains(r"& 'C:\Users\O''Brien\R&D\a$b(1)\phantab.exe' bitwarden connect"), "{odd}");
-        assert!(odd.ends_with("in cmd: \"C:\\Users\\O'Brien\\R&D\\a$b(1)\\phantab.exe\" bitwarden connect"), "{odd}");
+        assert!(
+            odd.ends_with("in cmd: \"C:\\Users\\O'Brien\\R&D\\a$b(1)\\phantab.exe\" bitwarden connect"),
+            "{odd}"
+        );
         let windows = no_hidden_input(&why, Some(Path::new(r"C:\Tools\phantab-0.6\phantab.exe")));
         assert!(windows.ends_with("\n  C:\\Tools\\phantab-0.6\\phantab.exe bitwarden connect"), "{windows}");
         assert!(no_hidden_input(&why, None).ends_with("\n  phantab bitwarden connect"));
