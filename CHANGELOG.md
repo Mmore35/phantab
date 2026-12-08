@@ -20,6 +20,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   talking during an update [24].
 
 ### Fixed
+- `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
+  out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
+  agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
+  now get 25 s, under the bridge's own 30 s, and an attach that still times out says why [43].
 - `browser_sign_in` refused a sign-in form that shares its page with a separate sign-up form, as Hacker
   News's login page does, as `new-password`: it read the new-password and two-passwords signs across the
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
