@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
-use crate::paths::BRIDGE_PROTOCOL;
+use crate::paths::{BRIDGE_PROTOCOL, MIN_BRIDGE_PROTOCOL};
 use crate::util::{js_seconds, js_string, lock, truthy};
 
 /// Chrome refuses larger host-to-extension messages.
@@ -495,12 +495,19 @@ pub fn profiles_check(
             return Ok(ProfileCheck::Failed { final_: false, error });
         }
         match installed_from(&entries, a.extension_dir) {
+            // Not only a just-installed bridge: when Chrome resets its protected settings (seen at a restart,
+            // 2026-12-06), every extension's record loses its folder and Developer mode goes off, while the
+            // already-loaded bridge keeps connecting. Waiting never ends that, and after the next restart
+            // the bridge no longer loads. A tool call sees this only after the non-final retry has waited,
+            // but `status` shows a connect's single check, so within ~10 s of a Load unpacked waiting is
+            // still the answer; the error says both, the wait first and briefly.
             Installed::NoPath if here => {
                 return Ok(ProfileCheck::Failed {
                     final_: false,
                     error: format!(
-                        "{} lists the phantab bridge without its folder yet. Wait a few seconds after installing.",
-                        named(a.folder)
+                        "{} lists the phantab bridge without its folder. If this stays after a few seconds, Chrome may have reset its protected settings: in that profile open chrome://extensions, turn on Developer mode and click the phantab bridge's reload button, or Load unpacked {} if it is not listed. Do it before Chrome restarts, or the bridge will not load.",
+                        named(a.folder),
+                        a.extension_dir.display()
                     ),
                 });
             }
@@ -910,7 +917,10 @@ impl Bridge {
         let Some(hello) = hello.filter(|h| truthy(h)) else { return Err(()) };
         let Some(instance) = hello.get("instance").and_then(Value::as_str) else { return Err(()) };
         let protocol = hello.get("protocol");
-        if protocol.and_then(Value::as_u64) != Some(BRIDGE_PROTOCOL) {
+        if !protocol
+            .and_then(Value::as_u64)
+            .is_some_and(|p| (MIN_BRIDGE_PROTOCOL..=BRIDGE_PROTOCOL).contains(&p))
+        {
             self.refuse(
                 conn,
                 None,
@@ -964,7 +974,10 @@ impl Bridge {
         // and forwards every event, which `receive` then drops; one that reads it forwards only these.
         // `devTools` (SR-90): declared only while the setting is on; without it the extension refuses the
         // developer-tools commands and forwards none of their events.
-        let mut welcome = json!({ "welcome": true, "events": phantab_cdp::EVENTS });
+        // `version`: an extension of another version reloads itself, once nothing would be lost, so
+        // Chrome runs the files an update installed.
+        let mut welcome =
+            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") });
         if self.dev_tools {
             welcome["devTools"] = Value::Bool(true);
         }

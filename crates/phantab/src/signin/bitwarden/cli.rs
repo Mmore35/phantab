@@ -416,14 +416,17 @@ mod tests {
         let mut c = config();
         c.program = dir.path().join(if cfg!(windows) { "bw.exe" } else { "bw" });
         std::fs::write(&c.program, [super::super::pin::NATIVE[0], b"not a program"].concat()).unwrap();
-        let far = Instant::now() + Duration::from_secs(5);
+        // A deadline for each run: the last check failed once in a loaded full test run and passed alone,
+        // and one deadline shared by all three can run out before the last.
+        let far = || Instant::now() + Duration::from_secs(5);
         let bare = SessionKey::parse(b"S2V5").unwrap();
-        assert!(matches!(run(&c, &Call::new(&["status"], Some(&bare)), far).await, Ran::Unpinned));
+        assert!(matches!(run(&c, &Call::new(&["status"], Some(&bare)), far()).await, Ran::Unpinned));
         let pinned = SessionKey::parse(b"S2V5").unwrap().pinned(super::super::pin::Pin::of(&c).unwrap());
         // The pin holds, so it is started (and fails: the file is no program).
-        assert!(matches!(run(&c, &Call::new(&["status"], Some(&pinned)), far).await, Ran::Failed));
+        assert!(matches!(run(&c, &Call::new(&["status"], Some(&pinned)), far()).await, Ran::Failed));
         std::fs::write(&c.program, b"another file").unwrap();
-        assert!(matches!(run(&c, &Call::new(&["status"], Some(&pinned)), far).await, Ran::Unpinned));
+        let last = run(&c, &Call::new(&["status"], Some(&pinned)), far()).await;
+        assert!(matches!(last, Ran::Unpinned), "{last:?}");
         assert_eq!(format!("{:?}", Ran::Unpinned), "Unpinned");
     }
 }

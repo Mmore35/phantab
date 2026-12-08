@@ -20,6 +20,19 @@ let attaches = 0;
 interface Hold { windowId?: number }
 const temporary = new Map<number, Hold>();
 const casting = new Set<number>(); // hidden agent tabs kept rendering by keepRendering
+// A service handing its pages to the next one (docs/ARCHITECTURE.md, Handover). Until `handoverUntil`
+// (Date.now() ms, at most HANDOVER_MAX after the `handover` op) a dropped link is not cleaned up: the tabs
+// it held stay attached and their hidden windows stay open, for the next service to adopt (`handedOver`).
+// That service's `handoverDone`, or the deadline, ends it: what no service took back is cleaned up then.
+// chrome.storage.local keeps the deadline and the tabs, so a worker that restarts meanwhile waits too.
+const HANDOVER_MAX = 60000;
+let handoverUntil = 0;
+let handoverTimer: ReturnType<typeof setTimeout> | null = null;
+const handedOver = new Set<number>();
+// The tabs the current link attached or adopted: what a handover's end keeps.
+const fresh = new Set<number>();
+// The version of the service that last welcomed this copy: another version reloads it, once nothing is lost.
+let reloadFor: string | null = null;
 // Tabs the service detached to hand them to the owner (`detach` with `handed`, THREAT-MODEL SR-69): only
 // these can be read by lookQuiet. A tab leaves the set when it is attached again or closed.
 const handed = new Set<number>();
@@ -90,6 +103,7 @@ interface Args {
   method: string;
   params?: Record<string, unknown>;
   url?: string;
+  ms?: number; // handover
   left?: number;
   top?: number;
   width?: number;
@@ -100,7 +114,7 @@ interface Args {
   promptText?: string;
   handed?: boolean;
 }
-interface ServiceMessage { welcome?: unknown; events?: unknown; devTools?: unknown; refused?: unknown; id?: unknown; op?: string; args?: Args }
+interface ServiceMessage { welcome?: unknown; version?: unknown; events?: unknown; devTools?: unknown; refused?: unknown; id?: unknown; op?: string; args?: Args }
 /** The CDP event params this worker reads itself; everything else is passed through untouched. */
 interface CdpParams {
   stack?: { callFrames?: { url?: string }[] };
@@ -192,12 +206,16 @@ async function keepMinimized(windowId: number): Promise<void> {
 // start (connect) waits at most 2 s for the closes; one still running goes on by itself, bounded by
 // closeHiddenWindow's own deadlines. Only the attachments that existed when cleanup began are touched
 // (their tokens), so a service that connects meanwhile keeps its own.
-async function cleanup(): Promise<void> {
+async function cleanup(keep: ReadonlySet<number> = new Set()): Promise<void> {
   const stale = new Map(attached);
-  const hidden = Object.entries(await agentWindows()).filter(([, shown]) => !shown).map(([id]) => Number(id));
+  let hidden = Object.entries(await agentWindows()).filter(([, shown]) => !shown).map(([id]) => Number(id));
   const owned = new Map<number, number>(); // tab -> its hidden window
   if (hidden.length) for (const t of await chrome.tabs.query({})) if (hidden.includes(t.windowId)) owned.set(t.id!, t.windowId);
+  // A handover's end keeps what the next service took back: its tabs and the hidden windows they are in.
+  const kept = new Set([...keep].map(t => owned.get(t)).filter((w): w is number => w !== undefined));
+  hidden = hidden.filter(id => !kept.has(id));
   for (const [tabId, token] of stale) {
+    if (keep.has(tabId)) continue;
     if (attached.get(tabId) !== token) continue; // no longer this attach: the next service's
     attached.delete(tabId);
     casting.delete(tabId);
@@ -235,6 +253,7 @@ function showWorking(): void {
   const working = attached.size + temporary.size > 0;
   chrome.action.setBadgeText({ text: working ? 'PT' : '' }).catch(() => {});
   chrome.action.setTitle({ title: working ? 'phantab: agents working, click to stop' : 'phantab bridge: no agent working' }).catch(() => {});
+  if (!working && reloadFor) maybeReload().catch(() => {}); // the last agent's work ended: now it can reload
 }
 function retry(fast = false): void {
   if (port || timer) return;
@@ -247,16 +266,68 @@ function connect(): void {
   clearTimeout(timer ?? undefined); timer = null;
   let p: chrome.runtime.Port;
   try { p = chrome.runtime.connectNative(HOST); } catch { retry(); return; }
-  port = p; forwarded = null; welcomedAt = null; devTools = false; stopRecording();
+  port = p; forwarded = null; welcomedAt = null; devTools = false; stopRecording(); fresh.clear();
   p.onMessage.addListener((message: ServiceMessage) => receive(p, message));
   p.onDisconnect.addListener(() => {
     // Reading lastError marks it checked, so Chrome logs no "Unchecked runtime.lastError" for a host that is missing or exits.
     void chrome.runtime.lastError;
     if (port !== p) return;
     const stable = welcomedAt !== null && Date.now() - welcomedAt >= STABLE_LINK;
-    port = null; forwarded = null; welcomedAt = null; devTools = false; stopRecording(); cleanup().catch(() => {}); retry(stable);
+    port = null; forwarded = null; welcomedAt = null; devTools = false; stopRecording();
+    if (handoverUntil > Date.now()) { keepForHandover().catch(() => {}); retry(true); return; }
+    cleanup().catch(() => {}); retry(stable);
   });
   p.postMessage({ hello: { version: chrome.runtime.getManifest().version, protocol: PROTOCOL, instance, ...(profile ? { profile } : {}) } });
+}
+
+// The link dropped inside a handover: every tab it held waits for the next service.
+async function keepForHandover(): Promise<void> {
+  for (const tabId of attached.keys()) handedOver.add(tabId);
+  await chrome.storage.local.set({ handover: { until: handoverUntil, tabs: [...handedOver] } });
+  armHandover();
+}
+function armHandover(): void {
+  clearTimeout(handoverTimer ?? undefined);
+  handoverTimer = setTimeout(() => { handoverTimer = null; endHandover().catch(() => {}); }, Math.max(0, handoverUntil - Date.now()));
+}
+// A handover is over (`handoverDone`, or its deadline): the tabs the current link did not take back are
+// cleaned up as after any dropped link, and those a restarted worker no longer listed are detached too.
+async function endHandover(): Promise<void> {
+  clearTimeout(handoverTimer ?? undefined); handoverTimer = null;
+  if (!handoverUntil) return;
+  const keep = port ? new Set(fresh) : new Set<number>();
+  const left = [...handedOver].filter(t => !keep.has(t) && !attached.has(t));
+  handoverUntil = 0; handedOver.clear();
+  await chrome.storage.local.remove('handover');
+  for (const tabId of left) chrome.debugger.detach({ tabId }).catch(() => {});
+  await cleanup(keep);
+  maybeReload().catch(() => {});
+}
+// A fresh worker inside a handover waits for it; else the windows an earlier worker recorded are orphans.
+async function startCleanup(): Promise<void> {
+  const saved = (await chrome.storage.local.get('handover')).handover as { until?: unknown; tabs?: unknown } | undefined;
+  if (saved && typeof saved.until === 'number' && saved.until > Date.now()) {
+    handoverUntil = Math.min(saved.until, Date.now() + HANDOVER_MAX);
+    if (Array.isArray(saved.tabs)) for (const t of saved.tabs) if (Number.isInteger(t)) handedOver.add(t as number);
+    armHandover();
+    return;
+  }
+  if (saved) await chrome.storage.local.remove('handover');
+  await cleanup();
+}
+// Reloads this extension, so Chrome reads the files an updated phantab installed, when a service of another
+// version welcomed it. Only with nothing to lose: a reload drops every debugger session, forgets the
+// agent windows (chrome.storage.session) and the tabs handed to their owner, whose checks lookQuiet reads.
+// Once per version (chrome.storage.local), so files that were not
+// updated never make it reload again and again.
+async function maybeReload(): Promise<void> {
+  const version = reloadFor;
+  if (!version || version === chrome.runtime.getManifest().version) return;
+  if (attached.size || temporary.size || handed.size || handoverUntil || Object.keys(await agentWindows()).length) return;
+  const { reloadedFor } = await chrome.storage.local.get('reloadedFor');
+  if (reloadedFor === version) return;
+  await chrome.storage.local.set({ reloadedFor: version });
+  chrome.runtime.reload();
 }
 
 async function normalWindow(): Promise<number | undefined> {
@@ -400,7 +471,31 @@ function ownTab(tabId: number): void {
 const tabInfo = (t: chrome.tabs.Tab) => ({ tabId: t.id, windowId: t.windowId, title: t.title, url: t.url });
 const ops: Record<string, (args: Args) => unknown> = {
   ping: () => ({}),
-  async attach({ tabId }) { await chrome.debugger.attach({ tabId }, '1.3'); attached.set(tabId, ++attaches); handed.delete(tabId); foreign.delete(tabId); stopRecording(tabId); showWorking(); return {}; },
+  async attach({ tabId }) {
+    // A tab handed over is still attached, by this extension, in the old service's session: its domains
+    // are enabled (Runtime.enable would announce no context) and its scripts registered. The next service
+    // gets a fresh session. An extension's own detach fires no onDetach, so nothing is reported.
+    if (handedOver.delete(tabId)) {
+      await chrome.debugger.detach({ tabId }).catch(() => {});
+      await chrome.debugger.attach({ tabId }, '1.3');
+    } else {
+      try { await chrome.debugger.attach({ tabId }, '1.3'); } catch (e) {
+        // A worker that restarted inside a handover forgot which tabs it held; Chrome detaches only this extension's own.
+        if (!(handoverUntil > Date.now() && /already attached/i.test((e as Error | undefined)?.message || ''))) throw e;
+        await chrome.debugger.detach({ tabId }).catch(() => { throw e; });
+        await chrome.debugger.attach({ tabId }, '1.3');
+      }
+    }
+    attached.set(tabId, ++attaches); fresh.add(tabId); handed.delete(tabId); foreign.delete(tabId); stopRecording(tabId); showWorking(); return {};
+  },
+  // The service is about to hand its pages to the next one: its link's drop within `ms` is not cleaned up.
+  async handover({ ms }) {
+    handoverUntil = Date.now() + Math.min(Math.max(Number(ms) || 0, 0), HANDOVER_MAX);
+    await chrome.storage.local.set({ handover: { until: handoverUntil, tabs: [] } });
+    return {};
+  },
+  // The next service has taken back what it could; the rest is cleaned up now.
+  async handoverDone() { await endHandover(); return {}; },
   async detach({ tabId, handed: toOwner }) { ownTab(tabId); attached.delete(tabId); casting.delete(tabId); stopRecording(tabId); if (toOwner) handed.add(tabId); showWorking(); await chrome.debugger.detach({ tabId }); return {}; },
   // A handed tab's check, read with no debugger attached: what src/look-quiet.js says it reads.
   async lookQuiet({ tabId }) {
@@ -591,6 +686,7 @@ async function receive(p: chrome.runtime.Port, message: ServiceMessage): Promise
     delay = 1000;
     if (port === p) welcomedAt = Date.now();
     if (port === p && !welcomed.has(p)) { welcomed.add(p); forwarded = eventList(message.events); devTools = message.devTools === true; }
+    if (port === p && typeof message.version === 'string') { reloadFor = message.version; maybeReload().catch(() => {}); }
     return;
   }
   if (message.refused) { console.warn('phantab service refused this bridge:', message.refused); delay = 20000; return; }
@@ -666,7 +762,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener((source, reason) => {
   const tabId = source.tabId!, at = Date.now();
   const held = temporary.delete(tabId);
-  attached.delete(tabId); casting.delete(tabId); nextAnswers.delete(tabId); stopRecording(tabId); showWorking();
+  attached.delete(tabId); casting.delete(tabId); nextAnswers.delete(tabId); handedOver.delete(tabId); stopRecording(tabId); showWorking();
   if (held) { foreign.delete(tabId); return; } // not the service's: nothing to report
   // A closing tab detaches first; its removal usually follows within a few ms.
   setTimeout(async () => {
@@ -713,10 +809,13 @@ async function quietNewTab(tab: chrome.tabs.Tab): Promise<void> {
   if (tab.active && tab.openerTabId !== undefined && attached.has(tab.openerTabId)) await chrome.tabs.update(tab.openerTabId, { active: true });
   await kept;
 }
-chrome.tabs.onRemoved.addListener(tabId => { foreign.delete(tabId); handed.delete(tabId); stopRecording(tabId); post({ event: 'removed', tabId }); });
+chrome.tabs.onRemoved.addListener(tabId => { foreign.delete(tabId); handedOver.delete(tabId); handed.delete(tabId); stopRecording(tabId); post({ event: 'removed', tabId }); });
 chrome.windows.onRemoved.addListener(windowId => { setAgentWindow(windowId).then(() => setMinimized(windowId, false)).catch(() => {}); });
 chrome.runtime.onStartup.addListener(connect);
-chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'reconnect') connect(); });
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name !== 'reconnect') return;
+  if (handoverUntil && Date.now() >= handoverUntil) endHandover().catch(() => {}); // its timer died with a worker
+  connect();
+});
 void chrome.alarms.create('reconnect', { periodInMinutes: 0.5 });
-// A fresh worker has no service link, so windows recorded by an earlier worker are orphans.
-void Promise.all([cleanup().catch(() => {}), readProfile()]).finally(() => { started = true; connect(); });
+void Promise.all([startCleanup().catch(() => {}), readProfile()]).finally(() => { started = true; connect(); });

@@ -5,7 +5,25 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## 0.6.3 (unreleased)
 
+### Added
+- `phantab handover`: the running service passes its pages to the next start, so a restart keeps
+  every agent's page (same page IDs, tabs and hidden windows), and exits; the command then starts the
+  next service. It is refused, and the service keeps running, while an owner holds a page, a sign-in,
+  sign-up or verification hand-off is on one, an isolated page or a trace is open, or a call is running
+  (`docs/ARCHITECTURE.md` § Handover) [24].
+- A call that reaches a service that is handing over is retried by the client for up to 30 s [24].
+- The extension reloads itself when a service of another version welcomes it and it holds nothing, so
+  an update's extension files take effect without a trip to `chrome://extensions` [24].
+
+### Changed
+- The service and the bridge accept a range of protocol versions, so an older and a newer half keep
+  talking during an update [24].
+
 ### Fixed
+- `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
+  out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
+  agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
+  now get 25 s, under the bridge's own 30 s, and an attach that still times out says why [43].
 - `browser_sign_in` refused a sign-in form that shares its page with a separate sign-up form, as Hacker
   News's login page does, as `new-password`: it read the new-password and two-passwords signs across the
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
@@ -29,6 +47,33 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
   detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
   and reads the draft after `browser_resume` [36].
+- `browser_act` said only "not a valid selector" when an agent wrote a Playwright selector
+  (`text=`, `:has-text()`, `>> nth=`), and listed every step form for a `["wait", ms]` step or a
+  two-number `["scroll", 0, 400]`; agents retried by guessing. A refused Playwright selector, in
+  `browser_act`, `browser_wait` or `browser_screenshot`, now says a selector is CSS and to use the
+  snapshot's x,y with `click_xy` for a control found by its text; a wait step says to call `browser_wait`
+  between two acts, and a two-number scroll says it takes deltaY alone. The tool's description says a
+  selector is CSS [38].
+- After Chrome reset its protected settings, as it did once at a restart, every tool was refused with
+  "lists the phantab bridge without its folder yet. Wait a few seconds after installing". Waiting never
+  ends that: the reset drops every extension's folder from the profile's settings and turns Developer
+  mode off. The error now says to turn Developer mode on and click the bridge's reload button at
+  chrome://extensions, or to load the bridge's folder again, before Chrome restarts [39].
+- A drag whose `to` selector Chrome refused retried it for the locator's 10 s and then said the drag
+  "may still have landed". A refused selector, the drag's `from` or `to` or any act's, now fails at
+  once with Chrome's words, and a refused Playwright `to` gets [38]'s hint too [40].
+- A Playwright selector longer than about 225 characters lost [38]'s hint: the 300-character cut of a
+  thrown error took Chrome's "is not a valid selector" off the end. The cut now shortens the echoed
+  selector and keeps Chrome's words after it [40].
+- A refused `phantab shutdown` said "Active pages remain." without naming them. It now gives their
+  count and the first five pageIds, marks an orphaned hand-off, and says to ask the owner, then clear it
+  with `browser_resume` and `ownerConfirmed` once they confirm, then `browser_close` [40].
+- `fill` on a React-controlled input appended to the old text: the clear before typing did not reach
+  React, whose re-render on focus put the old value back. The clear now goes through the input's own
+  value setter and is followed by an `input` event, as a clear that is the whole fill is by `input`
+  and `change` [40].
+- A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
+  test run; each run now has its own [40].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
