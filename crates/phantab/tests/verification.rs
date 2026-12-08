@@ -582,8 +582,9 @@ async fn a_page_the_owner_already_holds_stays_with_him() {
 /// "Security Checkup" is, is no check: the agent uses it, with no hand-off and no pop-up. Nor is a shop's
 /// "One more step to your order" that carries reCAPTCHA's badge and terms line, which every page of a
 /// site that scores its visitors unseen does, nor a sign-up's small last step with a code to type. The
-/// same words around a captcha that shows are a wall, and so is a bare slider. What the rule gives up is
-/// pinned too: that slider inside the site's own links is not recognised.
+/// same words around a captcha that shows are a wall, and so is a bare slider, and so is that shop page
+/// once its reCAPTCHA does ask and shows its picture challenge. What the rule gives up is pinned too:
+/// that slider inside the site's own links is not recognised.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -611,8 +612,9 @@ async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
     lane.ok("close", json!({ "pageId": s }), "a").await;
     assert!(lane.logged("markShown true", start).is_none(), "no pop-up: {:?}", lane.ext.timeline());
 
-    // The same words around a captcha, and around a slider with nothing else on the page: the owner's.
-    for path in ["/verify/word-check", "/verify/slider"] {
+    // The same words around a captcha, around a slider with nothing else on the page, and around
+    // reCAPTCHA's picture challenge once it shows (the shop page above keeps it hidden): the owner's.
+    for path in ["/verify/word-check", "/verify/slider", "/verify/badge-asks"] {
         let (walled, w, _) = lane.open("a", path).await;
         assert_eq!(walled["verification"]["state"], json!("checking"), "{path}: {walled}");
         assert_eq!(walled["verification"]["kind"], json!("wall"), "{path}: {walled}");

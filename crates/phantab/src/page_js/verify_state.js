@@ -7,15 +7,20 @@
   // whether you are human. Words an ordinary page's title holds too (Google's "Security Checkup", a shop's
   // "One more step to your order") make a loose title: a check only with a sign of one beside it
   // (engine::verify::classify). captchaMark is one: a shown element with "captcha" in its id, class or
-  // name, or in a picture's address (captcha_image, nocaptcha, /captcha.php). "recaptcha" is not counted:
+  // name, or in a picture's address (captcha_image, nocaptcha, /captcha.php). "recaptcha" as a word of
+  // a name is not counted (grecaptcha-badge, g-recaptcha, googleRecaptcha; secure_captcha still is):
   // Google's badge and its terms line are on every page of a site that scores its visitors unseen, and
-  // ask nothing of a person; a reCAPTCHA that does ask shows by its frame. typing is a shown field to
-  // type into, which a page that only waits, or asks for a slide or a press, has none of.
+  // ask nothing of a person. When that reCAPTCHA does ask, its picture challenge shows in a frame of its
+  // own (/recaptcha/…/bframe), which waits hidden until then and is no frame the engine counts
+  // (signin::challenge_frame): shown, it is a mark too, read from its element here and never entered.
+  // typing is a shown field to type into, which a page that only waits, or asks for a slide or a press,
+  // has none of.
   const wallTitle = /^\s*just a moment\W*$|^\s*attention required\W*\|\s*cloudflare\s*$|are you (a )?(human|robot)|verify(ing)? you are (a )?human/i.test(document.title);
   const looseTitle = !wallTitle && /just a moment|attention required|security check|one more step/i.test(document.title);
-  const named = e => [e.id, e.getAttribute('class'), e.getAttribute('name'), e.tagName === 'IMG' ? e.getAttribute('src') : ''].join(' ').replace(/re[-_]?captcha/gi, ' ');
+  const named = e => [e.id, e.getAttribute('class'), e.getAttribute('name'), e.tagName === 'IMG' ? e.getAttribute('src') : ''].join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/(?<![a-z])g?re[-_ ]?captcha/gi, ' ');
   const typing = looseTitle && [...document.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]):not([type="range"]):not([type="file"]):not([type="color"]),textarea,[contenteditable="true"]')].some(e => !fields.includes(e) && !e.disabled && seen(e));
-  const captchaMark = looseTitle && [...document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[name*="captcha" i],img[src*="captcha" i]')].some(e => seen(e) && /captcha/i.test(named(e)));
+  const asks = e => { const b = e.getBoundingClientRect(); return seen(e) && b.bottom + scrollY > 0 && b.right + scrollX > 0; };
+  const captchaMark = looseTitle && ([...document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[name*="captcha" i],img[src*="captcha" i]')].some(e => seen(e) && /captcha/i.test(named(e))) || [...document.querySelectorAll('iframe[src*="/recaptcha/"][src*="/bframe"]')].some(asks));
   // Per kind, open shadow roots included, for sign-in's solved rule (pipeline::captcha_solved). `fields`
   // stays the light DOM's: the hand-off rule (engine::verify::classify) reads it.
   const deep = (root, sel, out) => { out.push(...root.querySelectorAll(sel)); for (const e of root.querySelectorAll('*')) if (e.shadowRoot) deep(e.shadowRoot, sel, out); return out; };

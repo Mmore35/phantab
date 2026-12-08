@@ -251,8 +251,9 @@ it tries not to earn one, by acting like the owner's own tab where Chrome lets i
   "Attention Required! | Cloudflare", whole, and the words that ask whether you are human. "Security
   check" and "One more step" are in ordinary titles too (Google's "Security Checkup"), so they count
   only beside a sign of a check: a check's frame that shows; a shown element with "captcha" in its id,
-  class, name or picture's address ("recaptcha" aside: its badge and terms line are on every page of a
-  site that scores its visitors unseen, and a reCAPTCHA that asks shows by its frame); or a page with
+  class, name or picture's address ("recaptcha" as a word of the name aside: its badge and terms line
+  are on every page of a site that scores its visitors unseen; the picture challenge that reCAPTCHA
+  puts up when it does ask is a frame of its own, and a mark once it shows); or a page with
   at most three controls (`NEARLY_EMPTY`) and no field to type into, which is a page that waits, a
   slider or a lone button. An ordinary page under such a title is the agent's to use, as it is the
   owner's (`a_loose_title_is_a_check_only_beside_a_sign_of_one`). The rule gives something up,

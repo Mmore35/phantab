@@ -54,3 +54,32 @@ test('look-quiet.js is plain JavaScript whose function needs only the page', () 
   const look = vm.runInContext(`(() => { ${source.replace(/^export /m, '')}; return lookQuiet(); })()`, context);
   assert.deepEqual(JSON.parse(JSON.stringify(look)), { wallTitle: true, looseTitle: false, captchaMark: false, typing: false, fields: { total: 0, empty: 0 }, usable: 0, frames: [], humanCheck: null });
 });
+
+// Under a loose title, what counts as a captcha's mark. The block is verify_state.js's own, word for
+// word (the service's both_readers_read_a_title_alike), so these rows hold for the debugger's reader too.
+test('a captcha mark is a name that says captcha, not reCAPTCHA, or a reCAPTCHA picture challenge that shows', () => {
+  const source = readFileSync(new URL('../src/look-quiet.js', import.meta.url), 'utf8');
+  class HTMLElement {}
+  class HTMLIFrameElement extends HTMLElement {}
+  class HTMLFrameElement extends HTMLElement {}
+  const box = (top, visibility) => ({ rect: { width: 400, height: 580, bottom: top + 580, right: 420 }, style: { visibility, display: 'block' } });
+  const mark = (named, frame) => {
+    const element = { id: named ?? '', tagName: 'DIV', disabled: false, getAttribute: () => null, ...box(0, 'visible') };
+    const challenge = frame && { tagName: 'IFRAME', ...frame };
+    for (const e of [element, challenge]) if (e) e.getBoundingClientRect = () => e.rect;
+    const document = {
+      title: 'One more step to your order',
+      querySelectorAll: s => (s.startsWith('[id*="captcha" i]') && named ? [element] : s.startsWith('iframe[src*="/recaptcha/"]') && challenge ? [challenge] : []),
+    };
+    const context = vm.createContext({ document, HTMLElement, HTMLIFrameElement, HTMLFrameElement, scrollX: 0, scrollY: 0, getComputedStyle: e => e.style, chrome: { dom: { openOrClosedShadowRoot: () => null } } });
+    return vm.runInContext(`(() => { ${source.replace(/^export /m, '')}; return lookQuiet(); })()`, context).captchaMark;
+  };
+  for (const named of ['captcha_image', 'nocaptcha', 'secure_captcha', 'picture-captcha', 'secureCaptcha', 'SECURE_CAPTCHA', 'before-captcha'])
+    assert.equal(mark(named), true, named);
+  for (const named of ['grecaptcha-badge', 'g-recaptcha', 'recaptcha-terms', 'googleRecaptcha', 'reCaptcha', 're-captcha', 'ReCaptchaBadge', 'g-recaptcha-response'])
+    assert.equal(mark(named), false, named);
+  assert.equal(mark(null, box(120, 'visible')), true, 'the picture challenge, shown');
+  assert.equal(mark(null, box(-10000, 'hidden')), false, 'hidden, as it waits');
+  assert.equal(mark(null, box(-10000, 'visible')), false, 'set above the page');
+  assert.equal(mark(null, box(120, 'hidden')), false, 'in place and not shown');
+});
