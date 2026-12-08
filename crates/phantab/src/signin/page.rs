@@ -264,7 +264,7 @@ mod tests {
     /// SHA-256 of each of [`SOURCES`], in its order. A deliberate change updates its line here (the
     /// failure prints the new list).
     const GOLDEN: &[(&str, &str)] = &[
-        ("signin_find.js", "9ae4e2a8fa95712bdff87ea33a105e269e568b106a051b37109451547ad49bf7"),
+        ("signin_find.js", "309b78357d0e70a57871129eb3b758a566607487d5695f09f794d348488963d2"),
         ("signin_fill.js", "2e472029d1d239e6a78e25ac333e484931b618defeb29e956b12d7172a6ad2df"),
         ("signin_aim.js", "05c929e482a8ffd3ccf33dd44f1981b2c9fedf228b1397f36cd92a878af2be9b"),
         ("signin_read_inputs.js", "00f7ac15d25370a411725233a145f010c8548067fd3bf941f5d12a8c99d4814a"),
@@ -278,7 +278,7 @@ mod tests {
         ("requestSubmit", "02b6832b1295c98cbf4e5249fbd2a62f421e9b82c9e38d876dddf0ff48eef12c"),
         ("control", "504307c47b1fd7a301c2d7b3e6f2a31d7c9ac2a2642665d3404c6c52bf065d5f"),
         ("holds", "c5bfe28550bbc33b2fd28a69a2b8655d574933a1965e1377a6c858b627a0dc70"),
-        ("signup_find.js", "4729cc6d089a4835b66693d0ea3b5c004111dd986eb7da248596f53c88fce430"),
+        ("signup_find.js", "8f83d858af13610b87eff854b60da026d10b8c1d1977f82e88ad8c2f926076ba"),
         ("signup_fill.js", "9c9f75d77c444be775b61ea609c6976645e67d083806a55f7916e6d891145bf0"),
         ("signup_read.js", "b042a0caf1f40d8ad8dbe50d57a585b93e4732e3557f762d9be6e47982e9c920"),
         ("signup_blank.js", "bc462e20340cf6043960f0e5c71d6b5c469d03571e0ece5643bb5ee87aeec7ed"),
