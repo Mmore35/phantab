@@ -1,0 +1,16 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Orders</title></head><body>
+<h1>Orders</h1>
+<!-- A loaded page that holds still while its data is on the way: the button comes with the answer. -->
+<p id="state">loading orders</p>
+<div id="list"></div>
+<script>
+fetch('/slow?ms=' + (new URLSearchParams(location.search).get('ms') || 3000)).then(() => {
+  const b = document.createElement('button');
+  b.id = 'late';
+  b.textContent = 'Open order 1';
+  b.onclick = () => { document.getElementById('state').textContent = 'opened order 1'; };
+  document.getElementById('list').append(b);
+  document.getElementById('state').textContent = 'orders loaded';
+});
+</script>
+</body></html>

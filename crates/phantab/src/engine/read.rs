@@ -87,6 +87,11 @@ const QUICK_CHECK: Duration = Duration::from_millis(10);
 /// 10 app and shop runs of climb 2026-11-13-phantab-2x-faster-than-competition's benchmark. Longer than
 /// the second a hidden window's timers can wait. A mark of null ends it at once: `actionable` answers that
 /// for an element only an open shadow root has, which no selector will reach however long it waits.
+///
+/// The time counts only while the document's own requests have ended ([`Page::network_idle`]): a loaded
+/// page still waiting for its data holds still too, and it is about to grow the element. So the wait
+/// costs a wrong selector more only on a page that really is busy; one that never goes idle waits out
+/// the caller's time, as every page did before this limit.
 const GIVE_UP_QUIET: Duration = Duration::from_millis(1500);
 
 /// [`until`] with the quick start, saying whether a detach can be behind its failure: a timeout whose last
@@ -239,9 +244,12 @@ async fn poll(
                     last_word = true;
                     break;
                 }
+                // No mark is kept while the document is still fetching, so the quiet time starts when it
+                // has gone idle (GIVE_UP_QUIET).
+                let idle = page.network_idle();
                 mark = match (now, mark) {
-                    (Some(m), Some((last, since))) if m == last => Some((last, since)),
-                    (m, _) => m.map(|m| (m, Instant::now())),
+                    (Some(m), Some((last, since))) if idle && m == last => Some((last, since)),
+                    (m, _) => m.filter(|_| idle).map(|m| (m, Instant::now())),
                 };
                 if mark.as_ref().is_some_and(|(_, since)| since.elapsed() >= GIVE_UP_QUIET) {
                     quiet = true;

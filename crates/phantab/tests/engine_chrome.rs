@@ -1018,6 +1018,29 @@ async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_lette
     lane.finish().await;
 }
 
+/// A loaded page that holds still while its data is on the way is not one that has stopped changing: a
+/// click on the button the answer brings waits for it. Once the page has gone idle, a selector it has no
+/// element for still fails early.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_waits_for_what_a_request_in_flight_brings_and_gives_up_early_once_the_page_is_idle() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    // The page's request answers 3 s after it loads; the button is not there for twice the quiet time.
+    let page = lane.open("a", "/engine/late-data").await;
+    lane.act("a", &page, json!({ "action": "click", "selector": "#late" })).await.unwrap();
+    assert!(text(&lane.snap("a", &page).await).contains("opened order 1"));
+    let t = Instant::now();
+    let absent =
+        lane.act("a", &page, json!({ "action": "click", "selector": "#nowhere" })).await.unwrap_err();
+    assert!(
+        absent.starts_with("#nowhere: not found after ") && absent.contains("stopped changing"),
+        "{absent}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    lane.finish().await;
+}
+
 /// With guardrails `light`, no snapshot shows a field's value (proof 5), and a framed control in the
 /// sensitive set is still asked about when it is clicked by selector.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

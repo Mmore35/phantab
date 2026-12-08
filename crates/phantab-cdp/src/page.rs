@@ -492,6 +492,9 @@ impl State {
         frame.url = format!("{url}{fragment}");
         if navigation_type == "BackForwardCacheRestore" {
             frame.swaps += 1;
+            // A restored document sends no lifecycle events of its own, and the set may be the one it
+            // replaced's: it was loaded when it was stored.
+            frame.lifecycle.insert("networkIdle".into());
         }
     }
 
@@ -1245,6 +1248,20 @@ impl Page {
 
     pub fn main_frame(&self) -> Result<FrameId, CdpError> {
         self.inner.main_frame()
+    }
+
+    /// Whether the main frame's document has no request of its own still in flight, as far as Chrome
+    /// says: its `networkIdle` lifecycle event, sent once for a document when half a second has passed
+    /// with none since it was parsed. False from a document's `init` until then. True for a document
+    /// whose `init` was never seen (one that was there before the attach, whose replayed events can
+    /// arrive before its frame is known), so a caller that waits for this never waits on what it cannot
+    /// know. A request the page starts after the event is not seen, nor is one in a child frame.
+    pub fn network_idle(&self) -> bool {
+        let st = self.inner.state.lock();
+        st.main
+            .as_ref()
+            .and_then(|m| st.frames.get(m))
+            .is_none_or(|f| !f.lifecycle.contains("init") || f.lifecycle.contains("networkIdle"))
     }
 
     /// Attached frames in the main frame's tree: the main frame first, then the rest in the order they
