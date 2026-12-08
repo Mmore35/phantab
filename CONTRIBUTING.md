@@ -34,9 +34,10 @@ sign-in refused Hacker News, Amazon and Craigslist for reasons that protected no
   control being pressed. Never the whole page for a property of one form.
 - **It refuses only when going on would break the property.** A page that is merely unclear gets a
   tiebreak, a fallback or a warning in the result, not a refusal.
-- **Its words are anchored or whole.** A word list matches whole words or whole name tokens, and a title
-  is matched from its start: `pass` must not hide `passengerName`, and "one more step" must not turn
-  "One more step to finish signing up" into a human check.
+- **Its words are anchored or whole.** A word list matches whole words or whole name tokens. A title is
+  matched whole, and a phrase that ordinary titles also hold counts only beside another sign of what the
+  check looks for: `pass` must not hide `passengerName`, and "one more step" must not turn "One more step
+  to finish signing up" into a human check.
 - **A limit is a budget, not a guard.** A time or a count follows what the caller asked for, or the
   result says what was left out and how to get it.
 - **It ships with both tests**: one page where it must fire, and one shaped like a real site where it
