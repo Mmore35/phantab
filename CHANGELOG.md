@@ -26,7 +26,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `browser_sign_in` answered `busy` again and again with the built-in Bitwarden source on a slow
   machine. A `bw sync` that did not finish left the local copy old, so every call started another one,
   which used the time the login list after it needed. A sync that does not finish is not started again
-  for that vault until `syncAfterSeconds` has passed, so the next call has its whole time for the list [57].
+  for that vault until `syncAfterSeconds` has passed, so the next call has its whole time for the
+  list [57].
 - An `ambiguous` sign-in could not be settled: `account` had to be the item's exact name in Bitwarden,
   which the agent is never shown and the owner rarely knows. `account` now also matches a login's
   username, the email the owner signs in with, with case ignored. The answer still carries only the
