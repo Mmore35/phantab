@@ -52,7 +52,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   and `change` [40].
 - A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
   test run; each run now has its own [40].
-
 - The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
   sync; in a loaded full test run the sync found the time spent and was skipped, and
   `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
