@@ -962,8 +962,8 @@ mod tests {
         assert_eq!(span(100, 10, 108, 180), Some((8, 2)));
         assert_eq!(span(100, 10, 110, 180), None);
         assert_eq!(span(100, 0, 100, 180), None);
-        // Counts a page made up saturate.
-        assert_eq!(span(u64::MAX, u64::MAX, u64::MAX, 180), Some((0, 180)));
+        // Counts a page made up saturate: at the end of what can be counted a window takes nothing.
+        assert_eq!(span(u64::MAX, u64::MAX, u64::MAX, 180), None);
         assert_eq!(span(0, u64::MAX, u64::MAX - 1, 180), Some((u64::MAX - 1, 1)));
     }
 
@@ -1050,7 +1050,8 @@ mod tests {
             Held::new("https://c.example", 1500, 3, 0),
         ];
         // Every control, frame by frame, then every link.
-        let run = |frame: &str, kind: char, n: usize| (0..n).map(move |i| format!("{frame} {kind}{i}"));
+        let run =
+            |frame: &'static str, kind: char, n: usize| (0..n).map(move |i| format!("{frame} {kind}{i}"));
         let every: Vec<String> = run("main", 'c', 100)
             .chain(run("https://a.example", 'c', 120))
             .chain(run("https://c.example", 'c', 3))
