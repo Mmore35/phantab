@@ -178,7 +178,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T84 | A `cargo test` build of phantab, with the `test-seams` overrides compiled in, is installed or released as the real one. | SR-73 | L1 (`tests/install.rs`, `scripts/check.sh`, `scripts/release.sh`) |
 | T85 | An npm package runs an install script on a build machine, or a compromised dev package (the TypeScript compiler, which writes the shipped JS) is never audited. | SR-56 | L1 (`scripts/check.sh`, `scripts/release.sh`) |
 | T89 | An action the release workflow runs is changed under its tag (`@v4` moved to other code), and the changed code builds or uploads the release. | SR-56 | L1 (`tests/install.rs`) |
-| T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, or another repository named in its place. | SR-54: the latest published release of the configured repository only; GitHub's digest, the `.sha256`, the build attestation and `SHA256SUMS.txt` checked before anything installs | L1 (`tests/update.rs`) |
+| T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, another repository named in its place, or a release built from a tag whose `release.yml` was changed. | SR-54: the latest published release of the configured repository only; GitHub's digest, the `.sha256`, the build attestation (the signer's identity matched exactly) and `SHA256SUMS.txt` checked before anything installs. A changed `release.yml` at a pushed tag still attests: R24 | L1 (`tests/update.rs`, `update::release::tests`) |
 
 ### Window control (part of A7)
 
@@ -1493,24 +1493,40 @@ they apply; these are its own.
   a GitHub-hosted runner, and every unzipped file matches the bundle's `SHA256SUMS.txt`, with nothing
   extra and no link. It installs with the bundle's own `phantab install` and the flags the last install
   recorded (the runtime and each client file still there), which writes the new binary beside the old,
-  verifies its size and SHA-256, renames a busy one aside on Windows (`phantab.exe.old`) and renames the
-  new one in. Before that it keeps a rollback copy of the installed binary and extension and writes a
-  journal: a failed install is put back at once with the same flags, one interrupted is put back at the
-  next run, and a release that fails three times here is skipped until a newer one is published. A
-  failed download is not counted. Only then is the running service asked to hand over (ARCHITECTURE,
-  Handover): it passes its pages to the next service, which starts from the new file, or refuses while
-  anything lives only in its memory, and the update reports `pending` until a later run completes it.
-  One update runs at a time (a file lock). A client whose protocol differs from the service's refuses
-  with the drain-and-restart message. *L1: `tests/update.rs` (a fake `gh` and release installer:
-  current, newer, a bad digest, a missing attestation, a failed install rolled back, an interrupted one
-  recovered, quarantine, no `gh`, a real service's handover), `update::tests` (a refused handover is
-  pending; a service this build cannot talk to is refused, not absent); `tests/install.rs` (replace on
-  temp dirs, Windows rename-aside); L3: old service plus new client.*
+  verifies its size and SHA-256, renames a busy one aside on Windows (`phantab.exe.old-<pid>-<nanos>`)
+  and renames the new one in. The attestation's signer is matched exactly, as the certificate identity
+  `https://github.com/<repo>/.github/workflows/release.yml@refs/tags/<tag>` (gh's `--signer-workflow`
+  matches only a prefix). Before installing it keeps a rollback copy of the installed binary and
+  extension, refusing to when either is not what install wrote (the binary's recorded hash, the
+  extension's record of files, SR-53, SR-74): the rollback installs from that copy, where install's own
+  check of the installed folder never looks. It writes a journal: a failed install is put back at once
+  with the same flags, one interrupted is put back at the next run, and so is a release whose build
+  installs another version than its tag (`release.sh` also refuses to build a tag that is not
+  `v<Cargo.toml's version>`). A release that fails three times here is skipped until a newer one is
+  published; only failures that are the release's own count (a digest, the sums, the bundle's shape, its
+  install), never `gh`, the attestation lookup, the record or the rollback copy, which may be the
+  machine's or the network's and change nothing. When the rollback fails too, the journal stays and
+  every later run stops at it, naming the way out (a reinstall by hand, then deleting the journal); a
+  journal with no install flags is refused. Only then is the running service asked to hand over
+  (ARCHITECTURE, Handover): it passes its pages to the next service, which starts from the new file, or
+  refuses while anything lives only in its memory, and the update reports `pending` until a later run
+  completes it. One update runs at a time (a file lock; a second reports `skipped`). A client whose
+  protocol differs from the service's refuses with the drain-and-restart message. *L1: `tests/update.rs`
+  (a fake `gh` and release installer: current, newer and the exact attestation flags, a bad digest, a
+  missing attestation, a bundle off its sums, a zip holding more than its folder, a draft or
+  pre-release, a changed install not kept, a build that is not its tag, a failed install rolled back, a
+  failed rollback, an interrupted one recovered, a journal with no flags, quarantine, the lock, no `gh`,
+  a real service's handover), `update::release::tests` (the sums, a link in the bundle, the digests),
+  `update::tests` (a refused handover is pending; a service this build cannot talk to is refused, not
+  absent); `tests/install.rs` (replace on temp dirs, Windows rename-aside); L3: old service plus new
+  client.*
   phantab status: as above. A refused handover is tested only against a stand-in service, not a real
-  one holding a page, and no L3 old-service lane exists. Only releases built by `release.yml` after the
-  attestation step was added are attested: an earlier release, or one uploaded by hand, is refused, and
-  installs from it stay manual. The busy binary renamed aside is removed at the next install, not the
-  next start.
+  one holding a page, and no L3 old-service lane exists. The update tests' installer is a stand-in that
+  writes no binary, so replacing the running updater during an update and its rollback is covered only
+  by `tests/install.rs`'s rename-aside. Only releases built by `release.yml` after the attestation step
+  was added are attested: an earlier release, or one uploaded by hand, is refused, and installs from it
+  stay manual. The busy binary renamed aside is removed at the next install, not the next start. Who can
+  push a tag can make an attested release: R24.
 - **SR-55** `cargo deny check` (advisories, licences, bans, sources) runs before every merge and before
   every release, in `scripts/check.sh`. Advisories: `yanked = "deny"`,
   `unmaintained = "all"`, `unsound = "all"`; vulnerabilities always fail. Each `ignore` entry carries a
@@ -1753,6 +1769,13 @@ These remain after every requirement holds. The README must say them in plain wo
   description of the machine. A URL can carry a token a site puts in it; SR-45's redaction catches the
   patterns it knows, not every one. The file is written where the agent asks (SR-88), so it is as
   private as that folder. No header, cookie or screenshot is in it (SR-91).
+- **R24 A release from anyone who can push a tag.** The build attestation names the workflow file's
+  path at the release's tag, not what that file says. Anyone with push access to the repository, or a
+  stolen token allowed to write contents and workflows, can push a `v*` tag whose `release.yml` was
+  changed, get a valid attestation from it, and publish the draft. With `phantab update` on a schedule,
+  such a release reaches every install that follows the repository within a day, not at the next manual
+  update. What narrows it is on GitHub, not in phantab: few people with push access, a ruleset that lets
+  only the owner create `v*` tags, and publishing a draft only after reading what built it (SR-54, T101).
 
 ## Out of scope
 

@@ -32,8 +32,10 @@ If it says phantab does not run: a window saying the developer cannot be verifie
 that forbids unsigned programs blocks it until phantab is allowed by its SHA-256 (in `SHA256SUMS.txt`).
 
 **Update:** `~/Library/Application\ Support/phantab/bin/phantab update` does it for you, pages kept
-(`docs/INSTALL-WINDOWS.md` § 5 says what it checks and prints; it needs `gh`, signed in; `cron` or
-`launchd` can run it on a schedule). By hand: quit Claude Code, unpack the new bundle, run
+(`docs/INSTALL-WINDOWS.md` § 5 says what it checks and prints; it needs `gh` 2.68 or later, signed in;
+`cron` or `launchd` can run it on a schedule, with `PATH` set in the job to include `/opt/homebrew/bin`,
+which neither has, or it finds no `gh`). An install from before `phantab update` existed is updated by
+hand once, as below. By hand: quit Claude Code, unpack the new bundle, run
 `bash install.sh` again (it keeps your profile), then click the extension's reload button. A phantab service still running the old build is stopped, so it
 starts again as the new one; if it still has pages, the install says so: run `phantab shutdown` once they
 are drained. Until then the agent's `browser_status` shows `serviceStale`. **Undo:** remove the extension in Chrome, quit Claude Code, then

@@ -142,7 +142,8 @@ program: `docs/INSTALL-WINDOWS.md` (Windows) and `docs/INSTALL-MAC.md` (macOS).
 hands its pages over to it, so no agent loses its page. It needs the GitHub CLI (`gh`), signed in, and
 installs a bundle only after checking GitHub's digest, the `.sha256` and the release workflow's build
 attestation. It prints one line of JSON (`current`, `updated`, `pending`, `skipped` or `error`), so you
-can run it by hand or from any scheduler: `docs/INSTALL-WINDOWS.md` § 5.
+can run it by hand or from any scheduler: `docs/INSTALL-WINDOWS.md` § 5. An install from before
+`phantab update` existed is updated by hand once.
 
 ## Install from source
 ```

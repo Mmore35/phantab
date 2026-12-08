@@ -13,7 +13,8 @@
 # phantab-macos-arm64, each with a .sha256 beside it; one of them (either, the bytes are the same) adds
 # extension.zip with --extension. The tag must already be pushed (git push origin <tag>).
 #
-# A build refuses unless HEAD is exactly the tag's commit and the tree is clean; while `cargo deny check`
+# A build refuses unless HEAD is exactly the tag's commit, the tag is v<the workspace version in
+# Cargo.toml> (phantab update compares the two), and the tree is clean; while `cargo deny check`
 # (SR-55), `cargo audit --deny warnings` or `npm audit --audit-level=high` (SR-56) fails, or
 # cargo-deny or cargo-audit is not installed; with node older than 22; and while anything outside the
 # repo could change the build: RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS, CARGO_BUILD_TARGET,
@@ -42,7 +43,7 @@
 # `upload` makes the release a draft and only ever a draft. Publishing it is a separate step, by hand.
 set -euo pipefail
 
-usage() { sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "release.sh: $*" >&2; exit 1; }
 
 cd "$(dirname "$0")/.."
@@ -268,6 +269,10 @@ cmd_build() {
     local tag_sha
     tag_sha="$(git rev-parse -q --verify "refs/tags/$tag^{commit}")" || die "no tag $tag here (git fetch --tags?)"
     [ "$tag_sha" = "$sha" ] || die "HEAD is $sha, but $tag is $tag_sha; check out the tag first"
+    local cargo_version
+    cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | sed -n 1p)"
+    [ "$tag" = "v$cargo_version" ] ||
+      die "$tag is not v$cargo_version, the version in Cargo.toml: phantab update would see the build as older than its tag"
     [ "$tree" = clean ] || { git status --short >&2; die "the tree is not clean"; }
   fi
 

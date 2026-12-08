@@ -1,9 +1,10 @@
 //! `phantab update` end to end, against a fake GitHub CLI and a fake release installer
 //! (`tests/bin/fake_gh.rs`, `tests/bin/fake_installer.rs`), without the network or a real install
 //! (docs/INSTALL-WINDOWS.md § Updating; THREAT-MODEL SR-54): the digests and the attestation are checked
-//! before anything installs, a failed install is rolled back with the same flags, an interrupted one is
-//! rolled back at the next run, a release that keeps failing is skipped, and a running service with no
-//! page held hands over to the new build.
+//! before anything installs, and so are the bundle's shape and sums; a changed install is not kept to
+//! roll back to; a failed install is rolled back with the same flags, an interrupted one at the next run;
+//! a release that keeps failing is skipped, but only for failures that are its own; one update runs at a
+//! time; and a running service with no page held hands over to the new build.
 //!
 //! Only where a release bundle is built (Windows x64, macOS arm64): elsewhere `update` refuses at once.
 #![cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "macos", target_arch = "aarch64")))]
@@ -69,9 +70,10 @@ impl Setup {
         std::fs::copy(FAKE_INSTALLER, root.join("bin").join(format!("phantab{EXE}"))).unwrap();
         std::fs::create_dir_all(root.join("extension")).unwrap();
         std::fs::write(root.join("extension").join("manifest.json"), r#"{"version":"0.1.0"}"#).unwrap();
+        let installed = hex(&std::fs::read(FAKE_INSTALLER).unwrap());
         let record = json!({
             (claude.to_string_lossy()): { "original": null, "installed": {}, "serverName": "phantab", "kind": "claude" },
-            "binary": { "path": root.join("bin").join(format!("phantab{EXE}")), "sha256": "00", "version": "0.1.0" },
+            "binary": { "path": root.join("bin").join(format!("phantab{EXE}")), "sha256": installed, "version": "0.1.0" },
         });
         std::fs::write(root.join("registration-v2.json"), record.to_string()).unwrap();
         std::fs::write(
@@ -93,8 +95,15 @@ impl Setup {
     /// Builds the release bundle (the fake installer as `phantab`, an extension, `SHA256SUMS.txt`) and
     /// publishes it as `v0.2.0` with its `.sha256` and GitHub's digest.
     fn publish(&self) {
+        self.publish_changed(|_| {});
+    }
+
+    /// [`Setup::publish`], with `change` run on the staging folder (holding the bundle folder) before it
+    /// is zipped: the zip holds whatever is in it then.
+    fn publish_changed(&self, change: impl FnOnce(&Path)) {
         let (zip_name, folder) = BUNDLE;
         let staging = self.rt.path().join("staging");
+        let _ = std::fs::remove_dir_all(&staging);
         let dir = staging.join(folder);
         std::fs::create_dir_all(dir.join("extension")).unwrap();
         let installer = std::fs::read(FAKE_INSTALLER).unwrap();
@@ -103,9 +112,11 @@ impl Setup {
         std::fs::write(dir.join("extension").join("manifest.json"), manifest).unwrap();
         let sums = format!("{}  phantab{EXE}\n{}  extension/manifest.json\n", hex(&installer), hex(manifest));
         std::fs::write(dir.join("SHA256SUMS.txt"), sums).unwrap();
+        change(&staging);
 
         let zip = self.gh.join("assets").join(zip_name);
-        let status = zip_command(&staging, folder, &zip).status().unwrap();
+        let _ = std::fs::remove_file(&zip);
+        let status = zip_command(&staging, &zip).status().unwrap();
         assert!(status.success(), "could not build the test bundle");
         let hash = hex(&std::fs::read(&zip).unwrap());
         std::fs::write(
@@ -118,9 +129,13 @@ impl Setup {
 
     /// `release.json`, with `digest` as GitHub's digest of the zip.
     fn release(&self, digest: &str) {
+        self.release_marked(digest, false, false);
+    }
+
+    fn release_marked(&self, digest: &str, draft: bool, prerelease: bool) {
         let (zip_name, _) = BUNDLE;
         let release = json!({
-            "tagName": TAG, "isDraft": false, "isPrerelease": false,
+            "tagName": TAG, "isDraft": draft, "isPrerelease": prerelease,
             "assets": [
                 { "name": zip_name, "digest": digest },
                 { "name": format!("{zip_name}.sha256"), "digest": "sha256:00" },
@@ -178,6 +193,17 @@ impl Setup {
             .collect()
     }
 
+    /// The fake installer's control file: each role's version, and whether it fails.
+    fn control(&self, bundle: &Value, rollback: &Value) {
+        let control = json!({ "bundle": bundle, "rollback": rollback });
+        std::fs::write(self.rt.path().join("fake-install.json"), control.to_string()).unwrap();
+    }
+
+    fn journal(&self) -> Option<Value> {
+        let path = self.rt.path().join("updates").join("transaction.json");
+        std::fs::read(path).ok().map(|t| serde_json::from_slice(&t).unwrap())
+    }
+
     fn failures(&self) -> Value {
         std::fs::read(self.rt.path().join("updates").join("failures.json"))
             .map_or(json!({}), |t| serde_json::from_slice(&t).unwrap())
@@ -196,18 +222,22 @@ impl Setup {
     }
 }
 
+/// Zips everything in `staging`, each at the zip's top.
 #[cfg(windows)]
-fn zip_command(staging: &Path, folder: &str, zip: &Path) -> Command {
+fn zip_command(staging: &Path, zip: &Path) -> Command {
     let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("tar.exe");
     let mut cmd = Command::new(tar);
-    cmd.arg("-a").arg("-cf").arg(zip).arg("-C").arg(staging).arg(folder);
+    cmd.arg("-a").arg("-cf").arg(zip).arg("-C").arg(staging);
+    for entry in std::fs::read_dir(staging).unwrap() {
+        cmd.arg(entry.unwrap().file_name());
+    }
     cmd
 }
 
 #[cfg(target_os = "macos")]
-fn zip_command(staging: &Path, folder: &str, zip: &Path) -> Command {
+fn zip_command(staging: &Path, zip: &Path) -> Command {
     let mut cmd = Command::new("/usr/bin/ditto");
-    cmd.args(["-c", "-k", "--keepParent"]).arg(staging.join(folder)).arg(zip);
+    cmd.args(["-c", "-k"]).arg(staging).arg(zip);
     cmd
 }
 
@@ -262,7 +292,14 @@ fn a_newer_release_is_checked_then_installed_where_the_old_one_was() {
     let verify =
         calls.iter().find(|c| c[..2] == ["attestation", "verify"]).expect("the attestation is checked");
     let after = |flag: &str| verify.iter().position(|a| a == flag).map(|i| verify[i + 1].as_str());
-    assert_eq!(after("--signer-workflow"), Some("example/phantab/.github/workflows/release.yml"));
+    assert_eq!(
+        after("--cert-identity"),
+        Some("https://github.com/example/phantab/.github/workflows/release.yml@refs/tags/v0.2.0")
+    );
+    assert!(
+        !verify.iter().any(|a| a == "--signer-workflow"),
+        "a prefix regex, not an exact name: {verify:?}"
+    );
     assert_eq!(after("--source-ref"), Some("refs/tags/v0.2.0"));
     assert!(verify.iter().any(|a| a == "--deny-self-hosted-runners"), "{verify:?}");
     assert!(!s.rt.path().join("updates").join(TAG).exists(), "the download is cleaned up");
@@ -283,6 +320,8 @@ fn a_zip_that_does_not_match_githubs_digest_installs_nothing() {
     assert_eq!(s.failures(), json!({ TAG: 1 }));
 }
 
+/// A failed attestation check installs nothing. It is not counted against the release: an old `gh` or
+/// Sigstore out of reach fails it the same way, and a good release must not be skipped for that.
 #[test]
 fn a_zip_with_no_build_attestation_installs_nothing() {
     let s = Setup::new();
@@ -292,6 +331,95 @@ fn a_zip_with_no_build_attestation_installs_nothing() {
     assert!(answer["reason"].as_str().unwrap().contains("attestation"), "{answer}");
     assert_eq!(code, 1);
     assert_eq!(s.installs(), [] as [Install; 0]);
+    assert_eq!(s.installed_version(), json!("0.1.0"));
+    assert_eq!(s.failures(), json!({}));
+}
+
+/// The zip matches GitHub and is attested, but a file in it is not the one its sums name.
+#[test]
+fn a_bundle_that_does_not_match_its_sums_installs_nothing() {
+    let s = Setup::new();
+    s.publish_changed(|staging| {
+        std::fs::write(staging.join(BUNDLE.1).join("extension").join("manifest.json"), "{}").unwrap();
+    });
+    let (answer, code) = s.update();
+    assert_eq!(answer["state"], "error", "{answer}");
+    assert!(answer["reason"].as_str().unwrap().contains("does not match SHA256SUMS.txt"), "{answer}");
+    assert_eq!(code, 1);
+    assert_eq!(s.installs(), [] as [Install; 0]);
+    assert_eq!(s.failures(), json!({ TAG: 1 }));
+}
+
+/// The zip holds its bundle folder and something beside it: nothing is unzipped into use.
+#[test]
+fn a_zip_holding_more_than_the_bundle_folder_installs_nothing() {
+    let s = Setup::new();
+    s.publish_changed(|staging| std::fs::write(staging.join("extra.txt"), "x").unwrap());
+    let (answer, code) = s.update();
+    assert_eq!(answer["state"], "error", "{answer}");
+    assert!(answer["reason"].as_str().unwrap().contains("does not hold just"), "{answer}");
+    assert_eq!(code, 1);
+    assert_eq!(s.installs(), [] as [Install; 0]);
+    assert_eq!(s.failures(), json!({ TAG: 1 }));
+}
+
+/// GitHub's "latest" is never a draft or a pre-release; an answer that says otherwise is refused before
+/// anything is downloaded.
+#[test]
+fn a_draft_or_pre_release_is_never_installed() {
+    let s = Setup::new();
+    for (draft, prerelease) in [(true, false), (false, true)] {
+        let hash = hex(&std::fs::read(s.gh.join("assets").join(BUNDLE.0)).unwrap());
+        s.release_marked(&format!("sha256:{hash}"), draft, prerelease);
+        let (answer, code) = s.update();
+        assert_eq!(answer["state"], "error", "{answer}");
+        assert!(answer["reason"].as_str().unwrap().contains("not a published release"), "{answer}");
+        assert_eq!(code, 1);
+    }
+    assert_eq!(s.installs(), [] as [Install; 0]);
+    assert!(!s.gh_calls().iter().any(|c| c[..2] == ["release", "download"]), "{:?}", s.gh_calls());
+}
+
+/// The rollback installs from its own copy, where install's refusal of a changed installed extension
+/// never looks, so a changed binary or extension is refused before anything is copied or installed.
+#[test]
+fn a_changed_install_is_not_kept_to_roll_back_to() {
+    let s = Setup::new();
+    let root = s.rt.path();
+    let binary = root.join("bin").join(format!("phantab{EXE}"));
+    let original = std::fs::read(&binary).unwrap();
+    std::fs::write(&binary, b"a changed binary").unwrap();
+    let (answer, code) = s.update();
+    assert!(answer["reason"].as_str().unwrap().contains("not the binary install wrote"), "{answer}");
+    assert_eq!(code, 1);
+    std::fs::write(&binary, original).unwrap();
+
+    let extension = root.join("extension");
+    let files = phantab::extension_files::hashes(&extension).unwrap();
+    std::fs::write(root.join("extension-files.json"), phantab::extension_files::render(&files)).unwrap();
+    std::fs::write(extension.join("manifest.json"), r#"{"version":"changed"}"#).unwrap();
+    let (answer, code) = s.update();
+    assert!(answer["reason"].as_str().unwrap().contains("extension's files changed"), "{answer}");
+    assert_eq!(code, 1);
+
+    assert_eq!(s.installs(), [] as [Install; 0]);
+    assert_eq!(s.installed_version(), json!("0.1.0"));
+    assert_eq!(s.failures(), json!({}), "the release is not at fault");
+    assert_eq!(s.journal(), None);
+}
+
+/// A release tagged with another version than its build installs, but every later run would see it as
+/// older than its tag and install it again: it is a failed install, put back and counted.
+#[test]
+fn a_release_whose_build_is_not_its_tag_is_put_back() {
+    let s = Setup::new();
+    s.control(&json!({ "version": "0.1.9" }), &json!({ "version": "0.1.0" }));
+    let (answer, code) = s.update();
+    assert!(answer["reason"].as_str().unwrap().contains("its tag and its build disagree"), "{answer}");
+    assert_eq!(code, 1);
+    let roles: Vec<_> = s.installs().into_iter().map(|(role, _)| role).collect();
+    assert_eq!(roles, ["bundle", "rollback"]);
+    assert_eq!(s.installed_version(), json!("0.1.0"));
     assert_eq!(s.failures(), json!({ TAG: 1 }));
 }
 
@@ -313,6 +441,68 @@ fn a_failed_install_is_rolled_back_with_the_same_flags() {
     assert_eq!(s.installed_version(), json!("0.1.0"));
     assert!(!s.rt.path().join("updates").join("transaction.json").exists());
     assert_eq!(s.failures(), json!({ TAG: 1 }));
+}
+
+/// When the rollback fails too, the error says how out, the journal stays, and the failure is counted
+/// once: each later run tries the rollback first, and stops at it until it works.
+#[test]
+fn a_failed_rollback_keeps_the_journal_and_says_how_out() {
+    let s = Setup::new();
+    s.control(&json!({ "version": "0.2.0", "fail": true }), &json!({ "version": "0.1.0", "fail": true }));
+    let (answer, code) = s.update();
+    let reason = answer["reason"].as_str().unwrap();
+    assert!(reason.contains("putting 0.1.0 back failed too"), "{answer}");
+    assert!(reason.contains("phantab install from a release bundle by hand"), "{answer}");
+    assert!(reason.contains("transaction.json"), "{answer}");
+    assert_eq!(code, 1);
+    assert_eq!(s.journal().unwrap()["counted"], json!(true));
+    assert_eq!(s.failures(), json!({ TAG: 1 }));
+
+    let (answer, code) = s.update();
+    assert!(answer["reason"].as_str().unwrap().contains("putting the old one back failed"), "{answer}");
+    assert_eq!(code, 1);
+    let roles: Vec<_> = s.installs().into_iter().map(|(role, _)| role).collect();
+    assert_eq!(roles, ["bundle", "rollback", "rollback"], "the next run stops at the rollback");
+
+    s.control(&json!({ "version": "0.2.0" }), &json!({ "version": "0.1.0" }));
+    let (answer, _) = s.update();
+    assert_eq!(answer, json!({ "state": "updated", "from": "0.1.0", "to": "0.2.0" }), "{answer}");
+    assert_eq!(s.journal(), None);
+    assert_eq!(s.failures(), json!({}), "counted once, and cleared by the install that worked");
+}
+
+/// A journal with no install flags would reinstall with install's defaults, not where this install is.
+#[test]
+fn a_journal_with_no_flags_is_refused() {
+    let s = Setup::new();
+    let updates = s.rt.path().join("updates");
+    std::fs::create_dir_all(updates.join("rollback")).unwrap();
+    std::fs::copy(FAKE_INSTALLER, updates.join("rollback").join(format!("phantab{EXE}"))).unwrap();
+    std::fs::write(updates.join("transaction.json"), json!({ "tag": "v0.1.5", "flags": [] }).to_string())
+        .unwrap();
+    let (answer, code) = s.update();
+    assert!(answer["reason"].as_str().unwrap().contains("names no install flags"), "{answer}");
+    assert_eq!(code, 1);
+    assert_eq!(s.installs(), [] as [Install; 0]);
+}
+
+/// A second update while one runs does nothing.
+#[test]
+fn a_second_update_while_one_runs_does_nothing() {
+    let s = Setup::new();
+    let updates = s.rt.path().join("updates");
+    std::fs::create_dir_all(&updates).unwrap();
+    let lock =
+        std::fs::File::options().create(true).truncate(false).write(true).open(updates.join("update.lock"));
+    let lock = lock.unwrap();
+    lock.lock().unwrap();
+    let (answer, code) = s.update();
+    assert_eq!(answer, json!({ "state": "skipped", "reason": "another phantab update is running" }));
+    assert_eq!(code, 0);
+    assert_eq!(s.installs(), [] as [Install; 0]);
+    assert!(s.gh_calls().is_empty(), "{:?}", s.gh_calls());
+    drop(lock);
+    assert_eq!(s.update().0["state"], "updated");
 }
 
 /// A run that stopped mid-install (its journal still there) is rolled back first, and counted.

@@ -131,19 +131,24 @@ impl Gh {
     /// `gh attestation verify`: `file` was built by this repository's release workflow, from tag `tag`,
     /// on a GitHub-hosted runner. The only check of who made the file; the digests only say it is whole.
     ///
+    /// The signer is named exactly, as the certificate's identity: `--signer-workflow` is a regular
+    /// expression anchored only at its start, so `…/release.yml` would also admit a `release.ymlX.yml`.
+    /// The identity holds the workflow file's path at the tag, not its content: whoever can push a tag can
+    /// change that file in it (THREAT-MODEL T101).
+    ///
     /// # Errors
     /// No such attestation, or `gh` could not check.
     pub fn verify_attestation(&self, file: &Path, tag: &str) -> Result<()> {
-        let workflow = format!("{}/.github/workflows/release.yml", self.repo);
         let source_ref = format!("refs/tags/{tag}");
+        let identity = format!("https://github.com/{}/.github/workflows/release.yml@{source_ref}", self.repo);
         let args: Vec<&std::ffi::OsStr> = vec![
             "attestation".as_ref(),
             "verify".as_ref(),
             file.as_os_str(),
             "-R".as_ref(),
             self.repo.as_ref(),
-            "--signer-workflow".as_ref(),
-            workflow.as_ref(),
+            "--cert-identity".as_ref(),
+            identity.as_ref(),
             "--source-ref".as_ref(),
             source_ref.as_ref(),
             "--deny-self-hosted-runners".as_ref(),
@@ -341,6 +346,32 @@ mod tests {
         let hash = "0".repeat(64);
         std::fs::write(tmp.path().join("SHA256SUMS.txt"), format!("{hash}  ../outside\n")).unwrap();
         assert!(format!("{:#}", check_sums(tmp.path()).unwrap_err()).contains("bad line"));
+    }
+
+    /// A link in the bundle is refused wherever it points: the sums name plain files and folders only.
+    #[test]
+    fn a_link_in_the_bundle_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("bundle");
+        std::fs::create_dir_all(&dir).unwrap();
+        write_bundle(&dir, &[("phantab.exe", b"bin")]);
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        link_folder(&outside, &dir.join("extension"));
+        assert!(format!("{:#}", check_sums(&dir).unwrap_err()).contains("is a link"));
+    }
+
+    #[cfg(unix)]
+    fn link_folder(target: &Path, link: &Path) {
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+
+    /// A junction: the folder link any Windows user may make (a symlink needs developer mode).
+    #[cfg(windows)]
+    fn link_folder(target: &Path, link: &Path) {
+        let out =
+            Command::new("cmd").arg("/c").arg("mklink").arg("/J").arg(link).arg(target).output().unwrap();
+        assert!(out.status.success(), "mklink /J failed: {}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]

@@ -10,9 +10,11 @@
 //!   build. Also the answer when an earlier run's handover was deferred and this one completed it.
 //! - `{"state":"pending","reason",…}`: the new build is installed, but the running service refused the
 //!   handover for now (a sign-in, a live check, a trace…). Run it again later; nothing was lost.
-//! - `{"state":"skipped","installed","latest","reason"}`: the latest release failed three times here, so
-//!   it is left alone until a newer one is published.
-//! - `{"state":"error","reason"}`, exit 1: nothing changed, or what changed was rolled back.
+//! - `{"state":"skipped","reason",…}`: this run did nothing. The latest release failed three times here,
+//!   so it is left alone until a newer one is published; or another update is running.
+//! - `{"state":"error","reason"}`, exit 1: nothing changed, or what changed was put back. The one
+//!   exception says so in its reason: an install failed and putting the old one back failed too. Then
+//!   every later run stops at that, until the owner reinstalls by hand and deletes the journal.
 //!
 //! The order matters. The new files go in first, then the old service is asked to hand over. The other
 //! way round, Chrome's native host would start the next service from the old file the moment the old one
@@ -30,6 +32,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use serde_json::{Map, Value, json};
 use sha2::Digest as _;
 
+use crate::extension_files::{self, Verdict};
 use crate::install::fsops;
 use crate::paths;
 pub use release::{repository_ok, version};
@@ -261,27 +264,70 @@ fn exe_name() -> String {
     format!("phantab{}", std::env::consts::EXE_SUFFIX)
 }
 
+/// What to do when neither the update nor its rollback could finish: the way out, in the error itself.
+fn way_out(updates: &Path) -> String {
+    format!(
+        "The install may be half done. Run phantab install from a release bundle by hand, then delete {} \
+         so the next update does not put the old copy back",
+        updates.join(JOURNAL).display()
+    )
+}
+
 /// Copies the installed binary and extension to `updates/rollback`, laid out as a bundle (the extension
 /// beside the binary), so `rollback/phantab install` puts this install back as it was.
+///
+/// Only what install wrote is kept (SR-53, SR-74): the binary must have its recorded hash, and the copy
+/// of the extension must match the record of its files. The rollback installs from this copy, not from
+/// the installed folder, so install's own refusal of a changed installed extension never sees it: a
+/// changed file kept here would be recorded as installed again, and `doctor` would stop naming it.
 fn keep_rollback(runtime: &Path, updates: &Path) -> Result<PathBuf> {
+    const CHANGED: &str = "so there is no clean copy to put back if the update fails. Run phantab doctor, \
+                           then reinstall from a release by hand";
+    let record = load_object(&runtime.join(RECORD))?.context("The install record is gone")?;
+    let binary = runtime.join("bin").join(exe_name());
+    let data = std::fs::read(&binary).with_context(|| format!("Could not read {}", binary.display()))?;
+    let recorded = record.get("binary").and_then(|b| b.get("sha256")).and_then(Value::as_str);
+    if recorded != Some(crate::util::hex(&sha2::Sha256::digest(&data)).as_str()) {
+        bail!("{} is not the binary install wrote (its SHA-256 differs), {CHANGED}", binary.display());
+    }
+
     let rollback = updates.join(ROLLBACK);
     fsops::remove_tree(&rollback)?;
     std::fs::create_dir_all(&rollback).with_context(|| format!("Could not create {}", rollback.display()))?;
-    let binary = runtime.join("bin").join(exe_name());
-    let data = std::fs::read(&binary).with_context(|| format!("Could not read {}", binary.display()))?;
     let kept = rollback.join(exe_name());
     fsops::atomic(&kept, &data, None)?;
     fsops::set_executable(&kept)?;
-    fsops::copy_tree(&runtime.join("extension"), &rollback.join("extension"))?;
+    let extension = runtime.join("extension");
+    fsops::copy_tree(&extension, &rollback.join("extension"))?;
+    // The record of the extension's files goes beside the copy, as beside the installed folder, so the copy
+    // itself is what is checked: the bytes kept are the bytes install wrote.
+    let files = extension_files::record_path(&extension);
+    if files.is_file() {
+        let bytes = std::fs::read(&files).with_context(|| format!("Could not read {}", files.display()))?;
+        fsops::atomic(&rollback.join(extension_files::RECORD), &bytes, None)?;
+    }
+    let config = load_object(&runtime.join("config.json"))?.unwrap_or_default();
+    let marked = config.get(extension_files::MARKER) == Some(&Value::Bool(true));
+    match extension_files::check(&rollback.join("extension")) {
+        Verdict::Intact => {}
+        // An install from before SR-74 recorded no files: there is nothing to compare with.
+        Verdict::Unrecorded if !marked => {}
+        Verdict::Changed(files) => bail!(
+            "The installed extension's files changed since install ({}), {CHANGED}",
+            extension_files::listed(&files)
+        ),
+        _ => bail!("The installed extension's files cannot be checked against their record, {CHANGED}"),
+    }
     Ok(kept)
 }
 
 /// The journal of a run between the rollback copy and the end of the install. Found at the next run's
 /// start, it means that run stopped in between (a crash, a power cut), so its rollback runs then.
-fn write_journal(updates: &Path, tag: &str, from: &str, flags: &[String]) -> Result<()> {
+/// `counted`: the failure was already counted against the release, so the rollback does not count it again.
+fn write_journal(updates: &Path, tag: &str, from: &str, flags: &[String], counted: bool) -> Result<()> {
     write_json(
         &updates.join(JOURNAL),
-        &json!({ "tag": tag, "from": from, "phase": "installing", "flags": flags }),
+        &json!({ "tag": tag, "from": from, "phase": "installing", "flags": flags, "counted": counted }),
     )
 }
 
@@ -298,7 +344,8 @@ fn roll_back(updates: &Path, flags: &[String]) -> Result<()> {
     run_install(&kept, flags)
 }
 
-/// A run interrupted mid-install: roll back as that run would have, and count it against its release.
+/// A run interrupted mid-install, or one whose rollback failed: roll back as that run would have, and
+/// count it against its release unless that run already did.
 fn recover(updates: &Path) -> Result<()> {
     let Some(journal) = load_object(&updates.join(JOURNAL))? else { return Ok(()) };
     let tag = journal.get("tag").and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -307,10 +354,22 @@ fn recover(updates: &Path) -> Result<()> {
         .and_then(Value::as_array)
         .map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
         .unwrap_or_default();
-    eprintln!("phantab update: an earlier update of {tag} stopped mid-install; rolling it back.");
-    roll_back(updates, &flags).context("Could not roll back the interrupted update")?;
+    // Install with no flags would register its defaults, not where this install is: never that.
+    if flags.first().map(String::as_str) != Some("--runtime") {
+        bail!(
+            "An earlier update of {tag} stopped mid-install, and its journal names no install flags. {}",
+            way_out(updates)
+        );
+    }
+    eprintln!("phantab update: an earlier update of {tag} stopped mid-install; putting the old one back.");
+    if let Err(e) = roll_back(updates, &flags) {
+        bail!(
+            "An earlier update of {tag} stopped mid-install, and putting the old one back failed: {e:#}. {}",
+            way_out(updates)
+        );
+    }
     remove_journal(updates);
-    if !tag.is_empty() {
+    if !tag.is_empty() && journal.get("counted") != Some(&Value::Bool(true)) {
         count_failure(updates, &tag);
     }
     Ok(())
@@ -328,14 +387,18 @@ pub(crate) async fn update(runtime: &Path, service: &impl Running) -> Value {
     if let Err(e) = std::fs::create_dir_all(&updates) {
         return error(format!("Could not create {}: {e}", updates.display()));
     }
-    // One run at a time: a second waits for the next turn. The lock goes with the process.
+    // One run at a time: a second does nothing and waits for the next turn. The lock goes with the process.
     let lock =
         match std::fs::File::options().create(true).truncate(false).write(true).open(updates.join(LOCK)) {
             Ok(file) => file,
             Err(e) => return error(format!("Could not open the update lock: {e}")),
         };
-    if lock.try_lock().is_err() {
-        return json!({ "state": "pending", "reason": "another phantab update is running" });
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return json!({ "state": "skipped", "reason": "another phantab update is running" });
+        }
+        Err(std::fs::TryLockError::Error(e)) => return error(format!("Could not take the update lock: {e}")),
     }
     if let Err(e) = recover(&updates) {
         return error(format!("{e:#}"));
@@ -396,11 +459,14 @@ async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) 
     gh.download(&tag, &[bundle, &side], &dir)?;
 
     let to = format!("{}.{}.{}", latest.0, latest.1, latest.2);
-    match install_release(runtime, updates, &gh, &latest_release, &dir, bundle, folder, &installed) {
+    let step = Step { runtime, updates, gh: &gh, latest: &latest_release, dir: &dir, bundle, folder };
+    match install_release(&step, &installed, &to) {
         Ok(()) => clear_failures(updates, &tag),
-        Err(e) => {
-            count_failure(updates, &tag);
-            return Err(e);
+        Err(Failed { error, counts }) => {
+            if counts {
+                count_failure(updates, &tag);
+            }
+            return Err(error);
         }
     }
     let _ = fsops::remove_tree(&dir);
@@ -414,40 +480,76 @@ async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) 
     })
 }
 
-/// The checks, then the install, rolled back if it fails.
-#[allow(clippy::too_many_arguments)]
-fn install_release(
-    runtime: &Path,
-    updates: &Path,
-    gh: &release::Gh,
-    latest: &release::Release,
-    dir: &Path,
-    bundle: &str,
-    folder: &str,
-    installed: &str,
-) -> Result<()> {
-    let zip = dir.join(bundle);
-    release::check_digests(latest, &zip, bundle, &dir.join(format!("{bundle}.sha256")))?;
-    gh.verify_attestation(&zip, &latest.tag)?;
-    let unpacked = release::unzip(&zip, &dir.join("unpacked"), folder)?;
-    release::check_sums(&unpacked)?;
+/// Where one run's release is, and what it is.
+struct Step<'a> {
+    runtime: &'a Path,
+    updates: &'a Path,
+    gh: &'a release::Gh,
+    latest: &'a release::Release,
+    /// The run's download folder.
+    dir: &'a Path,
+    bundle: &'a str,
+    folder: &'a str,
+}
+
+/// A failed run, and whether it counts against the release ([`QUARANTINE_AFTER`]). Only what is the
+/// release's own doing counts: files that are not what it says they are, or an install of it that fails
+/// or installs another version than its tag. What may be this machine's or the network's does not: `gh`
+/// and the attestation lookup (an old `gh`, Sigstore out of reach), the install record, the rollback copy.
+/// Those change nothing, and the next run tries again, so a good release is never skipped for them.
+struct Failed {
+    error: anyhow::Error,
+    counts: bool,
+}
+
+#[allow(clippy::needless_pass_by_value)] // used as `map_err(counted)`
+fn counted(error: anyhow::Error) -> Failed {
+    Failed { error, counts: true }
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn not_counted(error: anyhow::Error) -> Failed {
+    Failed { error, counts: false }
+}
+
+/// The checks, then the install of version `to`, rolled back if it fails.
+fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed> {
+    let (updates, tag) = (step.updates, &step.latest.tag);
+    let zip = step.dir.join(step.bundle);
+    let side = step.dir.join(format!("{}.sha256", step.bundle));
+    release::check_digests(step.latest, &zip, step.bundle, &side).map_err(counted)?;
+    step.gh.verify_attestation(&zip, tag).map_err(not_counted)?;
+    let unpacked = release::unzip(&zip, &step.dir.join("unpacked"), step.folder).map_err(counted)?;
+    release::check_sums(&unpacked).map_err(counted)?;
     let program = unpacked.join(exe_name());
 
-    let flags = install_flags(runtime)?;
-    keep_rollback(runtime, updates)?;
-    write_journal(updates, &latest.tag, installed, &flags)?;
-    if let Err(e) = run_install(&program, &flags) {
-        return match roll_back(updates, &flags) {
-            Ok(()) => {
-                remove_journal(updates);
-                Err(e.context(format!("{installed} was put back")))
-            }
-            // The journal stays, so the next run tries the rollback again.
-            Err(back) => Err(e.context(format!("and the rollback to {installed} failed too: {back:#}"))),
-        };
+    let flags = install_flags(step.runtime).map_err(not_counted)?;
+    keep_rollback(step.runtime, updates).map_err(not_counted)?;
+    write_journal(updates, tag, installed, &flags, false).map_err(not_counted)?;
+    // A release whose tag is not its build's version would install, then look older than its tag to
+    // every later run and install again each time: it is a failed install.
+    let done = run_install(&program, &flags).and_then(|()| match installed_version(step.runtime)? {
+        v if v == to => Ok(()),
+        v => bail!("{tag} installed version {v}, not {to}: its tag and its build disagree"),
+    });
+    let Err(e) = done else {
+        remove_journal(updates);
+        return Ok(());
+    };
+    match roll_back(updates, &flags) {
+        Ok(()) => {
+            remove_journal(updates);
+            Err(counted(e.context(format!("{installed} was put back"))))
+        }
+        // The journal stays, so the next run tries the rollback again; it is counted once, here.
+        Err(back) => {
+            let _ = write_journal(updates, tag, installed, &flags, true);
+            Err(counted(anyhow!(
+                "{e:#}, and putting {installed} back failed too: {back:#}. {}",
+                way_out(updates)
+            )))
+        }
     }
-    remove_journal(updates);
-    Ok(())
 }
 
 /// `phantab update --health`: exits 0 once the running service is the installed build, or when none runs
