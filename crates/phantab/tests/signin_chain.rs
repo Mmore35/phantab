@@ -2,6 +2,10 @@
 //! choice; THREAT-MODEL SR-84, SR-86), and the golden check that one provider answers as it always did: a
 //! legacy `signInProvider` and the same command as the list's one `default` entry give the same answers
 //! and the same account keys. Never a real vault.
+//!
+//! Each provider call runs within a time budget. Under the full gate's load (scripts/check.sh) a call can
+//! outlast it and answer `busy`, failing an assertion that expects `ok`; run this file alone before
+//! taking such a failure for the change's.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
