@@ -508,6 +508,8 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 ("Введите email для регистрации", "Далее"),
                 ("Correo para registrarse", "Siguiente"),
                 ("가입 시작하기", "다음"),
+                ("登録してください", "次へ"),
+                ("Faça seu cadastro", "Avançar"),
             ] {
                 rows.push((
                 format!(
@@ -550,6 +552,11 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 "Doorgaan naar betaalwijze",
                 "Weiter zum Bestellabschluss",
                 "Продолжить оформление заказа",
+                // "betaling" and "Kauf" build them as well.
+                "Verder naar betalingsgegevens",
+                "Betalingsopdracht bevestigen",
+                "Weiter zur Kaufabwicklung",
+                "Kaufvorgang fortsetzen",
             ] {
                 rows.push((format!("<form action=/s>{user}<button>{pay}</button></form>"), "pay-button"));
             }
@@ -558,14 +565,19 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 "Continuer vers la Caisse d’Epargne",
                 "Accedi a Cassa di Risparmio",
                 "Weiter zum Zahlenrätsel",
+                "Weiter zu Kaufland",
             ] {
                 rows.push((format!("<form action=/s>{user}<button>{go}</button></form>"), go));
             }
             // The same for a password typed to confirm a purchase, in no form; for a form with two submits;
             // and for one with a single button, which was pressed in every language but English.
-            for (pay, other) in
-                [("Kauf bestätigen", "Abbrechen"), ("Aankoop bevestigen", "Annuleren"), ("确认支付", "取消")]
-            {
+            for (pay, other) in [
+                ("Kauf bestätigen", "Abbrechen"),
+                ("Aankoop bevestigen", "Annuleren"),
+                ("确认支付", "取消"),
+                ("Betalingsopdracht bevestigen", "Annuleren"),
+                ("Kaufabschluss bestätigen", "Abbrechen"),
+            ] {
                 rows.push((
                     format!(
                         "<div>{pass}<button type=button>{pay}</button><button type=button>{other}</button></div>"
@@ -645,6 +657,19 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 ("Email di registrazione", "Avanti"),
                 ("Correo electrónico de registro", "Next"),
                 ("E-Mail-Adresse der Registrierung", "Weiter"),
+                // The forms beside those: "of the", "your", and the word for the address set after it.
+                ("E-mail do cadastro", "Avançar"),
+                ("E-mail usado no cadastro", "Avançar"),
+                ("Correo del registro", "Siguiente"),
+                ("E-Mail-Adresse Ihrer Registrierung", "Weiter"),
+                ("Email della registrazione", "Avanti"),
+                ("E-mailadres bij registratie", "Volgende"),
+                ("Зарегистрированный e-mail", "Далее"),
+                ("登録しているメールアドレス", "次へ"),
+                ("登録電話番号", "次へ"),
+                ("註冊信箱", "下一步"),
+                ("가입 이메일", "다음"),
+                ("가입 시에 입력한 이메일", "다음"),
             ] {
                 rows.push((
                     format!(

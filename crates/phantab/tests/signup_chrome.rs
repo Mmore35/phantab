@@ -374,6 +374,16 @@ async fn browser_sign_up_against_a_real_chrome_and_a_memory_source() {
             ("M’identifier", "Créer mon compte"),
             ("Inicie sesión", "Crear cuenta"),
             ("Авторизоваться", "Создать аккаунт"),
+            // More ways a sign-in button says it.
+            ("Je me connecte", "Créer mon compte"),
+            ("Je m’identifie", "Créer mon compte"),
+            ("Identifícate", "Crear cuenta"),
+            ("Iniciá sesión", "Crear cuenta"),
+            ("Acesse", "Criar conta"),
+            ("Effettua l’accesso", "Crea account"),
+            ("Войдите", "Создать аккаунт"),
+            ("ログオン", "アカウント作成"),
+            ("登 录", "创建账号"),
         ] {
             rows.push((
                 "Plain",
@@ -399,6 +409,8 @@ async fn browser_sign_up_against_a_real_chrome_and_a_memory_source() {
             "Konto erstellen und weiter zur Zahlungsart",
             "Account aanmaken en aankoop bevestigen",
             "Account aanmaken en naar betaalmethode",
+            "Account aanmaken en naar betalingsgegevens",
+            "Konto erstellen und weiter zur Kaufabwicklung",
         ] {
             rows.push(("Plain", form(pay), "pay-button"));
         }
