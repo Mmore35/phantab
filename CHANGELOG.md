@@ -55,9 +55,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
   `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change [51].
 - Sign-in through Bitwarden on a laptop whose network re-signs HTTPS with a company certificate: phantab
-  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` built on Node 22.19 or later trusts
-  the certificates the system trusts. `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still
-  kept out of `bw`'s environment [52].
+  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` that runs on Node 22.19 or later
+  (24.6 or later in the 24 line) trusts the certificates the system trusts. That is a `bw.js` run by
+  your own Node today; the standalone `bw` 2026.10.1 carries Node 22.15.1 and does not read it yet.
+  `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still kept out of `bw`'s environment [52].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
