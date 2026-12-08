@@ -64,10 +64,10 @@
     const one=list=>new Set(list.map(label)).size===1?list[0]:null;
     // A submit with its own formaction posts somewhere other than the form's sign-in (Craigslist's "E-mail a login link" beside "Log in"), so it never stands in for the form's own submit.
     const own=el=>{const a=attr.call(el,'formaction');return a===null||!a.trim()||!!form&&a===attr.call(form,'action');};
-    // phantab: a control that reads as paying. One that reads as paying alone ("Pay now", "Place order") is no sign-in at any setting: a saved login is not typed into a form whose button pays. One that reads as a sign-in too (a store's "Sign in and check out" for a returning customer) is only marked, and whether sign-in presses it is the guardrails setting's to say (pipeline.rs refusal): at parity the agent can click that button itself, so sign-in goes on and picks its control as for any form.
+    // phantab: a control that reads as paying. One that names a payment ("Pay now", "Place order") is no sign-in at any setting, whatever else it says ("Log in and pay now", "Sign in to buy"): a saved login is not typed into a form whose button pays, and a press that pays is the owner's to approve. One that reads as a sign-in and whose only pay word is "check out" (a store's "Sign in and check out" for a returning customer: it opens the checkout and pays nothing) is only marked, and whether sign-in presses it is the guardrails setting's to say (pipeline.rs refusal): at parity the agent can click that button itself, so sign-in goes on and picks its control as for any form.
     const paying=pool.filter(el=>PAY.test(label(el))&&(typed(el)||reads(el)));
     if(paying.length)report.pays=true;
-    if(paying.some(el=>!/\b(sign.?in|log.?in|log.?on)\b/.test(label(el))))report.refuse='pay-button';
+    if(paying.some(el=>{const l=label(el);return !/\b(sign.?in|log.?in|log.?on)\b/.test(l)||PAY.test(l.replace(/\bcheck.?out\b/g,' '));}))report.refuse='pay-button';
     else if(goSubmits.length){control=one(goSubmits)||one(goSubmits.filter(own));if(!control)report.wall='no-clear-submit';}
     else if(form&&plain.length){control=plain.length===1?plain[0]:null;if(!control)report.wall='no-clear-submit';}
     else if(go.length){control=one(go);if(!control)report.wall='no-clear-submit';}

@@ -318,9 +318,9 @@ fn not_a_sign_in(report: &Value) -> Option<&'static str> {
 
 /// `refusal(s)`: why this is not a page to sign in on, checked in a fixed order. Other frames count
 /// only for what stops the whole page: a human check, or a passkey ask when no frame has a field.
-/// `refuses_pay` is [`Host::refuses_pay`]: with it, a form whose sign-in button also reads as paying is
-/// no sign-in. One whose button reads as paying alone carries `refuse` in its report and is none at any
-/// setting.
+/// `refuses_pay` is [`Host::refuses_pay`]: with it, a form whose sign-in button also reads as checking
+/// out is no sign-in. One whose button names a payment carries `refuse` in its report and is none at
+/// any setting.
 fn refusal(s: &Scan, refuses_pay: bool) -> Option<Outcome> {
     let any = |name: &str| s.reports.iter().any(|x| flag(&x.report, name));
     let chosen = s.chosen.as_ref().map(|c| &c.report);
