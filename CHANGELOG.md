@@ -14,6 +14,17 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A call that reaches a service that is handing over is retried by the client for up to 30 s [24].
 - The extension reloads itself when a service of another version welcomes it and it holds nothing, so
   an update's extension files take effect without a trip to `chrome://extensions` [24].
+- `phantab update`: installs the latest published release of the repository it follows when it is
+  newer, after checking GitHub's digest of the bundle, its `.sha256`, its build attestation
+  (`gh attestation verify`) and every file against `SHA256SUMS.txt`, then asks the running service to
+  hand over, so no page is lost. It prints one line of JSON (`current`, `updated`, `pending`,
+  `skipped`, `error`) for a person or any scheduler. A failed install is put back at once, an
+  interrupted one at the next run, and a release that fails three times is skipped. `--health` waits
+  for the running service to be the installed build. Needs the GitHub CLI; `updateRepository` in
+  `config.json` names another repository (`docs/INSTALL-WINDOWS.md` § 5).
+- Each release's files now carry a build provenance attestation from the release workflow.
+- The install record now holds the installed version and which client each config file is, so an
+  update can reinstall the same way.
 
 ### Changed
 - The service and the bridge accept a range of protocol versions, so an older and a newer half keep

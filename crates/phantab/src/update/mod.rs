@@ -1,0 +1,619 @@
+//! `phantab update`: brings this install up to the latest published release of the configured
+//! repository, without closing a page (docs/INSTALL-WINDOWS.md § Updating; THREAT-MODEL SR-54).
+//!
+//! One run, for the owner by hand or for any scheduler of theirs. Prints one JSON object on stdout:
+//!
+//! - `{"state":"current","installed","latest"}`: nothing newer, and the service runs the installed build
+//!   (or none runs).
+//! - `{"state":"updated","from","to"}`: a newer release was installed, and the running service, if any,
+//!   handed its pages over to the next one, which the native host or the next client starts from the new
+//!   build. Also the answer when an earlier run's handover was deferred and this one completed it.
+//! - `{"state":"pending","reason",…}`: the new build is installed, but the running service refused the
+//!   handover for now (a sign-in, a live check, a trace…). Run it again later; nothing was lost.
+//! - `{"state":"skipped","installed","latest","reason"}`: the latest release failed three times here, so
+//!   it is left alone until a newer one is published.
+//! - `{"state":"error","reason"}`, exit 1: nothing changed, or what changed was rolled back.
+//!
+//! The order matters. The new files go in first, then the old service is asked to hand over. The other
+//! way round, Chrome's native host would start the next service from the old file the moment the old one
+//! exits, before the swap, and that service would keep running the old build.
+//!
+//! `phantab update --health` waits up to 30 s for the running service to be the installed build.
+
+mod release;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use serde_json::{Map, Value, json};
+use sha2::Digest as _;
+
+use crate::install::fsops;
+use crate::paths;
+pub use release::{repository_ok, version};
+
+/// The repository `update` follows when `config.json` names none in `updateRepository`.
+pub const DEFAULT_REPOSITORY: &str = "Mmore35/phantab";
+/// The `config.json` key naming the repository to follow, as `owner/name`.
+pub const REPOSITORY_KEY: &str = "updateRepository";
+/// Failed runs on one release before it is skipped.
+pub const QUARANTINE_AFTER: u64 = 3;
+/// How long `--health` waits for the installed build to be the one running.
+const HEALTH_WAIT: Duration = Duration::from_secs(30);
+
+/// Under the runtime: downloads, the rollback copy, the journal and the failure counts.
+const UPDATES: &str = "updates";
+const JOURNAL: &str = "transaction.json";
+const FAILURES: &str = "failures.json";
+const ROLLBACK: &str = "rollback";
+const LOCK: &str = "update.lock";
+/// The installer's recovery record (`install/mod.rs`): the client files this install registered in.
+const RECORD: &str = "registration-v2.json";
+
+const USAGE: &str = "\
+Usage: phantab update            install the latest published release, handing pages over
+       phantab update --health   wait up to 30 s for the running service to be the installed build
+
+Needs the GitHub CLI (gh), signed in. Prints one JSON object; see docs/INSTALL-WINDOWS.md § Updating.
+";
+
+/// Runs `phantab update` with the arguments after `update`. Returns the exit code.
+#[allow(clippy::print_stdout)] // stdout is the result
+pub async fn run(args: &[String]) -> i32 {
+    match args {
+        [] => {}
+        [flag] if flag == "--health" => return health().await,
+        [flag] if flag == "--help" || flag == "-h" => {
+            print!("{USAGE}");
+            return 0;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    }
+    let answer = update(&paths::runtime_dir(), &Service).await;
+    let code = i32::from(answer["state"] == "error");
+    println!("{answer}");
+    code
+}
+
+fn error(reason: impl std::fmt::Display) -> Value {
+    json!({ "state": "error", "reason": reason.to_string() })
+}
+
+/// The running service, as `update` needs it. A trait so the tests can stand in for it.
+pub(crate) trait Running {
+    /// A service method with no arguments, as the operator; never starts the service.
+    async fn call(&self, method: &str) -> Result<Value>;
+    /// Whether a service answers `/health` at its endpoint at all, even one this build cannot talk to.
+    async fn answering(&self) -> bool;
+}
+
+/// The real service at this runtime's endpoint.
+struct Service;
+
+impl Running for Service {
+    async fn call(&self, method: &str) -> Result<Value> {
+        crate::runtime::rpc(method, json!({}), "operator", false).await
+    }
+
+    async fn answering(&self) -> bool {
+        match crate::runtime::read_endpoint() {
+            Ok(e) => crate::runtime::healthy(e.port, Duration::from_secs(1)).await,
+            Err(_) => false,
+        }
+    }
+}
+
+/// What asking the running service to move onto the installed build came to.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Handover {
+    /// No service runs: its next start runs the installed build.
+    NoService,
+    /// The service already runs the installed build.
+    Current,
+    /// It handed its pages over and exited; it ran `from`.
+    Done { from: String },
+    /// It refused, or could not be asked; it keeps running `from` for now.
+    Refused { from: String, reason: String },
+}
+
+/// Moves the running service onto `installed`: a handover when it runs anything else. Never starts one.
+pub(crate) async fn hand_over(service: &impl Running, installed: &str) -> Handover {
+    let status = match service.call("status").await {
+        Ok(status) => status,
+        // Up, but not talking to this build (another protocol, a refused proof): it cannot be asked.
+        Err(e) if service.answering().await => {
+            return Handover::Refused { from: "an unknown build".to_owned(), reason: e.to_string() };
+        }
+        Err(_) => return Handover::NoService,
+    };
+    let from = status.get("version").and_then(Value::as_str).unwrap_or("an older build").to_owned();
+    if from == installed {
+        return Handover::Current;
+    }
+    match service.call("handover").await {
+        Ok(_) => Handover::Done { from },
+        Err(e) => Handover::Refused { from, reason: e.to_string() },
+    }
+}
+
+/// The version of the phantab installed in `runtime`: what install recorded beside the binary's hash, or,
+/// for an install from before that, this binary's own when it is the installed one.
+///
+/// # Errors
+/// No install record, or one that names no version while this binary is not the installed one.
+pub fn installed_version(runtime: &Path) -> Result<String> {
+    let record = load_object(&runtime.join(RECORD))?.with_context(|| {
+        format!("phantab is not installed in {}; run phantab install first", runtime.display())
+    })?;
+    let binary =
+        record.get("binary").context("The install record names no installed binary; run phantab install")?;
+    if let Some(v) = binary.get("version").and_then(Value::as_str) {
+        return Ok(v.to_owned());
+    }
+    let ours =
+        std::env::current_exe().and_then(std::fs::read).map(|b| crate::util::hex(&sha2::Sha256::digest(&b)));
+    if ours.ok().as_deref() == binary.get("sha256").and_then(Value::as_str) {
+        return Ok(env!("CARGO_PKG_VERSION").to_owned());
+    }
+    bail!(
+        "The install record names no version, and this is not the installed phantab: run {} update",
+        binary.get("path").and_then(Value::as_str).unwrap_or("the installed phantab")
+    )
+}
+
+/// The flags that make `phantab install` register again exactly where this install did: `--runtime`, and
+/// each client file the record names that is still there. The server name, browser binding, profiles,
+/// sign-in providers, developer tools and quiet debugging come from the runtime's own files, as at any
+/// later install.
+///
+/// # Errors
+/// No record, or no client file left in it.
+pub fn install_flags(runtime: &Path) -> Result<Vec<String>> {
+    let record = load_object(&runtime.join(RECORD))?.with_context(|| {
+        format!("phantab is not installed in {}; run phantab install first", runtime.display())
+    })?;
+    let mut flags = vec!["--runtime".to_owned(), runtime.to_string_lossy().into_owned()];
+    for (key, entry) in &record {
+        // A client entry is the one kind with both; the native host, the binary and any note have neither.
+        if entry.get("installed").is_none() || entry.get("serverName").is_none() {
+            continue;
+        }
+        if !Path::new(key).is_file() {
+            eprintln!("phantab update: {key} is gone, so it is left out of the reinstall.");
+            continue;
+        }
+        let codex = match entry.get("kind").and_then(Value::as_str) {
+            Some(kind) => kind == "codex",
+            None => Path::new(key).extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")),
+        };
+        flags.push(if codex { "--codex-config" } else { "--claude-config" }.to_owned());
+        flags.push(key.clone());
+    }
+    if flags.len() == 2 {
+        bail!("The install record names no client config that still exists; run phantab install with yours");
+    }
+    Ok(flags)
+}
+
+fn load_object(path: &Path) -> Result<Option<Map<String, Value>>> {
+    let text = match std::fs::read(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("Could not read {}", path.display())),
+    };
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
+    match serde_json::from_slice(text).with_context(|| format!("Could not read {}", path.display()))? {
+        Value::Object(map) => Ok(Some(map)),
+        _ => bail!("{} is not a JSON object", path.display()),
+    }
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<()> {
+    fsops::atomic(path, serde_json::to_string_pretty(value)?.as_bytes(), None)
+}
+
+/// Failed runs per release tag (`updates/failures.json`).
+fn failures(updates: &Path) -> Map<String, Value> {
+    load_object(&updates.join(FAILURES)).ok().flatten().unwrap_or_default()
+}
+
+fn count_failure(updates: &Path, tag: &str) {
+    let mut all = failures(updates);
+    let n = all.get(tag).and_then(Value::as_u64).unwrap_or(0) + 1;
+    all.insert(tag.to_owned(), json!(n));
+    if let Err(e) = write_json(&updates.join(FAILURES), &Value::Object(all)) {
+        eprintln!("phantab update: could not count the failure: {e:#}");
+    }
+}
+
+fn clear_failures(updates: &Path, tag: &str) {
+    let mut all = failures(updates);
+    if all.remove(tag).is_some() {
+        let _ = write_json(&updates.join(FAILURES), &Value::Object(all));
+    }
+}
+
+/// Runs `program install <flags>`, its output going to our stderr (the log), never our stdout.
+fn run_install(program: &Path, flags: &[String]) -> Result<()> {
+    let out = Command::new(program)
+        .arg("install")
+        .args(flags)
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("Could not run {}", program.display()))?;
+    for stream in [&out.stdout, &out.stderr] {
+        for line in String::from_utf8_lossy(stream).lines().filter(|l| !l.trim().is_empty()) {
+            eprintln!("install: {line}");
+        }
+    }
+    if !out.status.success() {
+        bail!("{} install failed: {}", program.display(), release::last_line(&out.stderr));
+    }
+    Ok(())
+}
+
+fn exe_name() -> String {
+    format!("phantab{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Copies the installed binary and extension to `updates/rollback`, laid out as a bundle (the extension
+/// beside the binary), so `rollback/phantab install` puts this install back as it was.
+fn keep_rollback(runtime: &Path, updates: &Path) -> Result<PathBuf> {
+    let rollback = updates.join(ROLLBACK);
+    fsops::remove_tree(&rollback)?;
+    std::fs::create_dir_all(&rollback).with_context(|| format!("Could not create {}", rollback.display()))?;
+    let binary = runtime.join("bin").join(exe_name());
+    let data = std::fs::read(&binary).with_context(|| format!("Could not read {}", binary.display()))?;
+    let kept = rollback.join(exe_name());
+    fsops::atomic(&kept, &data, None)?;
+    fsops::set_executable(&kept)?;
+    fsops::copy_tree(&runtime.join("extension"), &rollback.join("extension"))?;
+    Ok(kept)
+}
+
+/// The journal of a run between the rollback copy and the end of the install. Found at the next run's
+/// start, it means that run stopped in between (a crash, a power cut), so its rollback runs then.
+fn write_journal(updates: &Path, tag: &str, from: &str, flags: &[String]) -> Result<()> {
+    write_json(
+        &updates.join(JOURNAL),
+        &json!({ "tag": tag, "from": from, "phase": "installing", "flags": flags }),
+    )
+}
+
+fn remove_journal(updates: &Path) {
+    let _ = std::fs::remove_file(updates.join(JOURNAL));
+}
+
+/// Puts the kept install back with the flags the failed install had.
+fn roll_back(updates: &Path, flags: &[String]) -> Result<()> {
+    let kept = updates.join(ROLLBACK).join(exe_name());
+    if !kept.is_file() {
+        bail!("there is no rollback copy at {}", kept.display());
+    }
+    run_install(&kept, flags)
+}
+
+/// A run interrupted mid-install: roll back as that run would have, and count it against its release.
+fn recover(updates: &Path) -> Result<()> {
+    let Some(journal) = load_object(&updates.join(JOURNAL))? else { return Ok(()) };
+    let tag = journal.get("tag").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let flags: Vec<String> = journal
+        .get("flags")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    eprintln!("phantab update: an earlier update of {tag} stopped mid-install; rolling it back.");
+    roll_back(updates, &flags).context("Could not roll back the interrupted update")?;
+    remove_journal(updates);
+    if !tag.is_empty() {
+        count_failure(updates, &tag);
+    }
+    Ok(())
+}
+
+/// The whole run. Returns the JSON answer.
+pub(crate) async fn update(runtime: &Path, service: &impl Running) -> Value {
+    if !runtime.join("config.json").is_file() {
+        return error(format!(
+            "phantab is not installed in {}; run phantab install first",
+            runtime.display()
+        ));
+    }
+    let updates = runtime.join(UPDATES);
+    if let Err(e) = std::fs::create_dir_all(&updates) {
+        return error(format!("Could not create {}: {e}", updates.display()));
+    }
+    // One run at a time: a second waits for the next turn. The lock goes with the process.
+    let lock =
+        match std::fs::File::options().create(true).truncate(false).write(true).open(updates.join(LOCK)) {
+            Ok(file) => file,
+            Err(e) => return error(format!("Could not open the update lock: {e}")),
+        };
+    if lock.try_lock().is_err() {
+        return json!({ "state": "pending", "reason": "another phantab update is running" });
+    }
+    if let Err(e) = recover(&updates) {
+        return error(format!("{e:#}"));
+    }
+    match checked_update(runtime, &updates, service).await {
+        Ok(answer) => answer,
+        Err(e) => error(format!("{e:#}")),
+    }
+}
+
+async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) -> Result<Value> {
+    let Some((bundle, folder)) = release::bundle() else {
+        bail!("No release bundle is built for this platform; update by hand");
+    };
+    let config = load_object(&runtime.join("config.json"))?.unwrap_or_default();
+    let repo = match config.get(REPOSITORY_KEY) {
+        None => DEFAULT_REPOSITORY.to_owned(),
+        Some(Value::String(repo)) if repository_ok(repo) => repo.clone(),
+        Some(other) => bail!("config.json's {REPOSITORY_KEY} is not owner/name: {other}"),
+    };
+    let program = release::find_gh().ok_or_else(|| {
+        anyhow!("phantab update needs the GitHub CLI: install GitHub CLI (gh), then run gh auth login")
+    })?;
+    let gh = release::Gh { program, repo };
+    let latest_release = gh.latest()?;
+    let tag = latest_release.tag.clone();
+    let latest =
+        version(&tag).with_context(|| format!("The latest release's tag {tag} is not vMAJOR.MINOR.PATCH"))?;
+    let installed = installed_version(runtime)?;
+    let ours =
+        version(&installed).with_context(|| format!("The installed version {installed} is not a version"))?;
+
+    if ours >= latest {
+        // Nothing to download; a service still on an older build (an earlier handover deferred) moves now.
+        return Ok(match hand_over(service, &installed).await {
+            Handover::NoService | Handover::Current => {
+                json!({ "state": "current", "installed": installed, "latest": tag })
+            }
+            Handover::Done { from } => json!({ "state": "updated", "from": from, "to": installed }),
+            Handover::Refused { from, reason } => json!({
+                "state": "pending", "reason": reason, "installed": installed, "running": from, "latest": tag
+            }),
+        });
+    }
+    let failed = failures(updates).get(&tag).and_then(Value::as_u64).unwrap_or(0);
+    if failed >= QUARANTINE_AFTER {
+        return Ok(json!({
+            "state": "skipped", "installed": installed, "latest": tag,
+            "reason": format!("{tag} failed {failed} times here; it is skipped until a newer release")
+        }));
+    }
+
+    // A fresh folder per run. A failed download is the network's, not the release's: it is not counted.
+    let dir = updates.join(&tag);
+    fsops::remove_tree(&dir)?;
+    std::fs::create_dir_all(&dir).with_context(|| format!("Could not create {}", dir.display()))?;
+    let side = format!("{bundle}.sha256");
+    gh.download(&tag, &[bundle, &side], &dir)?;
+
+    let to = format!("{}.{}.{}", latest.0, latest.1, latest.2);
+    match install_release(runtime, updates, &gh, &latest_release, &dir, bundle, folder, &installed) {
+        Ok(()) => clear_failures(updates, &tag),
+        Err(e) => {
+            count_failure(updates, &tag);
+            return Err(e);
+        }
+    }
+    let _ = fsops::remove_tree(&dir);
+    Ok(match hand_over(service, &to).await {
+        Handover::NoService | Handover::Current | Handover::Done { .. } => {
+            json!({ "state": "updated", "from": installed, "to": to })
+        }
+        Handover::Refused { from, reason } => json!({
+            "state": "pending", "reason": reason, "installed": to, "running": from, "latest": tag
+        }),
+    })
+}
+
+/// The checks, then the install, rolled back if it fails.
+#[allow(clippy::too_many_arguments)]
+fn install_release(
+    runtime: &Path,
+    updates: &Path,
+    gh: &release::Gh,
+    latest: &release::Release,
+    dir: &Path,
+    bundle: &str,
+    folder: &str,
+    installed: &str,
+) -> Result<()> {
+    let zip = dir.join(bundle);
+    release::check_digests(latest, &zip, bundle, &dir.join(format!("{bundle}.sha256")))?;
+    gh.verify_attestation(&zip, &latest.tag)?;
+    let unpacked = release::unzip(&zip, &dir.join("unpacked"), folder)?;
+    release::check_sums(&unpacked)?;
+    let program = unpacked.join(exe_name());
+
+    let flags = install_flags(runtime)?;
+    keep_rollback(runtime, updates)?;
+    write_journal(updates, &latest.tag, installed, &flags)?;
+    if let Err(e) = run_install(&program, &flags) {
+        return match roll_back(updates, &flags) {
+            Ok(()) => {
+                remove_journal(updates);
+                Err(e.context(format!("{installed} was put back")))
+            }
+            // The journal stays, so the next run tries the rollback again.
+            Err(back) => Err(e.context(format!("and the rollback to {installed} failed too: {back:#}"))),
+        };
+    }
+    remove_journal(updates);
+    Ok(())
+}
+
+/// `phantab update --health`: exits 0 once the running service is the installed build, or when none runs
+/// (its next start runs the installed build: every start is from the installed file). Exits 1 when, after
+/// 30 s, a service still runs another build.
+async fn health() -> i32 {
+    let runtime = paths::runtime_dir();
+    let installed = installed_version(&runtime).unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
+    let deadline = tokio::time::Instant::now() + HEALTH_WAIT;
+    let running = loop {
+        let running = match Service.call("status").await {
+            Ok(status) => {
+                let v = status.get("version").and_then(Value::as_str).unwrap_or("an older build").to_owned();
+                if v == installed {
+                    eprintln!("The browser service runs {installed}.");
+                    return 0;
+                }
+                Some(v)
+            }
+            Err(e) if Service.answering().await => Some(format!("a build it cannot talk to ({e})")),
+            Err(_) => None,
+        };
+        if tokio::time::Instant::now() >= deadline {
+            break running;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    if let Some(v) = running {
+        eprintln!("The browser service still runs {v}, not the installed {installed}.");
+        return 1;
+    }
+    eprintln!("No browser service is running; its next start runs the installed {installed}.");
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// A stand-in service: answers by method, and records the calls.
+    struct Fake {
+        status: Option<Value>,
+        handover: std::result::Result<Value, String>,
+        answering: bool,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn running(version: &str) -> Self {
+            Self {
+                status: Some(json!({ "version": version })),
+                handover: Ok(json!({ "handedOver": 1 })),
+                answering: true,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Running for Fake {
+        #[allow(clippy::unused_async_trait_impl)] // the trait's methods are async
+        async fn call(&self, method: &str) -> Result<Value> {
+            self.calls.lock().unwrap().push(method.to_owned());
+            match method {
+                "status" => self.status.clone().ok_or_else(|| anyhow!("Browser service is not running.")),
+                "handover" => self.handover.clone().map_err(|e| anyhow!(e)),
+                _ => bail!("unexpected {method}"),
+            }
+        }
+
+        #[allow(clippy::unused_async_trait_impl)]
+        async fn answering(&self) -> bool {
+            self.answering
+        }
+    }
+
+    fn block<T>(f: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    #[test]
+    fn no_service_needs_no_handover() {
+        let fake = Fake { status: None, answering: false, ..Fake::running("") };
+        assert_eq!(block(hand_over(&fake, "0.7.0")), Handover::NoService);
+        assert_eq!(*fake.calls.lock().unwrap(), ["status"]);
+    }
+
+    #[test]
+    fn a_service_on_the_installed_build_is_left_alone() {
+        let fake = Fake::running("0.7.0");
+        assert_eq!(block(hand_over(&fake, "0.7.0")), Handover::Current);
+        assert_eq!(*fake.calls.lock().unwrap(), ["status"]);
+    }
+
+    #[test]
+    fn a_service_on_another_build_hands_over() {
+        let fake = Fake::running("0.6.3");
+        assert_eq!(block(hand_over(&fake, "0.7.0")), Handover::Done { from: "0.6.3".into() });
+        assert_eq!(*fake.calls.lock().unwrap(), ["status", "handover"]);
+    }
+
+    /// A refusal (a sign-in running, say) is a deferral with the service's own reason, never an error.
+    #[test]
+    fn a_refused_handover_is_pending_with_its_reason() {
+        let why = "Handover refused: a sign-in is running. Retry once it is over, or close the page.";
+        let fake = Fake { handover: Err(why.to_owned()), ..Fake::running("0.6.3") };
+        assert_eq!(
+            block(hand_over(&fake, "0.7.0")),
+            Handover::Refused { from: "0.6.3".into(), reason: why.into() }
+        );
+    }
+
+    /// A service that is up but cannot be talked to (another protocol) is not "no service": it would keep
+    /// the old build running, so the update waits.
+    #[test]
+    fn a_service_this_build_cannot_talk_to_is_refused_not_absent() {
+        let fake = Fake { status: None, answering: true, ..Fake::running("") };
+        assert!(matches!(block(hand_over(&fake, "0.7.0")), Handover::Refused { .. }));
+    }
+
+    fn record(dir: &Path, record: &Value) {
+        std::fs::write(dir.join(RECORD), record.to_string()).unwrap();
+    }
+
+    #[test]
+    fn the_install_flags_are_the_recorded_clients_still_there() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (claude, codex, gone) =
+            (tmp.path().join("claude.json"), tmp.path().join("config.toml"), tmp.path().join("gone.json"));
+        std::fs::write(&claude, "{}").unwrap();
+        std::fs::write(&codex, "").unwrap();
+        let entry = json!({ "original": null, "installed": {}, "serverName": "phantab" });
+        record(
+            tmp.path(),
+            &json!({
+                "native-host": { "original": null, "installed": "x", "location": "y" },
+                "binary": { "path": "p", "sha256": "s", "version": "0.7.0" },
+                "note": "a string",
+                (claude.to_string_lossy()): entry,
+                (codex.to_string_lossy()): entry,
+                (gone.to_string_lossy()): entry,
+            }),
+        );
+        let flags = install_flags(tmp.path()).unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert_eq!(flags[..2], ["--runtime".to_owned(), s(tmp.path())]);
+        let pairs: Vec<_> = flags[2..].chunks(2).map(|c| (c[0].clone(), c[1].clone())).collect();
+        assert_eq!(pairs.len(), 2, "{flags:?}");
+        assert!(pairs.contains(&("--claude-config".into(), s(&claude))), "{flags:?}");
+        assert!(pairs.contains(&("--codex-config".into(), s(&codex))), "{flags:?}");
+    }
+
+    #[test]
+    fn no_client_left_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        record(tmp.path(), &json!({ "binary": { "path": "p", "sha256": "s" } }));
+        assert!(install_flags(tmp.path()).is_err());
+    }
+
+    #[test]
+    fn the_installed_version_is_the_recorded_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        record(tmp.path(), &json!({ "binary": { "path": "p", "sha256": "s", "version": "0.7.1" } }));
+        assert_eq!(installed_version(tmp.path()).unwrap(), "0.7.1");
+        record(tmp.path(), &json!({ "binary": { "path": "p", "sha256": "not this binary" } }));
+        assert!(installed_version(tmp.path()).is_err());
+    }
+}

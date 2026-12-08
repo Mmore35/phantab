@@ -171,13 +171,14 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 
 | # | Threat | Requirement | Lane |
 |---|---|---|---|
-| T60 | An old service runs new tool text, or a new client talks to an old service. | SR-54 | L3 |
-| T61 | Replacing a running binary corrupts it, or a half-written binary runs. | SR-54 | L1 |
+| T60 | An old service runs new tool text, or a new client talks to an old service. | SR-54: clients refuse another protocol; `phantab update` asks the old service to hand over once the new build is in | L1 (`tests/update.rs`), L3 |
+| T61 | Replacing a running binary corrupts it, or a half-written binary runs; an update that breaks halfway, or stops (a crash, a power cut), leaves a broken install. | SR-54: write beside, verify, rename; the update's rollback copy and journal | L1 (`tests/install.rs`, `tests/update.rs`) |
 | T62 | A vulnerable or malicious crate ships. | SR-55, SR-56 | L1 (`scripts/check.sh`, `scripts/release.sh`) |
 | T63 | The shipped extension carries third-party runtime code. | SR-57 | L1 |
 | T84 | A `cargo test` build of phantab, with the `test-seams` overrides compiled in, is installed or released as the real one. | SR-73 | L1 (`tests/install.rs`, `scripts/check.sh`, `scripts/release.sh`) |
 | T85 | An npm package runs an install script on a build machine, or a compromised dev package (the TypeScript compiler, which writes the shipped JS) is never audited. | SR-56 | L1 (`scripts/check.sh`, `scripts/release.sh`) |
 | T89 | An action the release workflow runs is changed under its tag (`@v4` moved to other code), and the changed code builds or uploads the release. | SR-56 | L1 (`tests/install.rs`) |
+| T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, or another repository named in its place. | SR-54: the latest published release of the configured repository only; GitHub's digest, the `.sha256`, the build attestation and `SHA256SUMS.txt` checked before anything installs | L1 (`tests/update.rs`) |
 
 ### Window control (part of A7)
 
@@ -241,8 +242,10 @@ Each maps to a numbered requirement.
 - **Runtime dir permissions.** Windows: a protected DACL for the owner SID and SYSTEM only, and a
   Medium no-read/write/execute-up label. macOS: `0700`, owned by the user. Set and checked at every
   service start. SR-10.
-- **Binary replacement on update.** Write beside, verify, rename the running exe aside (Windows), rename
-  the new one in, restart only at zero agent pages. SR-54.
+- **Binary replacement on update.** Only `phantab update`, run by the owner or a scheduler of theirs,
+  downloads code: the latest published release, its build attestation checked. Its install writes
+  beside, verifies, renames the running exe aside (Windows) and renames the new one in; the old service
+  then hands its pages over, or keeps running until a later run. SR-54.
 
 ## Requirements
 
@@ -1481,12 +1484,33 @@ they apply; these are its own.
   reports it until install runs again, and a same-folder reinstall then trusts the folder as it is.
 
 ### Update and supply chain
-- **SR-54** Update writes the new binary beside the old, verifies its size and SHA-256, renames the
-  running binary aside on Windows (`phantab.exe.old`, removed at next start), renames the new one in,
-  and restarts the service only at zero agent pages. A client whose protocol differs from the
-  service's refuses with the drain-and-restart message. Nothing downloads code at runtime. *L1:
-  replace logic on temp dirs, Windows rename-aside; L3: old service plus new client.*
-  phantab status: there is no update command; `install` is the update. It verifies size and SHA-256 and renames a busy binary aside (removed at the next install, not the next start), and clients refuse another protocol, but nothing restarts the service at zero agent pages and no L3 old-service lane exists.
+- **SR-54** Only `phantab update` downloads code, and only when the owner, or a scheduler of theirs,
+  runs it; the service, the MCP server and the native host never do. It takes only the latest
+  published release (never a draft or a pre-release) of the configured repository (`updateRepository`
+  in `config.json`, `owner/name`; the project's by default), and installs its platform bundle only when
+  the zip matches both GitHub's digest of the asset and the `.sha256` beside it, `gh attestation verify`
+  finds a build provenance attestation made by that repository's `release.yml` from the release's tag on
+  a GitHub-hosted runner, and every unzipped file matches the bundle's `SHA256SUMS.txt`, with nothing
+  extra and no link. It installs with the bundle's own `phantab install` and the flags the last install
+  recorded (the runtime and each client file still there), which writes the new binary beside the old,
+  verifies its size and SHA-256, renames a busy one aside on Windows (`phantab.exe.old`) and renames the
+  new one in. Before that it keeps a rollback copy of the installed binary and extension and writes a
+  journal: a failed install is put back at once with the same flags, one interrupted is put back at the
+  next run, and a release that fails three times here is skipped until a newer one is published. A
+  failed download is not counted. Only then is the running service asked to hand over (ARCHITECTURE,
+  Handover): it passes its pages to the next service, which starts from the new file, or refuses while
+  anything lives only in its memory, and the update reports `pending` until a later run completes it.
+  One update runs at a time (a file lock). A client whose protocol differs from the service's refuses
+  with the drain-and-restart message. *L1: `tests/update.rs` (a fake `gh` and release installer:
+  current, newer, a bad digest, a missing attestation, a failed install rolled back, an interrupted one
+  recovered, quarantine, no `gh`, a real service's handover), `update::tests` (a refused handover is
+  pending; a service this build cannot talk to is refused, not absent); `tests/install.rs` (replace on
+  temp dirs, Windows rename-aside); L3: old service plus new client.*
+  phantab status: as above. A refused handover is tested only against a stand-in service, not a real
+  one holding a page, and no L3 old-service lane exists. Only releases built by `release.yml` after the
+  attestation step was added are attested: an earlier release, or one uploaded by hand, is refused, and
+  installs from it stay manual. The busy binary renamed aside is removed at the next install, not the
+  next start.
 - **SR-55** `cargo deny check` (advisories, licences, bans, sources) runs before every merge and before
   every release, in `scripts/check.sh`. Advisories: `yanked = "deny"`,
   `unmaintained = "all"`, `unsound = "all"`; vulnerabilities always fail. Each `ignore` entry carries a

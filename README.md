@@ -138,6 +138,12 @@ No Rust or Node needed, no admin rights; everything stays in your user folder.
 Step-by-step guides, including what the install says when Windows or macOS blocks an unsigned
 program: `docs/INSTALL-WINDOWS.md` (Windows) and `docs/INSTALL-MAC.md` (macOS).
 
+**Updating.** `phantab update` installs the latest release when it is newer, and the running service
+hands its pages over to it, so no agent loses its page. It needs the GitHub CLI (`gh`), signed in, and
+installs a bundle only after checking GitHub's digest, the `.sha256` and the release workflow's build
+attestation. It prints one line of JSON (`current`, `updated`, `pending`, `skipped` or `error`), so you
+can run it by hand or from any scheduler: `docs/INSTALL-WINDOWS.md` § 5.
+
 ## Install from source
 ```
 cargo build --release --locked
