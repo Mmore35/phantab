@@ -81,6 +81,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   every `guardrails` setting. At `parity` it now presses it like any other submit; `light` and `full`
   still answer `pay-button` before anything is filled, and a card field in the form still refuses at
   every setting [47].
+- `browser_snapshot` hid the value of any field whose name or id held the letters of a secret word:
+  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. It now goes by the
+  words of the name, so those are shown and `userPassword`, `user_pass`, `otpCode`, `cardNumber`,
+  `cvv2` and `ssn` are hidden as before [48].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
