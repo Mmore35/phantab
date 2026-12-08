@@ -77,6 +77,13 @@ fn classify(state: &Value, visible_frame: bool) -> Seen {
     if wall_title {
         return Seen::Check(CheckKind::Wall);
     }
+    // A site's own "I am human" box, which no provider frame or wall title gives away (Amazon's
+    // `/checkpoint/continue`): `VERIFY_STATE` says which it is.
+    match state.get("humanCheck").and_then(Value::as_str) {
+        Some("wall") => return Seen::Check(CheckKind::Wall),
+        Some("widget") => return Seen::Check(CheckKind::Widget),
+        _ => {}
+    }
     if visible_frame {
         // A widget with nothing else on the page to use is in front of the whole page (POC 7).
         return Seen::Check(if usable == 0 { CheckKind::Wall } else { CheckKind::Widget });
@@ -893,6 +900,18 @@ mod tests {
         assert_eq!(classify(&state(false, 0, 0, 12), false), Seen::Nothing);
         // A page that did not answer the evaluate in shape counts as nothing, not a check.
         assert_eq!(classify(&json!(null), false), Seen::Nothing);
+        // A site's own "I am human" box: a wall on a page full of the site's links, a widget in a form.
+        let own = |check: &str| {
+            let mut s = state(false, 0, 0, 80);
+            s["humanCheck"] = json!(check);
+            s
+        };
+        assert_eq!(classify(&own("wall"), false), Seen::Check(CheckKind::Wall));
+        assert_eq!(classify(&own("widget"), false), Seen::Check(CheckKind::Widget));
+        assert_eq!(classify(&state(false, 0, 0, 80), false), Seen::Nothing, "no box: nothing");
+        let mut unknown = own("wall");
+        unknown["humanCheck"] = json!(null);
+        assert_eq!(classify(&unknown, false), Seen::Nothing);
     }
 
     // SR-69: a page with its owner and no debugger is watched through `lookQuiet`, with the same rules.
@@ -918,6 +937,27 @@ mod tests {
         assert_eq!(quiet_seen(&solved), Seen::Nothing);
         // No answer (a page Chrome would not script, or the op failed): neither a check nor its absence.
         assert_eq!(quiet_seen(&json!(null)), Seen::Unknown);
+        // A site's own "I am human" box stays a check while the owner has it, with no frame and a plain title.
+        let mut own = look(false, 80, json!([]));
+        own["humanCheck"] = json!("wall");
+        assert_eq!(quiet_seen(&own), Seen::Check(CheckKind::Wall));
+    }
+
+    /// The extension's quiet read finds a site's own "I am human" box by the same text as `VERIFY_STATE`,
+    /// so a hand-off the debugger began is not ended by a quiet read that cannot see its check.
+    #[test]
+    fn both_readers_find_a_sites_own_human_box_alike() {
+        const QUIET: &str = include_str!("../../../../extension/src/look-quiet.js");
+        let from = VERIFY_STATE.find("  // A site's own \"I am human\" box").unwrap();
+        let to = from + VERIFY_STATE[from..].find("  return {").unwrap();
+        let block = &VERIFY_STATE[from..to];
+        assert!(block.contains("humanCheck = 'wall'"), "{block}");
+        assert!(
+            QUIET.contains(block),
+            "extension/src/look-quiet.js must hold the same block:
+{block}"
+        );
+        assert!(QUIET.contains("frames, humanCheck };"), "look-quiet.js returns humanCheck");
     }
 
     // SR-69: a check `lookQuiet` cannot see keeps its page attached, so the watcher's "nothing" there

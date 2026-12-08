@@ -257,6 +257,31 @@ fn every_file(dir: &Path, since: std::time::SystemTime, out: &mut Vec<(PathBuf, 
     }
 }
 
+/// [`every_file`] over the entries of the shared temp folder made since `since`. Phantab's code names
+/// no temp path of its own, so anything it left there would be a new entry. Older entries are other
+/// programs': a browser profile there changes its files the whole time, and walking every file changed
+/// since had this test read over 10 GB and never end on a machine running other gates beside it.
+fn new_in_temp(since: std::time::SystemTime, out: &mut Vec<(PathBuf, String)>) {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        // Made since; where a file system keeps no creation time, changed since.
+        if !meta.created().or_else(|_| meta.modified()).is_ok_and(|t| t >= since)
+            || entry.file_name().to_string_lossy().starts_with("phantab-conformance-")
+        {
+            continue;
+        }
+        let path = entry.path();
+        if meta.is_dir() {
+            every_file(&path, since, out);
+        } else if meta.len() < 4 << 20
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            out.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_canary_is_never_written_logged_or_shown() {
     let since = std::time::SystemTime::now() - std::time::Duration::from_secs(2);
@@ -303,7 +328,7 @@ async fn the_canary_is_never_written_logged_or_shown() {
     }
     let mut written = Vec::new();
     every_file(&kit.path("runtime"), since, &mut written);
-    every_file(&std::env::temp_dir(), since, &mut written);
+    new_in_temp(since, &mut written);
     for (path, text) in &written {
         assert!(!text.contains(CANARY), "a value in {}", path.display());
     }
