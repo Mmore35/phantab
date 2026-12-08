@@ -223,8 +223,11 @@ async fn attach_enables_domains_in_order_and_never_network() {
     assert_eq!(rig.page.url(), "about:blank");
 }
 
-/// An attach whose renderer answers `Page.enable` late, after the per-command limit.
-async fn attach_with_slow_enable(attach_timeout: Duration) -> Result<Page, CdpError> {
+/// An attach whose renderer answers `Page.enable` late, after the per-command limit. The sender is
+/// returned with it: dropping it ends the event stream, which closes the page.
+async fn attach_with_slow_enable(
+    attach_timeout: Duration,
+) -> (Result<Page, CdpError>, mpsc::UnboundedSender<TransportEvent>) {
     let mock = Arc::new(Mock {
         log: Mutex::new(Vec::new()),
         events: Mutex::new(None),
@@ -234,21 +237,22 @@ async fn attach_with_slow_enable(attach_timeout: Duration) -> Result<Page, CdpEr
             _ => None,
         }),
     });
-    let (_tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::unbounded_channel();
     let transport: Arc<dyn Transport> = mock;
-    Page::attach(transport, None, rx, PageOptions { attach_timeout, ..quick_options() }).await
+    (Page::attach(transport, None, rx, PageOptions { attach_timeout, ..quick_options() }).await, tx)
 }
 
 #[tokio::test]
 async fn attach_gives_its_set_up_commands_the_attach_timeout() {
     // 600 ms is past the 300 ms protocol_timeout: within a 2 s attach_timeout the attach goes on.
-    let page = attach_with_slow_enable(Duration::from_secs(2)).await.unwrap();
+    let (page, _tx) = attach_with_slow_enable(Duration::from_secs(2)).await;
+    let page = page.unwrap();
     assert_eq!(page.main_frame().unwrap(), FrameId::from("MAIN"));
     // A command after the attach keeps protocol_timeout.
     let start = std::time::Instant::now();
     assert_eq!(page.send("Slow.method", json!({})).await.unwrap_err().to_string(), "Slow.method timed out.");
     assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
-    let err = attach_with_slow_enable(Duration::from_millis(300)).await.unwrap_err();
+    let err = attach_with_slow_enable(Duration::from_millis(300)).await.0.unwrap_err();
     assert_eq!(err.to_string(), "Page.enable timed out.");
 }
 
