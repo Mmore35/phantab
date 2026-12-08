@@ -18,6 +18,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Changed
 - The service and the bridge accept a range of protocol versions, so an older and a newer half keep
   talking during an update [24].
+- `CONTRIBUTING.md` has a guard rule: a check that refuses, stops or hides something names what it
+  protects, reads only that scope, matches whole words, and ships with a test page shaped like a real
+  site where it must not fire [45].
 
 ### Fixed
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
