@@ -107,6 +107,11 @@ of any folder with a `node_modules` above it too, such as a home folder holding 
 `ERR_UNKNOWN_FILE_EXTENSION` and lane 4 panics in `npm run build:test`) while check.sh's Node check still
 passes. A folder under `/Users/Shared` avoids both; `chmod 700` it on a Mac with other accounts, which can
 otherwise read it. Removing the stray `~/node_modules` also works.
+After an Xcode update, the owner accepts its license once in Terminal (`sudo xcodebuild -license`):
+until then every build script fails to link (`linking with cc failed: exit status: 69`, "You have not
+agreed to the Xcode license agreements"), and only the steps that build no Rust pass. A node older
+than 22 first on PATH (a `/usr/local/bin/node` from an old installer, say) makes check.sh refuse; put
+nvm's or Homebrew's newer node first for the run.
 
 ### Environment
 | Variable | Read by | Meaning |
