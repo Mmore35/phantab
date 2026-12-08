@@ -2599,14 +2599,14 @@ async fn a_document_a_password_was_filled_into_runs_no_script() {
     lane.finish().await;
 }
 
-/// THREAT-MODEL SR-45, `docs/GUARDRAILS.md`: a sign-in button that also reads as paying (the shape of a
-/// store's "Sign in and check out" for a returning customer) is pressed at parity, where the agent
+/// THREAT-MODEL SR-45, `docs/GUARDRAILS.md`: a sign-in button that also reads as checking out (the shape
+/// of a store's "Sign in and check out" for a returning customer) is pressed at parity, where the agent
 /// could press that button itself. With `light` it is refused before the provider is asked or a key is
-/// typed. A button that reads as paying alone ("Pay now"), a card field in the form and a payment
-/// provider's card frame inside the form refuse in every mode, parity too.
+/// typed. A button that names a payment, alone ("Pay now") or beside a sign-in word ("Log in and pay
+/// now"), a card field in the form and a payment provider's card frame inside the form refuse in every
+/// mode, parity too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_parity_and_never_one_that_only_pays()
- {
+async fn sign_in_presses_a_sign_in_button_that_also_checks_out_only_at_parity_and_never_one_that_pays() {
     use phantab_testkit::sign_in::PASSWORD;
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
@@ -2618,6 +2618,7 @@ async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_pari
     assert_eq!(sent.iter().filter(|p| p.form("pass").as_deref() == Some(PASSWORD)).count(), 1, "{sent:?}");
     for (client, path, why) in [
         ("b", "/sign-in/pay", "pay-button"),
+        ("f", "/sign-in/and-pay", "pay-button"),
         ("c", "/sign-in/card", "card-fields"),
         ("d", "/sign-in/card-in-form", "card-fields"),
         ("e", "/sign-in/card-frame-split", "card-fields"),
@@ -2634,7 +2635,7 @@ async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_pari
     lane.finish().await;
 
     let lane = Lane::start_signing(&chrome, "light", &json!({})).await;
-    for (client, path) in [("a", "/sign-in/and-checkout"), ("b", "/sign-in/pay")] {
+    for (client, path) in [("a", "/sign-in/and-checkout"), ("b", "/sign-in/pay"), ("c", "/sign-in/and-pay")] {
         let page = lane.open(client, path).await;
         let refused = lane.ok("sign_in", json!({ "pageId": page }), client).await;
         assert_eq!(

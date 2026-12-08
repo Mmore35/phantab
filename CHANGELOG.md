@@ -34,11 +34,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   own or in a provider's frame inside it, or that asks for a new password is still refused, and so is
   a step without a password field (an email or a code) beside a sign-up form. A code step no longer
   types the username into a field of another form [46].
-- `browser_sign_in` refused a sign-in form whose button also reads as paying (a store's "Sign in and
-  check out" for a returning customer) at every `guardrails` setting. At `parity` it now presses it
-  like any other sign-in button; `light` and `full` still answer `pay-button` before anything is
-  filled. A button that reads as paying alone ("Pay now", "Place order") and a form that takes a card
-  are still refused at every setting [47].
+- `browser_sign_in` refused a sign-in form whose button also reads as checking out (a store's "Sign
+  in and check out" for a returning customer) at every `guardrails` setting. At `parity` it now
+  presses it like any other sign-in button; `light` and `full` still answer `pay-button` before
+  anything is filled. A button that names a payment ("Pay now", "Place order", and "Log in and pay
+  now" with them) and a form that takes a card are still refused at every setting [47].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
