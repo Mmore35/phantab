@@ -995,9 +995,12 @@ async fn framed_forms_are_filled_by_selector_and_show_their_values_at_parity() {
 /// a word that spells an ordinary one with it stays hidden too: `passAgain` and `passagain` (the retyped
 /// password of the `NexusPHP` tracker family; "passage"), `passEdit` ("passed"), `lobbyPass` ("bypass"),
 /// `telecomPass` ("compass"), `motdepassedeux`. `accNumber` and `footprint` hold "cc" and "otp" and show.
+/// The last rows take one part of the rule each: `passengername` (a passenger inside a longer word) and
+/// `compassHeading` show; `card_no`, `ccnum`, `txtCCNumber`, `recoverpwd`, `cvc`, `verifyotpcode` and
+/// `myssnfield` are hidden.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown() {
-    const SHOWN: [(&str, &str); 8] = [
+    const SHOWN: [(&str, &str); 10] = [
         ("passengerName", "Ada Example"),
         ("passportNumber", "X1234567"),
         ("businessname", "Example Freight Ltd"),
@@ -1006,8 +1009,10 @@ async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_lette
         ("bypassRoute", "via Reykjavik"),
         ("accNumber", "ACC-20417"),
         ("footprint", "12 square metres"),
+        ("passengername", "Grace Example"),
+        ("compassHeading", "north by north-west"),
     ];
-    const HIDDEN: [&str; 21] = [
+    const HIDDEN: [&str; 28] = [
         "userPassword",
         "user_pass",
         "otpCode",
@@ -1029,6 +1034,13 @@ async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_lette
         "lobbyPass",
         "telecomPass",
         "motdepassedeux",
+        "card_no",
+        "ccnum",
+        "txtCCNumber",
+        "recoverpwd",
+        "cvc",
+        "verifyotpcode",
+        "myssnfield",
     ];
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;

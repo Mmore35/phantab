@@ -10,6 +10,8 @@
 <label>Route <input id="bypassRoute" name="bypassRoute" value="via Reykjavik"></label>
 <label>Account number <input id="accNumber" name="accNumber" value="ACC-20417"></label>
 <label>Footprint <input id="footprint" name="footprint" value="12 square metres"></label>
+<label>Passenger <input id="passengername" name="passengername" value="Grace Example"></label>
+<label>Heading <input id="compassHeading" name="compassHeading" value="north by north-west"></label>
 </form>
 <!-- Fields a word in the name marks as a secret, though each is a plain text field. -->
 <form>
@@ -36,5 +38,13 @@
 <label>Lobby <input id="lobbyPass" name="lobbyPass" value="hide-lobbyPass"></label>
 <label>Telecom <input id="telecomPass" name="telecomPass" value="hide-telecomPass"></label>
 <label>Deux <input id="motdepassedeux" name="motdepassedeux" value="hide-motdepassedeux"></label>
+<!-- One row for each other part of the rule: a card number written with "no" or "cc", pwd and cvc anywhere, otp and ssn before a listed suffix, and a run of capitals inside the name. -->
+<label>Card <input id="card_no" name="card_no" value="hide-card_no"></label>
+<label>Card <input id="ccnum" name="ccnum" value="hide-ccnum"></label>
+<label>Card <input id="txtCCNumber" name="txtCCNumber" value="hide-txtCCNumber"></label>
+<label>Recover <input id="recoverpwd" name="recoverpwd" value="hide-recoverpwd"></label>
+<label>CVC <input id="cvc" name="cvc" value="hide-cvc"></label>
+<label>Code <input id="verifyotpcode" name="verifyotpcode" value="hide-verifyotpcode"></label>
+<label>SSN <input id="myssnfield" name="myssnfield" value="hide-myssnfield"></label>
 </form>
 </body></html>
