@@ -676,7 +676,6 @@ impl Engine {
         super::steps::check_args(&action, args)?;
         let what =
             if action == "press" { format!("press {}", js_string(arg(args, "key"))) } else { action.clone() };
-        let workspace = r.lock().workspace;
         if let Err(e) = self.confirm_first(&r, args, &action).await {
             return Err(self.explain(&r, e).await);
         }
@@ -687,7 +686,6 @@ impl Engine {
                     action: action.clone(),
                     what: what.clone(),
                     selector: js_string(arg(args, "selector")),
-                    workspace,
                 };
                 let r = Arc::clone(&r);
                 async move { self.run_step(&r, &p, &signal, &step).await }

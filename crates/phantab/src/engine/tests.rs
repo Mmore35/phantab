@@ -1972,6 +1972,39 @@ async fn a_closed_hidden_window_is_kept_for_its_clients_next_open_and_closes_on_
     assert!(ext.closed(11).await, "a client that releases has its kept window closed");
 }
 
+/// A kept window waits 30 s from the close that kept it. A reused one keeps its tab, and the first keep's
+/// timer once closed whatever kept window that tab was by then: a client still opening and closing pages
+/// after 30 s lost its window between a close and its next open, which made the Chrome lane's
+/// `a_kept_window_takes_each_next_page_of_its_client` fail on a machine slow enough for its hundred visits
+/// to take that long.
+#[tokio::test(start_paused = true)]
+async fn a_kept_window_waits_from_its_own_close_and_then_closes() {
+    let (f, ext) = connected(Recording::new().with_strategy(HideStrategy::None)).await;
+    new_tab_per_window(&ext);
+    let e = &f.engine;
+    let close_tabs = || ext.ops().iter().filter(|op| *op == "closeTab").count();
+    let start = tokio::time::Instant::now();
+    let first = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    e.close("a", &json!({ "pageId": first["pageId"] })).await.unwrap();
+    let second = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    tokio::time::sleep_until(start + Duration::from_secs(27)).await;
+    e.close("a", &json!({ "pageId": second["pageId"] })).await.unwrap();
+    // Past the first keep's 30 s, within the second's.
+    tokio::time::sleep_until(start + Duration::from_secs(33)).await;
+    assert!(e.is_spare(&usual(), 11), "the second close's keep still waits");
+    let third = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    assert_eq!(created_windows(&ext), 1, "the third open took the kept window");
+    assert_eq!(close_tabs(), 0);
+
+    let closed = tokio::time::Instant::now();
+    e.close("a", &json!({ "pageId": third["pageId"] })).await.unwrap();
+    tokio::time::sleep_until(closed + Duration::from_secs(29)).await;
+    assert!(e.is_spare(&usual(), 11) && close_tabs() == 0, "kept for its 30 s");
+    tokio::time::sleep_until(closed + Duration::from_secs(31)).await;
+    assert!(ext.closed(11).await, "and then closed");
+    assert!(!e.is_spare(&usual(), 11));
+}
+
 #[tokio::test]
 async fn a_reused_window_does_not_wait_for_its_blank_page() {
     let (f, ext) = connected(Recording::new().with_strategy(HideStrategy::None)).await;
