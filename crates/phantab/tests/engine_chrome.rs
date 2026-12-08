@@ -991,18 +991,23 @@ async fn framed_forms_are_filled_by_selector_and_show_their_values_at_parity() {
 /// plain text fields named for a password, a code, a client secret, a card number, a CVV or an SSN stay
 /// hidden, and so do the shapes a word split alone would lose: one lower-case word (`passconf`, from
 /// a `CodeIgniter` sample form, `motdepasse`, `totpcode`), a run of capitals before the next word
-/// (`OTPcode`, `CVVcode`, `SSNfield`) and a card number in another language (`card_numero`).
+/// (`OTPcode`, `CVVcode`, `SSNfield`) and a card number in another language (`card_numero`). `pass` beside
+/// a word that spells an ordinary one with it stays hidden too: `passAgain` and `passagain` (the retyped
+/// password of the `NexusPHP` tracker family; "passage"), `passEdit` ("passed"), `lobbyPass` ("bypass"),
+/// `telecomPass` ("compass"), `motdepassedeux`. `accNumber` and `footprint` hold "cc" and "otp" and show.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown() {
-    const SHOWN: [(&str, &str); 6] = [
+    const SHOWN: [(&str, &str); 8] = [
         ("passengerName", "Ada Example"),
         ("passportNumber", "X1234567"),
         ("businessname", "Example Freight Ltd"),
         ("cardholderName", "A Example"),
         ("secretary", "Sam Example"),
         ("bypassRoute", "via Reykjavik"),
+        ("accNumber", "ACC-20417"),
+        ("footprint", "12 square metres"),
     ];
-    const HIDDEN: [&str; 15] = [
+    const HIDDEN: [&str; 21] = [
         "userPassword",
         "user_pass",
         "otpCode",
@@ -1018,6 +1023,12 @@ async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_lette
         "CVVcode",
         "SSNfield",
         "card_numero",
+        "passAgain",
+        "passagain",
+        "passEdit",
+        "lobbyPass",
+        "telecomPass",
+        "motdepassedeux",
     ];
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
