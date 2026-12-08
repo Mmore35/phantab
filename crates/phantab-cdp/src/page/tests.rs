@@ -683,6 +683,50 @@ async fn goto_waits_for_the_new_document() {
     assert_eq!(p, json!({"url": "https://a/", "frameId": "MAIN"}));
 }
 
+/// #61: the page's own script sends it on (an inline `location.replace()`) after its document started
+/// and before that document loaded. The wait follows it and ends on the document it lands on, which
+/// has a loader of its own; a commit before the navigation's own still does not end it.
+#[tokio::test]
+async fn goto_follows_a_document_the_page_sends_on_before_it_loads() {
+    let rig = Rig::new(handler(|_, m, _| {
+        (m == "Page.navigate").then(|| Reply::Ok(json!({"frameId": "MAIN", "loaderId": "L1"})))
+    }))
+    .await;
+    let page = rig.page.clone();
+    let task = tokio::spawn(async move { page.goto("https://a/d", Duration::from_secs(5)).await });
+    rig.settle().await;
+    // A late commit of an earlier navigation, loaded, is not this navigation's.
+    rig.event(None, "Page.lifecycleEvent", json!({"frameId": "MAIN", "loaderId": "L0", "name": "init"}));
+    rig.event(
+        None,
+        "Page.lifecycleEvent",
+        json!({"frameId": "MAIN", "loaderId": "L0", "name": "DOMContentLoaded"}),
+    );
+    rig.settle().await;
+    assert!(!task.is_finished(), "an earlier navigation's document does not end the wait");
+    rig.event(None, "Page.lifecycleEvent", json!({"frameId": "MAIN", "loaderId": "L1", "name": "init"}));
+    rig.event(
+        None,
+        "Page.frameNavigated",
+        json!({"frame": {"id": "MAIN", "url": "https://a/d", "loaderId": "L1"}}),
+    );
+    rig.event(None, "Page.lifecycleEvent", json!({"frameId": "MAIN", "loaderId": "L2", "name": "init"}));
+    rig.event(
+        None,
+        "Page.frameNavigated",
+        json!({"frame": {"id": "MAIN", "url": "https://a/b", "loaderId": "L2"}}),
+    );
+    rig.settle().await;
+    assert!(!task.is_finished(), "the document it landed on has not loaded yet");
+    rig.event(
+        None,
+        "Page.lifecycleEvent",
+        json!({"frameId": "MAIN", "loaderId": "L2", "name": "DOMContentLoaded"}),
+    );
+    tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap().unwrap();
+    assert_eq!(rig.page.url(), "https://a/b");
+}
+
 #[tokio::test]
 async fn goto_reports_error_text_and_accepts_http_errors() {
     let rig = Rig::new(handler(|_, m, p| {

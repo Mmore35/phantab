@@ -23,6 +23,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   talking during an update [24].
 
 ### Fixed
+- `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
+  as with a script that calls `location.replace()` at once: the wait looked only for the first
+  document's load. It now follows the document the page sends itself on to (#61).
+- A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
+  the pageId it was kept as, so the page can still be read where it got to or closed (#61).
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands

@@ -157,6 +157,13 @@ async fn start_fixtures() -> Fixtures {
             "/scrolled" => Some((scrolled.clone(), false)),
             "/scrolled-sub" => Some((scrolled_sub.clone(), false)),
             "/slow" => Some(("<p>late</p>".to_owned(), true)),
+            // Sends itself on before its first load finishes, as a single-page app's deep link can (#61).
+            "/early-redirect" => Some((
+                "<!doctype html><title>D</title><p>D</p><script>location.replace('/landed')</script>"
+                    .to_owned(),
+                false,
+            )),
+            "/landed" => Some(("<!doctype html><title>landed</title><p>B landed</p>".to_owned(), false)),
             _ => None,
         }),
     ));
@@ -317,6 +324,12 @@ async fn navigation(browser: &Browser, fx: &Fixtures) {
     // The page recovers with the next navigation.
     page.goto(&format!("{}/", fx.parent), NAV).await.unwrap();
     assert_eq!(eval(&page, "() => document.title").await, json!("home"));
+
+    // A page that sends itself on while still loading: the wait follows it to the document it lands on.
+    page.goto(&format!("{}/early-redirect", fx.parent), Duration::from_secs(5)).await.unwrap();
+    assert_eq!(page.url(), format!("{}/landed", fx.parent));
+    assert_eq!(eval(&page, "() => document.title").await, json!("landed"));
+    page.goto(&format!("{}/", fx.parent), NAV).await.unwrap();
 
     // Same-document navigation.
     page.goto(&format!("{}/#frag", fx.parent), NAV).await.unwrap();
