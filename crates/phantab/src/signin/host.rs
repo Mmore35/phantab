@@ -78,11 +78,11 @@ pub trait Host: Send + Sync {
     fn bitwarden_dir(&self) -> PathBuf {
         self.guard_file().with_file_name("bitwarden")
     }
-    /// Whether sign-in refuses a form whose sign-in button also reads as paying (a store's "Sign in and
-    /// check out"), before anything is filled: the `guardrails` setting's `light` and `full`
+    /// Whether sign-in refuses a form whose sign-in button also reads as checking out (a store's "Sign
+    /// in and check out"), before anything is filled: the `guardrails` setting's `light` and `full`
     /// (`docs/GUARDRAILS.md`). At parity it presses the button, as the agent could with a click. A
-    /// button that reads as paying alone ("Pay now") is refused whatever this answers. A host with no
-    /// setting (a test's) keeps the default and refuses.
+    /// button that names a payment ("Pay now", "Log in and pay now") is refused whatever this answers.
+    /// A host with no setting (a test's) keeps the default and refuses.
     fn refuses_pay(&self) -> bool {
         true
     }
