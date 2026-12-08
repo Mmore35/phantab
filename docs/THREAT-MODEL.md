@@ -148,7 +148,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T46 | A provider's answer is replayed or rewritten. | SR-43 | L1, L6 |
 | T47 | The provider inherits secrets from the service's environment, or hangs, or floods. | SR-44 | L3 |
 | T48 | Any process asks the provider for a credential. | SR-11 (keep `pid`), SR-44 | L3 |
-| T49 | A *saved* credential is sent over HTTP, through a GET form, or into a card or sign-up form. | SR-45; a form whose button only reads as paying is signed in at `parity` (the agent can press that button itself) and refused under `guardrails` `light` and `full`; `browser_sign_in` still refuses sign-up forms, and a sign-up's new password comes only from `browser_sign_up` (T90) | L3, L4 |
+| T49 | A *saved* credential is sent over HTTP, through a GET form, or into a pay or sign-up form. | SR-45; a sign-in button that also reads as paying ("Sign in and check out") is pressed at `parity` (the agent can press that button itself) and refused under `guardrails` `light` and `full`; `browser_sign_in` still refuses sign-up forms, and a sign-up's new password comes only from `browser_sign_up` (T90) | L3, L4 |
 | T50 | The page moves between lookup and fill, and the value lands on another site. | SR-45 | L3 |
 | T51 | Repeated sends lock the account or brute-force it. | SR-46 | L3 |
 | T52 | The site echoes the value into the URL or page text. | SR-45 | L3 |
@@ -1062,10 +1062,12 @@ meets the guard rule in `CONTRIBUTING.md`: its scope, its anchored words and a t
   tree is killed (Windows job object with kill-on-close; macOS process group). *L3: fake provider
   reports its env; a grandchild is gone after timeout.*
 - **SR-45** Sign-in keeps these page guards: HTTPS at every level, GET-with-password blocked,
-  card, sign-up and new-password forms refused (each read from the form and the frame sign-in fills, never
-  from a form or frame it does not type into), a button that reads as paying refused under `guardrails`
-  `light` and `full` before the provider is asked (at `parity` sign-in presses it: *L4:
-  `sign_in_presses_a_button_that_reads_as_paying_at_parity_and_refuses_it_with_guardrails`*), `moved` re-check, owner-has-page re-check, the echo sweep,
+  pay, sign-up and new-password refused (each read from the forms sign-in types into or presses and
+  the frame they are in, a card frame inside such a form included, never from a form or frame it does
+  not touch; a sign-in button that also reads as paying is pressed at `parity` alone and refused under
+  `guardrails` `light` and `full` before the provider is asked: *L4:
+  `sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_parity_and_never_one_that_only_pays`*),
+  `moved` re-check, owner-has-page re-check, the echo sweep,
   and stopped hosts checked before the provider is asked (the stops only under `guardrails: full`, as
   SR-46 says). phantab adds: the report's frame URL and ancestor origins must match Chrome's frame
   tree; the sweep looks for the code too; and a page left unconfirmed stays refused until every frame
@@ -1601,7 +1603,7 @@ These remain after every requirement holds. The README must say them in plain wo
   link (security audit, 2026-11).
 - **R2 Prompt injection inside the agent's own pages.** A page can steer an agent that already holds
   a page on a signed-in site. phantab bounds the damage (own pages only, origin lease, no replay,
-  HTTPS-only sign-in, card forms refused, no password reads) but cannot tell a real instruction from page
+  HTTPS-only sign-in, pay refused, no password reads) but cannot tell a real instruction from page
   text. The agent's own judgement and the owner's handoff remain the defence.
 - **R3 Agent-asserted consent.** `ownerConfirmed` on `adopt` and on shared-tab `resume` is set by the
   agent. An injected agent can claim it. Changing it needs a new owner gesture and a new MCP surface,
