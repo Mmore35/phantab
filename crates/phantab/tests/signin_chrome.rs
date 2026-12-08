@@ -542,11 +542,23 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         assert_eq!(cx.once("codebeside").await, status("next-step"));
     });
 
+    case!("a code step beside a checkout's card form types the code alone", async {
+        assert_eq!(cx.once("code-beside-card").await, status("submitted"));
+        assert_eq!(cx.requests()[0]["want"], json!(["code"]), "the card form's email field was asked for");
+        assert_eq!(cx.posts().len(), 1);
+        assert_eq!(cx.posts()[0].path, "/post/ok");
+        assert_eq!(cx.post_field(0, "billing_email"), None);
+    });
+
     for (page, reason) in [
         ("newpass", "new-password"),
         ("twopass", "two-passwords"),
         ("card", "card-fields"),
         ("noform-card", "card-fields"),
+        // A payment provider's card frame inside the form sign-in would fill.
+        ("card-in-form", "card-fields"),
+        // A form without a button, pressed by one beside a card field in no form.
+        ("card-by-button", "card-fields"),
         ("pay", "pay-button"),
         ("subscribe", "not-sign-in-step"),
         ("forgot-password", "not-sign-in-step"),

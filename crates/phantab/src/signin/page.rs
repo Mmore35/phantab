@@ -23,6 +23,9 @@ pub(crate) const BLANK: &str = "o=>o.blank?.()";
 pub(crate) const STATE: &str = "o=>o.state()";
 pub(crate) const SUBMIT_BY_FORM: &str = "o=>o.submitByForm";
 pub(crate) const REQUEST_SUBMIT: &str = "o=>HTMLFormElement.prototype.requestSubmit.call(o.form)";
+/// Whether a frame's element (the handle it runs on) sits where sign-in types or presses, by the
+/// sign-in object of the document that holds it.
+pub(crate) const HOLDS: &str = "(el,o)=>o.holds(el)";
 /// The control's handle, for the locator click that presses it.
 pub(crate) const CONTROL: &str = "o=>o.control";
 /// Starts watching the control's document for a trusted pointer move, the sign that Chrome routes input
@@ -63,6 +66,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = &[
     ("submitByForm", SUBMIT_BY_FORM),
     ("requestSubmit", REQUEST_SUBMIT),
     ("control", CONTROL),
+    ("holds", HOLDS),
     ("signup_find.js", FIND_SIGN_UP),
     ("signup_fill.js", FILL_SIGN_UP),
     ("signup_read.js", READ_SIGN_UP),
@@ -260,7 +264,7 @@ mod tests {
     /// SHA-256 of each of [`SOURCES`], in its order. A deliberate change updates its line here (the
     /// failure prints the new list).
     const GOLDEN: &[(&str, &str)] = &[
-        ("signin_find.js", "b1e2a2bb9b28182b594bef54f6eb1a173c5270e165cac0eafca6e0339af7a1ae"),
+        ("signin_find.js", "124f5154a20e2796d41f9f66b3627ed7a5e3ea02fe3b0c5da125de543577475b"),
         ("signin_fill.js", "2e472029d1d239e6a78e25ac333e484931b618defeb29e956b12d7172a6ad2df"),
         ("signin_aim.js", "05c929e482a8ffd3ccf33dd44f1981b2c9fedf228b1397f36cd92a878af2be9b"),
         ("signin_read_inputs.js", "00f7ac15d25370a411725233a145f010c8548067fd3bf941f5d12a8c99d4814a"),
@@ -273,6 +277,7 @@ mod tests {
         ("submitByForm", "806a324fac2dcc263d0d850d12f7e5577260a64b38c948ddd41268c52acac600"),
         ("requestSubmit", "02b6832b1295c98cbf4e5249fbd2a62f421e9b82c9e38d876dddf0ff48eef12c"),
         ("control", "504307c47b1fd7a301c2d7b3e6f2a31d7c9ac2a2642665d3404c6c52bf065d5f"),
+        ("holds", "c5bfe28550bbc33b2fd28a69a2b8655d574933a1965e1377a6c858b627a0dc70"),
         ("signup_find.js", "aa02ec6b62b3167dd0d208a2c1e774364a0ddafdc17c3c6541d788edaf605f56"),
         ("signup_fill.js", "9c9f75d77c444be775b61ea609c6976645e67d083806a55f7916e6d891145bf0"),
         ("signup_read.js", "b042a0caf1f40d8ad8dbe50d57a585b93e4732e3557f762d9be6e47982e9c920"),
