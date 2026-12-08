@@ -26,22 +26,30 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   site where it must not fire [45].
 
 ### Fixed
-- `browser_sign_in` refused a sign-in form that shares its page with a card form (a store checkout's
-  returning-customer sign-in), a payment provider's card frame, or a sign-up widget in another frame,
-  as `card-fields` or `new-password`. It now reads those signs only from the form and the frame it
-  fills; a form that itself takes a card or asks for a new password is still refused [46].
-- `browser_sign_in` refused a sign-in form whose button reads as paying ("Sign in and check out") at
-  every `guardrails` setting. At `parity` it now presses it like any other submit; `light` and `full`
-  still answer `pay-button` before anything is filled, and a card field in the form still refuses at
-  every setting [47].
+- `browser_sign_in` refused a password form that shares its page with a card form (a store checkout's
+  returning-customer sign-in), a payment provider's card frame beside it, or a sign-up widget in
+  another frame, as `card-fields` or `new-password`. It now reads those signs only from the forms it
+  types into or presses and the frame they are in. A form that takes a card itself, in a field of its
+  own or in a provider's frame inside it, or that asks for a new password is still refused, and so is
+  a step without a password field (an email or a code) beside a sign-up form. A code step no longer
+  types the username into a field of another form [46].
+- `browser_sign_in` refused a sign-in form whose button also reads as paying (a store's "Sign in and
+  check out" for a returning customer) at every `guardrails` setting. At `parity` it now presses it
+  like any other sign-in button; `light` and `full` still answer `pay-button` before anything is
+  filled. A button that reads as paying alone ("Pay now", "Place order") and a form that takes a card
+  are still refused at every setting [47].
 - `browser_snapshot` hid the value of any field whose name or id held the letters of a secret word:
-  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. It now goes by the
-  words of the name, so those are shown and `userPassword`, `user_pass`, `otpCode`, `cardNumber`,
-  `cvv2` and `ssn` are hidden as before [48].
+  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. Those are now shown. A
+  name with `pass`, `pwd`, `cvv`, `cvc` or a card number's spelling anywhere in it is hidden as before,
+  unless the `pass` is inside one of a short list of ordinary words. `otp`, `ssn` and `secret` now count
+  as a word of the name (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`), so a lower-case name with
+  one of them run into its middle is shown: `footprint` and `businessname`, and also `myssnhere` [48].
 - An action on a control the page was still fetching failed after 1.6 s with "the page had stopped
-  changing", whatever the wait asked for. The quiet time no longer counts while the document has a
-  request in flight (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps one open.
-  On an idle page a wrong selector still fails after 1.5 s [50].
+  changing", whatever the wait asked for. The quiet time no longer counts until the document first
+  goes idle (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps a request open.
+  As before: a request an idle page starts later (a click that fetches) is not waited for, nor is a
+  tab phantab did not open itself until it navigates, and on an idle page a wrong selector still fails
+  after 1.5 s [50].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands

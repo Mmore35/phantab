@@ -148,7 +148,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T46 | A provider's answer is replayed or rewritten. | SR-43 | L1, L6 |
 | T47 | The provider inherits secrets from the service's environment, or hangs, or floods. | SR-44 | L3 |
 | T48 | Any process asks the provider for a credential. | SR-11 (keep `pid`), SR-44 | L3 |
-| T49 | A *saved* credential is sent over HTTP, through a GET form, or into a card or sign-up form. | SR-45; a form whose button only reads as paying is signed in at `parity` (the agent can press that button itself) and refused under `guardrails` `light` and `full`; `browser_sign_in` still refuses sign-up forms, and a sign-up's new password comes only from `browser_sign_up` (T90) | L3, L4 |
+| T49 | A *saved* credential is sent over HTTP, through a GET form, or into a pay or sign-up form. | SR-45; a sign-in button that also reads as paying ("Sign in and check out") is pressed at `parity` (the agent can press that button itself) and refused under `guardrails` `light` and `full`; `browser_sign_in` still refuses sign-up forms, and a sign-up's new password comes only from `browser_sign_up` (T90) | L3, L4 |
 | T50 | The page moves between lookup and fill, and the value lands on another site. | SR-45 | L3 |
 | T51 | Repeated sends lock the account or brute-force it. | SR-46 | L3 |
 | T52 | The site echoes the value into the URL or page text. | SR-45 | L3 |
@@ -247,8 +247,9 @@ Each maps to a numbered requirement.
 ## Requirements
 
 Each requirement is a release blocker, and each is tested in the lanes named.
-A requirement that makes phantab refuse, stop or hide something is a guard, and a new or widened one also
-meets the guard rule in `CONTRIBUTING.md`: its scope, its anchored words and a test where it must not fire.
+A requirement that makes phantab refuse, stop or hide something the owner could do or see in their own
+browser is a guard, and a new or widened one also meets the guard rule in `CONTRIBUTING.md`: its scope,
+its anchored words and a test where it must not fire.
 
 ### Service port and HTTP
 - **SR-1** The service binds only `127.0.0.1` on an OS-chosen port (port 0). Never `0.0.0.0`, `::`,
@@ -1062,10 +1063,12 @@ meets the guard rule in `CONTRIBUTING.md`: its scope, its anchored words and a t
   tree is killed (Windows job object with kill-on-close; macOS process group). *L3: fake provider
   reports its env; a grandchild is gone after timeout.*
 - **SR-45** Sign-in keeps these page guards: HTTPS at every level, GET-with-password blocked,
-  card, sign-up and new-password forms refused (each read from the form and the frame sign-in fills, never
-  from a form or frame it does not type into), a button that reads as paying refused under `guardrails`
-  `light` and `full` before the provider is asked (at `parity` sign-in presses it: *L4:
-  `sign_in_presses_a_button_that_reads_as_paying_at_parity_and_refuses_it_with_guardrails`*), `moved` re-check, owner-has-page re-check, the echo sweep,
+  pay, sign-up and new-password refused (each read from the forms sign-in types into or presses and
+  the frame they are in, a card frame inside such a form included, never from a form or frame it does
+  not touch; a sign-in button that also reads as paying is pressed at `parity` alone and refused under
+  `guardrails` `light` and `full` before the provider is asked: *L4:
+  `sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_parity_and_never_one_that_only_pays`*),
+  `moved` re-check, owner-has-page re-check, the echo sweep,
   and stopped hosts checked before the provider is asked (the stops only under `guardrails: full`, as
   SR-46 says). phantab adds: the report's frame URL and ancestor origins must match Chrome's frame
   tree; the sweep looks for the code too; and a page left unconfirmed stays refused until every frame
@@ -1601,7 +1604,7 @@ These remain after every requirement holds. The README must say them in plain wo
   link (security audit, 2026-11).
 - **R2 Prompt injection inside the agent's own pages.** A page can steer an agent that already holds
   a page on a signed-in site. phantab bounds the damage (own pages only, origin lease, no replay,
-  HTTPS-only sign-in, card forms refused, no password reads) but cannot tell a real instruction from page
+  HTTPS-only sign-in, pay refused, no password reads) but cannot tell a real instruction from page
   text. The agent's own judgement and the owner's handoff remain the defence.
 - **R3 Agent-asserted consent.** `ownerConfirmed` on `adopt` and on shared-tab `resume` is set by the
   agent. An injected agent can claim it. Changing it needs a new owner gesture and a new MCP surface,
@@ -1622,7 +1625,7 @@ These remain after every requirement holds. The README must say them in plain wo
 - **R7 Other extensions.** An extension with debugger or all-sites access can do anything phantab can
   in the profile. Quiet debugging hides its debugger use too (SR-49). An extension drawing into an
   open shadow root is read as page content.
-- **R8 Third-party frames and field values are read.** Snapshots read website frames, a payment frame included, and so do selector actions, which find their element in the main document first, then in each website frame. Displayed text is read, and so is whether a box or radio is ticked and which option a select shows. With `guardrails: parity` (the default), a snapshot also shows what each text field and editable area holds (`value=`, cut at 200 characters), so whatever a page or the owner typed there reaches the agent. It never shows a password field's value, nor any field whose `autocomplete` marks it as a password, card or one-time code, nor one whose name or id has a secret's word in it (password, pass, pwd, secret, otp, cvv, cvc, ssn, card number; a word of the name, so `passengerName`, `passportNumber` and `businessName` are shown), nor any field of a form that holds a new password, a card field, a code field or two password fields, in any mode. No value is shown while a sign-in's echo is marked (SR-45), while a sign-up's new password is on the page (SR-82), nor while a sign-in is under way on it. With `guardrails: light` or `full`, no value is read. *L1: `page_written_fields_are_cut`; L3: `framed_forms_are_filled_by_selector_and_show_their_values_at_parity`, `a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown`, `with_guardrails_on_no_value_is_shown_and_framed_controls_are_checked`.*
+- **R8 Third-party frames and field values are read.** Snapshots read website frames, a payment frame included, and so do selector actions, which find their element in the main document first, then in each website frame. Displayed text is read, and so is whether a box or radio is ticked and which option a select shows. With `guardrails: parity` (the default), a snapshot also shows what each text field and editable area holds (`value=`, cut at 200 characters), so whatever a page or the owner typed there reaches the agent. It never shows a password field's value, nor any field whose `autocomplete` marks it as a password, card or one-time code, nor one whose name or id marks it as a secret: `pass`, `pwd`, `cvv`, `cvc` or a card number's spelling anywhere in it, unless the `pass` is inside one of a short list of ordinary words (`passengerName`, `passportNumber`, `bypassRoute` are shown), or `otp`, `ssn`, `secret` or `cc` with a number as a word of it (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`; `footprint`, `businessName` and `secretary` are shown, and so is a lower-case name with `otp` or `ssn` run into its middle, `myssnhere`), nor any field of a form that holds a new password, a card field, a code field or two password fields, in any mode. No value is shown while a sign-in's echo is marked (SR-45), while a sign-up's new password is on the page (SR-82), nor while a sign-in is under way on it. With `guardrails: light` or `full`, no value is read. *L1: `page_written_fields_are_cut`; L3: `framed_forms_are_filled_by_selector_and_show_their_values_at_parity`, `a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown`, `with_guardrails_on_no_value_is_shown_and_framed_controls_are_checked`.*
 - **R9 Viewer fragment.** The viewer token sits in the `/view` URL fragment until the page strips it. An extension with access to that tab can read it first.
 - **R10 Provider parent check.** A provider that checks its parent process must expect
   `phantab serve`; one written for another parent fails closed, and sign-in answers `refused`.
