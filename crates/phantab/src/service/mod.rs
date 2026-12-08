@@ -165,11 +165,20 @@ async fn serve() -> anyhow::Result<()> {
         serializer,
         clients: Mutex::default(),
         stopping: AtomicBool::new(false),
+        handing_over: AtomicBool::new(false),
         source,
         lock: Mutex::new(Some(service_lock)),
         endpoint_path,
         remote,
     });
+    // A handover the service before left: its clients keep the rest of their grace.
+    {
+        let now = Instant::now();
+        let mut clients = lock(&svc.clients);
+        for (client, age) in svc.engine.take_handover() {
+            clients.insert(client, now.checked_sub(age).unwrap_or(now));
+        }
+    }
     svc.write_endpoint(port)?;
     tokio::spawn(sweep(Arc::clone(&svc)));
     tokio::spawn(on_signals(Arc::clone(&svc)));
@@ -271,6 +280,9 @@ enum Method {
     Disconnect,
     Heartbeat,
     Shutdown,
+    /// `handover`: the service saves its pages for the next one and exits without closing them (an
+    /// update's restart, docs/ARCHITECTURE.md, Handover).
+    Handover,
     /// `check_wait {watch}`: the wake command's wait for a verification hand-off to end.
     CheckWait,
     /// `restart_quiet`: the owner's Chrome restarts with the quiet-debugging flag (`phantab chrome
@@ -287,6 +299,7 @@ impl Method {
             "disconnect" => Self::Disconnect,
             "heartbeat" => Self::Heartbeat,
             "shutdown" => Self::Shutdown,
+            "handover" => Self::Handover,
             "check_wait" => Self::CheckWait,
             "restart_quiet" => Self::RestartQuiet,
             other => Self::Engine(EngineMethod::from_name(other)?),
@@ -303,7 +316,7 @@ impl Method {
             Self::Status | Self::Heartbeat | Self::CheckWait => None,
             Self::Disconnect => Some(Turn::shared(client)),
             // A restart ends the browser every page runs in: nothing else may run meanwhile.
-            Self::Release | Self::Shutdown | Self::RestartQuiet => Some(Turn::Exclusive),
+            Self::Release | Self::Shutdown | Self::Handover | Self::RestartQuiet => Some(Turn::Exclusive),
             Self::Engine(m) => m.turn(args, client),
         }
     }
@@ -317,6 +330,8 @@ struct Service {
     serializer: Serializer,
     clients: Mutex<HashMap<String, Instant>>,
     stopping: AtomicBool,
+    /// From a `handover`'s start: calls are answered [`engine_api::HANDING_OVER`].
+    handing_over: AtomicBool,
     source: String,
     lock: Mutex<Option<ServiceLock>>,
     endpoint_path: PathBuf,
@@ -399,6 +414,7 @@ impl Service {
                     Method::Disconnect => Ok(json!({ "retainedForResume": true })),
                     Method::Release => svc.engine.release(&client).await,
                     Method::Shutdown => svc.shutdown(),
+                    Method::Handover => svc.handover().await,
                     Method::RestartQuiet => svc.engine.restart_quiet().await,
                     Method::CheckWait => {
                         let watch = args.get("watch").and_then(Value::as_str).unwrap_or("");
@@ -433,6 +449,43 @@ impl Service {
             }
         });
         Ok(json!({ "stopping": true }))
+    }
+
+    /// `handover`: once the engine has saved its pages and armed the extension, the service exits as
+    /// [`Self::stop`] does but without closing them.
+    async fn handover(self: &Arc<Self>) -> EngineResult {
+        if self.stopping.load(Ordering::SeqCst) || self.handing_over.swap(true, Ordering::SeqCst) {
+            return Err("The service is already stopping.".into());
+        }
+        let now = Instant::now();
+        let clients: Vec<(String, Duration)> = lock(&self.clients)
+            .iter()
+            .map(|(c, seen)| (c.clone(), now.saturating_duration_since(*seen)))
+            .collect();
+        let answer = match self.engine.handover_out(clients).await {
+            Ok(a) => a,
+            Err(e) => {
+                self.handing_over.store(false, Ordering::SeqCst);
+                return Err(e);
+            }
+        };
+        self.stopping.store(true, Ordering::SeqCst);
+        let svc = Arc::clone(self);
+        tokio::spawn(async move {
+            // The answer goes out first.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            svc.exit_for_handover()
+        });
+        Ok(answer)
+    }
+
+    /// The handover's exit: the extension's link drops (it keeps the tabs), then the endpoint and the
+    /// lock go as in [`Self::stop`].
+    fn exit_for_handover(&self) -> ! {
+        self.bridge.close();
+        remove_endpoint_if_ours(&self.endpoint_path, &self.token, std::process::id());
+        drop(lock(&self.lock).take());
+        std::process::exit(0)
     }
 
     /// Disposes the engine, closes the bridge, removes the endpoint if it is still this service's,
@@ -775,6 +828,7 @@ mod tests {
             serializer: Serializer::default(),
             clients: Mutex::default(),
             stopping: AtomicBool::new(false),
+            handing_over: AtomicBool::new(false),
             source: String::new(),
             lock: Mutex::new(None),
             endpoint_path: PathBuf::new(),

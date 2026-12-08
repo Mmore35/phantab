@@ -83,7 +83,10 @@ fn only_the_service_runs_worker_threads() {
         .write_all(&frame(&json!({ "hello": { "version": "1.0.0", "protocol": 1, "instance": "threads" } })))
         .unwrap();
     to_host.flush().unwrap();
-    assert_eq!(read_frame(&mut from_host), Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS })));
+    assert_eq!(
+        read_frame(&mut from_host),
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
+    );
 
     let (mcp_threads, host_threads, service_threads) =
         (settled_threads(mcp.id()), settled_threads(host.id()), settled_threads(service.endpoint.pid));

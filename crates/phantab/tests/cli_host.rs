@@ -275,6 +275,19 @@ fn sign_in_clear_works_without_a_service() {
     assert!(rt.endpoint().is_none(), "sign-in-clear started a service");
 }
 
+/// `--version` names the installed build: no client ID, no service, so it answers even when the running
+/// service is another build.
+#[test]
+fn version_prints_the_build_and_starts_no_service() {
+    let rt = Runtime::new();
+    let (code, out, err) = run(&rt, &["--version"], &[]);
+    assert_eq!(
+        (code, out.trim(), err.as_str()),
+        (0, format!("phantab {}", env!("CARGO_PKG_VERSION")).as_str(), "")
+    );
+    assert!(rt.endpoint().is_none(), "--version started a service");
+}
+
 /// The wake command: `check-wait` refuses a malformed token, and otherwise exits 0 on every end, a
 /// service that is down or a token no hand-off holds included, since its exit is what wakes the agent.
 /// It starts no service of its own.
@@ -430,7 +443,7 @@ fn chrome_starts_the_service_through_its_native_host_and_the_service_outlives_it
     };
     assert_eq!(
         frames.recv_timeout(Duration::from_secs(30)).ok(),
-        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS }))
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
     );
 
     let ep = rt.wait_endpoint();
