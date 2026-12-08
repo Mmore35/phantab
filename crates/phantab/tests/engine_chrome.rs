@@ -991,18 +991,23 @@ async fn framed_forms_are_filled_by_selector_and_show_their_values_at_parity() {
 /// plain text fields named for a password, a code, a client secret, a card number, a CVV or an SSN stay
 /// hidden, and so do the shapes a word split alone would lose: one lower-case word (`passconf`, from
 /// a `CodeIgniter` sample form, `motdepasse`, `totpcode`), a run of capitals before the next word
-/// (`OTPcode`, `CVVcode`, `SSNfield`) and a card number in another language (`card_numero`).
+/// (`OTPcode`, `CVVcode`, `SSNfield`) and a card number in another language (`card_numero`). `pass` beside
+/// a word that spells an ordinary one with it stays hidden too: `passAgain` and `passagain` (the retyped
+/// password of the `NexusPHP` tracker family; "passage"), `passEdit` ("passed"), `lobbyPass` ("bypass"),
+/// `telecomPass` ("compass"), `motdepassedeux`. `accNumber` and `footprint` hold "cc" and "otp" and show.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown() {
-    const SHOWN: [(&str, &str); 6] = [
+    const SHOWN: [(&str, &str); 8] = [
         ("passengerName", "Ada Example"),
         ("passportNumber", "X1234567"),
         ("businessname", "Example Freight Ltd"),
         ("cardholderName", "A Example"),
         ("secretary", "Sam Example"),
         ("bypassRoute", "via Reykjavik"),
+        ("accNumber", "ACC-20417"),
+        ("footprint", "12 square metres"),
     ];
-    const HIDDEN: [&str; 15] = [
+    const HIDDEN: [&str; 21] = [
         "userPassword",
         "user_pass",
         "otpCode",
@@ -1018,6 +1023,12 @@ async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_lette
         "CVVcode",
         "SSNfield",
         "card_numero",
+        "passAgain",
+        "passagain",
+        "passEdit",
+        "lobbyPass",
+        "telecomPass",
+        "motdepassedeux",
     ];
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
@@ -2763,14 +2774,14 @@ async fn a_document_a_password_was_filled_into_runs_no_script() {
     lane.finish().await;
 }
 
-/// THREAT-MODEL SR-45, `docs/GUARDRAILS.md`: a sign-in button that also reads as paying (the shape of a
-/// store's "Sign in and check out" for a returning customer) is pressed at parity, where the agent
+/// THREAT-MODEL SR-45, `docs/GUARDRAILS.md`: a sign-in button that also reads as checking out (the shape
+/// of a store's "Sign in and check out" for a returning customer) is pressed at parity, where the agent
 /// could press that button itself. With `light` it is refused before the provider is asked or a key is
-/// typed. A button that reads as paying alone ("Pay now"), a card field in the form and a payment
-/// provider's card frame inside the form refuse in every mode, parity too.
+/// typed. A button that names a payment, alone ("Pay now") or beside a sign-in word ("Log in and pay
+/// now"), a card field in the form and a payment provider's card frame inside the form refuse in every
+/// mode, parity too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_parity_and_never_one_that_only_pays()
- {
+async fn sign_in_presses_a_sign_in_button_that_also_checks_out_only_at_parity_and_never_one_that_pays() {
     use phantab_testkit::sign_in::PASSWORD;
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
@@ -2782,6 +2793,7 @@ async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_pari
     assert_eq!(sent.iter().filter(|p| p.form("pass").as_deref() == Some(PASSWORD)).count(), 1, "{sent:?}");
     for (client, path, why) in [
         ("b", "/sign-in/pay", "pay-button"),
+        ("f", "/sign-in/and-pay", "pay-button"),
         ("c", "/sign-in/card", "card-fields"),
         ("d", "/sign-in/card-in-form", "card-fields"),
         ("e", "/sign-in/card-frame-split", "card-fields"),
@@ -2798,7 +2810,7 @@ async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_pari
     lane.finish().await;
 
     let lane = Lane::start_signing(&chrome, "light", &json!({})).await;
-    for (client, path) in [("a", "/sign-in/and-checkout"), ("b", "/sign-in/pay")] {
+    for (client, path) in [("a", "/sign-in/and-checkout"), ("b", "/sign-in/pay"), ("c", "/sign-in/and-pay")] {
         let page = lane.open(client, path).await;
         let refused = lane.ok("sign_in", json!({ "pageId": page }), client).await;
         assert_eq!(

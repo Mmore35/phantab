@@ -28,10 +28,11 @@
   const PAY=any(/\b(pay|payment|book|purchase|place (your |my )?order|buy|check.?out)\b/,
     /(?<![\p{L}\p{N}])(pag(ar|o|os|a|ue|are|amento|amentos)|compr(ar?|e|are)|(realizar|hacer) (el |mi |tu )?pedido|fazer (o |meu )?pedido|reservar|pay(er|ez)|paiement|ach(at|eter|etez)|passer (la |ma |votre )?commande|r[ée]server|(be)?zahl(en|ung)|(zahlungs|kosten)pflichtig|kauf(en)?|kasse|buchen|bestellung (aufgeben|abschicken|absenden)|acquist(a|are|o)|cassa|prenota(re)?|effettua(re)? (l['’])?ordine|beta(al|len|ling)|ko(op|pen)|afrekenen|bestelling plaatsen|boeken|kassa|оплат(ить|ите|а|ы|у|е)|заплатить|плат[её]ж(а|у|ом|и)?|купить|покупк[аиу]|оформить заказ|забронировать)(?![\p{L}\p{N}])/u,
     /支払|購入|決済|注文(を)?(確定|する)|レジ(に|へ)|予約する|支付(?![宝寶])|付款|购买|購買|结算|結算|结账|結帳|结帐|結賬|下单|下單|预订|預訂|결제|구매|주문하기|예약하기/);
-  // phantab: the words that say a paying button signs in too. Only the ones that mean nothing else: "anmelden" is also how German registers for a course ("kostenpflichtig anmelden"), and "acceder al pago" goes to the payment.
+  // phantab: the words that say a paying button signs in too. Only the ones that mean nothing else: "anmelden" is also how German registers for a course ("kostenpflichtig anmelden"), and "acceder al pago" goes to the payment. OUT is the pay words that only open a checkout ("check out", "zur Kasse", "afrekenen", レジへ, 结算): a button that signs in and has no other pay word is marked, and one with any other ("Iniciar sesión y pagar", ログインして購入) is refused.
   const SIGNS=any(/\b(sign.?in|log.?in|log.?on)\b/,
     /(?<![\p{L}\p{N}])(iniciar? sesi[oó]n|iniciar? sess[ãa]o|se connecter|s['’]identifier|einloggen|inloggen|accedi|войти)(?![\p{L}\p{N}])/u,
     /ログイン|サインイン|登录|登入|登錄|登陆|登陸|로그인/);
+  const OUT=/\bcheck.?out\b|(?<![\p{L}\p{N}])(kasse|cassa|caisse|kassa|afrekenen)(?![\p{L}\p{N}])|レジ(に|へ)|结算|結算|结账|結帳|结帐|結賬/gu;
   const SIGNUP=any(/sign.?up|register|create.{0,12}account|subscribe|newsletter|forgot|reset|recover/,
     /(?<![\p{L}\p{N}])(reg[ií]str(o|arse|arme|[aá]te|[eé]se|e-se|a|ati|arsi|azione|ieren|iere|ierung|eren|eer|atie|ation)|registo|registar|registe-se)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}\/_.-])registrar(?![\p{L}\p{N}\/_.-])|inscri|inscrev|iscriv|inschrijv|cadastr|регистр|crear.{0,12}cuenta|cr[ée]er.{0,12}compte|konto.{0,12}(erstell|anleg)|criar.{0,12}conta|crea.{0,12}account|account.{0,12}maken|создать.{0,12}(аккаунт|уч[её]тн)|suscr[ií]b|abonn(er|ez|ier|eer)|abbonati|bolet[íi]n|boletim|nieuwsbrief|infolettre|rundbrief|подпис|рассылк|olvid|oubli|vergessen|esquec|dimentic|vergeten|забыл|restablec|r[ée]initialis|zur[üu]cksetz|redefin|reimpost|сброс|recuper|r[ée]cup[ée]r|wiederherstell|восстанов/u,
     /登録(?!の|済|した|され|いただ|メール|アドレス)|新規|アカウント.{0,6}作成|(注册|註冊)(?![的时時]|邮箱|郵箱|手机|手機)|(创建|創建|建立).{0,6}[账帐帳賬]|가입(?!한|하신|하셨|된)|계정.{0,6}만들|購読|メルマガ|ニュースレター|忘れ|リセット|再設定|再発行|订阅|訂閱|忘记|忘記|重置|重設|找回|구독|뉴스레터|잊으셨|재설정|찾기/);
@@ -79,10 +80,10 @@
     const one=list=>new Set(list.map(label)).size===1?list[0]:null;
     // A submit with its own formaction posts somewhere other than the form's sign-in (Craigslist's "E-mail a login link" beside "Log in"), so it never stands in for the form's own submit.
     const own=el=>{const a=attr.call(el,'formaction');return a===null||!a.trim()||!!form&&a===attr.call(form,'action');};
-    // phantab: a control that reads as paying. One that reads as paying alone ("Pay now", "Place order") is no sign-in at any setting: a saved login is not typed into a form whose button pays. One that reads as a sign-in too (a store's "Sign in and check out" for a returning customer) is only marked, and whether sign-in presses it is the guardrails setting's to say (pipeline.rs refusal): at parity the agent can click that button itself, so sign-in goes on and picks its control as for any form.
+    // phantab: a control that reads as paying. One that names a payment ("Pay now", "Place order") is no sign-in at any setting, whatever else it says ("Log in and pay now", "Sign in to buy"): a saved login is not typed into a form whose button pays, and a press that pays is the owner's to approve. One that reads as a sign-in and whose only pay word is "check out" or its like in another language, OUT (a store's "Sign in and check out" for a returning customer: it opens the checkout and pays nothing), is only marked, and whether sign-in presses it is the guardrails setting's to say (pipeline.rs refusal): at parity the agent can click that button itself, so sign-in goes on and picks its control as for any form.
     const paying=pool.filter(el=>PAY.test(label(el))&&(typed(el)||reads(el)));
     if(paying.length)report.pays=true;
-    if(paying.some(el=>!SIGNS.test(label(el))))report.refuse='pay-button';
+    if(paying.some(el=>{const l=label(el);return !SIGNS.test(l)||PAY.test(l.replace(OUT,' '));}))report.refuse='pay-button';
     else if(goSubmits.length){control=one(goSubmits)||one(goSubmits.filter(own));if(!control)report.wall='no-clear-submit';}
     else if(form&&plain.length){control=plain.length===1?plain[0]:null;if(!control)report.wall='no-clear-submit';}
     else if(go.length){control=one(go);if(!control)report.wall='no-clear-submit';}

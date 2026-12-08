@@ -555,13 +555,20 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                     "pay-button",
                 ));
             }
-            // A button that signs in and pays is marked and still read as a sign-in, as "Sign in and check
-            // out" is: whether it is pressed is the guardrails setting's to say.
+            // A button that signs in and checks out is marked and still read as a sign-in, as "Sign in and
+            // check out" is: whether it is pressed is the guardrails setting's to say. One that signs in and
+            // names a payment is no sign-in, as "Log in and pay now" is none.
             for (both, want) in [
-                ("Iniciar sesión y pagar", "pays Iniciar sesión y pagar"),
                 ("Einloggen und zur Kasse", "pays Einloggen und zur Kasse"),
-                ("ログインして購入", "pays ログインして購入"),
-                ("登录并支付", "pays 登录并支付"),
+                ("Inloggen en afrekenen", "pays Inloggen en afrekenen"),
+                ("ログインしてレジへ進む", "pays ログインしてレジへ進む"),
+                ("登录并结算", "pays 登录并结算"),
+                ("Iniciar sesión y pagar", "pay-button"),
+                ("Se connecter et payer", "pay-button"),
+                ("Einloggen und zur Kasse, jetzt kaufen", "pay-button"),
+                ("ログインして購入", "pay-button"),
+                ("登录并支付", "pay-button"),
+                ("로그인 후 결제", "pay-button"),
             ] {
                 rows.push((format!("<form action=/s>{user}{pass}<button>{both}</button></form>"), want));
             }
