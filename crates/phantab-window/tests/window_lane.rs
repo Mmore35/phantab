@@ -297,11 +297,7 @@ mod lane {
         let snap = w.snapshot().await.unwrap();
         assert!(!snap.chrome_windows.contains(&handle), "a hidden window is not in the snapshot");
 
-        let t = Instant::now();
-        w.show(handle, false).await.unwrap();
-        println!("timing: show {:?}", t.elapsed());
-        assert!(w.is_visible(handle).await.unwrap());
-        assert!(w.snapshot().await.unwrap().chrome_windows.contains(&handle));
+        shows_in_front(w.as_ref(), handle).await;
         let t = Instant::now();
         w.hide(handle).await.unwrap();
         println!("timing: hide {:?}", t.elapsed());
@@ -429,6 +425,26 @@ mod lane {
             "{case}: windows shown by a process other than browser {browser}: {strays:?}"
         );
         shown.len()
+    }
+
+    /// A hand-off comes in front of every ordinary window without taking the keyboard from the app in use.
+    async fn shows_in_front(w: &dyn WindowControl, handle: NativeHandle) {
+        // The foreground is the same before and after (a person clicking meanwhile would also change it).
+        let before = seams::foreground();
+        let t = Instant::now();
+        let front = w.show(handle, false).await.unwrap();
+        println!("timing: show {:?}", t.elapsed());
+        assert!(front, "a shown window is in front of the ordinary windows");
+        assert_eq!(seams::foreground(), before, "the show took the foreground");
+        assert!(w.is_visible(handle).await.unwrap());
+        assert!(w.snapshot().await.unwrap().chrome_windows.contains(&handle));
+        // Maximized, it fills the work area without being activated: what Chrome draws, its client area,
+        // meets the work area's edges, invisible borders and all.
+        let before = seams::foreground();
+        assert!(w.show(handle, true).await.unwrap(), "a maximized show is in front too");
+        assert_eq!(seams::foreground(), before, "the maximized show took the foreground");
+        let (client, work) = seams::client_and_work_area(handle).expect("the window's rects read");
+        assert_eq!(client, work, "the maximized window's drawn area is the work area");
     }
 
     /// What review r1 said only a real Chrome can prove: a page in a kept window opening a popup, a tab and an

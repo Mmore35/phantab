@@ -537,8 +537,10 @@ its anchored words and a test where it must not fire.
   real Chrome windows, so it is not run on a desktop in use. It runs only by hand, with `scripts/check.sh
   --chrome` on a spare Windows machine or a Windows desktop session where pop-ups are OK. SR-25's L5
   check is in the same lane.
-- **SR-25** The window module touches no window of another user session or desktop, and never calls
-  `SetForegroundWindow` except in `show`. *L5.*
+- **SR-25** The window module touches no window of another user session or desktop, and never takes
+  the keyboard: it calls no `SetForegroundWindow`, and `show` raises the window with `SWP_NOACTIVATE`
+  and shows it with `SW_SHOWNOACTIVATE` or `SW_SHOWNA`, so the app the owner types in keeps their typing.
+  The window lane checks the foreground window is the same after a show. *L5.*
 
 ### Engine: ownership and agent safety
 - **SR-26** The client id comes from `PHANTAB_CLIENT`, the session variables, or a random UUID, and
@@ -1068,7 +1070,7 @@ its anchored words and a test where it must not fire.
   frame's document; while the frame's place cannot be read the answer is `not-ready`), never from a
   form or frame it does not touch; a sign-in button whose only pay word is "check out" is pressed at
   `parity` alone and refused under `guardrails` `light` and `full` before the provider is asked, and
-  one that names a payment is refused in every mode: *L4:
+  one that names a payment is refused in every mode: *L3:
   `sign_in_presses_a_sign_in_button_that_also_checks_out_only_at_parity_and_never_one_that_pays`*),
   `moved` re-check, owner-has-page re-check, the echo sweep,
   and stopped hosts checked before the provider is asked (the stops only under `guardrails: full`, as
