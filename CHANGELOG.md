@@ -43,13 +43,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. Those are now
   shown. A name with `pwd`, `cvv`, `cvc`, `cardnum` or `card_num` anywhere in it is hidden as
   before. So is one with `pass`, unless the word of the name it sits in is a whole ordinary word
-  (`passenger`, `passport`, `passage`, `passed`, `bypass`, `compass`): `passAgain`, `passagain`,
-  `passEdit` and `lobbyPass` stay hidden, though their letters spell `passage`, `passed` and
-  `bypass`, and a lower-case `bypassroute` or `compassheading` stays hidden with them. `otp`, `ssn`
-  and `secret` now count as a word of the name (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`),
-  so a lower-case name with one of them run into its middle is shown: `footprint` and
-  `businessname`, and also `myssnhere`. Newly hidden: a card number written with `cc` or with `no`
-  (`cc-number`, `ccnum`, `card_no`), which was shown [48].
+  (`passage`, `passed`, `bypass`, `compass`) or holds `passenger` or `passport` (`passengername`,
+  `epassport`): `passAgain`, `passagain`, `passEdit` and `lobbyPass` stay hidden, though their
+  letters spell `passage`, `passed` and `bypass`, and a lower-case `bypassroute` or
+  `compassheading` stays hidden with them. `otp`, `ssn` and `secret` now count as a word of the
+  name (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`), so a lower-case name with one of them
+  run into its middle is shown: `footprint` and `businessname`, and also `myssnhere`. Newly hidden:
+  a card number written with `cc` or with `no` (`cc-number`, `ccnum`, `card_no`), which was shown
+  [48].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
