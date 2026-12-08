@@ -1,9 +1,15 @@
 () => {
-  const wallTitle = /just a moment|attention required|are you (a )?(human|robot)|verify(ing)? you are (a )?human|security check|one more step/i.test(document.title);
   const fields = [...document.querySelectorAll('textarea[name="g-recaptcha-response"],textarea[name="h-captcha-response"],input[name="cf-turnstile-response"]')];
   const seen = e => { const b = e.getBoundingClientRect(); if (!(b.width > 0 && b.height > 0)) return false; const c = getComputedStyle(e); return c.visibility !== 'hidden' && c.display !== 'none'; };
   const usable = [...document.querySelectorAll('a[href],button,select,textarea,input:not([type="hidden"]),[contenteditable="true"]')]
     .filter(e => !fields.includes(e) && !e.disabled && seen(e)).length;
+  // A title only a check page has is a wall title: Cloudflare's own two, whole, and the words that ask
+  // whether you are human. Words an ordinary page's title holds too (Google's "Security Checkup", a shop's
+  // "One more step to your order") make a loose title: a check only with a sign of one beside it, a shown
+  // captcha among them (engine::verify::classify).
+  const wallTitle = /^\s*just a moment\W*$|^\s*attention required\W*\|\s*cloudflare\s*$|are you (a )?(human|robot)|verify(ing)? you are (a )?human/i.test(document.title);
+  const looseTitle = !wallTitle && /just a moment|attention required|security check|one more step/i.test(document.title);
+  const captchaMark = looseTitle && [...document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[name*="captcha" i],img[src*="captcha" i]')].some(seen);
   // Per kind, open shadow roots included, for sign-in's solved rule (pipeline::captcha_solved). `fields`
   // stays the light DOM's: the hand-off rule (engine::verify::classify) reads it.
   const deep = (root, sel, out) => { out.push(...root.querySelectorAll(sel)); for (const e of root.querySelectorAll('*')) if (e.shadowRoot) deep(e.shadowRoot, sel, out); return out; };
@@ -50,5 +56,5 @@
       if (!ticked) humanCheck = 'widget';
     }
   } catch { humanCheck = null; }
-  return { wallTitle, fields: { total: fields.length, empty: fields.filter(f => f.value.length === 0).length }, byName, usable, humanCheck };
+  return { wallTitle, looseTitle, captchaMark, fields: { total: fields.length, empty: fields.filter(f => f.value.length === 0).length }, byName, usable, humanCheck };
 }

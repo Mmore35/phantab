@@ -185,6 +185,7 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("verify/captcha-word-title", include_str!("../fixtures/verify/captcha-word-title.html")),
     ("verify/challenge-only", include_str!("../fixtures/verify/challenge-only.html")),
     ("verify/checkpoint", include_str!("../fixtures/verify/checkpoint.html")),
+    ("verify/checkup", include_str!("../fixtures/verify/checkup.html")),
     ("verify/hold", include_str!("../fixtures/verify/hold.html")),
     ("verify/nested", include_str!("../fixtures/verify/nested.html")),
     ("verify/nested-widget", include_str!("../fixtures/verify/nested-widget.html")),
@@ -195,6 +196,7 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("verify/shop", include_str!("../fixtures/verify/shop.html")),
     ("verify/slider", include_str!("../fixtures/verify/slider.html")),
     ("verify/wall", include_str!("../fixtures/verify/wall.html")),
+    ("verify/word-check", include_str!("../fixtures/verify/word-check.html")),
     ("verify/widget", include_str!("../fixtures/verify/widget.html")),
 ];
 

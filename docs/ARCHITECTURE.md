@@ -247,6 +247,12 @@ it tries not to earn one, by acting like the owner's own tab where Chrome lets i
   (`VERIFY_STATE` and `look-quiet.js` say `humanCheck`, which the two must read alike): a wall when
   nothing else in its form asks to be filled, else a widget until it is ticked. A wall is handed over
   after its grace and hands back only once the page goes on, not at the tick.
+- A title is a wall by itself only when no ordinary page has it: Cloudflare's "Just a moment..." and
+  "Attention Required! | Cloudflare", whole, and the words that ask whether you are human. "Security
+  check" and "One more step" are in ordinary titles too (Google's "Security Checkup"), so they count
+  only beside a sign of a check: a check's frame that shows, a captcha that shows, or a page with at
+  most three other controls (`NEARLY_EMPTY`). An ordinary page under such a title is the agent's to use,
+  as it is the owner's (`a_loose_title_is_a_check_only_beside_a_sign_of_one`).
 
 What a site can still tell, and why it stays:
 - A hidden agent window's viewport is emulated (1280x900) inside a window of another size, so

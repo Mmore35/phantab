@@ -56,6 +56,10 @@ pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// the check ended still learns how it ended, and the CLI's own cap (`cli::WAKE_LIMIT`) fits inside.
 const WATCH_KEEP: Duration = Duration::from_mins(17);
 
+/// The most controls a page with a loose title may offer and still be a check by that title alone: a
+/// check page shows its own box and a link or two, an ordinary page its navigation.
+const NEARLY_EMPTY: u64 = 3;
+
 /// What one look at a page found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Seen {
@@ -69,12 +73,16 @@ pub(crate) enum Seen {
 fn classify(state: &Value, visible_frame: bool) -> Seen {
     let n = |k: &str| state.pointer(k).and_then(Value::as_u64).unwrap_or(0);
     let (total, empty, usable) = (n("/fields/total"), n("/fields/empty"), n("/usable"));
-    let wall_title = state.get("wallTitle").and_then(Value::as_bool).unwrap_or(false);
+    let says = |k: &str| state.get(k).and_then(Value::as_bool).unwrap_or(false);
     // Every response field filled: the check is solved, whatever the page still looks like.
     if total > 0 && empty == 0 {
         return Seen::Nothing;
     }
-    if wall_title {
+    // A loose title ("Security check", "One more step") is on ordinary pages too, such as Google's
+    // "Security Checkup": a wall only with a sign of a check beside it, which is a check's frame that
+    // shows, a captcha that shows, or a page with next to nothing else on it.
+    let loose = says("looseTitle") && (visible_frame || says("captchaMark") || usable <= NEARLY_EMPTY);
+    if says("wallTitle") || loose {
         return Seen::Check(CheckKind::Wall);
     }
     // A site's own "I am human" box, which no provider frame or wall title gives away (Amazon's
@@ -898,6 +906,24 @@ mod tests {
         assert_eq!(classify(&state(false, 1, 1, 4), false), Seen::Nothing);
         // An ordinary page.
         assert_eq!(classify(&state(false, 0, 0, 12), false), Seen::Nothing);
+        // A loose title on an ordinary page (Google's "Security Checkup") is nothing. It is a wall with
+        // next to nothing else on the page, with a captcha that shows, or with a check's frame that shows.
+        let loose = |usable: u64, mark: bool| {
+            let mut s = state(false, 0, 0, usable);
+            s["looseTitle"] = json!(true);
+            s["captchaMark"] = json!(mark);
+            s
+        };
+        assert_eq!(classify(&loose(12, false), false), Seen::Nothing);
+        assert_eq!(classify(&loose(NEARLY_EMPTY + 1, false), false), Seen::Nothing);
+        assert_eq!(classify(&loose(NEARLY_EMPTY, false), false), Seen::Check(CheckKind::Wall));
+        assert_eq!(classify(&loose(0, false), false), Seen::Check(CheckKind::Wall));
+        assert_eq!(classify(&loose(12, true), false), Seen::Check(CheckKind::Wall));
+        assert_eq!(classify(&loose(12, false), true), Seen::Check(CheckKind::Wall));
+        // A captcha with no loose title beside it says nothing by itself.
+        let mut marked = state(false, 0, 0, 12);
+        marked["captchaMark"] = json!(true);
+        assert_eq!(classify(&marked, false), Seen::Nothing);
         // A page that did not answer the evaluate in shape counts as nothing, not a check.
         assert_eq!(classify(&json!(null), false), Seen::Nothing);
         // A site's own "I am human" box: a wall on a page full of the site's links, a widget in a form.
@@ -921,6 +947,12 @@ mod tests {
         let look = |title: bool, usable: u64, frames: Value| json!({ "wallTitle": title, "fields": { "total": 0, "empty": 0 }, "usable": usable, "frames": frames });
         // A wall by its title, whatever its frames.
         assert_eq!(quiet_seen(&look(true, 3, json!([]))), Seen::Check(CheckKind::Wall));
+        // A loose title: nothing on an ordinary page, a wall beside a check's frame that shows.
+        let mut checkup = look(false, 12, json!([]));
+        checkup["looseTitle"] = json!(true);
+        assert_eq!(quiet_seen(&checkup), Seen::Nothing);
+        checkup["frames"] = json!([{ "src": turnstile, "shows": true }]);
+        assert_eq!(quiet_seen(&checkup), Seen::Check(CheckKind::Wall));
         // A check's frame that shows: a wall when nothing else can be used, else a widget.
         let shown = json!([{ "src": turnstile, "shows": true }]);
         assert_eq!(quiet_seen(&look(false, 0, shown.clone())), Seen::Check(CheckKind::Wall));
@@ -958,6 +990,24 @@ mod tests {
 {block}"
         );
         assert!(QUIET.contains("frames, humanCheck };"), "look-quiet.js returns humanCheck");
+    }
+
+    /// Both readers tell a wall title from a loose one by the same text, so the quiet read ends no
+    /// hand-off the debugger began, and begins none it would not.
+    #[test]
+    fn both_readers_read_a_title_alike() {
+        const QUIET: &str = include_str!("../../../../extension/src/look-quiet.js");
+        let from = VERIFY_STATE.find("  // A title only a check page has").unwrap();
+        let to = from + VERIFY_STATE[from..].find("  const captchaMark").unwrap();
+        let to = to + VERIFY_STATE[to..].find('\n').unwrap();
+        let block = &VERIFY_STATE[from..to];
+        assert!(block.contains("const looseTitle = !wallTitle"), "{block}");
+        assert!(
+            QUIET.contains(block),
+            "extension/src/look-quiet.js must hold the same block:
+{block}"
+        );
+        assert!(QUIET.contains("return { wallTitle, looseTitle, captchaMark, fields:"));
     }
 
     // SR-69: a check `lookQuiet` cannot see keeps its page attached, so the watcher's "nothing" there

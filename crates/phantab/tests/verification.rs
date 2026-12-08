@@ -578,6 +578,32 @@ async fn a_page_the_owner_already_holds_stays_with_him() {
     lane.finish().await;
 }
 
+/// "Security check" is in ordinary titles too. A page of the site's own controls under one, as Google's
+/// "Security Checkup" is, is no check: the agent uses it, with no hand-off and no pop-up. The same words
+/// around a captcha that shows are a wall.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+
+    let start = Instant::now();
+    let (opened, a, _) = lane.open("a", "/verify/checkup").await;
+    assert!(opened.get("verification").is_none(), "{opened}");
+    let acted = lane.act("a", &a, json!({ "action": "click", "selector": "#review" })).await.unwrap();
+    assert!(acted.get("verification").is_none(), "{acted}");
+    assert!(lane.text("a", &a).await.contains("reviewed"));
+    assert!(lane.logged("markShown true", start).is_none(), "no pop-up: {:?}", lane.ext.timeline());
+    lane.ok("close", json!({ "pageId": a }), "a").await;
+
+    // The same words around a captcha: the owner's.
+    let (walled, w, _) = lane.open("a", "/verify/word-check").await;
+    assert_eq!(walled["verification"]["state"], json!("checking"), "{walled}");
+    assert_eq!(walled["verification"]["kind"], json!("wall"), "{walled}");
+    lane.ok("close", json!({ "pageId": w }), "a").await;
+    lane.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_widget_waits_for_the_agent_to_ask_and_a_closed_page_ends_its_check() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
