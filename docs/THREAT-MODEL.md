@@ -1068,7 +1068,7 @@ its anchored words and a test where it must not fire.
   frame's document; while the frame's place cannot be read the answer is `not-ready`), never from a
   form or frame it does not touch; a sign-in button whose only pay word is "check out" is pressed at
   `parity` alone and refused under `guardrails` `light` and `full` before the provider is asked, and
-  one that names a payment is refused in every mode: *L4:
+  one that names a payment is refused in every mode: *L3:
   `sign_in_presses_a_sign_in_button_that_also_checks_out_only_at_parity_and_never_one_that_pays`*),
   `moved` re-check, owner-has-page re-check, the echo sweep,
   and stopped hosts checked before the provider is asked (the stops only under `guardrails: full`, as
