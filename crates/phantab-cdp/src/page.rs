@@ -68,6 +68,11 @@ pub struct BoundingBox {
 pub struct PageOptions {
     /// Per-command limit (puppeteer's `protocolTimeout`; the engine uses 15 s).
     pub protocol_timeout: Duration,
+    /// phantab: the per-command limit for a session's first commands (`Page.enable` and the rest of
+    /// [`Page::attach`]'s set-up), which need the page's renderer itself to answer. A renderer that
+    /// Chrome has put at low priority can take longer than `protocol_timeout` to answer when the machine
+    /// is busy, so the engine gives these commands more time. The default equals `protocol_timeout`.
+    pub attach_timeout: Duration,
     /// How long to wait for a frame's execution context (puppeteer's default timeout, 30 s).
     pub default_timeout: Duration,
     /// Total time for [`Page::click_selector`] and [`Page::fill`], retries included (the engine's
@@ -194,6 +199,7 @@ impl Default for PageOptions {
     fn default() -> Self {
         PageOptions {
             protocol_timeout: Duration::from_secs(15),
+            attach_timeout: Duration::from_secs(15),
             default_timeout: Duration::from_secs(30),
             locator_timeout: Duration::from_secs(10),
             target_id: None,
@@ -777,6 +783,17 @@ impl Inner {
         method: &str,
         params: Value,
     ) -> Result<Value, CdpError> {
+        self.send_within(session, method, params, self.opts.protocol_timeout).await
+    }
+
+    /// [`Self::send`] with a limit of its own.
+    async fn send_within(
+        &self,
+        session: Option<&SessionId>,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, CdpError> {
         let mut closed = self.closed.subscribe();
         if let Some(r) = closed.borrow_and_update().clone() {
             return Err(CdpError::Closed(r));
@@ -789,7 +806,7 @@ impl Inner {
             r = closed.wait_for(Option::is_some) => {
                 Err(CdpError::Closed(r.ok().and_then(|v| v.clone()).unwrap_or_else(|| "Target closed".into())))
             }
-            () = tokio::time::sleep(self.opts.protocol_timeout) => Err(CdpError::Timeout { method: method.to_owned() }),
+            () = tokio::time::sleep(limit) => Err(CdpError::Timeout { method: method.to_owned() }),
         }
     }
 
@@ -875,10 +892,12 @@ impl Inner {
     async fn init_session(&self, session: Option<SessionId>) -> Result<(), CdpError> {
         let s = session.as_ref();
         self.state.lock().inits_in_flight += 1;
+        // phantab: each with `attach_timeout`, as the renderer may be slow to answer its first commands.
+        let limit = self.opts.attach_timeout;
         let auto_attach = json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true});
         // The tree is applied the moment it arrives, before the contexts `Runtime.enable` reports.
         let tree = async {
-            let tree = self.send(s, "Page.getFrameTree", json!({})).await?;
+            let tree = self.send_within(s, "Page.getFrameTree", json!({}), limit).await?;
             if let Some(t) = tree.get("frameTree") {
                 self.state.lock().apply_frame_tree(s, self.root.as_ref(), t);
                 self.bump();
@@ -892,7 +911,8 @@ impl Inner {
                 return;
             }
             let script = json!({"source": POPUPS_AS_TABS, "runImmediately": true});
-            if let Err(e) = self.send(s, "Page.addScriptToEvaluateOnNewDocument", script).await {
+            if let Err(e) = self.send_within(s, "Page.addScriptToEvaluateOnNewDocument", script, limit).await
+            {
                 tracing::debug!(error = %e, "popups-as-tabs script refused");
             }
         };
@@ -901,20 +921,21 @@ impl Inner {
                 return;
             }
             let script = json!({"source": PASSKEY_WATCH, "runImmediately": true});
-            if let Err(e) = self.send(s, "Page.addScriptToEvaluateOnNewDocument", script).await {
+            if let Err(e) = self.send_within(s, "Page.addScriptToEvaluateOnNewDocument", script, limit).await
+            {
                 tracing::debug!(error = %e, "passkey watch script refused");
             }
         };
         let (enabled, ((), ()), resumed) = futures_util::future::join3(
             futures_util::future::try_join5(
-                self.send(s, "Page.enable", json!({})),
+                self.send_within(s, "Page.enable", json!({}), limit),
                 tree,
-                self.send(s, "Page.setLifecycleEventsEnabled", json!({"enabled": true})),
-                self.send(s, "Runtime.enable", json!({})),
-                self.send(s, "Target.setAutoAttach", auto_attach),
+                self.send_within(s, "Page.setLifecycleEventsEnabled", json!({"enabled": true}), limit),
+                self.send_within(s, "Runtime.enable", json!({}), limit),
+                self.send_within(s, "Target.setAutoAttach", auto_attach, limit),
             ),
             futures_util::future::join(popups, passkeys),
-            self.send(s, "Runtime.runIfWaitingForDebugger", json!({})),
+            self.send_within(s, "Runtime.runIfWaitingForDebugger", json!({}), limit),
         )
         .await;
         {

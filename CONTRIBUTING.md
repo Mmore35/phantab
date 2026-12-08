@@ -69,6 +69,11 @@ platform's gate at the PR's head before merging.
   which platform and flags you ran it with.
 
 ## Releases
+The extension's `manifest.json` version is the crate's (`Cargo.toml`): a test fails when they differ, and
+the extension reloads itself when a service of another version welcomes it. A change to
+`SERVICE_PROTOCOL` or `BRIDGE_PROTOCOL` raises the matching `MIN_*_PROTOCOL` (`paths.rs`) only when the
+older peer can no longer work, so an update's old and new halves keep talking while it settles.
+
 Maintainers push a `v*` tag, and `.github/workflows/release.yml` builds both halves on GitHub's
 Windows and macOS runners (`scripts/release.sh --extension <tag>`, then the platform's bundle script
 and its test) and puts them in the tag's draft release (`scripts/release.sh upload <tag>`). A

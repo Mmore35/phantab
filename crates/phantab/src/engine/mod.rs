@@ -14,6 +14,7 @@ mod devtools;
 mod echo;
 mod files;
 mod guardrails;
+mod handover;
 mod marks;
 mod measure;
 mod ops;
@@ -103,6 +104,8 @@ pub(crate) struct State {
     fill_marks: Vec<(marks::TabMark, u64)>,
     /// The one trace `browser_trace` runs (THREAT-MODEL SR-91).
     trace: Option<measure::Tracing>,
+    /// A handover's pages not yet taken back ([`handover`]).
+    pending: handover::Pending,
 }
 
 /// A live view token and the page it shows. A local token opens the viewer on this machine and never
@@ -136,6 +139,10 @@ pub struct Engine {
     /// Relay pages by profile and tab: where the dispatcher sends each tab's CDP events. Tab IDs are a
     /// Chrome profile's own, so two profiles can both have tab 7.
     routes: Mutex<HashMap<(Profile, TabId), Route>>,
+    /// True while a handover's pages are being taken back ([`handover`]): calls wait for it.
+    restoring: tokio::sync::watch::Sender<bool>,
+    /// Set once this service has handed its pages over: no call runs on them after.
+    handed: std::sync::atomic::AtomicBool,
 }
 
 impl std::fmt::Debug for Engine {
@@ -234,6 +241,8 @@ impl Engine {
             options,
             state: Mutex::default(),
             routes: Mutex::default(),
+            restoring: tokio::sync::watch::channel(false).0,
+            handed: std::sync::atomic::AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&engine);
         tokio::spawn(async move {
@@ -275,6 +284,7 @@ impl Engine {
     fn on_event(&self, event: BridgeEvent) {
         match event {
             BridgeEvent::Connect { profile, .. } => {
+                self.on_link_restore(&profile);
                 self.verify(&profile);
                 if *profile == *USUAL {
                     self.apply_quiet();
@@ -602,6 +612,10 @@ impl PageService for Engine {
     }
 
     async fn release(&self, client: &str) -> EngineResult {
+        if self.handed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(EngineError(crate::engine_api::HANDING_OVER.to_owned()));
+        }
+        self.restored().await;
         let result = self.release_all(client).await;
         self.redacted(result, false)
     }
@@ -618,6 +632,15 @@ impl PageService for Engine {
         self.st().records.len()
     }
 
+    async fn handover_out(&self, clients: Vec<(String, std::time::Duration)>) -> EngineResult {
+        let result = Engine::handover_out(self, clients).await;
+        self.redacted(result, false)
+    }
+
+    fn take_handover(&self) -> Vec<(String, std::time::Duration)> {
+        Engine::take_handover(self)
+    }
+
     fn remaining_pages(&self) -> Vec<(String, bool)> {
         // Cloned first, as `pages` does: a record is never locked while the state is.
         let records = self.st().records.clone();
@@ -628,6 +651,11 @@ impl PageService for Engine {
 impl Engine {
     /// [`PageService::call`] before its redaction.
     async fn call_raw(&self, method: EngineMethod, args: Value, client: &str) -> EngineResult {
+        if self.handed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(EngineError(crate::engine_api::HANDING_OVER.to_owned()));
+        }
+        // A handover's pages first, so a call finds the page it had.
+        self.restored().await;
         if matches!(
             method,
             EngineMethod::Evaluate

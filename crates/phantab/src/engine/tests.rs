@@ -104,7 +104,10 @@ impl Ext {
             hello["profile"] = json!(p);
         }
         ext.send(json!({ "hello": hello }));
-        assert_eq!(welcome_rx.await.unwrap(), json!({ "welcome": true, "events": phantab_cdp::EVENTS }));
+        assert_eq!(
+            welcome_rx.await.unwrap(),
+            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") })
+        );
         ext
     }
 
@@ -259,7 +262,7 @@ async fn fake_page(url: &str) -> Page {
 struct Fixture {
     engine: Arc<Engine>,
     windows: Arc<Recording>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 /// An engine whose configured profile has the bridge extension, so `requireBrowser` passes once an
@@ -352,7 +355,7 @@ fn fixture_profiles_with(
     let windows = Arc::new(windows);
     let engine =
         Engine::new(setup, Arc::clone(&windows) as Arc<dyn WindowControl>, crate::signin::Options::default());
-    Fixture { engine, windows, _dir: dir }
+    Fixture { engine, windows, dir }
 }
 
 /// [`fixture`] with one writer per site (`siteLock: exclusive`, docs/GUARDRAILS.md); the default shares it.
@@ -2398,4 +2401,100 @@ async fn a_script_marks_its_tab_until_it_closes_and_a_fill_marks_its_document() 
     assert!(e.document_filled(&reattached, 1_234));
     e.tab_ended(&usual(), 6, Some("removed"), None, None);
     assert!(!e.any_fill(&reattached));
+}
+
+/// A handover is refused while anything the next service could not carry on lives only in this one's
+/// memory: here an owner holding a page, then a secret a site showed back. Nothing reaches the extension
+/// and no file is written.
+#[tokio::test]
+async fn a_handover_is_refused_while_a_page_holds_what_the_next_service_cannot_carry() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, hidden(11)).await;
+    r.lock().paused = true;
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("the owner holds a page"), "{refused}");
+    r.lock().paused = false;
+    // A page handed to its owner with the debugger detached (SR-69) has its hand-back still to come.
+    r.lock().handed = true;
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("the owner holds a page"), "{refused}");
+    r.lock().handed = false;
+    r.lock().sign_in_blanking = true;
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("a sign-in or sign-up is on a page"), "{refused}");
+    r.lock().sign_in_blanking = false;
+    e.add_echo(&r, Arc::new(crate::signin::echo_for_test("hunter2-password", None)));
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("secret back"), "{refused}");
+    assert!(!ext.ops().iter().any(|op| op == "handover"), "{:?}", ext.ops());
+    assert!(!f.dir.path().join(handover::FILE).exists());
+    assert!(!e.handed.load(Ordering::SeqCst));
+}
+
+/// The going service arms each linked profile's extension, writes `handover.json` (the record, no token)
+/// and turns calls away from then on. The next service reads and deletes the file and, once the profile
+/// links, holds the same page ID on the same tab, re-hides its window and tells the extension the
+/// handover is done. Each client keeps what was left of its grace.
+#[tokio::test]
+async fn a_handed_over_page_keeps_its_id_in_the_next_service() {
+    let (f, ext) = connected(Recording::new()).await;
+    let r = rec(&f.engine, "a", FIXTURE, hidden(11)).await;
+    let out = f.engine.handover_out(vec![("session:a".to_owned(), Duration::from_secs(5))]).await.unwrap();
+    assert_eq!(out, json!({ "handedOver": 1 }));
+    let armed = ext.calls().into_iter().find(|(op, _)| op == "handover").expect("the extension is armed");
+    assert_eq!(armed.1, json!({ "ms": 60000 }));
+    let file = f.dir.path().join(handover::FILE);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains(&r.id) && !text.contains("token"), "{text}");
+    let late = PageService::call(f.engine.as_ref(), EngineMethod::Pages, json!({}), "a").await;
+    assert_eq!(err(late), crate::engine_api::HANDING_OVER);
+
+    let next = fixture(Recording::new());
+    std::fs::copy(&file, next.dir.path().join(handover::FILE)).unwrap();
+    let clients = next.engine.take_handover();
+    assert!(!next.dir.path().join(handover::FILE).exists(), "the file is taken once");
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0].0, "session:a");
+    assert!(clients[0].1 >= Duration::from_secs(5));
+    let ext2 = Ext::connect(next.engine.bridge()).await;
+    tokio::time::timeout(Duration::from_secs(5), next.engine.restored()).await.expect("restored in time");
+    let back = next.engine.find(&r.id).expect("the same page ID");
+    assert_eq!(back.lock().tab_id, Some(11));
+    assert!(back.lock().workspace);
+    let ops = ext2.ops();
+    assert!(ops.iter().any(|op| op == "attach"), "{ops:?}");
+    assert!(ops.iter().any(|op| op == "handoverDone"), "{ops:?}");
+    assert!(next.windows.calls().contains(&Call::Hide(NativeHandle(1))), "re-hidden");
+    let pages = PageService::call(next.engine.as_ref(), EngineMethod::Pages, json!({}), "a").await.unwrap();
+    assert!(pages.to_string().contains(&r.id), "{pages}");
+}
+
+/// The extension and the service ship as one version: the welcome's version is what makes an updated
+/// extension reload.
+#[test]
+fn the_extension_ships_the_crate_s_version() {
+    let manifest: Value = serde_json::from_str(include_str!("../../../../extension/manifest.json")).unwrap();
+    assert_eq!(manifest["version"], json!(env!("CARGO_PKG_VERSION")));
+}
+
+/// A `handover.json` older than two minutes is a crash's leftover: the next service removes it and takes
+/// nothing from it.
+#[tokio::test]
+async fn a_stale_handover_file_is_removed_and_not_taken() {
+    let f = fixture(Recording::new());
+    let file = f.dir.path().join(handover::FILE);
+    let stale = json!({
+        "format": 1, "written_ms": 1, "version": "0.0.0",
+        "records": [{
+            "id": "0f8e3c1a-2b4d-4e6f-8a9b-0c1d2e3f4a5b", "profile": "P", "profile_name": null, "owner": "a",
+            "owned": true, "mode": "shared-hidden", "tab_id": 11, "window_id": 3, "workspace": true,
+            "native": 1, "shown_once": false, "orphaned": false,
+        }],
+        "clients": [["session:a", 5]], "script_marks": [], "fill_marks": [], "echo_marks": [],
+    });
+    std::fs::write(&file, stale.to_string()).unwrap();
+    assert_eq!(f.engine.take_handover(), Vec::new());
+    assert!(!file.exists(), "the leftover is removed");
+    tokio::time::timeout(Duration::from_millis(200), f.engine.restored()).await.expect("nothing to wait for");
 }
