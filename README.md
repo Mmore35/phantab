@@ -401,6 +401,12 @@ Reasons, by status:
 | `failed` | `debug-logging` | Debug logging is on, which could print a typed value, so phantab fills nothing. |
 | `failed` | `error` | Anything else. |
 
+phantab reads a form's buttons ("Sign in", "Next", "Sign up", "Continue with …", "Forgot password") in
+English, Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese and Korean. In
+another language a password form with one submit button is still sent; one with several buttons ends in
+`no-clear-submit`, and a username-only first step in `not-sign-in-step`. `browser_sign_up` reads the
+same languages to tell a sign-up form from a sign-in form.
+
 `browser_sign_up` shares `not-ready`, `no-provider`, `ask-first`, `locked`, `provider-failed`,
 `refused`, `ambiguous`, `busy`, `stopped`, `owner-has-page` and `failed`. Three of them differ there:
 - `ambiguous`: more than one login is already saved for this site and username. `browser_sign_up`

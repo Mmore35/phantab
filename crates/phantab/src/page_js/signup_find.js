@@ -15,8 +15,14 @@
   };
   const CARD=/(^| )(card.?(number|num|no)|cc.?(number|num|exp)|cvv|cvc)( |$)/;
   const PAY=/\b(pay|payment|book|purchase|place (your |my )?order|buy|check.?out)\b/;
-  const JOIN=/sign.?up|regist|create.{0,12}account|new.?account|join|enrol|get.?started/;
-  const SIGNIN=/sign.?in|log.?in|log.?on/;
+  // JOIN and SIGNIN are three rows each, as signin_find.js has them: English; Spanish, French, German, Portuguese, Italian, Dutch and Russian; Japanese, Chinese and Korean. A word added to JOIN needs its sign-in word in SIGNIN, which keeps a made password out of a sign-in form.
+  const any=(...rows)=>({test:t=>rows.some(r=>r.test(t))});
+  const JOIN=any(/sign.?up|regist|create.{0,12}account|new.?account|join|enrol|get.?started/,
+    /registr|reg[ií]str|inscri|inscrev|iscriv|inschrijv|cadastr|регистр|crear.{0,12}cuenta|cr[ée]er.{0,12}compte|konto.{0,12}(erstell|anleg)|criar.{0,12}conta|crea.{0,12}account|account.{0,12}maken|создать.{0,12}(аккаунт|уч[её]тн)|nueva cuenta|nouveau compte|neues konto|nova conta|nuovo account|nieuw account|новый аккаунт|[úu]nete|unirse|rejoindre|rejoign|beitreten|junte-se|unisciti|word lid|присоедин/u,
+    /登録|新規|アカウント.{0,6}作成|注册|註冊|(创建|創建|建立).{0,6}[账帐帳賬]|가입|계정.{0,6}만들|加入/);
+  const SIGNIN=any(/sign.?in|log.?in|log.?on/,
+    /(?<![\p{L}\p{N}])(iniciar? sesi[oó]n|iniciar? sess[ãa]o|entrar?|acc[eé]d(er|ere|e|i)|aceder|acessar|ingresar?|se connecter|connexion|s['’]identifier|anmelden|einloggen|inloggen|войти|вход)(?![\p{L}\p{N}])/u,
+    /ログイン|サインイン|登录|登入|登錄|登陆|登陸|로그인/);
   const inputs=all('input').filter(shows);
   const passwords=inputs.filter(el=>type(el)==='password');
   const fresh=passwords.filter(el=>auto(el).includes('new-password'));

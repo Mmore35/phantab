@@ -379,6 +379,136 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         );
     }
 
+    case!(
+        "the words to go on, to sign up and to sign in another way are read in ten more languages",
+        async {
+            // What the finder makes of each form, put on a plain page: why it refuses or stops, else the label
+            // of the control it would press.
+            const FIND: &str = include_str!("../src/page_js/signin_find.js");
+            let user = "<input type=email name=email autocomplete=username>";
+            let pass = "<input type=password name=p autocomplete=current-password>";
+            let mut rows: Vec<(String, &str)> = Vec::new();
+            // A username step whose only button says "next": pressed. It was no sign-in step.
+            for go in [
+                "Siguiente",
+                "Suivant",
+                "Weiter",
+                "Avançar",
+                "Avanti",
+                "Volgende",
+                "Далее",
+                "次へ",
+                "下一步",
+                "다음",
+            ] {
+                rows.push((format!("<form action=/s>{user}<button>{go}</button></form>"), go));
+            }
+            // A password form with a button to sign in and one to sign up: the first. It was a wall.
+            for (go, up) in [
+                ("Iniciar sesión", "Registrarse"),
+                ("Se connecter", "S’inscrire"),
+                ("Anmelden", "Registrieren"),
+                ("Entrar", "Cadastre-se"),
+                ("Accedi", "Registrati"),
+                ("Inloggen", "Account aanmaken"),
+                ("Войти", "Зарегистрироваться"),
+                ("ログイン", "新規登録"),
+                ("登录", "注册"),
+                ("로그인", "회원가입"),
+            ] {
+                rows.push((
+                    format!("<form action=/s>{user}{pass}<button>{go}</button><button>{up}</button></form>"),
+                    go,
+                ));
+            }
+            // A password form whose only button makes an account: refused. It was pressed.
+            for up in [
+                "Crear cuenta",
+                "Créer un compte",
+                "Konto erstellen",
+                "Criar conta",
+                "Iscriviti",
+                "Registreren",
+                "Создать аккаунт",
+                "アカウントを作成",
+                "创建账号",
+                "계정 만들기",
+            ] {
+                rows.push((format!("<form action=/s>{user}{pass}<button>{up}</button></form>"), "sign-up"));
+            }
+            // No form, and beside "continue" a "continue with …": the plain one. It was a wall.
+            for (go, with) in [
+                ("Continuar", "Continuar con e-mail"),
+                ("Continuer", "Continuer avec un e-mail"),
+                ("Weiter", "Weiter mit E-Mail"),
+                ("Prosseguir", "Prosseguir com e-mail"),
+                ("Continua", "Continua con e-mail"),
+                ("Doorgaan", "Doorgaan met e-mail"),
+                ("Продолжить", "Продолжить через почту"),
+                ("次へ", "メールでログイン"),
+                ("下一步", "使用邮箱登录"),
+                ("계속", "이메일로 로그인"),
+            ] {
+                rows.push((
+                format!("<div>{user}<button type=button>{go}</button><button type=button>{with}</button></div>"),
+                go,
+            ));
+            }
+            // Japanese, Chinese and Korean match inside a label, so "send the verification code" holds the
+            // word for "verify": it is left for the button that signs in.
+            for (code, go) in
+                [("認証コードを送信", "ログイン"), ("获取验证码", "登录"), ("인증번호 받기", "로그인")]
+            {
+                rows.push((
+                format!(
+                    "<form action=/s>{user}{pass}<button type=button>{code}</button><button type=button>{go}</button></form>"
+                ),
+                go,
+            ));
+            }
+            // The check that keeps a newsletter box out reads those languages too, now that "next" is read.
+            for (news, go) in [
+                ("Suscríbete al boletín", "Siguiente"),
+                ("Abonnez-vous à l’infolettre", "Valider"),
+                ("Rundbrief abonnieren", "Weiter"),
+                ("Assine o boletim", "Avançar"),
+                ("Iscriviti", "Avanti"),
+                ("Nieuwsbrief", "Verder"),
+                ("Подписаться на рассылку", "Далее"),
+                ("メルマガ登録", "次へ"),
+                ("订阅", "下一步"),
+                ("뉴스레터 구독", "다음"),
+            ] {
+                rows.push((
+                format!(
+                    "<form action=/s><input type=email name=email placeholder=\"{news}\"><button>{go}</button></form>"
+                ),
+                "not-sign-in-step",
+            ));
+            }
+            // A whole word only: "Weiterleitung" (a redirect) is not "weiter", nor is ".com" Portuguese "with".
+            rows.push((
+                format!("<form action=/s>{user}<button>Weiterleitung</button></form>"),
+                "not-sign-in-step",
+            ));
+            rows.push((
+            format!("<form action=/s>{user}{pass}<button>Log in to example.com</button><button>Hilfe</button></form>"),
+            "Log in to example.com",
+        ));
+            let forms: Vec<&str> = rows.iter().map(|(form, _)| form.as_str()).collect();
+            let js = format!(
+                "()=>{{const find={FIND};return {}.map(h=>{{document.body.innerHTML=h;const o=find(),c=o.control;return o.report.refuse||o.report.wall||(c?c.innerText:'none');}});}}",
+                json!(forms)
+            );
+            let r = cx.open("blank").await;
+            let got = r.eval_main(&js).await;
+            let wrong: Vec<_> =
+                rows.iter().zip(got.as_array().unwrap()).filter(|((_, want), got)| got != want).collect();
+            assert!(wrong.is_empty(), "{} of {} forms: {wrong:#?}", wrong.len(), rows.len());
+            cx.lane.close(&r).await;
+        }
+    );
+
     case!("no form and no button: a wall, with no fetch", async {
         assert_eq!(cx.once("nobutton").await, status_reason("wall", "no-clear-submit"));
         assert_eq!(cx.requests().len(), 0);
