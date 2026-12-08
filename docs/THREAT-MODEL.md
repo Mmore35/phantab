@@ -1170,13 +1170,16 @@ meets the guard rule in `CONTRIBUTING.md`: its scope, its anchored words and a t
   `https_proxy`, as it does when the owner runs it; the service has them only if the client that
   started it did, SR-14, and a `proxy` in the Bitwarden config replaces them all) and never
   `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` or `NODE_TLS_REJECT_UNAUTHORIZED`, which would load code into
-  `bw` or weaken its certificate checks; `--nointeraction` (except `connect`'s `login`); stdin null
+  `bw` or weaken its certificate checks. phantab itself sets `NODE_USE_SYSTEM_CA=1`, so `bw` trusts the
+  operating system's certificate store as the owner's Chrome does (a network with TLS inspection or a
+  private authority); no value of it passes from the environment; `--nointeraction` (except `connect`'s `login`); stdin null
   (a sign-up's `create` and `edit` read the encoded login from a pipe, written whole and closed,
   SR-83) and stderr null; no window; a job object or process group killed with the call; stdout capped at 4 MiB
   in a zeroized buffer; the call's deadline, then `busy`. The list output is parsed at once and its
   bytes wiped, the parsed list is wiped when the call ends, and only the chosen item's wanted fields
   become `Secret`s. No `bw` text reaches a label or an error. *L1: the allow-list holds the proxies
-  and no `NODE_*` name; secrets are kept out of the copied environment. L3: the fake's logged
+  and no `NODE_*` name, and the one `NODE_*` variable a child has is phantab's; secrets are kept out of
+  the copied environment. L3: the fake's logged
   environment names; huge, malformed, failed and slow output.*
 - **SR-66** Ask-first: a page host on an ask-first site, or a chosen login with a URI naming one, gives
   `ask-first`; the page check runs before any `bw`. An approval opens only under the rules in

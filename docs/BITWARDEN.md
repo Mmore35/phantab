@@ -321,6 +321,14 @@ device. Pointing `dataDir` at an existing CLI folder reuses that login instead.
   Never `NODE_OPTIONS` (loads code into `bw`), `NODE_EXTRA_CA_CERTS` (trusts another certificate
   authority) or `NODE_TLS_REJECT_UNAUTHORIZED` (turns certificate checks off), no `APPDATA`, nothing
   of phantab's own;
+- `NODE_USE_SYSTEM_CA=1`, set by phantab on every `bw` and never taken from the service's environment:
+  Node then trusts the operating system's certificate store beside its own list, as Chrome and
+  Bitwarden's own apps do. That is what a network with TLS inspection or a private certificate authority
+  needs (a work laptop), and it adds no authority the machine does not already trust. Node reads the
+  variable from 22.19 and 24.6 on. **The pinned `bw` 2026.10.1 runs on Node 22.15.1, which ignores it**
+  (and, as a packaged binary, `NODE_OPTIONS` too), so on such a network that `bw` still fails with a
+  certificate error and the source answers `busy`; the setting starts to work with the first `bw` built
+  on a Node that reads it, with no change to phantab's environment rules;
 - stdin and stderr null, no window; a Windows job object or a unix process group, killed with the call
   (timeout, drop); `phantab_cdp::spawn_guard` held over the spawn (R13);
 - stdout capped at 4 MiB, read into a zeroized buffer;
@@ -441,7 +449,7 @@ What the pin buys:
 whether the session and password matched; never a value. The tests never run a real `bw` and never read
 a real Bitwarden folder.
 
-Covered: one exact login and its account key; the environment a child sees (proxies in, `NODE_*` out);
+Covered: one exact login and its account key; the environment a child sees (proxies in, `NODE_*` out but phantab's own `NODE_USE_SYSTEM_CA`);
 each entry by its own setting (a base-domain parent fits a subdomain, a host entry for a sibling, `http`,
 pattern and never entries do not; two base-domain fits are ambiguous; another site and a lookalike suffix
 are none); ambiguity, the account-name pick and held keys; a form that posts elsewhere; codes only when
@@ -550,7 +558,7 @@ changed phantab's environment (§ Running bw).
 | `get totp <id>` prints the code; it can fail (no key, premium required) | `commands/get.command.ts` | a failure is `code-not-saved`; the code must be 4 to 10 letters or digits |
 | `lock` destroys the session keys | `auth/commands/lock.command.ts` | `disconnect` runs it after removing the stored key |
 | `BITWARDENCLI_APPDATA_DIR` sets the data folder, else `APPDATA`/`XDG_CONFIG_HOME` | `service-container/service-container.ts` | always set to phantab's `dataDir`; `APPDATA` and `XDG_CONFIG_HOME` never passed |
-| Proxy: `http_proxy`, else `https_proxy` (lower case; any case on Windows), through `https-proxy-agent`; `NO_PROXY` and `ALL_PROXY` are not read | `platform/services/node-api.service.ts` | all eight proxy names pass; `NODE_*` never |
+| Proxy: `http_proxy`, else `https_proxy` (lower case; any case on Windows), through `https-proxy-agent`; `NO_PROXY` and `ALL_PROXY` are not read | `platform/services/node-api.service.ts` | all eight proxy names pass; `NODE_*` never (phantab sets `NODE_USE_SYSTEM_CA=1` itself) |
 
 ## Design decisions (2026-11-05)
 
@@ -573,6 +581,8 @@ phantab's security.
    Bitwarden's CLI.
 7. Proxies: the config's `proxy`, else the standard proxy variables from the service's environment,
    so from whichever client started the service (§ Running bw); `NODE_EXTRA_CA_CERTS`,
-   `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` never do.
+   `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` never do. The system's certificate store is
+   trusted through `NODE_USE_SYSTEM_CA=1`, which phantab sets and the pinned `bw`'s Node does not read
+   yet (§ Running bw).
 8. PIN unlock: deferred. The CLI has none (`cli-v2026.10.1`), so it would need phase 2 or a desktop-app
    bridge; desktop biometrics through the CLI is the same follow-up.

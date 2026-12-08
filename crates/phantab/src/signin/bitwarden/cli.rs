@@ -28,7 +28,8 @@ pub(crate) const OUTPUT_CAP: usize = 4 << 20;
 /// needs a proxy, as it does when the owner runs it). Not `APPDATA` or `XDG_CONFIG_HOME` (so the CLI can
 /// never fall back to the owner's other `bw` data), and none of `NODE_OPTIONS` (code injection),
 /// `NODE_EXTRA_CA_CERTS` (trusts another certificate authority) or `NODE_TLS_REJECT_UNAUTHORIZED` (turns
-/// certificate checks off): docs/BITWARDEN.md § Running bw.
+/// certificate checks off): docs/BITWARDEN.md § Running bw. No `NODE_*` name passes from the service's
+/// environment; the one `bw` gets, [`SYSTEM_CA_ENV`], phantab sets itself.
 ///
 /// Proxies, checked in bitwarden/clients `cli-v2026.10.1` (`apps/cli/src/platform/services/
 /// node-api.service.ts`): `bw` reads `http_proxy`, else `https_proxy`, lower case, and sends every request
@@ -61,6 +62,15 @@ pub(crate) const BW_ENV_ALLOWED: &[&str] = &[
 pub(crate) const DATA_DIR_ENV: &str = "BITWARDENCLI_APPDATA_DIR";
 pub(crate) const SESSION_ENV: &str = "BW_SESSION";
 pub(crate) const NO_INTERACTION_ENV: &str = "BW_NOINTERACTION";
+/// Tells Node to trust the operating system's certificate store beside its own list, as the owner's
+/// Chrome and Bitwarden's own apps do. Without it `bw` reaches no server on a network whose TLS is
+/// inspected or signed by a private authority (a work laptop). phantab sets it to `1` on every `bw`; a
+/// value in the service's environment never passes. It adds no authority the machine does not already
+/// trust, and turns no check off.
+///
+/// Node reads it from 22.19 and 24.6 on. The `bw` 2026.10.1 phantab pins runs on Node 22.15.1, which
+/// ignores it, so there it changes nothing: docs/BITWARDEN.md § Running bw.
+pub(crate) const SYSTEM_CA_ENV: &str = "NODE_USE_SYSTEM_CA";
 
 /// One `bw` command.
 pub(crate) struct Call<'a> {
@@ -114,7 +124,7 @@ impl std::fmt::Debug for Ran {
 }
 
 /// The environment of one `bw` child without its secrets: each allowed variable that is set, then
-/// phantab's own. On Windows, where `http_proxy` and `HTTP_PROXY` are one variable, a name is taken once.
+/// phantab's own ([`SYSTEM_CA_ENV`] among them). On Windows, where `http_proxy` and `HTTP_PROXY` are one variable, a name is taken once.
 /// A `proxy` in the config replaces every proxy variable the service has.
 pub(crate) fn bw_env(config: &Config, call: &Call<'_>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     bw_env_from(config, call, |name| std::env::var_os(name))
@@ -143,6 +153,7 @@ fn bw_env_from(
         env.push(("https_proxy".into(), proxy.into()));
     }
     env.push((DATA_DIR_ENV.into(), config.data_dir.clone().into_os_string()));
+    env.push((SYSTEM_CA_ENV.into(), "1".into()));
     if !call.interactive {
         env.push((NO_INTERACTION_ENV.into(), "true".into()));
     }
@@ -356,7 +367,7 @@ mod tests {
         for name in &all {
             assert!(
                 BW_ENV_ALLOWED.contains(&name.as_str())
-                    || [DATA_DIR_ENV, NO_INTERACTION_ENV].contains(&name.as_str()),
+                    || [DATA_DIR_ENV, NO_INTERACTION_ENV, SYSTEM_CA_ENV].contains(&name.as_str()),
                 "{name}"
             );
         }
@@ -390,6 +401,25 @@ mod tests {
             assert!(!BW_ENV_ALLOWED.iter().any(|n| n.eq_ignore_ascii_case(never)), "{never}");
         }
         assert!(BW_ENV_ALLOWED.iter().all(|n| !n.to_ascii_uppercase().starts_with("NODE_")));
+    }
+
+    /// Every `bw` is told to trust the system's certificate store, by phantab and with phantab's value:
+    /// what the service's environment says about it, or about any other `NODE_*` name, never passes.
+    #[test]
+    fn every_bw_trusts_the_system_store_and_no_node_variable_passes() {
+        let service = |name: &str| -> Option<std::ffi::OsString> {
+            Some(if name == SYSTEM_CA_ENV { "0".into() } else { format!("service-{name}").into() })
+        };
+        let login = Call { args: &["login"], interactive: true, ..Call::new(&[], None) };
+        for call in [Call::new(&["status"], None), login] {
+            let env: Vec<(String, String)> = bw_env_from(&config(), &call, service)
+                .into_iter()
+                .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()))
+                .collect();
+            let node: Vec<&(String, String)> =
+                env.iter().filter(|(k, _)| k.to_ascii_uppercase().starts_with("NODE_")).collect();
+            assert_eq!(node, [&(SYSTEM_CA_ENV.to_owned(), "1".to_owned())], "{env:?}");
+        }
     }
 
     #[test]

@@ -291,6 +291,7 @@ const ALLOWED: &[&str] = &[
     "BITWARDENCLI_APPDATA_DIR",
     "BW_NOINTERACTION",
     "BW_SESSION",
+    "NODE_USE_SYSTEM_CA",
 ];
 
 #[tokio::test]
@@ -299,6 +300,9 @@ async fn the_child_gets_a_small_environment() {
     f.control(&json!({}));
     assert_eq!(f.ask(vec!["password"]).await, json!({"status": "ok"}));
     for run in f.runs() {
+        // phantab's own: the one that has `bw` trust the system's certificate store.
+        let names = run["env"].as_array().unwrap();
+        assert!(names.iter().any(|n| n == "NODE_USE_SYSTEM_CA"), "{names:?}");
         for name in run["env"].as_array().unwrap() {
             let name = name.as_str().unwrap();
             // Windows may add its own per-process variables (`=C:` and the like) to every child.
