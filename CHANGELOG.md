@@ -32,6 +32,16 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   whole page. It now leaves out only another form that itself asks for a new password, and picks a
   field that is not a new password first. Any other second password field, a new password in the same
   form, in no form or in another frame, is still refused [29].
+- A site's own "I am human" box is a check for the owner, as on Amazon's `/checkpoint/continue`, which
+  has no provider frame and only the site's name for a title. `browser_show {verification:true}` said
+  "No verification check is on this page." there, and nothing popped up. Now it is a wall when nothing
+  else in its form asks to be filled, which pops up after its grace and goes back once the owner
+  continues the page, and a widget in a form of fields until it is ticked. Both the debugger's read and
+  the detached hand-off's `lookQuiet` see it. A "Keep me signed in" box is not one. Phantab still never
+  ticks it [31].
+- A click by selector in a hidden agent window was a DOM `click()`: an untrusted click at 0,0 with no
+  pointer events, which sites' bot checks score, and Amazon walled the owner's account pages after a
+  run of them. It is now the same pressed and released pointer as in every other window [31].
 - `browser_sign_in` refused Amazon's email step as `not-sign-in-step`: its Continue is a submit with
   no words of its own, named by `aria-labelledby`. A control's name now includes the text its
   `aria-labelledby` points to, as a screen reader reads it [33].
@@ -73,6 +83,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   and `change` [40].
 - A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
   test run; each run now has its own [40].
+
+### Changed
+- `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
+  what it still cannot hide (an emulated viewport's window size, a pointer with no path, a navigation's
+  `Sec-Fetch-Site`) [31].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
