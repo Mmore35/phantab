@@ -29,9 +29,11 @@ const PROTOCOL_TIMEOUT: Duration = Duration::from_secs(15);
 /// the screencast `keepRendering` starts does not raise it). When every core is busy, such as during
 /// another program's build, Windows gives a starved idle thread only a moment about every 4 s, so a new
 /// agent window's renderer took 5 to 20 s to answer, and opens failed with "Page.enable timed out." at
-/// 15 s (2026-12, a 16-core machine at 100%). The bridge's own limit for a command is 30 s
-/// ([`SEND_OP_TIMEOUT`]), so more than this gains nothing.
-const ATTACH_TIMEOUT: Duration = SEND_OP_TIMEOUT;
+/// 15 s (2026-12, a 16-core machine at 100%). It stays under the bridge's own limit for a command
+/// ([`SEND_OP_TIMEOUT`], 30 s): at an equal limit the bridge's timeout fires on the same tick, wins,
+/// and the open fails with "The phantab bridge did not answer send", without [`attach_failed`]'s words.
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(25);
+const _: () = assert!(ATTACH_TIMEOUT.as_secs() + 5 <= SEND_OP_TIMEOUT.as_secs());
 
 static NEXT_ROUTE: AtomicU64 = AtomicU64::new(1);
 
@@ -220,7 +222,7 @@ mod tests {
     fn an_attach_that_timed_out_says_why_and_still_reads_timed_out() {
         let e = attach_failed(CdpError::Timeout { method: "Page.enable".into() });
         assert!(
-            e.0.starts_with("Page.enable timed out. Chrome had not answered the tab after 30 s."),
+            e.0.starts_with("Page.enable timed out. Chrome had not answered the tab after 25 s."),
             "{}",
             e.0
         );
