@@ -57,7 +57,10 @@ fn link(bridge: &Arc<Bridge>) -> Ext {
 async fn extension(bridge: &Arc<Bridge>, instance: &str) -> Ext {
     let mut ext = link(bridge);
     ext.send(&json!({ "hello": { "version": "1.0.0", "protocol": 1, "instance": instance } })).await;
-    assert_eq!(ext.next().await, Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS })));
+    assert_eq!(
+        ext.next().await,
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
+    );
     ext
 }
 
@@ -581,7 +584,10 @@ async fn extension_in(bridge: &Arc<Bridge>, instance: &str, profile: &str) -> Ex
     let mut ext = link(bridge);
     let hello = json!({ "version": "1.0.0", "protocol": 1, "instance": instance, "profile": profile });
     ext.send(&json!({ "hello": hello })).await;
-    assert_eq!(ext.next().await, Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS })));
+    assert_eq!(
+        ext.next().await,
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
+    );
     ext
 }
 
@@ -787,7 +793,8 @@ async fn devtools_commands_are_relayed_only_with_the_setting() {
         let mut events = bridge.subscribe();
         let mut ext = link(&bridge);
         ext.send(&json!({ "hello": { "version": "1.0.0", "protocol": 1, "instance": "one" } })).await;
-        let mut welcome = json!({ "welcome": true, "events": phantab_cdp::EVENTS });
+        let mut welcome =
+            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") });
         if on {
             welcome["devTools"] = json!(true);
         }

@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 
-use crate::paths::BRIDGE_PROTOCOL;
+use crate::paths::{BRIDGE_PROTOCOL, MIN_BRIDGE_PROTOCOL};
 use crate::util::{js_seconds, js_string, lock, truthy};
 
 /// Chrome refuses larger host-to-extension messages.
@@ -941,7 +941,10 @@ impl Bridge {
         let Some(hello) = hello.filter(|h| truthy(h)) else { return Err(()) };
         let Some(instance) = hello.get("instance").and_then(Value::as_str) else { return Err(()) };
         let protocol = hello.get("protocol");
-        if protocol.and_then(Value::as_u64) != Some(BRIDGE_PROTOCOL) {
+        if !protocol
+            .and_then(Value::as_u64)
+            .is_some_and(|p| (MIN_BRIDGE_PROTOCOL..=BRIDGE_PROTOCOL).contains(&p))
+        {
             self.refuse(
                 conn,
                 None,
@@ -995,7 +998,10 @@ impl Bridge {
         // and forwards every event, which `receive` then drops; one that reads it forwards only these.
         // `devTools` (SR-90): declared only while the setting is on; without it the extension refuses the
         // developer-tools commands and forwards none of their events.
-        let mut welcome = json!({ "welcome": true, "events": phantab_cdp::EVENTS });
+        // `version`: an extension of another version reloads itself, once nothing would be lost, so
+        // Chrome runs the files an update installed.
+        let mut welcome =
+            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") });
         if self.dev_tools {
             welcome["devTools"] = Value::Bool(true);
         }

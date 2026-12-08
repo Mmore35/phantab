@@ -330,6 +330,9 @@ async fn rpc(svc: &Arc<Service>, req: Incoming) -> Result<Value, String> {
     let (Some(client), Some(method)) = (client.filter(|c| crate::util::client_id_ok(c)), method) else {
         return Err("Invalid method or client".to_owned());
     };
+    if svc.handing_over.load(Ordering::SeqCst) && method != Method::Status {
+        return Err(crate::engine_api::HANDING_OVER.to_owned());
+    }
     if svc.stopping.load(Ordering::SeqCst) && method != Method::Status {
         return Err("Browser service maintenance in progress. Retry after restart.".to_owned());
     }
