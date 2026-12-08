@@ -123,7 +123,9 @@ Windows x64 machine and on an Apple silicon Mac, then `release.sh upload <tag>` 
 - Two worktrees sharing one `CARGO_TARGET_DIR` overwrite each other's crates (Cargo names a workspace
   member's artifacts without its path), and a newer build from the other tree can look fresh: errors
   name items your tree has (`cannot find function`). `touch` your changed `.rs` files and build again,
-  or give each worktree its own target folder.
+  or give each worktree its own target folder. A test binary built there also keeps the other tree's
+  `env!("CARGO_MANIFEST_DIR")`, so it reads that tree's fixtures; removing that worktree mid-run fails
+  them with "The system cannot find the path specified." `cargo clean -p <member>` and run again.
 - A branch that merged another open PR's branch (to stack on it) can merge cleanly with local git and
   still read CONFLICTING on GitHub once the other PR lands: the two then have two merge bases, local
   `git merge` resolves both while GitHub uses one, and `CHANGELOG.md` is where they clash. Check with
