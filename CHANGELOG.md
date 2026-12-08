@@ -124,6 +124,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `browser_sign_up` refused a form on `www.example.com` that sends to `accounts.example.com`. A form may
   now send to any host of the page's registrable domain, by the Public Suffix List, as a saved login is
   matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site [54].
+- `browser_sign_in` and `browser_sign_up` read a form's buttons in English only: a "Siguiente" or
+  「ログイン」 button was no sign-in button, and a "Registrarse" form or a newsletter box was not told
+  apart. They now read Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese
+  and Korean too [55].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
