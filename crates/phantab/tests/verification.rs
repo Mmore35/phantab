@@ -621,6 +621,7 @@ async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
     let walls = [
         "/verify/word-check",
         "/verify/picture-check",
+        "/verify/picture-check-formless",
         "/verify/slider",
         "/verify/badge-asks",
         "/verify/robot-check",

@@ -85,7 +85,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   or a shop's "One more step to your order". Those words now make a check only beside a sign of one:
   a check's frame that shows, a shown element named for a captcha (reCAPTCHA's badge is not one; its
   picture challenge, once it shows, is), a picture addressed as a captcha in a form that asks for its
-  letters, or a page with three controls or fewer and no field to type into. So do the words that
+  letters (or beside a field when there is no form), or a page with three controls or fewer and no field to type into. So do the words that
   ask whether you are human inside a longer title, which a post named "Are you a robot?
   Introducing…" has, pictures of captchas and all. Cloudflare's own two titles and a title that is
   only those human words ("Verify you are human") are a check as before. Given up: a check a site

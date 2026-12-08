@@ -267,7 +267,8 @@ it tries not to earn one, by acting like the owner's own tab where Chrome lets i
   ("recaptcha" as a word of the name aside: its badge and terms line are on every page of a site
   that scores its visitors unseen; the picture challenge that reCAPTCHA puts up when it does ask
   is a frame of its own, and a mark once it shows); a shown picture with "captcha" in its address,
-  inside a form with a field to type into, which asks for what the picture shows (a picture
+  inside a form with a field to type into, which asks for what the picture shows, or in no form
+  within three parents of a field in no form, as a page that sends its answer by script has it (a picture
   anywhere else is an illustration, as a post about captchas shows them); or a page with at most
   three controls (`NEARLY_EMPTY`) and no field to type into, which is a page that waits, a slider
   or a lone button. An ordinary page under such a title is the agent's to use, as it is the
@@ -276,7 +277,7 @@ it tries not to earn one, by acting like the owner's own tab where Chrome lets i
   The rule gives something up, knowingly: a check a site draws itself under a loose title, with no
   provider's frame, nothing named for a captcha and more on the page than three controls or a
   field to type into (a slider inside the site's own navigation; a typed word check whose markup
-  says "puzzle", or whose picture sits in no form) is not recognised, and stays
+  says "puzzle", or whose picture sits in a form with no field of its own) is not recognised, and stays
   the agent's page as such a check under any other title always did. Before this rule the title
   alone took those, and every ordinary page with the words. A small page with no field (a two-button
   "Security check: was this you?") is still taken for a check.

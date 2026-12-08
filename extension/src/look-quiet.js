@@ -21,8 +21,9 @@ export const lookQuiet = () => {
   // title is a check only with a sign of one beside it (engine::verify::classify). captchaMark is one: a
   // shown element with "captcha" in its id, class or name (captcha_image, nocaptcha), or a shown picture
   // with it in its address (/captcha.php) inside a form that has a field to type into, which asks for
-  // what the picture shows. A picture anywhere else is an illustration: a post about captchas shows
-  // them, named for what they are (turkey_captcha.png). "recaptcha" as a word of a name is not counted
+  // what the picture shows, or, in no form, within three parents of a field in no form (a page that
+  // sends the answer by script). A picture anywhere else is an illustration: a post about captchas
+  // shows them, named for what they are (turkey_captcha.png). "recaptcha" as a word of a name is not counted
   // (grecaptcha-badge, g-recaptcha, googleRecaptcha; secure_captcha still is): Google's badge and its
   // terms line are on every page of a site that scores its visitors unseen, and ask nothing of a person.
   // When that reCAPTCHA does ask, its picture challenge shows in a frame of its own (/recaptcha/…/bframe),
@@ -31,9 +32,9 @@ export const lookQuiet = () => {
   // which a page that only waits, or asks for a slide or a press, has none of.
   const wallTitle = /^\s*just a moment[^\p{L}\p{N}]*$|^\s*attention required[^\p{L}\p{N}]*\|\s*cloudflare\s*$|^[^\p{L}\p{N}]*(are you (a )?(human|robot)|verify(ing)? you are (a )?human)[^\p{L}\p{N}]*$/iu.test(document.title);
   const looseTitle = !wallTitle && /just a moment|attention required|security check|one more step|are you (a )?(human|robot)|verify(ing)? you are (a )?human/i.test(document.title);
-  const typed = root => [...root.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]):not([type="range"]):not([type="file"]):not([type="color"]),textarea,[contenteditable="true"]')].some(e => !fields.includes(e) && !e.disabled && seen(e));
+  const typed = (root, loose) => [...root.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]):not([type="range"]):not([type="file"]):not([type="color"]),textarea,[contenteditable="true"]')].some(e => !fields.includes(e) && !e.disabled && seen(e) && !(loose && e.closest('form')));
   const typing = looseTitle && typed(document);
-  const asked = e => { const form = e.closest('form'); return !!form && typed(form); };
+  const asked = e => { const form = e.closest('form'); if (form) return typed(form); for (let p = e.parentElement, i = 0; p && p !== document.body && i < 3; p = p.parentElement, i++) if (typed(p, true)) return true; return false; };
   const named = e => [e.id, e.getAttribute('class'), e.getAttribute('name'), e.tagName === 'IMG' && asked(e) ? e.getAttribute('src') : ''].join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/(?<![a-z])g?re[-_ ]?captcha/gi, ' ');
   const asks = e => { const b = e.getBoundingClientRect(); return seen(e) && b.bottom + scrollY > 0 && b.right + scrollX > 0; };
   const captchaMark = looseTitle && ([...document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[name*="captcha" i],img[src*="captcha" i]')].some(e => seen(e) && /captcha/i.test(named(e))) || [...document.querySelectorAll('iframe[src*="/recaptcha/"][src*="/bframe"]')].some(asks));
