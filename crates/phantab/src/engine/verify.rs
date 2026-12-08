@@ -81,14 +81,14 @@ fn classify(state: &Value, visible_frame: bool) -> Seen {
     if total > 0 && empty == 0 {
         return Seen::Nothing;
     }
-    // A loose title ("Security check", "One more step") is on ordinary pages too, such as Google's
-    // "Security Checkup": a wall only with a sign of a check beside it, which is a check's frame that
-    // shows, an element named for a captcha or reCAPTCHA's picture challenge that shows (`captchaMark`),
-    // or a page with next to nothing on it and no field to type into (a page that waits, a slider, a
-    // lone button). What this gives up: a check a site draws itself under such a title, with nothing
-    // named for a captcha, no provider's frame, and a field to type into or more than three controls
-    // on the page, is not recognised and stays the agent's page, as one under any other title always
-    // was (`docs/ARCHITECTURE.md`).
+    // A loose title ("Security check", "One more step", "Are you a robot?" inside a longer title) is on
+    // ordinary pages too, such as Google's "Security Checkup" or a post about such checks: a wall only
+    // with a sign of a check beside it, which is a check's frame that shows, an element named for a
+    // captcha or reCAPTCHA's picture challenge that shows (`captchaMark`), or a page with next to nothing
+    // on it and no field to type into (a page that waits, a slider, a lone button). What this gives up: a
+    // check a site draws itself under such a title, with nothing named for a captcha, no provider's
+    // frame, and a field to type into or more than three controls on the page, is not recognised and
+    // stays the agent's page, as one under any other title always was (`docs/ARCHITECTURE.md`).
     let bare = usable <= NEARLY_EMPTY && !says("typing");
     let loose = says("looseTitle") && (visible_frame || says("captchaMark") || bare);
     if says("wallTitle") || loose {

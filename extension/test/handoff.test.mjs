@@ -83,3 +83,32 @@ test('a captcha mark is a name that says captcha, not reCAPTCHA, or a reCAPTCHA 
   assert.equal(mark(null, box(-10000, 'visible')), false, 'set above the page');
   assert.equal(mark(null, box(120, 'hidden')), false, 'in place and not shown');
 });
+
+// A title is a wall by itself only when no ordinary page has it. The words that ask whether you are
+// human are that as the whole title; inside a longer one, as a post about such checks has them, they
+// make a loose title, a check only beside a sign of one. The block is verify_state.js's own here too.
+test('the words that ask whether you are human are a wall title whole and a loose one inside a longer title', () => {
+  const source = readFileSync(new URL('../src/look-quiet.js', import.meta.url), 'utf8');
+  class HTMLElement {}
+  class HTMLIFrameElement extends HTMLElement {}
+  class HTMLFrameElement extends HTMLElement {}
+  const titled = title => {
+    const context = vm.createContext({ document: { title, querySelectorAll: () => [] }, HTMLElement, HTMLIFrameElement, HTMLFrameElement, chrome: { dom: { openOrClosedShadowRoot: () => null } } });
+    const { wallTitle, looseTitle } = vm.runInContext(`(() => { ${source.replace(/^export /m, '')}; return lookQuiet(); })()`, context);
+    return wallTitle ? 'wall' : looseTitle ? 'loose' : 'plain';
+  };
+  for (const title of ['Just a moment...', 'Attention Required! | Cloudflare', 'Are you a robot?', 'Are you human?', ' Verify you are human ', 'Verifying you are a human...', 'ARE YOU A ROBOT'])
+    assert.equal(titled(title), 'wall', title);
+  for (const title of [
+    'Are you a robot? Introducing "No CAPTCHA reCAPTCHA" | Example Search Central Blog',
+    'Example News - Are you a robot?',
+    'Please verify you are human',
+    'How we verify you are a human | Example Help',
+    'Just a moment while we sign you in',
+    'Security Checkup',
+    'One more step to your order',
+  ])
+    assert.equal(titled(title), 'loose', title);
+  for (const title of ['I, Robot (2004)', 'Human resources', 'Verify your email'])
+    assert.equal(titled(title), 'plain', title);
+});
