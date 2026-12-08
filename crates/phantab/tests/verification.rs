@@ -585,8 +585,9 @@ async fn a_page_the_owner_already_holds_stays_with_him() {
 /// same words around a captcha that shows are a wall, and so is a bare slider, and so is that shop page
 /// once its reCAPTCHA does ask and shows its picture challenge. The words that ask whether you are human
 /// go the same way inside a longer title: a post named "Are you a robot? Introducing…" is the agent's to
-/// read, and a news site's "… - Are you a robot?" around a press-and-hold is the owner's. What the rule
-/// gives up is pinned too: that slider inside the site's own links is not recognised.
+/// read, pictures of captchas and all (a picture's address counts only in a form that asks for what it
+/// shows), and a news site's "… - Are you a robot?" around a press-and-hold is the owner's. What the
+/// rule gives up is pinned too: that slider inside the site's own links is not recognised.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -617,7 +618,14 @@ async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
     // The same words around a captcha, around a slider with nothing else on the page, and around
     // reCAPTCHA's picture challenge once it shows (the shop page above keeps it hidden): the owner's.
     // So is a longer title that asks whether you are a robot, around a press-and-hold named for a captcha.
-    for path in ["/verify/word-check", "/verify/slider", "/verify/badge-asks", "/verify/robot-check"] {
+    let walls = [
+        "/verify/word-check",
+        "/verify/picture-check",
+        "/verify/slider",
+        "/verify/badge-asks",
+        "/verify/robot-check",
+    ];
+    for path in walls {
         let (walled, w, _) = lane.open("a", path).await;
         assert_eq!(walled["verification"]["state"], json!("checking"), "{path}: {walled}");
         assert_eq!(walled["verification"]["kind"], json!("wall"), "{path}: {walled}");

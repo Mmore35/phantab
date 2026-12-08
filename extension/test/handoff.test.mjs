@@ -84,6 +84,33 @@ test('a captcha mark is a name that says captcha, not reCAPTCHA, or a reCAPTCHA 
   assert.equal(mark(null, box(120, 'hidden')), false, 'in place and not shown');
 });
 
+// A picture's address says captcha on the check that asks for its letters, and on a post that shows what
+// captchas look like. Only the first is a mark: the picture sits in a form with a field to type into.
+test('a picture addressed as a captcha is a mark only in a form that asks for what it shows', () => {
+  const source = readFileSync(new URL('../src/look-quiet.js', import.meta.url), 'utf8');
+  class HTMLElement {}
+  class HTMLIFrameElement extends HTMLElement {}
+  class HTMLFrameElement extends HTMLElement {}
+  const shown = { rect: { width: 200, height: 60, bottom: 260, right: 220 }, style: { visibility: 'visible', display: 'block' } };
+  const mark = (src, form, id = '') => {
+    const picture = { id, tagName: 'IMG', disabled: false, getAttribute: name => (name === 'src' ? src : null), closest: () => form, ...shown };
+    picture.getBoundingClientRect = () => picture.rect;
+    const document = { title: 'Are you a robot? Introducing a check with no puzzle | Example Blog', querySelectorAll: s => (s.startsWith('[id*="captcha" i]') ? [picture] : []) };
+    const context = vm.createContext({ document, HTMLElement, HTMLIFrameElement, HTMLFrameElement, scrollX: 0, scrollY: 0, getComputedStyle: e => e.style, chrome: { dom: { openOrClosedShadowRoot: () => null } } });
+    return vm.runInContext(`(() => { ${source.replace(/^export /m, '')}; return lookQuiet(); })()`, context).captchaMark;
+  };
+  const field = { disabled: false, ...shown, getBoundingClientRect: () => shown.rect };
+  const asking = { querySelectorAll: () => [field] };
+  const search = { querySelectorAll: () => [] };
+  assert.equal(mark('/captcha.php?k=3', asking), true, 'beside the field that asks for its letters');
+  for (const src of ['/img/CAPTCHA.png', '/img/turkey_captcha.png', '/img/cat_captcha.png']) {
+    assert.equal(mark(src, null), false, `${src} in an article`);
+    assert.equal(mark(src, search), false, `${src} in a form with nothing to type into`);
+  }
+  assert.equal(mark('/img/reCAPTCHA_OldAPI.png', asking), false, 'named for reCAPTCHA');
+  assert.equal(mark('/img/letters.png', null, 'captcha_image'), true, 'named by its id, wherever it sits');
+});
+
 // A title is a wall by itself only when no ordinary page has it. The words that ask whether you are
 // human are that as the whole title; inside a longer one, as a post about such checks has them, they
 // make a loose title, a check only beside a sign of one. The block is verify_state.js's own here too.
@@ -97,11 +124,15 @@ test('the words that ask whether you are human are a wall title whole and a loos
     const { wallTitle, looseTitle } = vm.runInContext(`(() => { ${source.replace(/^export /m, '')}; return lookQuiet(); })()`, context);
     return wallTitle ? 'wall' : looseTitle ? 'loose' : 'plain';
   };
-  for (const title of ['Just a moment...', 'Attention Required! | Cloudflare', 'Are you a robot?', 'Are you human?', ' Verify you are human ', 'Verifying you are a human...', 'ARE YOU A ROBOT'])
+  for (const title of ['Just a moment...', 'Just a moment…', 'Attention Required! | Cloudflare', 'Are you a robot?', 'Are you human?', ' Verify you are human ', 'Verifying you are a human...', 'ARE YOU A ROBOT', '— Are you human? —', 'Are you a robot? 🤖'])
     assert.equal(titled(title), 'wall', title);
   for (const title of [
     'Are you a robot? Introducing "No CAPTCHA reCAPTCHA" | Example Search Central Blog',
     'Example News - Are you a robot?',
+    '「Are you a robot?」と表示される原因と対処法',
+    'Are you a robot? Введение в капчу',
+    'Verify you are human とは？',
+    'Just a moment 请稍候',
     'Please verify you are human',
     'How we verify you are a human | Example Help',
     'Just a moment while we sign you in',

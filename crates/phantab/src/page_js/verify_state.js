@@ -4,22 +4,27 @@
   const usable = [...document.querySelectorAll('a[href],button,select,textarea,input:not([type="hidden"]),[contenteditable="true"]')]
     .filter(e => !fields.includes(e) && !e.disabled && seen(e)).length;
   // A title only a check page has is a wall title: Cloudflare's own two and the words that ask whether
-  // you are human, each as the whole title ("Are you a robot?"). Words an ordinary page's title holds
+  // you are human, each as the whole title ("Are you a robot?"), read by its letters and digits in any
+  // script, so a title that goes on in Japanese is a longer one. Words an ordinary page's title holds
   // too make a loose title: Google's "Security Checkup", a shop's "One more step to your order", and the
   // human words inside a longer title, as a post named "Are you a robot? Introducing…" has them. A loose
   // title is a check only with a sign of one beside it (engine::verify::classify). captchaMark is one: a
-  // shown element with "captcha" in its id, class or name, or in a picture's address (captcha_image,
-  // nocaptcha, /captcha.php). "recaptcha" as a word of a name is not counted (grecaptcha-badge,
-  // g-recaptcha, googleRecaptcha; secure_captcha still is): Google's badge and its terms line are on
-  // every page of a site that scores its visitors unseen, and ask nothing of a person. When that
-  // reCAPTCHA does ask, its picture challenge shows in a frame of its own (/recaptcha/…/bframe), which
-  // waits hidden until then and is no frame the engine counts (signin::challenge_frame): shown, it is a
-  // mark too, read from its element here and never entered. typing is a shown field to type into, which
-  // a page that only waits, or asks for a slide or a press, has none of.
-  const wallTitle = /^\s*just a moment\W*$|^\s*attention required\W*\|\s*cloudflare\s*$|^\W*(are you (a )?(human|robot)|verify(ing)? you are (a )?human)\W*$/i.test(document.title);
+  // shown element with "captcha" in its id, class or name (captcha_image, nocaptcha), or a shown picture
+  // with it in its address (/captcha.php) inside a form that has a field to type into, which asks for
+  // what the picture shows. A picture anywhere else is an illustration: a post about captchas shows
+  // them, named for what they are (turkey_captcha.png). "recaptcha" as a word of a name is not counted
+  // (grecaptcha-badge, g-recaptcha, googleRecaptcha; secure_captcha still is): Google's badge and its
+  // terms line are on every page of a site that scores its visitors unseen, and ask nothing of a person.
+  // When that reCAPTCHA does ask, its picture challenge shows in a frame of its own (/recaptcha/…/bframe),
+  // which waits hidden until then and is no frame the engine counts (signin::challenge_frame): shown, it
+  // is a mark too, read from its element here and never entered. typing is a shown field to type into,
+  // which a page that only waits, or asks for a slide or a press, has none of.
+  const wallTitle = /^\s*just a moment[^\p{L}\p{N}]*$|^\s*attention required[^\p{L}\p{N}]*\|\s*cloudflare\s*$|^[^\p{L}\p{N}]*(are you (a )?(human|robot)|verify(ing)? you are (a )?human)[^\p{L}\p{N}]*$/iu.test(document.title);
   const looseTitle = !wallTitle && /just a moment|attention required|security check|one more step|are you (a )?(human|robot)|verify(ing)? you are (a )?human/i.test(document.title);
-  const named = e => [e.id, e.getAttribute('class'), e.getAttribute('name'), e.tagName === 'IMG' ? e.getAttribute('src') : ''].join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/(?<![a-z])g?re[-_ ]?captcha/gi, ' ');
-  const typing = looseTitle && [...document.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]):not([type="range"]):not([type="file"]):not([type="color"]),textarea,[contenteditable="true"]')].some(e => !fields.includes(e) && !e.disabled && seen(e));
+  const typed = root => [...root.querySelectorAll('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="image"]):not([type="reset"]):not([type="range"]):not([type="file"]):not([type="color"]),textarea,[contenteditable="true"]')].some(e => !fields.includes(e) && !e.disabled && seen(e));
+  const typing = looseTitle && typed(document);
+  const asked = e => { const form = e.closest('form'); return !!form && typed(form); };
+  const named = e => [e.id, e.getAttribute('class'), e.getAttribute('name'), e.tagName === 'IMG' && asked(e) ? e.getAttribute('src') : ''].join(' ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/(?<![a-z])g?re[-_ ]?captcha/gi, ' ');
   const asks = e => { const b = e.getBoundingClientRect(); return seen(e) && b.bottom + scrollY > 0 && b.right + scrollX > 0; };
   const captchaMark = looseTitle && ([...document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[name*="captcha" i],img[src*="captcha" i]')].some(e => seen(e) && /captcha/i.test(named(e))) || [...document.querySelectorAll('iframe[src*="/recaptcha/"][src*="/bframe"]')].some(asks));
   // Per kind, open shadow roots included, for sign-in's solved rule (pipeline::captcha_solved). `fields`

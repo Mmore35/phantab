@@ -84,12 +84,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   anywhere was taken for a verification check and handed to the owner: Google's "Security Checkup"
   or a shop's "One more step to your order". Those words now make a check only beside a sign of one:
   a check's frame that shows, a shown element named for a captcha (reCAPTCHA's badge is not one; its
-  picture challenge, once it shows, is), or a page with three controls or fewer and no field to type
-  into. So do the words that ask whether you are human inside a longer title, which a post named
-  "Are you a robot? Introducing…" has. Cloudflare's own two titles and a title that is only those
-  human words ("Verify you are human") are a check as before. Given up: a check a site draws itself
-  under one of those titles, with nothing named for a captcha and with a field to type into or more
-  than three controls on the page, is no longer recognised (`docs/ARCHITECTURE.md`) [59].
+  picture challenge, once it shows, is), a picture addressed as a captcha in a form that asks for its
+  letters, or a page with three controls or fewer and no field to type into. So do the words that
+  ask whether you are human inside a longer title, which a post named "Are you a robot?
+  Introducing…" has, pictures of captchas and all. Cloudflare's own two titles and a title that is
+  only those human words ("Verify you are human") are a check as before. Given up: a check a site
+  draws itself under one of those titles, with nothing named for a captcha and with a field to type
+  into or more than three controls on the page, is no longer recognised (`docs/ARCHITECTURE.md`)
+  [59].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
