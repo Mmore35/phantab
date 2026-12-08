@@ -118,6 +118,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` built on Node 22.19 or later trusts
   the certificates the system trusts. `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still
   kept out of `bw`'s environment [52].
+- `phantab bitwarden connect` in Git Bash on Windows asked its `yes` and then failed at the password,
+  which Windows cannot read hidden from that window. It now checks before its first question and stops
+  with the command to run in Windows Terminal, PowerShell or cmd [53].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
