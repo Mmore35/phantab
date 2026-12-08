@@ -63,7 +63,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   with the command to run in Windows Terminal, PowerShell or cmd [53].
 - `browser_sign_up` refused a form on `www.example.com` that sends to `accounts.example.com`. A form may
   now send to any host of the page's registrable domain, by the Public Suffix List, as a saved login is
-  matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site [54].
+  matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site, and
+  one case is now refused that was not: a page on a shared suffix's own host (`github.io`, `localhost`)
+  that sends to a name under it [54].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands

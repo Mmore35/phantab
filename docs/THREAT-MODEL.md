@@ -1219,7 +1219,8 @@ they apply; these are its own.
   `https`, every ancestor frame is the form's origin, and every action goes to the page's host or a
   host of the same registrable domain (the Public Suffix List with its private section, as a saved
   login is matched, SR-67: `www` may send to `accounts`), never another site, another name on a shared
-  suffix (`b.github.io` from `a.github.io`) or, from an IP address or `localhost`, any other host. A saved password is
+  suffix (`b.github.io` from `a.github.io`), a name under a shared suffix from the suffix's own host
+  (`a.github.io` from `github.io`) or, from an IP address or `localhost`, any other host. A saved password is
   reused only from the login saved for this exact origin and this exact username; a login for the
   parent domain or another username is not reused, more than one is `ambiguous`, and a
   master-password-reprompt login is `refused`. *L1: the URL and site checks; L3: reuse, ambiguity and
