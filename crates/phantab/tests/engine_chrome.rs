@@ -2620,6 +2620,7 @@ async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_pari
         ("b", "/sign-in/pay", "pay-button"),
         ("c", "/sign-in/card", "card-fields"),
         ("d", "/sign-in/card-in-form", "card-fields"),
+        ("e", "/sign-in/card-frame-split", "card-fields"),
     ] {
         let page = lane.open(client, path).await;
         let refused = lane.ok("sign_in", json!({ "pageId": page }), client).await;
