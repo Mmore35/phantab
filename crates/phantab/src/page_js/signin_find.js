@@ -91,9 +91,12 @@
   }
   if(!password&&passwords.length)report.wall='field-not-editable';
   // phantab: a card field counts only where sign-in types or presses: the forms of the fields it fills and of the control it presses, or this whole frame when one of those is in no form (or there is nothing to fill). A checkout keeps its card form beside a "returning customer" sign-in, and sign-in never touches that one. holds() answers the same for a frame's element: a payment provider's card frame inside the form is that form's card field.
+  const card=el=>auto(el).some(t=>t.startsWith('cc-')),cardNamed=el=>CARD.test(named(el));
   const forms=all('form'),home=el=>formOf(el)||forms.find(f=>inside(f,el))||null,touched=[password,code,username,control].filter(Boolean).map(home);
   const whole=!touched.length||touched.includes(null),ours=el=>whole||touched.some(f=>formOf(el)===f||inside(f,el));
-  report.cards=all('input,select').some(el=>ours(el)&&auto(el).some(t=>t.startsWith('cc-')))||inputs.some(el=>ours(el)&&CARD.test(named(el)));
+  report.cards=all('input,select').some(el=>ours(el)&&card(el))||inputs.some(el=>ours(el)&&cardNamed(el));
+  // phantab: cardAny is the same question without the scope: a card field anywhere in this document. It is for the frame above, which asks it about a frame inside the form it fills (pipeline.rs card_frame_inside): there this whole document is that form's card field, however the provider splits it into forms of its own. A document that keeps a receipt-email form beside its card fields reports cards false and cardAny true.
+  report.cardAny=all('input,select').some(card)||inputs.some(cardNamed);
   // By getAttribute, since form.action and form.method read an <input name=action> instead of the attribute.
   // phantab: an action it cannot resolve is not null (no action) but a mark the call refuses on.
   const action=()=>{const a=(control?attr.call(control,'formaction'):null)||(form?attr.call(form,'action'):null);if(!a||/^\s*javascript:/i.test(a))return null;try{return new URL(a,baseOf.call(form||document)).href;}catch{return {unresolved:true};}};

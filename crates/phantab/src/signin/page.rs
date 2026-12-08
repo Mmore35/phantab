@@ -264,7 +264,7 @@ mod tests {
     /// SHA-256 of each of [`SOURCES`], in its order. A deliberate change updates its line here (the
     /// failure prints the new list).
     const GOLDEN: &[(&str, &str)] = &[
-        ("signin_find.js", "124f5154a20e2796d41f9f66b3627ed7a5e3ea02fe3b0c5da125de543577475b"),
+        ("signin_find.js", "8572749e3adcdba5eaa5b90228701adebcbf12cc989c51bea615a59a7b169c65"),
         ("signin_fill.js", "2e472029d1d239e6a78e25ac333e484931b618defeb29e956b12d7172a6ad2df"),
         ("signin_aim.js", "05c929e482a8ffd3ccf33dd44f1981b2c9fedf228b1397f36cd92a878af2be9b"),
         ("signin_read_inputs.js", "00f7ac15d25370a411725233a145f010c8548067fd3bf941f5d12a8c99d4814a"),

@@ -557,6 +557,8 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         ("noform-card", "card-fields"),
         // A payment provider's card frame inside the form sign-in would fill.
         ("card-in-form", "card-fields"),
+        // The same frame, whose document keeps a receipt-email form of its own beside its card fields.
+        ("card-frame-split", "card-fields"),
         // A form without a button, pressed by one beside a card field in no form.
         ("card-by-button", "card-fields"),
         ("pay", "pay-button"),
