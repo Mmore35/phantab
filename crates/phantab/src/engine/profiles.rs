@@ -176,6 +176,20 @@ impl Engine {
     /// `full`, which leave opening it to the owner.
     pub(crate) async fn link_up(&self, profile: &Profile) -> EngineResult<()> {
         let bridge = self.bridge();
+        // A link that was up and dropped is not waited for: the extension brings it back by itself, often
+        // only after 20 s or more, and a call that waited ran into its client's limit, or hung (#62).
+        if !bridge.connected_in(profile)
+            && let Some((at, reason)) = self.st().checks.get(profile).and_then(|c| c.link_down.clone())
+        {
+            let whose = if **profile == *USUAL {
+                String::new()
+            } else {
+                format!(" in Chrome profile {}", self.profile_label(profile))
+            };
+            return Err(EngineError(format!(
+                "The phantab bridge{whose} disconnected at {at}: {reason}. It reconnects by itself, usually within a minute; try again then (phantab status says connected once it is back)."
+            )));
+        }
         if **profile == *USUAL {
             if bridge.wait_connected_in(USUAL, Duration::from_secs(10)).await {
                 return Ok(());

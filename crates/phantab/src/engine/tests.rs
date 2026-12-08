@@ -56,6 +56,16 @@ impl Ext {
 
     /// [`Ext::connect_as`] for an extension of `version`.
     async fn connect_version(bridge: &Arc<Bridge>, profile: Option<&str>, version: &str) -> Self {
+        Self::connect_worker(bridge, profile, version, "test").await
+    }
+
+    /// [`Ext::connect_version`] from the extension worker `instance`: a new one is a restarted worker.
+    async fn connect_worker(
+        bridge: &Arc<Bridge>,
+        profile: Option<&str>,
+        version: &str,
+        instance: &str,
+    ) -> Self {
         let (ours, theirs) = tokio::io::duplex(4 * 1024 * 1024);
         bridge.accept(ours);
         let (mut rd, mut wr) = tokio::io::split(theirs);
@@ -104,7 +114,7 @@ impl Ext {
             })
         };
         let ext = Self { calls, handler, out, tasks: vec![writer, reader] };
-        let mut hello = json!({ "version": version, "protocol": 1, "instance": "test" });
+        let mut hello = json!({ "version": version, "protocol": 1, "instance": instance });
         if let Some(p) = profile {
             hello["profile"] = json!(p);
         }
@@ -547,6 +557,44 @@ async fn a_tab_end_releases_its_record_a_disconnect_records_why_and_status_needs
     assert_eq!(status["connected"], false);
     assert!(last_disconnect(e).contains("closed the connection"));
     assert!(status["connectionPolicy"].as_str().unwrap().contains("never prompts"));
+}
+
+/// #62: a call made after the link dropped fails at once and says it dropped, when and why, not that
+/// the extension was never loaded; and `phantab.log` beside the runtime keeps each link up and down
+/// with its reason, and a new extension worker.
+#[tokio::test]
+async fn a_dropped_link_fails_a_call_at_once_and_the_log_keeps_each_up_and_down() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    ext.hang_up();
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let at = std::time::Instant::now();
+    let said = err(e.require_browser(&usual()).await);
+    assert!(at.elapsed() < Duration::from_secs(2), "it waited {:?} for the link", at.elapsed());
+    assert!(said.starts_with("The phantab bridge disconnected at "), "{said}");
+    assert!(said.contains("closed the connection") && !said.contains("Load unpacked"), "{said}");
+
+    let same = Ext::connect(e.bridge()).await;
+    e.require_browser(&usual()).await.unwrap();
+    drop(same);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let _new = Ext::connect_worker(e.bridge(), None, "1.0.0", "worker-2").await;
+    e.require_browser(&usual()).await.unwrap();
+
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    let lines: Vec<&str> = log.lines().map(|l| l.split_once(' ').unwrap().1).collect();
+    let down = "link down: the extension or its native host closed the connection";
+    assert_eq!(
+        lines,
+        [
+            "link up: extension 1.0.0, worker test",
+            down,
+            "link up: extension 1.0.0, worker test",
+            down,
+            "link up: extension 1.0.0, worker worker-2, a new extension worker (was test)",
+        ],
+        "{log}"
+    );
 }
 
 #[tokio::test]
