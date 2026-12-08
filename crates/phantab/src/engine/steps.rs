@@ -22,7 +22,7 @@ use super::record::Rec;
 use super::recover::Failed;
 use super::{Engine, PAGE_TEXT_LIMIT, cut};
 use crate::engine_api::{EngineError, EngineResult};
-use crate::page_js::{CLICK, SELECT_OPTIONS};
+use crate::page_js::SELECT_OPTIONS;
 use crate::util::js_string;
 
 /// The steps on an element, which wait for it first.
@@ -34,8 +34,6 @@ pub(super) struct Step<'a> {
     pub action: String,
     pub what: String,
     pub selector: String,
-    /// A hidden agent window, which paints no frames.
-    pub workspace: bool,
 }
 
 /// What a step needs before anything is sent: `act`'s refusal of a step whose arguments cannot work.
@@ -213,12 +211,11 @@ async fn element_step(p: &Page, signal: &Abort, frame: Option<&FrameId>, s: &Ste
     let said = |e: EngineError| unconfirmed(e, &s.what);
     let selector = s.selector.as_str();
     match s.action.as_str() {
-        // A hidden workspace delivers no animation frames, so it clicks the element itself. The locator
-        // click's own waits end on timers there (the sign-in's press uses it), but slowly, as a
-        // background tab's timers run about once a second.
-        "click" if s.workspace => {
-            p.eval_on_selector_in(frame, selector, CLICK).await.map_err(|e| said(e.into()))?;
-        }
+        // A person's press in every window, a hidden agent one too: pointer moved, pressed and released at
+        // the element, so the page gets trusted events with a point. A DOM `click()` here once (the window
+        // painted no frames then; `keepRendering` makes it paint) sent a bare untrusted click with no
+        // pointer events at 0,0, which bot checks score, and Amazon walled the owner's account pages
+        // after it (docs/ARCHITECTURE.md, "What a site can tell").
         "click" => abortable(signal, p.click_selector_in(frame, selector)).await.map_err(said)?,
         "fill" => {
             let text = text_to(s.args, "fill")?;

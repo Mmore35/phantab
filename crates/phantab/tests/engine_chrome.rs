@@ -1233,8 +1233,8 @@ async fn markup_that_shadows_dom_properties_cannot_silence_the_sensitive_check()
     // `querySelector` and `querySelectorAll` are its own inputs.
     let refused = lane.act("a", &a, json!({ "action": "click", "selector": "#next" })).await.unwrap_err();
     assert!(refused.starts_with(ASK), "{refused}");
-    // Enter in that form's field. `fill` puts the focus there: a click in a hidden window is a DOM click,
-    // which moves no focus, and Enter outside a field is not in the sensitive set.
+    // Enter in that form's field. `fill` puts the focus there, since Enter outside a field is not in the
+    // sensitive set.
     lane.act("a", &a, json!({ "action": "fill", "selector": "#number", "text": "4111" })).await.unwrap();
     let refused = lane.act("a", &a, json!({ "action": "press", "key": "Enter" })).await.unwrap_err();
     assert!(refused.starts_with(ASK), "{refused}");
@@ -1496,6 +1496,34 @@ async fn hover_and_hover_xy_open_a_menu_that_opens_on_hover() {
     lane.act("a", &a, json!({ "action": "hover_xy", "x": account["x"], "y": account["y"] })).await.unwrap();
     let snap = lane.snap("a", &a).await;
     assert!(element(&snap, "sign-out").is_some(), "open after hover_xy: {snap}");
+    lane.finish().await;
+}
+
+/// A selector click in a hidden agent window is a person's press, as everywhere else: the pointer moves
+/// there, presses and releases, so the page gets trusted events at the element's point. It was once a
+/// DOM `click()` there, a lone untrusted click at 0,0 with no pointer events, which sites' bot checks
+/// score: Amazon gated the owner's account pages after a run of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_selector_click_in_a_hidden_window_is_a_persons_press() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let a = lane.open("a", "/engine/press").await;
+    let snap = lane.snap("a", &a).await;
+    assert_eq!(snap["mode"], json!("shared-hidden"), "{snap}");
+    lane.act("a", &a, json!({ "action": "click", "selector": "#b" })).await.unwrap();
+    let snap = lane.snap("a", &a).await;
+    let said = text(&snap);
+    for seen in [
+        "pointermove:true",
+        "pointerdown:true",
+        "mousedown:true",
+        "pointerup:true",
+        "mouseup:true",
+        "click:true@point detail 1",
+    ] {
+        assert!(said.contains(seen), "{seen} missing: {said}");
+    }
     lane.finish().await;
 }
 

@@ -684,7 +684,7 @@ impl Default for Bridge {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct Incoming<'a> {
     #[serde(default)]
     id: Option<Value>,
@@ -709,6 +709,13 @@ struct Incoming<'a> {
     tab_open: Option<Value>,
     #[serde(default)]
     foreign: Option<Value>,
+}
+
+/// The `id` of a frame `Incoming` could not read, so that only its op fails.
+#[derive(Deserialize)]
+struct IdOnly {
+    #[serde(default)]
+    id: Option<Value>,
 }
 
 impl Bridge {
@@ -863,10 +870,27 @@ impl Bridge {
             if let Some(body) = frame {
                 if hello {
                     if let Some(profile) = self.link_of(conn) {
-                        // A frame that is not JSON can only come from a broken peer, so the link is
-                        // dropped.
-                        let Ok(m) = serde_json::from_slice::<Incoming>(&body) else { break };
-                        self.receive(&profile, m);
+                        match serde_json::from_slice::<Incoming>(&body) {
+                            Ok(m) => self.receive(&profile, m),
+                            // JSON that `Incoming` cannot hold: since serde_json 1.0.157 a
+                            // `result` or `params` holding an object whose first key is serde_json's
+                            // private RawValue marker, which a page can return through
+                            // `browser_evaluate`. Only that op fails; such an event is dropped.
+                            Err(_) => match serde_json::from_slice::<IdOnly>(&body) {
+                                Ok(IdOnly { id: Some(id) }) => self.receive(
+                                    &profile,
+                                    Incoming {
+                                        id: Some(id),
+                                        error: Some(json!("The extension's answer could not be read.")),
+                                        ..Incoming::default()
+                                    },
+                                ),
+                                Ok(IdOnly { id: None }) => {}
+                                // A frame that is not JSON can only come from a broken peer, so the
+                                // link is dropped.
+                                Err(_) => break,
+                            },
+                        }
                     }
                 } else {
                     hello = true;
