@@ -175,6 +175,7 @@ impl Rig {
 fn quick_options() -> PageOptions {
     PageOptions {
         protocol_timeout: Duration::from_millis(300),
+        attach_timeout: Duration::from_millis(300),
         default_timeout: Duration::from_millis(300),
         locator_timeout: Duration::from_millis(300),
         target_id: None,
@@ -220,6 +221,29 @@ async fn attach_enables_domains_in_order_and_never_network() {
     assert!(rig.mock.calls().iter().all(|c| !c.1.starts_with("Network.") && !c.1.starts_with("Audits.")));
     assert_eq!(rig.page.main_frame().unwrap(), FrameId::from("MAIN"));
     assert_eq!(rig.page.url(), "about:blank");
+}
+
+/// An attach whose renderer answers `Page.enable` late, after the per-command limit.
+async fn attach_with_slow_enable(attach_timeout: Duration) -> Result<Page, CdpError> {
+    let mock = Arc::new(Mock {
+        log: Mutex::new(Vec::new()),
+        events: Mutex::new(None),
+        handler: handler(|_, m, _| {
+            (m == "Page.enable").then(|| Reply::Later(Duration::from_millis(600), json!({})))
+        }),
+    });
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let transport: Arc<dyn Transport> = mock;
+    Page::attach(transport, None, rx, PageOptions { attach_timeout, ..quick_options() }).await
+}
+
+#[tokio::test]
+async fn attach_gives_its_set_up_commands_the_attach_timeout() {
+    // 600 ms is past the 300 ms protocol_timeout: within a 2 s attach_timeout the attach goes on.
+    let page = attach_with_slow_enable(Duration::from_secs(2)).await.unwrap();
+    assert_eq!(page.main_frame().unwrap(), FrameId::from("MAIN"));
+    let err = attach_with_slow_enable(Duration::from_millis(300)).await.unwrap_err();
+    assert_eq!(err.to_string(), "Page.enable timed out.");
 }
 
 #[tokio::test]

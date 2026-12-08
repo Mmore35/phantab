@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use phantab_cdp::{Page, PageOptions, RelayTransport, SessionId, TransportEvent};
+use phantab_cdp::{CdpError, Page, PageOptions, RelayTransport, SessionId, TransportEvent};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -23,6 +23,15 @@ use crate::util::lock;
 /// Network and Audits events are most of a heavy page's traffic through the extension, and nothing here
 /// enables or reads them. puppeteer's `protocolTimeout: 15000`.
 const PROTOCOL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// phantab: an attach's first commands (`Page.enable` and the rest) need the tab's renderer to answer.
+/// Chrome runs the renderer of a hidden window at idle priority (on Windows, `IDLE_PRIORITY_CLASS`;
+/// the screencast `keepRendering` starts does not raise it). When every core is busy, such as during
+/// another program's build, Windows gives a starved idle thread only a moment about every 4 s, so a new
+/// agent window's renderer took 5 to 20 s to answer, and opens failed with "Page.enable timed out." at
+/// 15 s (2026-12, a 16-core machine at 100%). The bridge's own limit for a command is 30 s
+/// ([`SEND_OP_TIMEOUT`]), so more than this gains nothing.
+const ATTACH_TIMEOUT: Duration = SEND_OP_TIMEOUT;
 
 static NEXT_ROUTE: AtomicU64 = AtomicU64::new(1);
 
@@ -168,6 +177,7 @@ impl Engine {
         }
         let options = PageOptions {
             protocol_timeout: PROTOCOL_TIMEOUT,
+            attach_timeout: ATTACH_TIMEOUT,
             popups_as_tabs: workspace,
             // An agent's page: a passkey request there is the owner's to answer.
             watch_passkeys: workspace,
@@ -181,15 +191,43 @@ impl Engine {
             }
             Err(e) => {
                 self.close_link(&link);
-                Err(e.into())
+                Err(attach_failed(e))
             }
         }
     }
 }
 
+/// An attach's error, with what a timeout there means: Chrome did not answer the tab's first commands
+/// in [`ATTACH_TIMEOUT`], most often because its renderer is starved (see there). The text keeps
+/// "timed out", which callers match.
+fn attach_failed(e: CdpError) -> EngineError {
+    if matches!(e, CdpError::Timeout { .. }) {
+        return EngineError(format!(
+            "{e} Chrome had not answered the tab after {} s. Chrome runs a tab in a hidden window at low \
+             priority, so a machine with every core busy can hold it up that long; try again when the \
+             machine is less busy.",
+            ATTACH_TIMEOUT.as_secs()
+        ));
+    }
+    e.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_attach_that_timed_out_says_why_and_still_reads_timed_out() {
+        let e = attach_failed(CdpError::Timeout { method: "Page.enable".into() });
+        assert!(
+            e.0.starts_with("Page.enable timed out. Chrome had not answered the tab after 30 s."),
+            "{}",
+            e.0
+        );
+        assert!(e.0.contains("try again when the machine is less busy"));
+        let other = attach_failed(CdpError::Other("Protocol error (Page.enable): nope".into()));
+        assert_eq!(other.0, "Protocol error (Page.enable): nope");
+    }
 
     #[test]
     fn an_older_extension_refusing_a_method_says_to_reload_it() {
