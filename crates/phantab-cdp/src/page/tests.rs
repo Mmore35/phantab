@@ -1978,6 +1978,41 @@ async fn a_covered_target_is_retried_for_a_second_then_reported() {
     assert_eq!(rig.mock.count("Input.dispatchMouseEvent"), 0);
 }
 
+/// A drag whose `to` selector Chrome refuses fails at once with Chrome's words, pressing nothing. It
+/// used to be retried until the locator timeout, which the engine then reported as a drag that "may
+/// still have landed".
+#[tokio::test]
+async fn a_drag_to_a_refused_selector_fails_at_once() {
+    let dom = dom_handler(Value::Null);
+    let refusing: Handler = Box::new(move |s, m, p| {
+        let f = p.get("functionDeclaration").and_then(Value::as_str).unwrap_or("");
+        if m == "Runtime.callFunctionOn"
+            && f.contains("querySelector.call")
+            && p["arguments"][0]["value"] == "#["
+        {
+            let thrown = json!({
+                "type": "object", "subtype": "error", "className": "DOMException", "objectId": "x",
+                "description": "SyntaxError: Failed to execute 'querySelector' on 'Document': '#[' is not a valid selector.",
+            });
+            return Reply::Ok(
+                json!({"result": thrown, "exceptionDetails": {"text": "Uncaught", "exception": thrown}}),
+            );
+        }
+        dom(s, m, p)
+    });
+    let opts = PageOptions { locator_timeout: Duration::from_secs(5), ..quick_options() };
+    let rig = Rig::with_options(refusing, opts).await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    let start = std::time::Instant::now();
+    let err = rig.page.drag_in(None, "#go", "#[").await.unwrap_err();
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    assert!(err.to_string().contains("'#[' is not a valid selector"), "{err}");
+    assert!(!err.is_timeout(), "{err:?}");
+    assert_eq!(calls_of(&rig, "querySelector.call").len(), 1, "asked once");
+    assert_eq!(mouse_events(&rig), Vec::<String>::new(), "nothing pressed");
+}
+
 /// The kinds of the mouse events sent, in order.
 fn mouse_events(rig: &Rig) -> Vec<String> {
     rig.mock
@@ -2214,16 +2249,21 @@ async fn without_the_node_at_the_point_the_hit_test_refuses_every_frame_box() {
 #[tokio::test]
 async fn fill_reads_in_the_isolated_world_and_writes_in_the_page_world() {
     let long = "x".repeat(120);
-    // (text in the field, value, the main world's writes, whether events follow them, the keys typed)
+    // (text in the field, value, the main world's writes, the events that follow them, the keys typed)
+    // A clear before typing is followed by an input, so a framework that holds the field's value (React)
+    // takes it before the focus; a clear that is the whole fill by a change too.
+    // A contenteditable's clear (through innerText) is followed by the same input.
     let cases = [
-        ("", "Ada", json!([""]), false, "Ada"),
-        ("Ad", "Ada", json!(["", "Ad"]), false, "a"),
-        ("xyz", "Ada", json!([""]), false, "Ada"),
-        ("Ada", "Ada", Value::Null, false, ""),
-        ("", long.as_str(), json!([long]), true, ""),
+        ("", "Ada", json!([""]), json!([]), "Ada", false),
+        ("Ad", "Ada", json!(["", "Ad"]), json!([]), "a", false),
+        ("xyz", "Ada", json!([""]), json!(["input"]), "Ada", false),
+        ("xyz", "Ada", json!([""]), json!(["input"]), "Ada", true),
+        ("xyz", "", json!([""]), json!(["input", "change"]), "", false),
+        ("Ada", "Ada", Value::Null, json!([]), "", false),
+        ("", long.as_str(), json!([long]), json!(["input", "change"]), "", false),
     ];
-    for (now, value, writes, events, keys) in cases {
-        let rig = Rig::new(dom_handler_with(Value::Null, json!({"editable": false, "text": now}))).await;
+    for (now, value, writes, events, keys, editable) in cases {
+        let rig = Rig::new(dom_handler_with(Value::Null, json!({"editable": editable, "text": now}))).await;
         rig.context(None, "MAIN", 7);
         rig.settle().await;
         rig.page.fill("#name", value).await.unwrap();
@@ -2251,9 +2291,16 @@ async fn fill_reads_in_the_isolated_world_and_writes_in_the_page_world() {
         assert_eq!(write["executionContextId"], 7, "the write alone is in the main world");
         assert_eq!(
             write["arguments"],
-            json!([{"objectId": "el-main"}, {"value": false}, {"value": writes}, {"value": events}])
+            json!([{"objectId": "el-main"}, {"value": editable}, {"value": writes}, {"value": events}])
         );
-        assert_eq!(ctx_of("Cannot focus"), world, "focus from the isolated world");
+        if value.is_empty() {
+            assert!(
+                calls_of(&rig, "Cannot focus").is_empty(),
+                "a clear alone types nothing, so needs no focus"
+            );
+        } else {
+            assert_eq!(ctx_of("Cannot focus"), world, "focus from the isolated world");
+        }
         assert_eq!(rig.mock.last("DOM.describeNode").unwrap().1, json!({"objectId": "el-world"}));
         assert_eq!(
             rig.mock.last("DOM.resolveNode").unwrap().1,

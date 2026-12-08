@@ -26,6 +26,16 @@ pub(crate) const VIEWER_ACTIONS_PER_SECOND: usize = 20;
 /// Pointer moves per second, counted apart from the actions: a drag across a slider sends a stream of
 /// them, and 30 a second keeps it smooth (the plan's POC 3).
 pub(crate) const VIEWER_MOVES_PER_SECOND: usize = 30;
+
+/// How long `browser_wait` looks for a selector or text when `seconds` is left out.
+const WAIT_FOR: Duration = Duration::from_secs(15);
+
+/// `browser_wait`'s time for a selector or text: the `seconds` asked for, at most 60 as a plain pause is,
+/// else [`WAIT_FOR`]. A fixed 15 s cut short every longer wait an agent asked for.
+fn wait_within(seconds: Option<f64>) -> Duration {
+    seconds.map_or(WAIT_FOR, |s| Duration::from_secs_f64(s.min(60.0)))
+}
+
 /// Room around a check in the zoomed view, in CSS pixels, so its edges and labels show.
 const ZOOM_PAD: f64 = 40.0;
 /// How far the zoom may enlarge a check; past this a phone shows JPEG blur, not detail.
@@ -647,8 +657,7 @@ impl Engine {
                 let label = label.clone();
                 let check_args = check_args.clone();
                 async move {
-                    poll_until(&page, &label, PRESENT, &check_args, Duration::from_secs(15), Some(&signal))
-                        .await
+                    poll_until(&page, &label, PRESENT, &check_args, wait_within(seconds), Some(&signal)).await
                 }
             })
             .await;
@@ -1220,6 +1229,14 @@ mod tests {
         // The page chose the covering element's id; nothing was sent, so the error stays as it is.
         let covered = format!("{}<div#timed out>, so the click was not sent.", phantab_cdp::COVERED_PREFIX);
         assert_eq!(unconfirmed(EngineError(covered.clone()), "click").0, covered);
+    }
+
+    #[test]
+    fn a_wait_for_a_selector_keeps_the_seconds_it_was_given() {
+        assert_eq!(wait_within(None), Duration::from_secs(15));
+        assert_eq!(wait_within(Some(40.0)), Duration::from_secs(40));
+        assert_eq!(wait_within(Some(2.5)), Duration::from_millis(2500));
+        assert_eq!(wait_within(Some(600.0)), Duration::from_secs(60));
     }
 
     #[test]

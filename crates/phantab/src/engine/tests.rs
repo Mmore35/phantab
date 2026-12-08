@@ -483,6 +483,8 @@ async fn multiple_pages_keep_the_site_lease_a_takeover_blocks_the_same_agent_and
     e.release_all("a").await.unwrap();
     assert!(b.lock().orphaned);
     assert!(!has(e, &d));
+    // What a refused shutdown names: every record left, oldest first, the orphan marked.
+    assert_eq!(e.remaining_pages(), [(b.id.clone(), true), (c.id.clone(), false)]);
     assert!(err(e.lock_site(&c, None)).contains("handoff"));
     e.adopt(&b.id, "c", true).unwrap();
     b.lock().paused = false;
@@ -1118,6 +1120,30 @@ async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     assert_eq!((read["frames"].clone(), read["framesUnread"].clone()), (json!(1), json!(0)));
     // The frame takes two reads (its box, then its contents); in turn with the main read that is three.
     assert!(took + Duration::from_millis(50) < delay * 3, "{took:?}");
+}
+
+/// SR-32's cut of a thrown error shortens a refused selector, not Chrome's words after it, so a long
+/// Playwright selector still gets the client's hint; any other long error is cut at the end, as before.
+#[test]
+fn a_long_refused_selector_is_cut_and_the_refusal_kept() {
+    let thrown = |message: String| {
+        EngineError::from(CdpError::Evaluation { name: Some("DOMException".into()), message, value: None })
+            .to_string()
+    };
+    let selector = format!("text={}", "a".repeat(400));
+    let head = "SyntaxError: Failed to execute 'querySelector' on 'Document': '";
+    let said = thrown(format!("{head}{selector}' is not a valid selector."));
+    assert_eq!(said.chars().count(), PAGE_TEXT_LIMIT, "{said}");
+    assert!(said.starts_with(&format!("{head}text=aaa")), "{said}");
+    assert!(said.ends_with("aaa…' is not a valid selector."), "{said}");
+    // A short one is whole, and a long error of another shape is cut at the end.
+    let short = format!("{head}text=a' is not a valid selector.");
+    assert_eq!(thrown(short.clone()), short);
+    let other = "b".repeat(400);
+    assert_eq!(thrown(other.clone()), other[..PAGE_TEXT_LIMIT]);
+    // A long tail after the refusal's words leaves nothing to shorten the selector for: cut at the end.
+    let tail = format!("{head}x' is not a valid selector. {}", "c".repeat(400));
+    assert_eq!(thrown(tail.clone()), tail.chars().take(PAGE_TEXT_LIMIT).collect::<String>());
 }
 
 // perf-ops-2: a refused argument or the page's own error comes back at once; a failure a detach may be
