@@ -2655,7 +2655,8 @@ async fn a_document_a_password_was_filled_into_runs_no_script() {
 /// typed. A button that reads as paying alone ("Pay now"), a card field in the form and a payment
 /// provider's card frame inside the form refuse in every mode, parity too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_parity_and_never_one_that_only_pays() {
+async fn sign_in_presses_a_sign_in_button_that_also_reads_as_paying_only_at_parity_and_never_one_that_only_pays()
+ {
     use phantab_testkit::sign_in::PASSWORD;
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
