@@ -921,6 +921,14 @@ fn read_after_sign_in(answer: &Value) -> bool {
     matches!(answer.get("status").and_then(Value::as_str), Some("submitted" | "next-step"))
 }
 
+/// Whether a snapshot's arguments ask to read on (`textFrom`, `elementsFrom`): that answer is a part of
+/// the page, shown as one.
+fn reads_on(arguments: Option<&serde_json::Map<String, Value>>) -> bool {
+    ["textFrom", "elementsFrom"]
+        .iter()
+        .any(|k| arguments.and_then(|a| a.get(*k)).is_some_and(|v| !v.is_null()))
+}
+
 /// `act`'s and `open`'s own `snapshot`, taken out of their arguments: whether the page's snapshot follows.
 fn snapshot_after(arguments: &mut serde_json::Map<String, Value>) -> Result<bool, String> {
     match arguments.remove("snapshot") {
@@ -1223,11 +1231,7 @@ impl Server {
         // `full` is this server's own: the service never sees it.
         let everything = method == "snapshot"
             && arguments.as_mut().and_then(|a| a.remove("full")) == Some(Value::Bool(true));
-        // A read-on of a snapshot (`textFrom`, `elementsFrom`) is a part of the page, read as one.
-        let reads_on = method == "snapshot"
-            && ["textFrom", "elementsFrom"]
-                .iter()
-                .any(|k| arguments.as_ref().and_then(|a| a.get(*k)).is_some_and(|v| !v.is_null()));
+        let reads_on = method == "snapshot" && reads_on(arguments.as_ref());
         // So are `act`'s `then` and `snapshot`.
         let plan = match (method, arguments.as_mut()) {
             ("act", Some(a)) => {

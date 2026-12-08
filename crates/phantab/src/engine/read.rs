@@ -674,13 +674,13 @@ fn read_on(
             let Some(list) = answer(i).and_then(|d| d.get("elements")).and_then(Value::as_array) else {
                 continue;
             };
-            let placed = |e: &Value| match frame(i) {
-                Some(f) => place(e, f, view),
-                None => {
-                    let mut e = e.as_object().cloned().unwrap_or_default();
-                    link_path(&mut e, &origins[0]);
-                    Value::Object(e)
+            let placed = |e: &Value| {
+                if let Some(f) = frame(i) {
+                    return place(e, f, view);
                 }
+                let mut e = e.as_object().cloned().unwrap_or_default();
+                link_path(&mut e, &origins[0]);
+                Value::Object(e)
             };
             let take = |p: Option<(u64, u64)>| p.map_or(0, |(_, n)| usize::try_from(n).unwrap_or(usize::MAX));
             controls.extend(list.iter().filter(|e| !is_link(e)).take(take(part.controls)).map(&placed));
@@ -976,8 +976,8 @@ mod tests {
     }
 
     impl Held {
-        fn new(origin: &'static str, lines: usize, controls: usize, links: usize) -> Self {
-            let text = (0..lines).map(|i| format!("{origin} line {i}")).collect::<Vec<_>>().join("\n");
+        fn new(origin: &'static str, rows: usize, controls: usize, links: usize) -> Self {
+            let text = (0..rows).map(|i| format!("{origin} line {i}")).collect::<Vec<_>>().join("\n");
             Self { origin, text, controls, links }
         }
 

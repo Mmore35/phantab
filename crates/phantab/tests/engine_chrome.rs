@@ -1111,9 +1111,9 @@ async fn a_snapshot_past_the_limits_says_where_the_rest_starts_and_reads_on_to_t
     assert_eq!(parts, 2);
     assert!(whole.trim_end().ends_with("END-OF-LONG-TEXT"), "{}", &whole[whole.len() - 200..]);
     for n in 1..=300 {
-        let line =
+        let para =
             format!("Paragraph {n:03} of the long text fixture, written to pass the snapshot text cap.");
-        assert_eq!(whole.matches(&line).count(), 1, "{line}");
+        assert_eq!(whole.matches(&para).count(), 1, "{para}");
     }
 
     // A page within the limits has no more, and past its end there is nothing.
