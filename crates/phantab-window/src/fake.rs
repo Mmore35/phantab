@@ -30,8 +30,8 @@ impl WindowControl for Noop {
     async fn hide(&self, _handle: NativeHandle) -> Result<()> {
         Ok(())
     }
-    async fn show(&self, _handle: NativeHandle, _maximize: bool) -> Result<()> {
-        Ok(())
+    async fn show(&self, _handle: NativeHandle, _maximize: bool) -> Result<bool> {
+        Ok(true)
     }
     async fn is_visible(&self, _handle: NativeHandle) -> Result<bool> {
         Ok(false)
@@ -89,6 +89,8 @@ struct RecordingState {
     hides_fail: bool,
     /// `show` fails, leaving the window as it was.
     shows_fail: bool,
+    /// `show` leaves the window behind another, as a desktop whose owner works in another app could.
+    shows_behind: bool,
 }
 
 impl Recording {
@@ -162,6 +164,11 @@ impl Recording {
         self.state().shows_fail = on;
     }
 
+    /// From now on, `show` succeeds but answers that the window is still behind another; `false` ends that.
+    pub fn show_behind(&self, on: bool) {
+        self.state().shows_behind = on;
+    }
+
     /// Every call so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.state().calls.clone()
@@ -223,7 +230,7 @@ impl WindowControl for Recording {
         Ok(())
     }
 
-    async fn show(&self, handle: NativeHandle, maximize: bool) -> Result<()> {
+    async fn show(&self, handle: NativeHandle, maximize: bool) -> Result<bool> {
         let mut state = self.record(Call::Show { handle, maximize });
         Self::known(&state, handle)?;
         if state.shows_fail {
@@ -235,7 +242,7 @@ impl WindowControl for Recording {
         if !state.visible.contains(&handle) {
             state.visible.push(handle);
         }
-        Ok(())
+        Ok(!state.shows_behind)
     }
 
     async fn keep_hidden(&self, handle: NativeHandle, on: bool) -> Result<()> {

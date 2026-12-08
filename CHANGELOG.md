@@ -43,13 +43,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. Those are now
   shown. A name with `pwd`, `cvv`, `cvc`, `cardnum` or `card_num` anywhere in it is hidden as
   before. So is one with `pass`, unless the word of the name it sits in is a whole ordinary word
-  (`passenger`, `passport`, `passage`, `passed`, `bypass`, `compass`): `passAgain`, `passagain`,
-  `passEdit` and `lobbyPass` stay hidden, though their letters spell `passage`, `passed` and
-  `bypass`, and a lower-case `bypassroute` or `compassheading` stays hidden with them. `otp`, `ssn`
-  and `secret` now count as a word of the name (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`),
-  so a lower-case name with one of them run into its middle is shown: `footprint` and
-  `businessname`, and also `myssnhere`. Newly hidden: a card number written with `cc` or with `no`
-  (`cc-number`, `ccnum`, `card_no`), which was shown [48].
+  (`passage`, `passed`, `bypass`, `compass`) or holds `passenger` or `passport` (`passengername`,
+  `epassport`): `passAgain`, `passagain`, `passEdit` and `lobbyPass` stay hidden, though their
+  letters spell `passage`, `passed` and `bypass`, and a lower-case `bypassroute` or
+  `compassheading` stays hidden with them. `otp`, `ssn` and `secret` now count as a word of the
+  name (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`), so a lower-case name with one of them
+  run into its middle is shown: `footprint` and `businessname`, and also `myssnhere`. Newly hidden:
+  a card number written with `cc` or with `no` (`cc-number`, `ccnum`, `card_no`), which was shown
+  [48].
 - An action on a control the page was still fetching failed after 1.6 s with "the page had stopped
   changing", whatever the wait asked for. The quiet time no longer counts until the document first
   goes idle (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps a request open.
@@ -140,6 +141,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   test run; each run now has its own [40].
 - `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
   `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
+- A hand-off's window (`browser_show`, a verification check) could open right behind the app the owner
+  was using, out of sight, while the result read as shown: Windows refuses a background program the
+  foreground, and Chrome's focus with it. The window now comes up above the owner's other windows
+  without taking their keyboard, even from their own Chrome window, and fills the screen without being
+  maximized. When something still covers it, its taskbar button flashes and the result says
+  `onScreen: false`, with a `note` on what to tell the owner [34].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
