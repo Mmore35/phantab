@@ -123,6 +123,10 @@ Windows x64 machine and on an Apple silicon Mac, then `release.sh upload <tag>` 
   the list changes.
 - A new MCP tool argument or description change must also go into the golden tool list in the tests
   (`crates/phantab/tests/`), which pins what `tools/list` answers.
+- Every page script (`crates/phantab/src/page_js/*.js`) is pinned by its SHA-256 in a unit test:
+  `GOLDEN` in `page_js/mod.rs`, or in `signin/page.rs` for the `signin_*` and `signup_*` files. After
+  editing one, run `cargo test -p phantab --lib page` and copy the hash the failure prints. The
+  real-Chrome tests do not run that check.
 - `env!("CARGO_MANIFEST_DIR")` outside tests puts the checkout's absolute path in a release binary;
   `--remap-path-prefix` does not reach it, and `scripts/release.sh`'s path gate refuses the build. Keep
   it under `#[cfg(test)]` or `#[cfg(debug_assertions)]`.
