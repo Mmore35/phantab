@@ -60,6 +60,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
   detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
   and reads the draft after `browser_resume` [36].
+- A closed page's hidden window, kept 30 s for its client's next open, was closed 30 s after the first
+  close of its tab instead of its own: a client still opening and closing pages after that lost the
+  window between a close and its next open, and waited for a new one. Each keep now ends on its own
+  timer. It made the Chrome lane's `a_kept_window_takes_each_next_page_of_its_client` fail on a busy
+  machine [37].
 - `browser_act` said only "not a valid selector" when an agent wrote a Playwright selector
   (`text=`, `:has-text()`, `>> nth=`), and listed every step form for a `["wait", ms]` step or a
   two-number `["scroll", 0, 400]`; agents retried by guessing. A refused Playwright selector, in
