@@ -88,6 +88,8 @@ all signin_fake_page a_code_shown_back_in_the_page_is_redacted_and_the_sign_in_g
 all lib signin::secret::tests::an_echo_redacts_each_form_found_by_its_digest_alone
 all lib engine::tests::after_an_echo_every_answer_is_redacted_and_the_tab_refuses_screenshots_until_it_closes
 chrome signin_echo an_echo_is_redacted_from_every_answer_and_the_sign_in_goes_on
+chrome signin_echo a_read_on_that_cuts_the_value_shown_back_shows_no_piece_of_it
+all lib engine::read::tests::a_part_that_cuts_a_value_shown_back_shows_no_piece_of_it
 chrome signin_echo a_fresh_attach_to_an_echoing_tab_is_still_redacted_and_refuses_screenshots
 # A page holds a password, a card number or a code in a field; a snapshot shows none of them (R8).
 chrome engine_chrome framed_forms_are_filled_by_selector_and_show_their_values_at_parity

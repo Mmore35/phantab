@@ -577,7 +577,8 @@ its anchored words and a test where it must not fire.
 - **SR-34** The page scripts read no `value` of an input
   or select, no textarea text, no frame that is not http(s), and keep the caps: 18000 text characters,
   180 elements, 500 shadow roots, 3 s per frame, reported through `framesUnread`, `framesSkipped` and
-  `elementsOmitted`. The caps are per call: a snapshot they cut says where the rest starts (`more`), and
+  `elementsOmitted`. The caps are per call: a snapshot whose text or controls they cut says where the
+  rest starts (`more`; a frame past the first 20 and a shadow root past 500 are not read on), and
   a call with its `textFrom` or `elementsFrom` reads the next part under the same caps and the same
   rules for what is read. A value SR-45 redacts is taken out of the text before the text is cut to a
   part, so no part starts or ends inside one and shows a piece of it. While a password is filled, reads and screenshots are blocked. The sign-in's scripts of
