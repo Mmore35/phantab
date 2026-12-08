@@ -464,7 +464,8 @@ with a hidden password (the password only in `unlock`'s child, never in argv, lo
 stores nothing), `connect` on a logged-out CLI (the password prompt never reached), `connect` showing the
 resolved program and its SHA-256 and stopping, with no `bw` run and nothing stored, unless the owner
 confirms, `phantab bitwarden connect` run as a binary with stdin not a terminal refusing before any `bw`
-runs, `status`, `disconnect`; `phantab bitwarden status` run as a binary under a raised core limit, with
+runs, and on Windows with stdin a mintty pseudo-terminal (Git Bash) refusing before its first question
+with the command to run, `status`, `disconnect`; `phantab bitwarden status` run as a binary under a raised core limit, with
 the fake reporting the 0 it inherited; a link on the configured path (a junction on Windows, a symbolic
 link on macOS) repointed to an identical copy while the owner types and the file it led to rewritten
 (which fails on Windows while held), with `status` started from the file held before the prompt and

@@ -217,15 +217,20 @@ async fn disconnect_with(config: Option<&Config>, vault: &dyn SessionVault) -> R
 /// the command to run in one that can. `exe` is this program.
 fn no_hidden_input(why: &std::io::Error, exe: Option<&Path>) -> String {
     let exe = exe.map_or_else(|| "phantab".to_owned(), |p| p.display().to_string());
-    // A path with a space needs quotes, and PowerShell runs a quoted path only after `&`.
-    let command = if exe.contains(' ') {
-        format!("& \"{exe}\" bitwarden connect\n(that is for PowerShell; in cmd leave the & out)")
+    // A path of these characters runs as written in PowerShell and in cmd. Any other is quoted, and the
+    // two quote differently: PowerShell runs a quoted path only after `&` and reads `$` and a backtick
+    // inside double quotes, so it gets single quotes (a `'` in the path doubled); cmd knows only double
+    // quotes, which a Windows path cannot hold.
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '\\' | '/' | ':' | '.' | '_' | '-');
+    let command = if exe.chars().all(plain) {
+        format!("  {exe} bitwarden connect")
     } else {
-        format!("{exe} bitwarden connect")
+        let single = exe.replace('\'', "''");
+        format!("  in PowerShell: & '{single}' bitwarden connect\n  in cmd: \"{exe}\" bitwarden connect")
     };
     format!(
         "connect reads your master password with the typing hidden, and it cannot here: {why}.\n\
-         Nothing was asked or changed. The command to run there:\n  {command}"
+         Nothing was asked or changed. The command to run there:\n{command}"
     )
 }
 
@@ -450,8 +455,8 @@ pub mod test_seams {
 mod tests {
     use super::{Path, no_hidden_input};
 
-    /// The refusal names the reason and a command the owner can paste: this program's path, quoted and
-    /// with PowerShell's `&` when it holds a space.
+    /// The refusal names the reason and a command the owner can paste: this program's path as it is, or
+    /// quoted for PowerShell and for cmd when it holds a character either reads as its own.
     #[test]
     fn the_refusal_in_a_window_without_hidden_input_gives_the_command_to_run() {
         let why = std::io::Error::new(std::io::ErrorKind::Unsupported, "standard input is not a console");
@@ -459,7 +464,14 @@ mod tests {
         assert!(plain.contains("standard input is not a console"), "{plain}");
         assert!(plain.ends_with("\n  /opt/phantab/phantab bitwarden connect"), "{plain}");
         let spaced = no_hidden_input(&why, Some(Path::new("/my apps/phantab")));
-        assert!(spaced.contains("\n  & \"/my apps/phantab\" bitwarden connect\n"), "{spaced}");
+        assert!(spaced.contains("\n  in PowerShell: & '/my apps/phantab' bitwarden connect\n"), "{spaced}");
+        assert!(spaced.ends_with("\n  in cmd: \"/my apps/phantab\" bitwarden connect"), "{spaced}");
+        // No space, and still not a path either shell runs as written.
+        let odd = no_hidden_input(&why, Some(Path::new(r"C:\Users\O'Brien\R&D\a$b(1)\phantab.exe")));
+        assert!(odd.contains(r"& 'C:\Users\O''Brien\R&D\a$b(1)\phantab.exe' bitwarden connect"), "{odd}");
+        assert!(odd.ends_with("in cmd: \"C:\\Users\\O'Brien\\R&D\\a$b(1)\\phantab.exe\" bitwarden connect"), "{odd}");
+        let windows = no_hidden_input(&why, Some(Path::new(r"C:\Tools\phantab-0.6\phantab.exe")));
+        assert!(windows.ends_with("\n  C:\\Tools\\phantab-0.6\\phantab.exe bitwarden connect"), "{windows}");
         assert!(no_hidden_input(&why, None).ends_with("\n  phantab bitwarden connect"));
     }
 }
