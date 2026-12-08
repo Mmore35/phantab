@@ -328,10 +328,15 @@ device. Pointing `dataDir` at an existing CLI folder reuses that login instead.
   Node then trusts the operating system's certificate store beside its own list, as Chrome and
   Bitwarden's own apps do. That is what a network with TLS inspection or a private certificate authority
   needs (a work laptop), and it adds no authority the machine does not already trust. Node reads the
-  variable from 22.19 and 24.6 on. **The pinned `bw` 2026.10.1 runs on Node 22.15.1, which ignores it**
-  (and, as a packaged binary, `NODE_OPTIONS` too), so on such a network that `bw` still fails with a
-  certificate error and the source answers `busy`; the setting starts to work with the first `bw` built
-  on a Node that reads it, with no change to phantab's environment rules;
+  variable from 22.19 on in its 22 line and from 24.6 on; 23 and 24.0 to 24.5 do not. Which Node runs
+  depends on the pinned shape (below):
+  - `node` and `bw.js` (npm, Homebrew) run on the Node you installed, so the setting works today when
+    that Node reads it;
+  - **the standalone `bw` 2026.10.1 carries Node 22.15.1, which ignores it** (and, as a packaged
+    binary, `NODE_OPTIONS` too). On such a network that `bw` still fails with a certificate error: a
+    failed `sync` is passed over and the local copy answers, and a command that needs the server is
+    `provider-failed`. The setting starts to work with the first standalone `bw` built on a Node that
+    reads it, with no change to phantab's environment rules;
 - stdin and stderr null, no window; a Windows job object or a unix process group, killed with the call
   (timeout, drop); `phantab_cdp::spawn_guard` held over the spawn (R13);
 - stdout capped at 4 MiB, read into a zeroized buffer;
@@ -586,7 +591,8 @@ phantab's security.
 7. Proxies: the config's `proxy`, else the standard proxy variables from the service's environment,
    so from whichever client started the service (§ Running bw); `NODE_EXTRA_CA_CERTS`,
    `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` never do. The system's certificate store is
-   trusted through `NODE_USE_SYSTEM_CA=1`, which phantab sets and the pinned `bw`'s Node does not read
-   yet (§ Running bw).
+   trusted through `NODE_USE_SYSTEM_CA=1`, which phantab sets; the standalone `bw` 2026.10.1 carries a
+   Node that does not read it yet, and a `bw.js` run by your own Node 22.19 or later does (§ Running
+   bw).
 8. PIN unlock: deferred. The CLI has none (`cli-v2026.10.1`), so it would need phase 2 or a desktop-app
    bridge; desktop biometrics through the CLI is the same follow-up.

@@ -51,13 +51,16 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   As before: a request an idle page starts later (a click that fetches) is not waited for, nor is a
   tab phantab did not open itself until it navigates, and on an idle page a wrong selector still fails
   after 1.5 s [50].
-- A snapshot of a page longer than its limits (180 controls, 6,000 characters of text) had no way to
+- A snapshot of a page longer than its limits (180 controls, 18,000 characters of text) had no way to
   the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
-  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change [51].
+  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change.
+  A password or code the site showed back is redacted before the text is cut, so no part shows a
+  piece of one, and no part starts or ends on half a character [51].
 - Sign-in through Bitwarden on a laptop whose network re-signs HTTPS with a company certificate: phantab
-  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` built on Node 22.19 or later trusts
-  the certificates the system trusts. `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still
-  kept out of `bw`'s environment [52].
+  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` that runs on Node 22.19 or later
+  (24.6 or later in the 24 line) trusts the certificates the system trusts. That is a `bw.js` run by
+  your own Node today; the standalone `bw` 2026.10.1 carries Node 22.15.1 and does not read it yet.
+  `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still kept out of `bw`'s environment [52].
 - `phantab bitwarden connect` in Git Bash on Windows asked its `yes` and then failed at the password,
   which Windows cannot read hidden from that window. It now checks before its first question and stops
   with the command to run in Windows Terminal, PowerShell or cmd [53].

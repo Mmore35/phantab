@@ -48,6 +48,7 @@ pub use seal::{request_digest, seal};
 #[cfg(test)]
 pub(crate) use secret::Secret;
 pub use secret::{Echo, Leftover, OnPage};
+pub(crate) use secret::{REDACTED, merge_spans};
 
 /// The [`Echo`] a sign-in that filled `password` and `code` leaves when the site shows it back, for the
 /// engine's tests.

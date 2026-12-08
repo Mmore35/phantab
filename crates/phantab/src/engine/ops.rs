@@ -511,8 +511,14 @@ impl Engine {
             && !new_password
             && r.on_page().is_none()
             && !self.echo_marked(&r);
+        // The text is redacted here, before it is cut to a part: a value that lies across the cut is
+        // no longer whole in the answer, where every other string is redacted.
+        let echoes = self.echoes();
         let data = self
-            .cdp(&r, None, |page, _| async move { read_page(&page, values, on).await.map_err(Failed::from) })
+            .cdp(&r, None, |page, _| {
+                let echoes = echoes.clone();
+                async move { read_page(&page, values, on, &echoes).await.map_err(Failed::from) }
+            })
             .await?;
         let mut out = Self::describe_reporting(&r);
         out.extend(data);
