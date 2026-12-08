@@ -871,6 +871,45 @@ fn connect_refuses_to_run_without_a_terminal() {
     assert_eq!(f.commands(), Vec::<String>::new(), "no bw ran");
 }
 
+/// A Git Bash (mintty) window is a terminal to Rust and no console to Windows, which cannot read a hidden
+/// line from it. `connect` says so before its first question, with the command to run, and runs no `bw`:
+/// it used to take the owner's `yes` and fail at the password.
+#[cfg(windows)]
+#[tokio::test]
+async fn connect_in_a_window_that_is_no_console_stops_before_its_first_question() {
+    use tokio::io::AsyncWriteExt as _;
+    let f = Fake::new();
+    f.control(&json!({"status": "locked"}));
+    std::fs::write(
+        f.dir.path().join("config.json"),
+        json!({"signInProvider": provider(&json!({}))}).to_string(),
+    )
+    .unwrap();
+    // What mintty gives a program as standard input: a pipe with the name of an msys pseudo-terminal,
+    // which is how Rust's `is_terminal` knows one.
+    let name = format!(r"\\.\pipe\msys-{:016x}-pty0-from-master", std::process::id());
+    let mut ours = tokio::net::windows::named_pipe::ServerOptions::new().create(&name).unwrap();
+    let theirs = std::fs::File::open(&name).unwrap();
+    ours.connect().await.unwrap();
+    // The answer to the question it must not get to.
+    ours.write_all(b"yes\r\n").await.unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_phantab"))
+        .args(["bitwarden", "connect"])
+        .env("PHANTAB_RUNTIME", f.dir.path())
+        .stdin(theirs)
+        .output()
+        .unwrap();
+    drop(ours);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("Type yes"), "asked before it knew it could read the password: {err}");
+    assert!(err.contains("not a Windows console"), "{err}");
+    let command = err.lines().last().unwrap_or_default();
+    assert!(command.contains("phantab") && command.contains("bitwarden connect"), "{err}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(f.commands(), Vec::<String>::new(), "no bw ran");
+}
+
 /// A link on the configured path (a junction on Windows, as Scoop's `current` is; a symbolic link on
 /// unix) is repointed to an identical copy while the owner types, and the file it led to is rewritten in
 /// place: the master password goes to the files the check after the prompt opened and hashed, started by

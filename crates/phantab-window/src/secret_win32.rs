@@ -128,7 +128,9 @@ fn hidden_mode(mode: CONSOLE_MODE) -> CONSOLE_MODE {
     )
 }
 
-pub(crate) fn read_hidden_line() -> std::io::Result<Zeroizing<String>> {
+/// Standard input's console handle and its mode, or `Unsupported` when it is not a Windows console. It
+/// changes nothing.
+pub(crate) fn console_input() -> std::io::Result<(windows::Win32::Foundation::HANDLE, CONSOLE_MODE)> {
     let not_console = || {
         std::io::Error::new(
             std::io::ErrorKind::Unsupported,
@@ -141,6 +143,11 @@ pub(crate) fn read_hidden_line() -> std::io::Result<Zeroizing<String>> {
     let mut mode = CONSOLE_MODE(0);
     // SAFETY: `mode` is a live out-parameter; a handle that is not a console makes the call fail.
     unsafe { GetConsoleMode(handle, &raw mut mode) }.map_err(|_| not_console())?;
+    Ok((handle, mode))
+}
+
+pub(crate) fn read_hidden_line() -> std::io::Result<Zeroizing<String>> {
+    let (handle, mode) = console_input()?;
     let restore = RestoreMode(handle, mode);
     let hidden = hidden_mode(mode);
     // SAFETY: the same console handle; `restore` puts the old mode back on every path.

@@ -243,7 +243,10 @@ and the CLI's environment).
 `phantab bitwarden connect | status | disconnect` (`crates/phantab/src/bitwarden.rs`). They read
 `config.json` and need no service.
 
-- `connect` is the owner's step, in a terminal window (stdin must be a terminal).
+- `connect` is the owner's step, in a terminal window (stdin must be a terminal). It checks before its
+  first question that it can read a hidden line there. In Git Bash's mintty, which Rust counts as a
+  terminal and Windows does not count as a console, it stops at once with the command to run in Windows
+  Terminal, PowerShell or cmd, and asks and changes nothing.
   - CLI logged out: `bw config server <server>` if set, then `bw login --raw` interactively, with
     `bw`'s own prompts (email, master password, two-step) on the owner's terminal.
   - CLI locked: phantab asks `Bitwarden master password (typing is hidden):` with echo off (Windows
