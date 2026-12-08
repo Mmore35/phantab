@@ -57,7 +57,10 @@ pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(60);
 const WATCH_KEEP: Duration = Duration::from_mins(17);
 
 /// The most controls a page with a loose title may offer and still be a check by that title alone: a
-/// check page shows its own box and a link or two, an ordinary page its navigation.
+/// check page shows its own box and a link or two, an ordinary page its navigation. A page with a field
+/// to type into is not one of these however small: it is a step of the site's own ("One more step to
+/// finish signing up": a code, Continue, Resend), and a check that asks for typed words shows by its
+/// captcha.
 const NEARLY_EMPTY: u64 = 3;
 
 /// What one look at a page found.
@@ -80,8 +83,13 @@ fn classify(state: &Value, visible_frame: bool) -> Seen {
     }
     // A loose title ("Security check", "One more step") is on ordinary pages too, such as Google's
     // "Security Checkup": a wall only with a sign of a check beside it, which is a check's frame that
-    // shows, a captcha that shows, or a page with next to nothing else on it.
-    let loose = says("looseTitle") && (visible_frame || says("captchaMark") || usable <= NEARLY_EMPTY);
+    // shows, an element named for a captcha that shows, or a page with next to nothing on it and no
+    // field to type into (a page that waits, a slider, a lone button). What this gives up: a check a
+    // site draws itself under such a title, inside its own navigation, with nothing named for a captcha
+    // and no provider's frame, is not recognised and stays the agent's page, as one under any other
+    // title always was (`docs/ARCHITECTURE.md`).
+    let bare = usable <= NEARLY_EMPTY && !says("typing");
+    let loose = says("looseTitle") && (visible_frame || says("captchaMark") || bare);
     if says("wallTitle") || loose {
         return Seen::Check(CheckKind::Wall);
     }
@@ -915,7 +923,16 @@ mod tests {
             s
         };
         assert_eq!(classify(&loose(12, false), false), Seen::Nothing);
+        // The edge the rule gives up: a slider a site draws inside four of its own links, with nothing
+        // named for a captcha, is not recognised (`verify/slider-in-page`).
         assert_eq!(classify(&loose(NEARLY_EMPTY + 1, false), false), Seen::Nothing);
+        // A small page with a field to type into is the site's own step ("One more step to finish
+        // signing up"), and a check again once something on it is named for a captcha.
+        let mut step = loose(NEARLY_EMPTY, false);
+        step["typing"] = json!(true);
+        assert_eq!(classify(&step, false), Seen::Nothing);
+        step["captchaMark"] = json!(true);
+        assert_eq!(classify(&step, false), Seen::Check(CheckKind::Wall));
         assert_eq!(classify(&loose(NEARLY_EMPTY, false), false), Seen::Check(CheckKind::Wall));
         assert_eq!(classify(&loose(0, false), false), Seen::Check(CheckKind::Wall));
         assert_eq!(classify(&loose(12, true), false), Seen::Check(CheckKind::Wall));
@@ -1007,7 +1024,8 @@ mod tests {
             "extension/src/look-quiet.js must hold the same block:
 {block}"
         );
-        assert!(QUIET.contains("return { wallTitle, looseTitle, captchaMark, fields:"));
+        assert!(block.contains("const typing = looseTitle &&"), "{block}");
+        assert!(QUIET.contains("return { wallTitle, looseTitle, captchaMark, typing, fields:"));
     }
 
     // SR-69: a check `lookQuiet` cannot see keeps its page attached, so the watcher's "nothing" there

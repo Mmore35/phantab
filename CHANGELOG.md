@@ -80,10 +80,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   and Korean too, the words for a button that pays among them: "Pagar ahora" or 「购买」 on a password
   form was pressed, and is now `pay-button` as "Pay now" is [55].
 - A page whose title held "security check", "one more step", "attention required" or "just a moment"
-  anywhere was taken for a verification check and handed to the owner: Google's "Security Checkup" or a
-  shop's "One more step to your order". Those words now make a check only beside a sign of one (a
-  check's frame or a captcha that shows, or a page with three controls or fewer). Cloudflare's own two
-  titles, matched whole, and a title that asks whether you are human are a check as before [59].
+  anywhere was taken for a verification check and handed to the owner: Google's "Security Checkup"
+  or a shop's "One more step to your order". Those words now make a check only beside a sign of one:
+  a check's frame that shows, a shown element named for a captcha (reCAPTCHA's badge is not one), or
+  a page with three controls or fewer and no field to type into. Cloudflare's own two titles,
+  matched whole, and a title that asks whether you are human are a check as before. Given up: a
+  check a site draws itself under one of those titles, inside its own navigation and with nothing
+  named for a captcha, is no longer recognised (`docs/ARCHITECTURE.md`) [59].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands

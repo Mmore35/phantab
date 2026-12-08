@@ -52,5 +52,5 @@ test('look-quiet.js is plain JavaScript whose function needs only the page', () 
   const document = { title: 'Just a moment...', querySelectorAll: () => [] };
   const context = vm.createContext({ document, HTMLElement, HTMLIFrameElement, HTMLFrameElement, chrome: { dom: { openOrClosedShadowRoot: () => null } } });
   const look = vm.runInContext(`(() => { ${source.replace(/^export /m, '')}; return lookQuiet(); })()`, context);
-  assert.deepEqual(JSON.parse(JSON.stringify(look)), { wallTitle: true, looseTitle: false, captchaMark: false, fields: { total: 0, empty: 0 }, usable: 0, frames: [], humanCheck: null });
+  assert.deepEqual(JSON.parse(JSON.stringify(look)), { wallTitle: true, looseTitle: false, captchaMark: false, typing: false, fields: { total: 0, empty: 0 }, usable: 0, frames: [], humanCheck: null });
 });

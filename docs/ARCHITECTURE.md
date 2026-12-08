@@ -250,9 +250,18 @@ it tries not to earn one, by acting like the owner's own tab where Chrome lets i
 - A title is a wall by itself only when no ordinary page has it: Cloudflare's "Just a moment..." and
   "Attention Required! | Cloudflare", whole, and the words that ask whether you are human. "Security
   check" and "One more step" are in ordinary titles too (Google's "Security Checkup"), so they count
-  only beside a sign of a check: a check's frame that shows, a captcha that shows, or a page with at
-  most three other controls (`NEARLY_EMPTY`). An ordinary page under such a title is the agent's to use,
-  as it is the owner's (`a_loose_title_is_a_check_only_beside_a_sign_of_one`).
+  only beside a sign of a check: a check's frame that shows; a shown element with "captcha" in its id,
+  class, name or picture's address ("recaptcha" aside: its badge and terms line are on every page of a
+  site that scores its visitors unseen, and a reCAPTCHA that asks shows by its frame); or a page with
+  at most three controls (`NEARLY_EMPTY`) and no field to type into, which is a page that waits, a
+  slider or a lone button. An ordinary page under such a title is the agent's to use, as it is the
+  owner's (`a_loose_title_is_a_check_only_beside_a_sign_of_one`). The rule gives something up,
+  knowingly: a check a site draws itself under a loose title, with no provider's frame, nothing named
+  for a captcha and more on the page than three controls or a field to type into (a slider inside the
+  site's own navigation; a typed word check whose markup says "puzzle") is not recognised, and stays
+  the agent's page as such a check under any other title always did. Before this rule the title alone
+  took those, and every ordinary page with the words. A small page with no field (a two-button
+  "Security check: was this you?") is still taken for a check.
 
 What a site can still tell, and why it stays:
 - A hidden agent window's viewport is emulated (1280x900) inside a window of another size, so

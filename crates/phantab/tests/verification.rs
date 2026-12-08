@@ -579,8 +579,11 @@ async fn a_page_the_owner_already_holds_stays_with_him() {
 }
 
 /// "Security check" is in ordinary titles too. A page of the site's own controls under one, as Google's
-/// "Security Checkup" is, is no check: the agent uses it, with no hand-off and no pop-up. The same words
-/// around a captcha that shows are a wall.
+/// "Security Checkup" is, is no check: the agent uses it, with no hand-off and no pop-up. Nor is a shop's
+/// "One more step to your order" that carries reCAPTCHA's badge and terms line, which every page of a
+/// site that scores its visitors unseen does, nor a sign-up's small last step with a code to type. The
+/// same words around a captcha that shows are a wall, and so is a bare slider. What the rule gives up is
+/// pinned too: that slider inside the site's own links is not recognised.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -593,14 +596,28 @@ async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
     let acted = lane.act("a", &a, json!({ "action": "click", "selector": "#review" })).await.unwrap();
     assert!(acted.get("verification").is_none(), "{acted}");
     assert!(lane.text("a", &a).await.contains("reviewed"));
-    assert!(lane.logged("markShown true", start).is_none(), "no pop-up: {:?}", lane.ext.timeline());
     lane.ok("close", json!({ "pageId": a }), "a").await;
+    for path in ["/verify/badge", "/verify/last-step"] {
+        let (opened, p, _) = lane.open("a", path).await;
+        assert!(opened.get("verification").is_none(), "{path}: {opened}");
+        let acted = lane.act("a", &p, json!({ "action": "click", "selector": "#go" })).await.unwrap();
+        assert!(acted.get("verification").is_none(), "{path}: {acted}");
+        assert!(lane.text("a", &p).await.contains("continued"), "{path}");
+        lane.ok("close", json!({ "pageId": p }), "a").await;
+    }
+    // Not recognised, and said so in docs/ARCHITECTURE.md: a slider inside the site's own links.
+    let (opened, s, _) = lane.open("a", "/verify/slider-in-page").await;
+    assert!(opened.get("verification").is_none(), "{opened}");
+    lane.ok("close", json!({ "pageId": s }), "a").await;
+    assert!(lane.logged("markShown true", start).is_none(), "no pop-up: {:?}", lane.ext.timeline());
 
-    // The same words around a captcha: the owner's.
-    let (walled, w, _) = lane.open("a", "/verify/word-check").await;
-    assert_eq!(walled["verification"]["state"], json!("checking"), "{walled}");
-    assert_eq!(walled["verification"]["kind"], json!("wall"), "{walled}");
-    lane.ok("close", json!({ "pageId": w }), "a").await;
+    // The same words around a captcha, and around a slider with nothing else on the page: the owner's.
+    for path in ["/verify/word-check", "/verify/slider"] {
+        let (walled, w, _) = lane.open("a", path).await;
+        assert_eq!(walled["verification"]["state"], json!("checking"), "{path}: {walled}");
+        assert_eq!(walled["verification"]["kind"], json!("wall"), "{path}: {walled}");
+        lane.ok("close", json!({ "pageId": w }), "a").await;
+    }
     lane.finish().await;
 }
 
