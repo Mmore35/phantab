@@ -85,6 +85,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. It now goes by the
   words of the name, so those are shown and `userPassword`, `user_pass`, `otpCode`, `cardNumber`,
   `cvv2` and `ssn` are hidden as before [48].
+- An action on a control the page was still fetching failed after 1.6 s with "the page had stopped
+  changing", whatever the wait asked for. The quiet time no longer counts while the document has a
+  request in flight (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps one open.
+  On an idle page a wrong selector still fails after 1.5 s [50].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
