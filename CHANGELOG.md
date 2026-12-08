@@ -114,6 +114,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A snapshot of a page longer than its limits (180 controls, 6,000 characters of text) had no way to
   the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
   `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change [51].
+- Sign-in through Bitwarden on a laptop whose network re-signs HTTPS with a company certificate: phantab
+  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` built on Node 22.19 or later trusts
+  the certificates the system trusts. `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still
+  kept out of `bw`'s environment [52].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
