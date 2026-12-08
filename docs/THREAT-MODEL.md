@@ -1064,8 +1064,9 @@ its anchored words and a test where it must not fire.
   reports its env; a grandchild is gone after timeout.*
 - **SR-45** Sign-in keeps these page guards: HTTPS at every level, GET-with-password blocked,
   pay, sign-up and new-password refused (each read from the forms sign-in types into or presses and
-  the frame they are in, a card frame inside such a form included, never from a form or frame it does
-  not touch), `moved` re-check, owner-has-page re-check, the echo sweep,
+  the frame they are in, a card frame inside such a form included (a card field anywhere in that
+  frame's document; while the frame's place cannot be read the answer is `not-ready`), never from a
+  form or frame it does not touch), `moved` re-check, owner-has-page re-check, the echo sweep,
   and stopped hosts checked before the provider is asked (the stops only under `guardrails: full`, as
   SR-46 says). phantab adds: the report's frame URL and ancestor origins must match Chrome's frame
   tree; the sweep looks for the code too; and a page left unconfirmed stays refused until every frame
