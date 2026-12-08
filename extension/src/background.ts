@@ -113,6 +113,7 @@ interface Args {
   accept?: boolean;
   promptText?: string;
   handed?: boolean;
+  window?: boolean;
 }
 interface ServiceMessage { welcome?: unknown; version?: unknown; events?: unknown; devTools?: unknown; refused?: unknown; id?: unknown; op?: string; args?: Args }
 /** The CDP event params this worker reads itself; everything else is passed through untouched. */
@@ -583,9 +584,12 @@ const ops: Record<string, (args: Args) => unknown> = {
     else await chrome.tabs.remove(tabId);
     return {};
   },
-  async focus({ tabId }) {
+  // `window: false` leaves the window's focus alone: on Windows the service already put the shown agent
+  // window above the owner's others, and focusing it here would take the owner's typing whenever they work
+  // in another Chrome window.
+  async focus({ tabId, window = true }) {
     const t = (await chrome.tabs.update(tabId, { active: true }))!;
-    await chrome.windows.update(t.windowId, { focused: true });
+    if (window) await chrome.windows.update(t.windowId, { focused: true });
     return {};
   },
   // Show and hide on macOS, where agent windows are minimized rather than hidden by the OS (docs/MAC.md).

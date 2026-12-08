@@ -23,6 +23,8 @@ zeroize = "1"
 windows = { version = "0.62", features = [
   "Wdk_System_Threading",
   "Win32_Foundation",
+  # MonitorFromWindow and GetMonitorInfoW, from user32 like the rest: a hand-off fills its own display.
+  "Win32_Graphics_Gdi",
   # secure_dir (THREAT-MODEL SR-10): the runtime dir's owner and protected DACL.
   "Win32_Security",
   "Win32_Security_Authorization",
