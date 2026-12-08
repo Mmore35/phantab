@@ -26,15 +26,15 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `browser_sign_in` answered `busy` again and again with the built-in Bitwarden source on a slow
   machine. A `bw sync` that did not finish left the local copy old, so every call started another one,
   which used the time the login list after it needed. A sync that does not finish is not started again
-  for that vault until `syncAfterSeconds` has passed, so the next call has its whole time for the list.
+  for that vault until `syncAfterSeconds` has passed, so the next call has its whole time for the list [57].
 - An `ambiguous` sign-in could not be settled: `account` had to be the item's exact name in Bitwarden,
   which the agent is never shown and the owner rarely knows. `account` now also matches a login's
   username, the email the owner signs in with, with case ignored. The answer still carries only the
-  count.
+  count [57].
 - Reads on a heavy page in a hidden window failed again and again with "Page.createIsolatedWorld timed
   out." when every core was busy (the idle-priority renderer of [43], after each navigation). That
   command now gets the attach's 25 s, and a command that times out says why and that a reload does not
-  help.
+  help [57].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
