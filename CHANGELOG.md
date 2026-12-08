@@ -73,6 +73,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   and `change` [40].
 - A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
   test run; each run now has its own [40].
+- `browser_sign_in` refused a sign-in form that shares its page with a card form (a store checkout's
+  returning-customer sign-in), a payment provider's card frame, or a sign-up widget in another frame,
+  as `card-fields` or `new-password`. It now reads those signs only from the form and the frame it
+  fills; a form that itself takes a card or asks for a new password is still refused [46].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
