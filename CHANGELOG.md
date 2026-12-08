@@ -26,10 +26,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   site where it must not fire [45].
 
 ### Fixed
-- `browser_sign_in` refused a sign-in form that shares its page with a card form (a store checkout's
-  returning-customer sign-in), a payment provider's card frame, or a sign-up widget in another frame,
-  as `card-fields` or `new-password`. It now reads those signs only from the form and the frame it
-  fills; a form that itself takes a card or asks for a new password is still refused [46].
+- `browser_sign_in` refused a password form that shares its page with a card form (a store checkout's
+  returning-customer sign-in), a payment provider's card frame beside it, or a sign-up widget in
+  another frame, as `card-fields` or `new-password`. It now reads those signs only from the forms it
+  types into or presses and the frame they are in. A form that takes a card itself, in a field of its
+  own or in a provider's frame inside it, or that asks for a new password is still refused, and so is
+  a step without a password field (an email or a code) beside a sign-up form. A code step no longer
+  types the username into a field of another form [46].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands

@@ -1062,8 +1062,9 @@ meets the guard rule in `CONTRIBUTING.md`: its scope, its anchored words and a t
   tree is killed (Windows job object with kill-on-close; macOS process group). *L3: fake provider
   reports its env; a grandchild is gone after timeout.*
 - **SR-45** Sign-in keeps these page guards: HTTPS at every level, GET-with-password blocked,
-  pay, sign-up and new-password refused (each read from the form and the frame sign-in fills, never
-  from a form or frame it does not type into), `moved` re-check, owner-has-page re-check, the echo sweep,
+  pay, sign-up and new-password refused (each read from the forms sign-in types into or presses and
+  the frame they are in, a card frame inside such a form included, never from a form or frame it does
+  not touch), `moved` re-check, owner-has-page re-check, the echo sweep,
   and stopped hosts checked before the provider is asked (the stops only under `guardrails: full`, as
   SR-46 says). phantab adds: the report's frame URL and ancestor origins must match Chrome's frame
   tree; the sweep looks for the code too; and a page left unconfirmed stays refused until every frame

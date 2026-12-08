@@ -32,16 +32,13 @@
   const codes=inputs.filter(el=>['text','tel','number','password'].includes(type(el))&&isCode(el)&&editable(el));
   const code=codes[0]||null;
   const hinted=el=>auto(el).includes('username')||auto(el).includes('email')||type(el)==='email'||USER.test(named(el));
-  const texts=inputs.filter(el=>['text','email','tel'].includes(type(el))&&editable(el)&&!isCode(el)&&!SEARCH.test(named(el))&&type(el)!=='search'&&(!password||el.form===password.form));
+  const texts=inputs.filter(el=>['text','email','tel'].includes(type(el))&&editable(el)&&!isCode(el)&&!SEARCH.test(named(el))&&type(el)!=='search'&&(!(password||code)||el.form===(password||code).form));
   const before=password?texts.filter(el=>el.compareDocumentPosition(password)&Node.DOCUMENT_POSITION_FOLLOWING).pop():null;
   const username=texts.find(el=>auto(el).includes('username'))||texts.find(el=>auto(el).includes('email')||type(el)==='email')||texts.find(el=>USER.test(named(el)))||before||null;
   const primary=password||code||username;
   const form=primary?.form||null;
   const inside=(box,el)=>{for(let n=el;n;n=hostAbove(n))if(contains.call(box,n))return true;return false;};
-  // phantab: a card field counts only where sign-in types: the form it fills or, with no form, this frame. A checkout keeps its card form beside a "returning customer" sign-in, and sign-in never fills that one.
-  const ours=el=>!form||formOf(el)===form||inside(form,el);
   const report={passwordCount:mine.length,password:!!password,code:!!code,username:!!username,newPassword:mine.some(fresh),
-    cards:all('input,select').some(el=>ours(el)&&auto(el).some(t=>t.startsWith('cc-')))||inputs.some(el=>ours(el)&&CARD.test(named(el))),
     passkey:!primary&&/passkey|security key|use your (fingerprint|face)/i.test(doc('body')?.innerText||''),
     captchaPage:/just a moment|are you (a )?(human|robot)|captcha/i.test(doc('title'))};
   // A control whose words are elsewhere names them with aria-labelledby, as a screen reader reads it: Amazon's Continue is <input type=submit value="" aria-labelledby=…>.
@@ -82,11 +79,16 @@
     if(codes.length>1&&!password)report.wall='code-boxes';
   }
   if(!password&&passwords.length)report.wall='field-not-editable';
+  // phantab: a card field counts only where sign-in types or presses: the forms of the fields it fills and of the control it presses, or this whole frame when one of those is in no form (or there is nothing to fill). A checkout keeps its card form beside a "returning customer" sign-in, and sign-in never touches that one. holds() answers the same for a frame's element: a payment provider's card frame inside the form is that form's card field.
+  const forms=all('form'),home=el=>formOf(el)||forms.find(f=>inside(f,el))||null,touched=[password,code,username,control].filter(Boolean).map(home);
+  const whole=!touched.length||touched.includes(null),ours=el=>whole||touched.some(f=>formOf(el)===f||inside(f,el));
+  report.cards=all('input,select').some(el=>ours(el)&&auto(el).some(t=>t.startsWith('cc-')))||inputs.some(el=>ours(el)&&CARD.test(named(el)));
   // By getAttribute, since form.action and form.method read an <input name=action> instead of the attribute.
   // phantab: an action it cannot resolve is not null (no action) but a mark the call refuses on.
   const action=()=>{const a=(control?attr.call(control,'formaction'):null)||(form?attr.call(form,'action'):null);if(!a||/^\s*javascript:/i.test(a))return null;try{return new URL(a,baseOf.call(form||document)).href;}catch{return {unresolved:true};}};
   report.href=location.href;report.ancestors=[...location.ancestorOrigins];report.action=action();
   const o={report,password,username,code,control,form,submitByForm,action,stoppedGet:false,filled:[]};
   o.state=()=>({connected:!!primary?.isConnected,shown:!!primary&&shows(primary),codeBeside:all('input').some(el=>shows(el)&&isCode(el)),passwordBeside:all('input').some(el=>shows(el)&&type(el)==='password'&&!isCode(el)),stoppedGet:o.stoppedGet});
+  o.holds=el=>ours(el);
   return o;
 }
