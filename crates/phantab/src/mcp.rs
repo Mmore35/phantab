@@ -118,7 +118,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "sign_in",
-            "Sign in to the site on this page with its saved login, with no secret ever shown to you. url in place of pageId opens the page first, as browser_open does with its defaults, so opening a sign-in page and signing in is one call; the result starts with the opened page's line. Sign-in only: refuses sign-up and card forms. Returns a status and never a secret; call again per step (next-step). Never claims signed-in: after submitted or next-step the result ends with the page's snapshot, as browser_snapshot shows it. account picks one saved login by its exact name when status is ambiguous. vault picks one of the owner's configured password managers by name; omit it to use them in the owner's order. Statuses: README.md of phantab.",
+            "Sign in to the site on this page with its saved login, with no secret ever shown to you. url in place of pageId opens the page first, as browser_open does with its defaults, so opening a sign-in page and signing in is one call; the result starts with the opened page's line. Sign-in only: refuses sign-up and paying forms. Returns a status and never a secret; call again per step (next-step). Never claims signed-in: after submitted or next-step the result ends with the page's snapshot, as browser_snapshot shows it. account picks one saved login by its exact name when status is ambiguous. vault picks one of the owner's configured password managers by name; omit it to use them in the owner's order. Statuses: README.md of phantab.",
             json!({ "pageId": s(), "url": s(), "account": s(), "vault": s() }),
             &[],
         ),
