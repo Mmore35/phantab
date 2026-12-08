@@ -55,11 +55,10 @@ Phantab cannot read lets the step through (see § Gaps).
 names a payment ("Pay now", "Place order", and "Log in and pay now" or "Sign in to buy" with them, or
 the same in the ten other languages sign-in reads) is never a sign-in: it answers `not-a-sign-in`,
 `pay-button` in every mode, and a form that takes a card answers `card-fields` in every mode. So does a
-button that only checks out ("Checkout", "Continue to
-checkout"): it says nothing of signing in. A sign-in button whose only pay word is "check out" (a
-store's "Sign in and check out", which opens the checkout and pays nothing) is a sign-in at `parity`,
-as the agent could press it with a click; with `light` or `full` it is refused as `pay-button` before
-the saved login is asked for.
+button that only checks out ("Checkout", "Continue to checkout"): it says nothing of signing in. A
+sign-in button whose only pay word is "check out" (a store's "Sign in and check out", which opens the
+checkout and pays nothing) is a sign-in at `parity`, as the agent could press it with a click; with
+`light` or `full` it is refused as `pay-button` before the saved login is asked for.
 
 ## What each mode removes
 
