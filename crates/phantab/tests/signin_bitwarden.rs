@@ -600,8 +600,9 @@ async fn an_old_copy_syncs_first_and_a_failed_sync_still_answers() {
 /// spent the list's time on it and answered `busy`. A sync that did not finish waits `syncAfterSeconds`.
 #[tokio::test]
 async fn a_sync_that_did_not_finish_is_not_started_again_on_the_next_call() {
-    // Just over 20 s: a sync starts, and one that hangs is cut off after about 3 s.
-    let ms = 23_000;
+    // A sync starts only with more than 20 s left, and one that hangs is cut off with 20 s left: 30 s
+    // leaves `status` 10 s under the gate's load, and a hang costs about 10 s.
+    let ms = 30_000;
     for fields in [
         json!({"lastSync": "2020-01-01T00:00:00.000Z", "fail": ["sync"]}),
         json!({"lastSync": "2020-01-01T00:00:00.000Z", "delayMs": {"sync": 60_000}}),
