@@ -366,6 +366,22 @@ async fn browser_sign_up_against_a_real_chrome_and_a_memory_source() {
         ] {
             rows.push((title, form(signin), "sign-in-form"));
         }
+        // A button that makes an account and pays is refused in each of them, as "Create account and pay"
+        // is.
+        for pay in [
+            "Crear cuenta y pagar",
+            "Créer un compte et payer",
+            "Konto erstellen und bezahlen",
+            "Criar conta e pagar",
+            "Registrati e paga",
+            "Account aanmaken en betalen",
+            "Зарегистрироваться и оплатить",
+            "登録して購入",
+            "注册并支付",
+            "가입 후 결제",
+        ] {
+            rows.push(("Plain", form(pay), "pay-button"));
+        }
         let forms: Vec<Value> = rows.iter().map(|(title, form, _)| json!([title, form])).collect();
         let js = format!(
             "()=>{{const find={FIND};return {}.map(([t,h])=>{{document.title=t;document.body.innerHTML=h;return find().report.refuse||'ok';}});}}",

@@ -67,7 +67,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `browser_sign_in` and `browser_sign_up` read a form's buttons in English only: a "Siguiente" or
   「ログイン」 button was no sign-in button, and a "Registrarse" form or a newsletter box was not told
   apart. They now read Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese
-  and Korean too [55].
+  and Korean too, the words for a button that pays among them: "Pagar ahora" or 「购买」 on a password
+  form was pressed, and is now `pay-button` as "Pay now" is [55].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands

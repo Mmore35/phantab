@@ -1065,7 +1065,8 @@ its anchored words and a test where it must not fire.
   tree is killed (Windows job object with kill-on-close; macOS process group). *L3: fake provider
   reports its env; a grandchild is gone after timeout.*
 - **SR-45** Sign-in keeps these page guards: HTTPS at every level, GET-with-password blocked,
-  pay, sign-up and new-password refused (each read from the forms sign-in types into or presses and
+  pay, sign-up and new-password refused (a button's words are read in English and ten more languages,
+  the words that pay among them; each read from the forms sign-in types into or presses and
   the frame they are in, a card frame inside such a form included (a card field anywhere in that
   frame's document; while the frame's place cannot be read the answer is `not-ready`), never from a
   form or frame it does not touch; a sign-in button that also reads as paying is pressed at `parity` alone and refused under
