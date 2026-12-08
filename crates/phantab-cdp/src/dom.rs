@@ -824,9 +824,20 @@ impl Page {
     /// frame. Guarded like [`Page::frame_element_box`]: a call dropped while it holds the element (a
     /// timeout) still lets it go.
     pub async fn frame_element_evaluate(&self, frame: &FrameId, js: &str) -> Result<Option<Value>, CdpError> {
+        self.frame_element_evaluate_with(frame, js, vec![]).await
+    }
+
+    /// [`Page::frame_element_evaluate`] with `args` after the element. A handle among them has to be of
+    /// the parent document's isolated world, where the element's own handle is.
+    pub async fn frame_element_evaluate_with(
+        &self,
+        frame: &FrameId,
+        js: &str,
+        args: Vec<Arg<'_>>,
+    ) -> Result<Option<Value>, CdpError> {
         let Some(el) = self.frame_element(frame).await? else { return Ok(None) };
         let el = DisposeOnDrop(el);
-        let r = el.0.evaluate(js, vec![]).await;
+        let r = el.0.evaluate(js, args).await;
         el.0.dispose().await;
         r.map(Some)
     }
