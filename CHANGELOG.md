@@ -94,6 +94,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   test run; each run now has its own [40].
 - `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
   `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
+- A Bitwarden CLI test wrote over its copy of the fake `bw` in place and then started it again; on
+  macOS arm64, where the fake is a signed program, that start failed once. The copy is now replaced by
+  rename [58].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
