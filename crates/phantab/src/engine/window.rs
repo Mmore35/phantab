@@ -18,6 +18,7 @@
 //! mid-takeover leaves the owner's window open.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use phantab_window::{HideStrategy, NativeHandle, TOKEN_PREFIX, WindowError, WindowSpec};
@@ -55,6 +56,9 @@ fn tab_of(v: &Value) -> EngineResult<TabId> {
 #[derive(Debug)]
 pub(crate) struct Spare {
     owner: String,
+    /// Which keep this is. A reused spare keeps its tab, so its [`SPARE_KEEP`] timer closes only this keep,
+    /// not the spare a later close of the same tab made.
+    kept: u64,
     linked: Linked,
     tab_id: TabId,
     window_id: Option<Value>,
@@ -67,6 +71,9 @@ pub(crate) struct Spare {
 
 /// How long a spare window waits for its client's next open.
 const SPARE_KEEP: Duration = Duration::from_secs(30);
+
+/// Numbers each keep ([`Spare::kept`]).
+static KEEPS: AtomicU64 = AtomicU64::new(0);
 
 /// How long a closed page has to blank itself before the browser blanks it.
 const PAGE_BLANK: Duration = Duration::from_millis(250);
@@ -110,6 +117,7 @@ impl Engine {
         let page = s.page.clone();
         let blank = page.clone();
         let (page_blanked, from_page) = tokio::sync::oneshot::channel();
+        let kept = KEEPS.fetch_add(1, Ordering::Relaxed);
         let blanked = tokio::spawn(async move {
             // The page blanks itself in its own renderer process; the browser's blank, which can swap the
             // process for the next page to swap back, is only for a page that cannot.
@@ -121,6 +129,7 @@ impl Engine {
         });
         st.spare = Some(Spare {
             owner: s.owner.clone(),
+            kept,
             linked: Linked { page, link },
             tab_id: tab,
             window_id: Some(window),
@@ -130,11 +139,10 @@ impl Engine {
         });
         drop(s);
         drop(st);
-        let link_profile = r.profile.clone();
         if let Some(engine) = self.arc() {
             tokio::spawn(async move {
                 tokio::time::sleep(SPARE_KEEP).await;
-                engine.close_spare(|s| s.tab_id == tab && s.linked.link.profile == link_profile).await;
+                engine.close_spare(|s| s.kept == kept).await;
             });
         }
         true

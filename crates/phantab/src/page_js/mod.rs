@@ -20,8 +20,6 @@ pub const ATTACHED: &str = include_str!("attached.js");
 pub const READ_FRAME: &str = include_str!("read_frame.js");
 /// The workspace window's title check: the new window's page carries its token.
 pub const TITLE_IS: &str = include_str!("title_is.js");
-/// `act`'s click in a hidden workspace window: a DOM click, since hidden targets paint no frames.
-pub const CLICK: &str = include_str!("click.js");
 /// `act`'s select: each `[value, label]` of a `<select>`'s options, or null for any other element, so a
 /// select can be matched by the label a person sees as well as by its value.
 pub const SELECT_OPTIONS: &str = include_str!("select_options.js");
@@ -39,15 +37,13 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("attached.js", ATTACHED),
     ("read_frame.js", READ_FRAME),
     ("title_is.js", TITLE_IS),
-    ("click.js", CLICK),
     ("select_options.js", SELECT_OPTIONS),
 ];
 
 /// The hardened reads, each `(file, the plain read, phantab's text)`: reads through
 /// the prototypes where markup could shadow a document's or a form's own properties (`<img name=body>`
 /// empties the page text, `<img name=querySelectorAll>` stops every read), as the sign-in scripts do
-/// (THREAT-MODEL SR-34). A phantab text that adds a line marks it `phantab:`. `click.js` is left as it
-/// is: a `<form>` whose field shadows `click` makes it throw, so nothing is clicked.
+/// (THREAT-MODEL SR-34). A phantab text that adds a line marks it `phantab:`.
 #[cfg(test)]
 pub(crate) const PATCHES: &[(&str, &str, &str)] = &[
     (
@@ -137,7 +133,6 @@ pub(crate) mod tests {
         ("attached.js", "edfafc9a50abcc12b3d0bcbc015e178d3b25350f530a667029222c8fac9ff01c"),
         ("read_frame.js", "47a191913fb0995802c4d56c5d7135999c30032902b446837d46074086c3f570"),
         ("title_is.js", "c39aa650861140b8f6eee917025d12e6b423ac10ebf26639a43a5dc43c3abfc9"),
-        ("click.js", "67034e2d21ed6407789dba9496c5cfff6baf6e589fb6527f37d45b26b8de654a"),
         ("select_options.js", "00a830ec9a4699ccc585f0855d24b786e8e438e7760061384886436e3a6b2d1a"),
     ];
 

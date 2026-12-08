@@ -234,6 +234,29 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
   default, the flag and `--restore-last-session`, and waits for a new bridge link (not the one from
   before the quit). The quit, the start and the wait fit one budget inside the CLI's 90 s call timeout.
 
+## What a site can tell
+Sites' bot checks score how a tab behaves, and a score past their line walls the page with a check
+(Amazon's `/checkpoint/continue`, an "I am human" box on the site's own page). Phantab never passes one;
+it tries not to earn one, by acting like the owner's own tab where Chrome lets it:
+- A click by selector is a person's press in every window, a hidden agent window too
+  (`click_selector_in`): the pointer moves to the element, presses and releases, so the page gets
+  trusted pointer and mouse events at a point with `detail` 1. It was once a DOM `click()` in hidden
+  windows, an untrusted click at 0,0 with no pointer events, and Amazon walled the owner's account
+  pages after a run of them (`a_selector_click_in_a_hidden_window_is_a_persons_press`).
+- A site's own "I am human" box, with no provider frame and a plain title, is a check like any other
+  (`VERIFY_STATE` and `look-quiet.js` say `humanCheck`, which the two must read alike): a wall when
+  nothing else in its form asks to be filled, else a widget until it is ticked. A wall is handed over
+  after its grace and hands back only once the page goes on, not at the tick.
+
+What a site can still tell, and why it stays:
+- A hidden agent window's viewport is emulated (1280x900) inside a window of another size, so
+  `outerWidth`/`outerHeight` and an event's `screenX`/`screenY` do not add up as in a real window. A
+  real window of that size needs the window lane.
+- `click_xy` and a selector click start where the pointer is, with no path to the target.
+- `Page.navigate` (open, navigate) sends `Sec-Fetch-Site: cross-site` and no `Referer`, where a typed
+  address sends `none`; CDP has no way to send it as typed. Clicked links send what a person's would.
+- Pace: an agent reads and moves faster than a person.
+
 ## Test lanes (`docs/TESTING.md`)
 1. Unit tests in every crate. They run offline on any OS.
 2. CDP lane: `phantab-cdp` against real Chrome over its debugging pipe, on fixture pages served from a local
