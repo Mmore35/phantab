@@ -206,7 +206,7 @@ fn created(process: &Owned) -> Result<FILETIME> {
 
 /// Loads a System32 DLL and keeps it loaded for the life of the process: the functions found in it are kept
 /// in statics, so it is never freed.
-fn system_dll(name: PCWSTR) -> Option<HMODULE> {
+pub(crate) fn system_dll(name: PCWSTR) -> Option<HMODULE> {
     // SAFETY: a NUL-terminated literal name, no file handle, and a flag that limits the search to System32.
     unsafe { LoadLibraryExW(name, None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.ok()
 }
@@ -216,7 +216,7 @@ fn system_dll(name: PCWSTR) -> Option<HMODULE> {
 /// # Safety
 /// `T` must be an `unsafe extern "system" fn` type with the export's prototype, and `dll` must stay loaded
 /// while the pointer is used (`system_dll` never frees one).
-unsafe fn export<T: Copy>(dll: HMODULE, name: PCSTR) -> Option<T> {
+pub(crate) unsafe fn export<T: Copy>(dll: HMODULE, name: PCSTR) -> Option<T> {
     const { assert!(size_of::<T>() == size_of::<unsafe extern "system" fn() -> isize>()) };
     // SAFETY: `dll` is a loaded module's handle and `name` a NUL-terminated literal.
     let found = unsafe { GetProcAddress(dll, name) }?;
