@@ -247,6 +247,8 @@ Each maps to a numbered requirement.
 ## Requirements
 
 Each requirement is a release blocker, and each is tested in the lanes named.
+A requirement that makes phantab refuse, stop or hide something is a guard, and a new or widened one also
+meets the guard rule in `CONTRIBUTING.md`: its scope, its anchored words and a test where it must not fire.
 
 ### Service port and HTTP
 - **SR-1** The service binds only `127.0.0.1` on an OS-chosen port (port 0). Never `0.0.0.0`, `::`,

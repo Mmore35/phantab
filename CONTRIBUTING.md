@@ -22,6 +22,31 @@ issue: `SECURITY.md`.
   extension built from `package-lock.json`.
 - Comments say why, not what. Record a trap where the next person would fall into it.
 
+## A new check meets the guard rule
+A guard is any check that refuses, stops, walls or hides something the owner could do or see in their
+own browser. phantab's default is parity (`docs/GUARDRAILS.md`): the agent gets what the owner has. So a
+guard that fires on an ordinary page is a bug of the same weight as one that misses. Before this rule,
+sign-in refused Hacker News, Amazon and Craigslist for reasons that protected nothing.
+
+- **It names what it protects**: a `docs/THREAT-MODEL.md` id, or a row in `docs/GUARDRAILS.md`. A check
+  that can name neither is not added.
+- **It reads only the scope that property is about**: the form sign-in fills, the frame it fills, the
+  control being pressed. Never the whole page for a property of one form.
+- **It refuses only when going on would break the property.** A page that is merely unclear gets a
+  tiebreak, a fallback or a warning in the result, not a refusal.
+- **Its words are anchored or whole.** A word list matches whole words or whole name tokens, and a title
+  is matched from its start: `pass` must not hide `passengerName`, and "one more step" must not turn
+  "One more step to finish signing up" into a human check.
+- **A limit is a budget, not a guard.** A time or a count follows what the caller asked for, or the
+  result says what was left out and how to get it.
+- **It ships with both tests**: one page where it must fire, and one shaped like a real site where it
+  must NOT. The test's name says which site's shape it is, and the page goes in
+  `crates/phantab-testkit/fixtures/` (`sign-in/labelledby` is Amazon's Continue, `sign-in/linkbutton`
+  Craigslist's two submits, `sign-in/beside-signup` Hacker News's login beside its sign-up).
+
+A reviewer checks a new or widened guard against these six. None of them loosens what phantab keeps
+in every mode: `docs/GUARDRAILS.md` § Kept in every mode.
+
 ## Building
 You need the Rust toolchain named in `rust-toolchain.toml` (rustup installs it) and Node.js 22 or later
 for the extension.
