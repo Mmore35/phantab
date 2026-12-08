@@ -678,18 +678,26 @@ fn copy_of_fake(dir: &Path) -> PathBuf {
     copy
 }
 
-/// Writes `bytes` over the program at `path`, waiting out a sharing violation (Windows error 32): an
+/// Puts `bytes` at `path` by writing a new file beside it and renaming that over the program. Writing
+/// over the program in place is the trap: on macOS arm64 the fake is a signed Mach-O, and the kernel
+/// can kill the next start of a signed file changed in place (the macOS gate once failed the reconnect
+/// below with "Could not run bw status"). The pin is the path and its SHA-256, so the new file at the
+/// same path is the same test. The rename waits out a sharing violation (Windows errors 5 and 32): an
 /// antivirus scan of the freshly written program, or the bw just run still being torn down, can hold
-/// it for a moment, and a write that lands then is refused.
+/// it for a moment.
 fn rewrite(path: &Path, bytes: &[u8]) {
+    let part = path.with_extension("part");
+    std::fs::write(&part, bytes).unwrap();
+    // A new file has no execute bit on unix: it takes the program's.
+    std::fs::set_permissions(&part, std::fs::metadata(path).unwrap().permissions()).unwrap();
     let until = Instant::now() + std::time::Duration::from_secs(20);
     loop {
-        match std::fs::write(path, bytes) {
+        match std::fs::rename(&part, path) {
             Ok(()) => return,
-            Err(e) if e.raw_os_error() == Some(32) && Instant::now() < until => {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && Instant::now() < until => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            Err(e) => panic!("rewriting {}: {e}", path.display()),
+            Err(e) => panic!("renaming {} over {}: {e}", part.display(), path.display()),
         }
     }
 }
