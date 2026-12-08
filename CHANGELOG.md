@@ -26,6 +26,39 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   site where it must not fire [45].
 
 ### Fixed
+- `browser_sign_in` refused a sign-in form that shares its page with a card form (a store checkout's
+  returning-customer sign-in), a payment provider's card frame, or a sign-up widget in another frame,
+  as `card-fields` or `new-password`. It now reads those signs only from the form and the frame it
+  fills; a form that itself takes a card or asks for a new password is still refused [46].
+- `browser_sign_in` refused a sign-in form whose button reads as paying ("Sign in and check out") at
+  every `guardrails` setting. At `parity` it now presses it like any other submit; `light` and `full`
+  still answer `pay-button` before anything is filled, and a card field in the form still refuses at
+  every setting [47].
+- `browser_snapshot` hid the value of any field whose name or id held the letters of a secret word:
+  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. It now goes by the
+  words of the name, so those are shown and `userPassword`, `user_pass`, `otpCode`, `cardNumber`,
+  `cvv2` and `ssn` are hidden as before [48].
+- An action on a control the page was still fetching failed after 1.6 s with "the page had stopped
+  changing", whatever the wait asked for. The quiet time no longer counts while the document has a
+  request in flight (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps one open.
+  On an idle page a wrong selector still fails after 1.5 s [50].
+- A snapshot of a page longer than its limits (180 controls, 6,000 characters of text) had no way to
+  the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
+  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change [51].
+- Sign-in through Bitwarden on a laptop whose network re-signs HTTPS with a company certificate: phantab
+  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` built on Node 22.19 or later trusts
+  the certificates the system trusts. `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still
+  kept out of `bw`'s environment [52].
+- `phantab bitwarden connect` in Git Bash on Windows asked its `yes` and then failed at the password,
+  which Windows cannot read hidden from that window. It now checks before its first question and stops
+  with the command to run in Windows Terminal, PowerShell or cmd [53].
+- `browser_sign_up` refused a form on `www.example.com` that sends to `accounts.example.com`. A form may
+  now send to any host of the page's registrable domain, by the Public Suffix List, as a saved login is
+  matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site [54].
+- `browser_sign_in` and `browser_sign_up` read a form's buttons in English only: a "Siguiente" or
+  「ログイン」 button was no sign-in button, and a "Registrarse" form or a newsletter box was not told
+  apart. They now read Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese
+  and Korean too [55].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
@@ -95,39 +128,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   and `change` [40].
 - A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
   test run; each run now has its own [40].
-- `browser_sign_in` refused a sign-in form that shares its page with a card form (a store checkout's
-  returning-customer sign-in), a payment provider's card frame, or a sign-up widget in another frame,
-  as `card-fields` or `new-password`. It now reads those signs only from the form and the frame it
-  fills; a form that itself takes a card or asks for a new password is still refused [46].
-- `browser_sign_in` refused a sign-in form whose button reads as paying ("Sign in and check out") at
-  every `guardrails` setting. At `parity` it now presses it like any other submit; `light` and `full`
-  still answer `pay-button` before anything is filled, and a card field in the form still refuses at
-  every setting [47].
-- `browser_snapshot` hid the value of any field whose name or id held the letters of a secret word:
-  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. It now goes by the
-  words of the name, so those are shown and `userPassword`, `user_pass`, `otpCode`, `cardNumber`,
-  `cvv2` and `ssn` are hidden as before [48].
-- An action on a control the page was still fetching failed after 1.6 s with "the page had stopped
-  changing", whatever the wait asked for. The quiet time no longer counts while the document has a
-  request in flight (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps one open.
-  On an idle page a wrong selector still fails after 1.5 s [50].
-- A snapshot of a page longer than its limits (180 controls, 6,000 characters of text) had no way to
-  the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
-  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change [51].
-- Sign-in through Bitwarden on a laptop whose network re-signs HTTPS with a company certificate: phantab
-  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` built on Node 22.19 or later trusts
-  the certificates the system trusts. `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still
-  kept out of `bw`'s environment [52].
-- `phantab bitwarden connect` in Git Bash on Windows asked its `yes` and then failed at the password,
-  which Windows cannot read hidden from that window. It now checks before its first question and stops
-  with the command to run in Windows Terminal, PowerShell or cmd [53].
-- `browser_sign_up` refused a form on `www.example.com` that sends to `accounts.example.com`. A form may
-  now send to any host of the page's registrable domain, by the Public Suffix List, as a saved login is
-  matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site [54].
-- `browser_sign_in` and `browser_sign_up` read a form's buttons in English only: a "Siguiente" or
-  「ログイン」 button was no sign-in button, and a "Registrarse" form or a newsletter box was not told
-  apart. They now read Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese
-  and Korean too [55].
+- `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
+  `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
