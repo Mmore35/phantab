@@ -986,10 +986,12 @@ async fn framed_forms_are_filled_by_selector_and_show_their_values_at_parity() {
 }
 
 /// THREAT-MODEL R8: a field's name hides its value when one of the name's words is a secret's, not when
-/// a secret's letters sit inside another word. An airline's booking step shows `passengerName`,
+/// a secret's letters sit inside an ordinary word. An airline's booking step shows `passengerName`,
 /// `passportNumber`, `businessname` ("ssn" is in it), `cardholderName`, `secretary` and `bypassRoute`;
 /// plain text fields named for a password, a code, a client secret, a card number, a CVV or an SSN stay
-/// hidden.
+/// hidden, and so do the shapes a word split alone would lose: one lower-case word (`passconf`, from
+/// CodeIgniter's sample form, `motdepasse`, `totpcode`), a run of capitals before the next word
+/// (`OTPcode`, `CVVcode`, `SSNfield`) and a card number in another language (`card_numero`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown() {
     const SHOWN: [(&str, &str); 6] = [
@@ -1000,8 +1002,23 @@ async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_lette
         ("secretary", "Sam Example"),
         ("bypassRoute", "via Reykjavik"),
     ];
-    const HIDDEN: [&str; 8] =
-        ["userPassword", "user_pass", "otpCode", "client_secret", "cardNumber", "cc-number", "cvv2", "ssn"];
+    const HIDDEN: [&str; 15] = [
+        "userPassword",
+        "user_pass",
+        "otpCode",
+        "client_secret",
+        "cardNumber",
+        "cc-number",
+        "cvv2",
+        "ssn",
+        "passconf",
+        "motdepasse",
+        "OTPcode",
+        "totpcode",
+        "CVVcode",
+        "SSNfield",
+        "card_numero",
+    ];
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
     let lane = Lane::start_with(&chrome, "parity").await;
