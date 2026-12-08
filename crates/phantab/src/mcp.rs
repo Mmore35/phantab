@@ -14,6 +14,7 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt as _};
 use serde_json::{Value, json};
 
+use crate::engine::NOT_A_SELECTOR;
 use crate::paths;
 use crate::runtime::rpc;
 
@@ -99,7 +100,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "act",
-            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
+            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
             act,
             &[],
         ),
@@ -716,6 +717,81 @@ fn act_plan(
     Ok((steps, snapshot))
 }
 
+/// Added to an act's failure when Chrome refused its selector: agents wrote Playwright's selectors
+/// (`text=Delete product`, `button:has-text('Release')`, `>> nth=5`) and Chrome's own refusal says only
+/// that it is not valid.
+const NOT_CSS: &str = "A selector is CSS, as document.querySelector reads it: Playwright's text=, :has-text() and >> nth= are not. For a control found by its text, take its x,y from browser_snapshot and use [\"click_xy\", x, y] (scroll to it first if it is marked offscreen).";
+
+/// Whether `selector` uses Playwright's syntax (`text=` first, `:has-text(`, `:text(` or `>>`) where CSS
+/// reads it as syntax: outside quoted strings, `[...]` and backslash escapes, all of which can hold those
+/// characters in valid CSS (`[aria-label=">> next"]`).
+fn is_playwright(selector: &str) -> bool {
+    /// Moves past the `close` that ends what was just opened. An escaped character never closes it, and
+    /// inside `[...]` neither does a `]` in a quoted value (`[title="[1] >> Next"]`).
+    fn skip(chars: &mut std::str::Chars, close: char) {
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    chars.next();
+                }
+                c if c == close => return,
+                '"' | '\'' if close == ']' => skip(chars, c),
+                _ => {}
+            }
+        }
+    }
+    let mut syntax = String::with_capacity(selector.len());
+    let mut chars = selector.trim_start().chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '"' | '\'' => skip(&mut chars, c),
+            '[' => skip(&mut chars, ']'),
+            c => {
+                syntax.push(c);
+                continue;
+            }
+        }
+        syntax.push(' ');
+    }
+    syntax.starts_with("text=")
+        || syntax.contains(":has-text(")
+        || syntax.contains(":text(")
+        || syntax.contains(">>")
+}
+
+/// `said`, with what a selector must be, when a selector the agent wrote is Playwright's and `error` is
+/// Chrome's refusal of that very selector (`'<selector>' is not a valid selector`). The decision rests on
+/// the agent's own selector: an error's text can carry words the page chose (a covering element's id, a
+/// select's option labels), so a page could otherwise add the hint to a failure that had nothing to do
+/// with a selector. Other invalid CSS keeps Chrome's message alone. A refusal too long for the service's
+/// limit echoes only the selector's start, ending in `…` (`engine::cut_thrown`); that start, at least
+/// [`CUT_SELECTOR_MIN`] characters of it, counts as the selector.
+fn with_selector_hint(said: String, selectors: &[&str], error: &str) -> String {
+    let refused = |s: &&str| {
+        is_playwright(s) && (error.contains(&format!("'{s}{NOT_A_SELECTOR}")) || refused_cut(s, error))
+    };
+    if selectors.iter().any(refused) { format!("{said} {NOT_CSS}") } else { said }
+}
+
+/// The fewest characters of a selector a cut refusal must echo to count as that selector's.
+const CUT_SELECTOR_MIN: usize = 100;
+
+/// Whether `error` holds `'<start>…' is not a valid selector`, `<start>` being the first
+/// [`CUT_SELECTOR_MIN`] or more characters of `selector` (and not all of it).
+fn refused_cut(selector: &str, error: &str) -> bool {
+    let Some(end) = error.find(&format!("…{NOT_A_SELECTOR}")) else { return false };
+    let before = &error[..end];
+    before.match_indices('\'').any(|(q, _)| {
+        let start = &before[q + 1..];
+        start.len() < selector.len()
+            && selector.starts_with(start)
+            && start.chars().count() >= CUT_SELECTOR_MIN
+    })
+}
+
 /// What `act`'s `steps` must be, said when they are not.
 const STEPS_FORM: &str = "steps must be a list of actions, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key or combination such as Control+A], [\"type\", text], [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector], [\"hover_xy\", x, y], [\"drag\", selector, to selector], [\"drag_xy\", x, y, toX, toY], [\"upload\", selector, path, more paths], [\"dialog\", \"accept\" or \"dismiss\", prompt text], [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url].";
 
@@ -746,6 +822,12 @@ fn act_step(item: &Value, n: usize) -> Result<serde_json::Map<String, Value>, St
         "dialog" => &["answer"],
         "navigate" => &["url"],
         "back" | "forward" | "reload" => &[],
+        // Agents wrote a pause as a step, as Playwright scripts do, and retried with the whole list of forms.
+        "wait" => {
+            return Err(format!(
+                "steps item {n}: there is no wait step. Call browser_wait (a selector, text or seconds) between two browser_act calls."
+            ));
+        }
         _ => return Err(bad()),
     };
     // An upload takes one path or more after its selector; a dialog's answer may have a prompt's text.
@@ -755,6 +837,11 @@ fn act_step(item: &Value, n: usize) -> Result<serde_json::Map<String, Value>, St
         "dialog" => parts.len() <= fixed + 1,
         _ => parts.len() == fixed,
     };
+    if action == "scroll" && parts.len() == 3 {
+        return Err(format!(
+            "steps item {n}: scroll takes one number, deltaY (pixels down, negative for up): [\"scroll\", 400]."
+        ));
+    }
     if parts.len() < fixed || !fits {
         return Err(bad());
     }
@@ -941,21 +1028,29 @@ impl Server {
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(" ");
-            let said = match rpc("act", Value::Object(step), &self.client, true).await {
+            // The step's `selector` and a drag's `to`: Chrome's refusal of either reaches here as it is
+            // (`with_located` fails at once on it).
+            let selectors: Vec<String> =
+                ["selector", "to"].iter().filter_map(|k| step.get(*k)?.as_str().map(str::to_owned)).collect();
+            let e = match rpc("act", Value::Object(step), &self.client, true).await {
                 Ok(value) => {
                     lines.push(self.answer("act", value, page.clone(), false));
                     continue;
                 }
-                Err(e) if total == 1 => e.to_string(),
-                Err(e) => {
-                    let done = match i {
-                        0 => "none before it was done".to_owned(),
-                        1 => "the 1 before it was done".to_owned(),
-                        n => format!("the {n} before it were done"),
-                    };
-                    format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
-                }
+                Err(e) => e.to_string(),
             };
+            let said = if total == 1 {
+                e.clone()
+            } else {
+                let done = match i {
+                    0 => "none before it was done".to_owned(),
+                    1 => "the 1 before it was done".to_owned(),
+                    n => format!("the {n} before it were done"),
+                };
+                format!("Step {} of {total} ({what}) failed, {done}: {e}", i + 1)
+            };
+            let said =
+                with_selector_hint(said, &selectors.iter().map(String::as_str).collect::<Vec<_>>(), &e);
             // The snapshot asked for comes after a failure too: in climb
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
@@ -1121,6 +1216,8 @@ impl Server {
         if let (Some((then, snapshot)), Some(a)) = (plan, arguments.as_ref()) {
             return self.act(a.clone(), then, snapshot, page).await;
         }
+        let selector =
+            arguments.as_ref().and_then(|a| a.get("selector")).and_then(Value::as_str).map(str::to_owned);
         let args = arguments.map_or_else(|| json!({}), Value::Object);
         match rpc(method, args, &self.client, true).await {
             Ok(mut value) => {
@@ -1161,6 +1258,15 @@ impl Server {
                     json!({ "type": "text", "text": text })
                 };
                 result(json!({ "content": [content] }))
+            }
+            // browser_wait and browser_screenshot take a selector too; no other tool's failure gets the hint.
+            Err(e) if matches!(method, "wait" | "screenshot") => {
+                let e = e.to_string();
+                failed(
+                    name,
+                    &with_selector_hint(e.clone(), &selector.as_deref().into_iter().collect::<Vec<_>>(), &e),
+                    opened_first,
+                )
             }
             Err(e) => failed(name, &e.to_string(), opened_first),
         }
@@ -1572,6 +1678,98 @@ mod tests {
         assert!(!plan(json!({ "steps": [["click", "#a"]], "snapshot": false })).2);
         // The older form keeps its snapshot opt-in.
         assert!(!plan(json!({ "action": "click", "selector": "#a" })).2);
+    }
+
+    /// A pause written as a step, and a scroll with two numbers, say what to do instead of listing every form.
+    #[test]
+    fn a_wait_step_or_two_number_scroll_says_what_to_do() {
+        assert_eq!(
+            act_step(&json!(["wait", 2500]), 2).unwrap_err(),
+            "steps item 2: there is no wait step. Call browser_wait (a selector, text or seconds) between two browser_act calls."
+        );
+        assert_eq!(
+            act_step(&json!(["scroll", 0, 400]), 1).unwrap_err(),
+            "steps item 1: scroll takes one number, deltaY (pixels down, negative for up): [\"scroll\", 400]."
+        );
+        assert_eq!(act_step(&json!(["scroll", 400]), 1).unwrap()["deltaY"], json!(400));
+    }
+
+    /// Chrome's refusal of a Playwright selector says what a selector is; any other failure is as it was.
+    #[test]
+    fn a_refused_selector_says_it_must_be_css() {
+        let refusal = |s: &str| {
+            format!(
+                "SyntaxError: Failed to execute 'querySelector' on 'Document': '{s}' is not a valid selector."
+            )
+        };
+        for playwright in [
+            "text=Delete product",
+            "button:has-text('Release')",
+            "li >> nth=5",
+            "a:text(\"Go\")",
+            "  text=\"x\"",
+        ] {
+            let chrome = refusal(playwright);
+            assert_eq!(
+                with_selector_hint(chrome.clone(), &[playwright], &chrome),
+                format!("{chrome} {NOT_CSS}"),
+                "{playwright}"
+            );
+        }
+        // A step's failure is read by its own error, not by the "Step 2 of 3" line around it.
+        let chrome = refusal("text=B");
+        let said = format!("Step 2 of 3 (click text=B) failed, the 1 before it was done: {chrome}");
+        assert_eq!(with_selector_hint(said.clone(), &["text=B"], &chrome), format!("{said} {NOT_CSS}"));
+        // A drag's `to` is a selector too: its refusal gets the hint whichever of the two it was.
+        assert_eq!(
+            with_selector_hint(chrome.clone(), &["#a", "text=B"], &chrome),
+            format!("{chrome} {NOT_CSS}")
+        );
+        // Another failure, or a refused selector that is not Playwright's, keeps its own message.
+        let none = "text=Delete product: not found";
+        assert_eq!(with_selector_hint(none.to_owned(), &["text=Delete product"], none), none);
+        let bad = refusal("#[");
+        assert_eq!(with_selector_hint(bad.clone(), &["#["], &bad), bad);
+        // A selector too long for the service's limit is echoed cut short (`engine::cut_thrown`), and
+        // still gets the hint; a cut start that is not the selector's, or too short, does not.
+        let long = format!("button:has-text('{}')", "x".repeat(300));
+        let cut = crate::engine::cut_thrown(&refusal(&long));
+        assert!(cut.contains("…' is not a valid selector"), "{cut}");
+        assert_eq!(with_selector_hint(cut.clone(), &[&long], &cut), format!("{cut} {NOT_CSS}"));
+        let other = format!("button:has-text('{}')", "y".repeat(300));
+        assert_eq!(with_selector_hint(cut.clone(), &[&other], &cut), cut);
+        let stub = refusal("button:has-text('x…");
+        assert_eq!(with_selector_hint(stub.clone(), &[&long], &stub), stub);
+        assert_eq!(with_selector_hint(bad.clone(), &[], &bad), bad);
+        // Playwright's characters inside quotes, brackets or escapes are valid CSS.
+        for css in [
+            r#"[aria-label=">> next"]"#,
+            r"[title=':has-text(x)']",
+            r"a\>>b",
+            r#"a[href="text=x"]"#,
+            r#"a[title="[1] >> Next"]"#,
+            r#"[title="a] >> b"]"#,
+            r#"[title="a\" >> b"]"#,
+        ] {
+            assert!(!is_playwright(css), "{css}");
+        }
+        // A `]` or a quote inside a quoted value does not end it, so what follows is still read as syntax.
+        for playwright in [r#"[title="]"] >> nth=0"#, r"[title='it\'s'] >> nth=0"] {
+            assert!(is_playwright(playwright), "{playwright}");
+        }
+        // Page-chosen words in an error never add it: a covering element's id or a select's option label,
+        // whether the agent's selector is plain CSS or holds Playwright's characters where CSS allows them.
+        for selector in ["#pay", r#"[aria-label=">> next"]"#] {
+            let covered = format!(
+                "{}<div#is not a valid selector>, so the click was not sent.",
+                phantab_cdp::COVERED_PREFIX
+            );
+            assert_eq!(with_selector_hint(covered.clone(), &[selector], &covered), covered);
+            let options = format!(
+                r#"{selector}: no option "XL"; the options are "'{selector}' is not a valid selector" (value "s")"#
+            );
+            assert_eq!(with_selector_hint(options.clone(), &[selector], &options), options);
+        }
     }
 
     /// The steps phase 4 added: an upload's paths become files, a dialog's third item its text.

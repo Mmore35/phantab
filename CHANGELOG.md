@@ -30,6 +30,33 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   window between a close and its next open, and waited for a new one. Each keep now ends on its own
   timer. It made the Chrome lane's `a_kept_window_takes_each_next_page_of_its_client` fail on a busy
   machine [37].
+- `browser_act` said only "not a valid selector" when an agent wrote a Playwright selector
+  (`text=`, `:has-text()`, `>> nth=`), and listed every step form for a `["wait", ms]` step or a
+  two-number `["scroll", 0, 400]`; agents retried by guessing. A refused Playwright selector, in
+  `browser_act`, `browser_wait` or `browser_screenshot`, now says a selector is CSS and to use the
+  snapshot's x,y with `click_xy` for a control found by its text; a wait step says to call `browser_wait`
+  between two acts, and a two-number scroll says it takes deltaY alone. The tool's description says a
+  selector is CSS [38].
+- After Chrome reset its protected settings, as it did once at a restart, every tool was refused with
+  "lists the phantab bridge without its folder yet. Wait a few seconds after installing". Waiting never
+  ends that: the reset drops every extension's folder from the profile's settings and turns Developer
+  mode off. The error now says to turn Developer mode on and click the bridge's reload button at
+  chrome://extensions, or to load the bridge's folder again, before Chrome restarts [39].
+- A drag whose `to` selector Chrome refused retried it for the locator's 10 s and then said the drag
+  "may still have landed". A refused selector, the drag's `from` or `to` or any act's, now fails at
+  once with Chrome's words, and a refused Playwright `to` gets [38]'s hint too [40].
+- A Playwright selector longer than about 225 characters lost [38]'s hint: the 300-character cut of a
+  thrown error took Chrome's "is not a valid selector" off the end. The cut now shortens the echoed
+  selector and keeps Chrome's words after it [40].
+- A refused `phantab shutdown` said "Active pages remain." without naming them. It now gives their
+  count and the first five pageIds, marks an orphaned hand-off, and says to ask the owner, then clear it
+  with `browser_resume` and `ownerConfirmed` once they confirm, then `browser_close` [40].
+- `fill` on a React-controlled input appended to the old text: the clear before typing did not reach
+  React, whose re-render on focus put the old value back. The clear now goes through the input's own
+  value setter and is followed by an `input` event, as a clear that is the whole fill is by `input`
+  and `change` [40].
+- A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
+  test run; each run now has its own [40].
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].

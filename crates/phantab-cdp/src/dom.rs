@@ -445,16 +445,19 @@ const JS_CURRENT_TEXT: &str = r"(element) => {
   return {editable: false, text: String(element.value)};
 }";
 
-// The main world's writes: each of `texts` in turn, then, for a fill set directly, puppeteer's input and
-// change events. Nothing comes back from here.
+// The main world's writes: each of `texts` in turn, then each of `events`. Nothing comes back from here.
+// A field's value is set through its prototype's setter, not the element's own `value`: React puts a
+// setter of its own on the element that records each value written through it, and then takes the
+// `input` event that follows for no change, so its state kept the old text. Set past it, the field
+// differs from what React recorded, and the event reaches the page's `onChange`.
 const JS_WRITE_TEXT: &str = r"(element, editable, texts, events) => {
+  const proto = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype
+    : element instanceof HTMLInputElement ? HTMLInputElement.prototype : null;
+  const set = proto && Object.getOwnPropertyDescriptor(proto, 'value').set;
   for (const text of texts) {
-    if (editable) element.innerText = text; else element.value = text;
+    if (editable) element.innerText = text; else if (set) set.call(element, text); else element.value = text;
   }
-  if (events) {
-    element.dispatchEvent(new Event('input', {bubbles: true}));
-    element.dispatchEvent(new Event('change', {bubbles: true}));
-  }
+  for (const name of events) element.dispatchEvent(new Event(name, {bubbles: true}));
 }";
 
 const JS_CHECKED_STATE: &str = r"(toggleEl) => {
@@ -523,6 +526,12 @@ fn turned(what: &str) -> CdpError {
         "The element is in a frame that the page scales, rotates or zooms ({what}), so where a press \
          would land in it is not known{TURNED_TAIL}"
     ))
+}
+
+/// Chrome's refusal of a selector it cannot parse (`querySelector`'s `SyntaxError`), which no retry
+/// changes. Matched by its words, the way the engine's selector hint reads it.
+fn is_selector_refusal(e: &CdpError) -> bool {
+    matches!(e, CdpError::Evaluation { message, .. } if message.contains("is not a valid selector"))
 }
 
 fn parse_box(v: &Value) -> Option<BoundingBox> {
@@ -1639,6 +1648,9 @@ impl Page {
                         r
                     }
                     Ok(None) => Err(CdpError::Other(format!("No element found for selector: {selector}"))),
+                    // A selector Chrome refuses is refused the same way on every try: retried, it waited out
+                    // the timeout, which the engine reads as "may still have landed".
+                    Err(e) if is_selector_refusal(&e) => return Err(e),
                     Err(e) => Err(e),
                 };
                 match outcome {
@@ -1739,18 +1751,27 @@ impl Page {
             return Ok(());
         }
         let typed = kind != "other-input" && value.encode_utf16().count() < TYPING_THRESHOLD;
-        let (writes, rest): (Vec<&str>, &str) = if !typed {
-            (vec![value], "")
-        } else if current.is_empty() || !value.starts_with(current) {
-            (vec![""], value)
+        // The events after the writes. A value set at once gets puppeteer's input and change. A field
+        // cleared before typing gets an input: a framework that holds the field's value (React) takes the
+        // clear then, and its re-render on the focus that follows no longer puts the old text back for the
+        // keys to land after. A clear that is the whole fill gets a change too. Writing the text that leads
+        // up to the value back changes nothing, so it gets none.
+        let (writes, rest, events): (Vec<&str>, &str, &[&str]) = if !typed {
+            (vec![value], "", &["input", "change"])
+        } else if current.is_empty() {
+            (vec![""], value, &[])
+        } else if value.is_empty() {
+            (vec![""], "", &["input", "change"])
+        } else if !value.starts_with(current) {
+            (vec![""], value, &["input"])
         } else {
-            (vec!["", current], &value[current.len()..])
+            (vec!["", current], &value[current.len()..], &[])
         };
         if !typed {
             self.focus_element(el).await?;
         }
         let main = self.main_world_handle(el).await?;
-        let args = vec![Arg::Value(json!(editable)), Arg::Value(json!(writes)), Arg::Value(json!(!typed))];
+        let args = vec![Arg::Value(json!(editable)), Arg::Value(json!(writes)), Arg::Value(json!(events))];
         let r = main.evaluate(JS_WRITE_TEXT, args).await;
         main.dispose().await;
         r?;
