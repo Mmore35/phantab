@@ -1,6 +1,6 @@
 //! Reading a page: `until` (polling from here), `readPage` (the page's frames) and `capture`.
 
-use std::fmt::Write as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
@@ -9,10 +9,12 @@ use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::echo;
 use super::recover::Failed;
 use super::{PAGE_TEXT_LIMIT, cut};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::page_js::{ACTIONABLE, ATTACHED, READ_FRAME};
+use crate::signin::{Echo, REDACTED};
 use crate::util::js_string;
 
 /// A frame that doesn't answer in this long is left out rather than holding up the page.
@@ -452,11 +454,90 @@ impl Part {
         self.text.is_some() || self.controls.is_some() || self.links.is_some()
     }
 
-    /// `read_frame.js`'s arguments for this part.
-    fn args(&self, values: bool) -> Vec<Value> {
+    /// `read_frame.js`'s arguments for this part; `reach` is how far past each end of the text it
+    /// reads ([`echo::reach`]).
+    fn args(&self, values: bool, reach: u64) -> Vec<Value> {
         let at = |p: Option<(u64, u64)>| p.map_or(PAST, |(skip, _)| skip);
-        vec![Value::Bool(values), json!(at(self.text)), json!([at(self.controls), at(self.links)])]
+        let skip = json!([at(self.controls), at(self.links)]);
+        vec![Value::Bool(values), json!(at(self.text)), skip, json!(reach)]
     }
+}
+
+/// `read_frame.js`'s arguments for a first read: the text from its start, and the first elements.
+fn first_args(values: bool, reach: u64) -> Vec<Value> {
+    vec![Value::Bool(values), json!(0), Value::Null, json!(reach)]
+}
+
+/// Of one frame's text, the characters that lie whole in its units `skip..skip + take`, added to
+/// `out` with each form the echoes hold written `[redacted]`. Returns the unit the last of them ends
+/// at, `skip` when there is none. `piece` is what the frame's script sent and `at` the unit it starts
+/// at: with an echo held it reaches past both ends ([`echo::reach`]), so a form that lies across a
+/// cut is found whole. Only a form's start writes `[redacted]`; a part that begins inside one leaves
+/// the rest of it out, so parts read one after another are the redacted text, each piece once. A
+/// character the end would cut in two is not taken, and one the start cuts in two is passed over.
+fn take_text(out: &mut String, piece: &str, at: u64, skip: u64, take: u64, echoes: &[Arc<Echo>]) -> u64 {
+    let spans = echo::spans(echoes, piece);
+    let mut spans = spans.iter().peekable();
+    let end = skip.saturating_add(take);
+    let (mut unit, mut reached, mut hidden) = (at, skip, false);
+    for (i, c) in piece.char_indices() {
+        let next = unit.saturating_add(wide(c.len_utf16()));
+        if next > end {
+            break;
+        }
+        while spans.peek().is_some_and(|s| s.1 <= i) {
+            spans.next();
+        }
+        let hide = spans.peek().is_some_and(|s| s.0 <= i);
+        if unit >= skip {
+            match (hide, hidden) {
+                (false, _) => out.push(c),
+                (true, false) => out.push_str(REDACTED),
+                (true, true) => {}
+            }
+        }
+        if next > skip {
+            reached = next;
+        }
+        hidden = hide;
+        unit = next;
+    }
+    reached
+}
+
+/// The page text's units from `from`, shared out by `parts` ([`window`]): each frame's line and its
+/// text, in order, and the unit the text ends at. `answer(i)` is frame `i`'s read, the main frame
+/// first; a frame with none adds nothing. The end counts the page's units, not the answer's: a
+/// redaction is not as long as what it stands for, and a character the end of the part would cut in
+/// two is left for the next part ([`take_text`]).
+fn page_text<'a>(
+    from: u64,
+    parts: &[Part],
+    origins: &[String],
+    answer: impl Fn(usize) -> Option<&'a Map<String, Value>>,
+    echoes: &[Arc<Echo>],
+) -> (String, u64) {
+    let mut text = String::new();
+    let mut end = from;
+    for (i, part) in parts.iter().enumerate() {
+        if let Some((skip, take)) = part.head {
+            // An origin is ASCII, so its line's units are its bytes.
+            let head = origins.get(i).map(|o| frame_head(o)).unwrap_or_default();
+            let at = |n: u64| usize::try_from(n).map_or(head.len(), |n| n.min(head.len()));
+            let line = head.get(at(skip)..at(skip.saturating_add(take))).unwrap_or("");
+            text.push_str(line);
+            end = end.saturating_add(wide(line.len()));
+        }
+        if let Some((skip, take)) = part.text
+            && let Some(data) = answer(i)
+            && let Some(piece) = data.get("text").and_then(Value::as_str)
+        {
+            let at = u64::try_from(count(data.get("textAt"))).unwrap_or(0);
+            let reached = take_text(&mut text, piece, at, skip, take, echoes);
+            end = end.saturating_add(reached.saturating_sub(skip));
+        }
+    }
+    (text, end)
 }
 
 /// Each frame's part of a read-on, the main frame first. The page text is the main frame's, then each
@@ -565,10 +646,16 @@ fn cap(elements: Vec<Value>) -> Vec<Value> {
 /// share of the part starts depends on what the frames before it hold, then one for the part itself.
 /// The page can change between them, and between one call and the next: a read-on is of the page as it
 /// is now, so on a page that is changing a line can come twice or not at all.
+///
+/// `echoes` are the values a sign-in saw a site show back (SR-45). The text is redacted of them here,
+/// before it is cut to a part, and each frame is asked for a little more than its part at each end
+/// ([`echo::reach`]): a value that lies across a cut is otherwise in no answer whole, and the
+/// redaction every answer gets finds only whole values.
 pub(crate) async fn read_page(
     page: &Page,
     values: bool,
     on: Option<ReadOn>,
+    echoes: &[Arc<Echo>],
 ) -> Result<Map<String, Value>, CdpError> {
     let main = page.main_frame()?;
     let all = page.frames();
@@ -576,12 +663,13 @@ pub(crate) async fn read_page(
     let website: Vec<FrameInfo> = all.into_iter().filter(|f| f.id != main && is_website(&f.url)).collect();
     let frames = &website[..website.len().min(MAX_FRAMES)];
     let skipped = website.len() - frames.len();
+    let reach = echo::reach(echoes);
     let Some(on) = on else {
-        let asked = vec![Some(vec![Value::Bool(values)]); frames.len() + 1];
+        let asked = vec![Some(first_args(values, reach)); frames.len() + 1];
         let (data, results) = read_frames(page, &main, frames, &asked).await?;
-        return Ok(combine(&data, &main_origin, &results, frames.len(), skipped));
+        return Ok(combine(&data, &main_origin, &results, [frames.len(), skipped], echoes));
     };
-    let counting = vec![Some(Part::default().args(false)); frames.len() + 1];
+    let counting = vec![Some(Part::default().args(false, 0)); frames.len() + 1];
     let (data, counted) = read_frames(page, &main, frames, &counting).await?;
     let origins: Vec<String> =
         std::iter::once(main_origin).chain(frames.iter().map(|f| origin(&f.url))).collect();
@@ -593,11 +681,11 @@ pub(crate) async fn read_page(
     let asked: Vec<Option<Vec<Value>>> = parts
         .iter()
         .enumerate()
-        .map(|(i, p)| (i == 0 || (p.asks() && answered(i))).then(|| p.args(values)))
+        .map(|(i, p)| (i == 0 || (p.asks() && answered(i))).then(|| p.args(values, reach)))
         .collect();
     let (data, results) = read_frames(page, &main, frames, &asked).await?;
     let unread = counted.iter().chain(&results).filter(|r| r.is_none()).count();
-    Ok(read_on(on, &sizes, &parts, &origins, &data, &results, [frames.len(), unread, skipped]))
+    Ok(read_on(on, &sizes, &origins, &data, &results, [frames.len(), unread, skipped], echoes))
 }
 
 /// The main frame's answer and each website frame's, read at once (the time is the slower of them, not
@@ -635,33 +723,20 @@ async fn read_frames(
 fn read_on(
     on: ReadOn,
     sizes: &[Size],
-    parts: &[Part],
     origins: &[String],
     data: &Map<String, Value>,
     results: &[Option<Option<FrameRead>>],
     counts: [usize; 3],
+    echoes: &[Arc<Echo>],
 ) -> Map<String, Value> {
+    let parts = window(sizes, on);
     let frame = |i: usize| i.checked_sub(1).and_then(|j| results.get(j)?.as_ref()?.as_ref());
     let answer = |i: usize| if i == 0 { Some(data) } else { frame(i).map(|f| &f.data) };
     let mut out = Map::new();
     let mut more = Map::new();
     if let Some(from) = on.text {
-        let mut text = String::new();
-        for (i, part) in parts.iter().enumerate() {
-            if let Some((skip, _)) = part.head {
-                // An origin is ASCII, so its line's units are its bytes.
-                let head = frame_head(&origins[i]);
-                text.push_str(usize::try_from(skip).ok().and_then(|s| head.get(s..)).unwrap_or(""));
-            }
-            if part.text.is_some()
-                && let Some(t) = answer(i).and_then(|d| d.get("text")).and_then(Value::as_str)
-            {
-                text.push_str(t);
-            }
-        }
-        let text = utf16_prefix(&text, MAX_TEXT);
-        let end = from.saturating_add(units(&text));
-        if !text.is_empty() && end < whole_text(sizes) {
+        let (text, end) = page_text(from, &parts, origins, answer, echoes);
+        if end > from && end < whole_text(sizes) {
             more.insert("textFrom".into(), json!(end));
         }
         out.insert("text".into(), Value::String(text));
@@ -713,16 +788,19 @@ fn read_on(
 /// The main frame's read and the website frames' reads as one `readPage` answer. Every count here comes
 /// from a frame's script, which the page can tamper with (it runs in the page's own world), so the sums
 /// saturate: a hostile page gets a capped count, never a wrapped one or an overflow. `more` is there
-/// when the limits cut the text or the elements: where a read-on starts ([`ReadOn`]).
+/// when the limits cut the text or the elements: where a read-on starts ([`ReadOn`]). The text is the
+/// first part of the page text, put together as a read-on's is ([`page_text`]). `counts` is `frames`
+/// and `framesSkipped`.
 #[allow(clippy::option_option, reason = "read_page's own shape: unanswered, no area, or a read")]
 fn combine(
     data: &Map<String, Value>,
     main_origin: &str,
     results: &[Option<Option<FrameRead>>],
-    frames: usize,
-    skipped: usize,
+    [frames, skipped]: [usize; 2],
+    echoes: &[Arc<Echo>],
 ) -> Map<String, Value> {
-    let mut text = data.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
+    let mut origins = vec![main_origin.to_owned()];
+    let mut answers = vec![data];
     let mut sizes = vec![Size::of(data, None)];
     let mut elements: Vec<Value> = data
         .get("elements")
@@ -742,9 +820,8 @@ fn combine(
     let view = data.get("view").and_then(Value::as_array);
     let (width, height) = (num(view.and_then(|v| v.first())), num(view.and_then(|v| v.get(1))));
     for f in results.iter().flatten().flatten() {
-        if let Some(t) = f.data.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()) {
-            let _ = write!(text, "{}{t}", frame_head(&f.origin));
-        }
+        origins.push(f.origin.clone());
+        answers.push(&f.data);
         sizes.push(Size::of(&f.data, Some(&f.origin)));
         shadow_roots = shadow_roots.saturating_add(count(f.data.get("shadowRoots")));
         omitted = omitted.saturating_add(count(f.data.get("omitted")));
@@ -765,10 +842,11 @@ fn combine(
         Some(Value::String(t)) => Value::String(utf16_prefix(t, PAGE_TEXT_LIMIT)),
         other => other.cloned().unwrap_or(Value::Null),
     };
-    let text = utf16_prefix(&text, MAX_TEXT);
+    let first = window(&sizes, ReadOn { text: Some(0), elements: None });
+    let (text, end) = page_text(0, &first, &origins, |i| answers.get(i).copied(), echoes);
     let mut more = Map::new();
-    if units(&text) < whole_text(&sizes) {
-        more.insert("textFrom".into(), json!(units(&text)));
+    if end < whole_text(&sizes) {
+        more.insert("textFrom".into(), json!(end));
     }
     if omitted > 0 {
         more.insert("elementsFrom".into(), json!(kept.len()));
@@ -887,13 +965,14 @@ mod tests {
             frame(json!({ "omitted": huge, "shadowRoots": huge })),
             frame(json!({ "omitted": huge, "shadowRoots": huge })),
         ];
-        let out = combine(&main, "https://m.example", &results, 2, 0);
+        let out = combine(&main, "https://m.example", &results, [2, 0], &[]);
         assert_eq!(out["elementsOmitted"], json!(i64::MAX), "{out:?}");
         assert_eq!(out["shadowRoots"], json!(i64::MAX), "{out:?}");
         let low = json!(-4_700_000_000_000_000_000_i64);
         let Value::Object(main) = json!({ "omitted": low }) else { unreachable!() };
         let results = [frame(json!({ "omitted": low })), frame(json!({ "omitted": low }))];
-        assert_eq!(combine(&main, "https://m.example", &results, 2, 0)["elementsOmitted"], json!(i64::MIN));
+        let out = combine(&main, "https://m.example", &results, [2, 0], &[]);
+        assert_eq!(out["elementsOmitted"], json!(i64::MIN));
     }
 
     #[test]
@@ -921,7 +1000,7 @@ mod tests {
             height: 100.0,
             origin: "https://a.example".into(),
         }))];
-        let out = combine(&main, "https://m.example", &results, 1, 0);
+        let out = combine(&main, "https://m.example", &results, [1, 0], &[]);
         let hrefs: Vec<&Value> = out["elements"].as_array().unwrap().iter().map(|e| &e["href"]).collect();
         assert_eq!(
             hrefs,
@@ -938,7 +1017,7 @@ mod tests {
         let Value::Object(opaque) = json!({ "elements": [{ "tag": "a", "href": "null/x" }] }) else {
             unreachable!()
         };
-        assert_eq!(combine(&opaque, "null", &[], 0, 0)["elements"][0]["href"], json!("null/x"));
+        assert_eq!(combine(&opaque, "null", &[], [0, 0], &[])["elements"][0]["href"], json!("null/x"));
     }
 
     #[test]
@@ -981,8 +1060,13 @@ mod tests {
             Self { origin, text, controls, links }
         }
 
+        fn of(origin: &'static str, text: String) -> Self {
+            Self { origin, text, controls: 0, links: 0 }
+        }
+
         /// As the script answers: the first 180 with no `skip` (controls first past that many), else
-        /// the controls and the links after what `skip` passes over; the text from `textFrom`.
+        /// the controls and the links after what `skip` passes over; the text from `textFrom`, 18,000
+        /// units and `pad` more at each end, moved in to whole characters, and where it starts.
         fn answer(&self, args: &[Value]) -> Map<String, Value> {
             let n = |v: Option<&Value>| usize::try_from(v.and_then(Value::as_u64).unwrap_or(0)).unwrap();
             let controls = (0..self.controls).map(|i| json!({"tag": "button", "id": format!("c{i}")}));
@@ -993,10 +1077,19 @@ mod tests {
                 }
                 None => controls.chain(links).take(180).collect(),
             };
-            let at = n(args.get(1)).min(self.text.len());
-            let text = &self.text[at..(at + 18_000).min(self.text.len())];
+            let all: Vec<u16> = self.text.encode_utf16().collect();
+            let (at, pad) = (n(args.get(1)).min(all.len()), n(args.get(3)));
+            let lead = |u: u16| (0xD800..0xDC00).contains(&u);
+            let (mut lo, mut hi) = (at.saturating_sub(pad), (at + 18_000 + pad).min(all.len()));
+            if lo > 0 && lo < hi && (0xDC00..0xE000).contains(&all[lo]) && lead(all[lo - 1]) {
+                lo += 1;
+            }
+            if hi > lo && lead(all[hi - 1]) {
+                hi -= 1;
+            }
+            let text = String::from_utf16(&all[lo..hi]).unwrap();
             let answer = json!({
-                "text": text, "textLength": self.text.len(), "elements": elements,
+                "text": text, "textAt": lo, "textLength": all.len(), "elements": elements,
                 "omitted": self.controls + self.links - elements.len(),
                 "controls": self.controls, "links": self.links, "view": [1000, 1000],
             });
@@ -1016,18 +1109,135 @@ mod tests {
 
     /// `read_page` over `held`, the main frame first.
     fn read(held: &[Held], on: Option<ReadOn>) -> Map<String, Value> {
+        read_with(held, on, &[])
+    }
+
+    /// The same after a sign-in saw `echoes` shown back.
+    fn read_with(held: &[Held], on: Option<ReadOn>, echoes: &[Arc<Echo>]) -> Map<String, Value> {
+        let reach = echo::reach(echoes);
         let Some(on) = on else {
-            let (data, results) = ask(held, &vec![Some(vec![json!(false)]); held.len()]);
-            return combine(&data, held[0].origin, &results, held.len() - 1, 0);
+            let (data, results) = ask(held, &vec![Some(first_args(false, reach)); held.len()]);
+            return combine(&data, held[0].origin, &results, [held.len() - 1, 0], echoes);
         };
-        let (data, counted) = ask(held, &vec![Some(Part::default().args(false)); held.len()]);
+        let (data, counted) = ask(held, &vec![Some(Part::default().args(false, 0)); held.len()]);
         let origins: Vec<String> = held.iter().map(|h| h.origin.to_owned()).collect();
         let sizes = sizes_of(&data, &counted, &origins);
         let parts = window(&sizes, on);
-        let asked: Vec<Option<Vec<Value>>> =
-            parts.iter().enumerate().map(|(i, p)| (i == 0 || p.asks()).then(|| p.args(false))).collect();
+        let asked: Vec<Option<Vec<Value>>> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i == 0 || p.asks()).then(|| p.args(false, reach)))
+            .collect();
         let (data, results) = ask(held, &asked);
-        read_on(on, &sizes, &parts, &origins, &data, &results, [held.len() - 1, 0, 0])
+        read_on(on, &sizes, &origins, &data, &results, [held.len() - 1, 0, 0], echoes)
+    }
+
+    /// The text of a read-on from `from`, and where it says the next part starts.
+    fn part(held: &[Held], from: u64, echoes: &[Arc<Echo>]) -> (String, Option<u64>) {
+        let answer = read_with(held, Some(ReadOn { text: Some(from), elements: None }), echoes);
+        let more = answer.get("more").and_then(|m| m["textFrom"].as_u64());
+        (answer["text"].as_str().unwrap().to_owned(), more)
+    }
+
+    /// A first read, then every part its `more` leads to: the texts end to end, and where each part
+    /// started.
+    fn read_through(held: &[Held], echoes: &[Arc<Echo>]) -> (String, Vec<u64>) {
+        let first = read_with(held, None, echoes);
+        let mut text = first["text"].as_str().unwrap().to_owned();
+        let mut from = first.get("more").and_then(|m| m["textFrom"].as_u64());
+        let mut starts = Vec::new();
+        while let Some(at) = from {
+            assert!(starts.len() < 20, "reading on does not end: {starts:?}");
+            starts.push(at);
+            let (more, next) = part(held, at, echoes);
+            text.push_str(&more);
+            from = next;
+        }
+        (text, starts)
+    }
+
+    fn echo_of(password: &str, code: Option<&str>) -> Vec<Arc<Echo>> {
+        vec![Arc::new(crate::signin::echo_for_test(password, code))]
+    }
+
+    /// The value a site showed back is redacted before the text is cut to a part. Redacting after
+    /// the cut, as every other string is, finds only whole values: a part that started or ended
+    /// inside one showed that piece of it.
+    #[test]
+    fn a_part_that_cuts_a_value_shown_back_shows_no_piece_of_it() {
+        let password = "S3ntinel pw+/=!";
+        let echoes = echo_of(password, Some("914207"));
+        // The password lies across the first cut: units 17,995 to 18,010 of the main frame's text.
+        let main = format!("{}{password} tail {}", "m".repeat(17_995), "n".repeat(30_000));
+        let held = [Held::of("https://main.example", main.clone())];
+        let first = read_with(&held, None, &echoes);
+        assert_eq!(first["text"].as_str().unwrap(), format!("{}[redacted]", "m".repeat(17_995)));
+        assert_eq!(first["more"], json!({"textFrom": 18_000}));
+        let (next, _) = part(&held, 18_000, &echoes);
+        assert!(next.starts_with(" tail nnn"), "{}", &next[..20]);
+        let (all, starts) = read_through(&held, &echoes);
+        assert_eq!(all, main.replace(password, "[redacted]"));
+        assert_eq!(starts, [18_000, 36_000]);
+        // A part from any unit of the value: the rest of the value is left out, and only a part that
+        // starts at the value's own start says a value was there.
+        for k in 0..password.len() {
+            let (text, more) = part(&held, 17_995 + wide(k), &echoes);
+            assert!(!text.contains(&password[k..]), "a part from {k} units in shows the rest");
+            assert!(text.starts_with(if k == 0 { "[redacted] tail n" } else { " tail n" }), "from {k}");
+            assert_eq!(more, Some(17_995 + wide(k) + 18_000));
+        }
+        // A part that ends inside it (a part from unit k ends 5 + k units into the value): the start
+        // of the value is redacted, and the next part starts where this one's units end.
+        for k in 0..password.len() - 5 {
+            let (text, more) = part(&held, wide(k), &echoes);
+            assert!(!text.contains(&password[..5 + k]), "a part that ends {} units in shows them", 5 + k);
+            assert!(text.ends_with("m[redacted]"), "to {}", 5 + k);
+            assert_eq!(more, Some(wide(k) + 18_000));
+        }
+        // The code in a frame, across the cut: it is found as the whole token it is on the page,
+        // and the same digits inside a longer number are no code.
+        let framed = format!("{} 914207 {} 19142071 end", "f".repeat(7_969), "g".repeat(20_000));
+        let held = [
+            Held::of("https://main.example", "m".repeat(10_000)),
+            Held::of("https://a.example", framed.clone()),
+        ];
+        let whole = format!("{}\n[frame https://a.example]\n{framed}", held[0].text);
+        assert_eq!(whole.find("914207"), Some(17_997));
+        let first = read_with(&held, None, &echoes);
+        assert_eq!(first["text"].as_str().unwrap(), format!("{}[redacted]", &whole[..17_997]));
+        for k in 1..6 {
+            let (text, _) = part(&held, 17_997 + k, &echoes);
+            assert!(text.starts_with(" ggg"), "a part from {k} units into the code");
+        }
+        let (all, starts) = read_through(&held, &echoes);
+        assert_eq!(all, whole.replacen(" 914207 ", " [redacted] ", 1));
+        assert_eq!(starts, [18_000, 36_000]);
+    }
+
+    /// A part never ends or starts on half a character, with or without an echo held, and what a
+    /// first read leaves out is its last character, never a piece of the frame line after it: that
+    /// sent the next read to the second half of the character.
+    #[test]
+    fn a_character_the_cut_would_split_starts_the_next_part() {
+        let (a, b) = ("a".repeat(17_999), "b".repeat(17_997));
+        let main = format!("{a}\u{1F600}{b}\u{1F600} after");
+        let held = [
+            Held::of("https://main.example", main.clone()),
+            Held::of("https://a.example", "a framed paragraph".to_owned()),
+        ];
+        let rest = "\u{1F600} after\n[frame https://a.example]\na framed paragraph";
+        for echoes in [Vec::new(), echo_of("not on the page", None)] {
+            let first = read_with(&held, None, &echoes);
+            assert_eq!(first["text"].as_str().unwrap(), a);
+            assert_eq!(first["more"], json!({"textFrom": 17_999}));
+            // A read-on that would end in the middle of the second one stops before it.
+            assert_eq!(part(&held, 17_999, &echoes), (format!("\u{1F600}{b}"), Some(35_998)));
+            assert_eq!(part(&held, 35_998, &echoes), (rest.to_owned(), None));
+            // From the middle of a character, the part starts after it.
+            assert_eq!(part(&held, 18_000, &echoes), (format!("{b}\u{1F600}"), Some(36_000)));
+            assert_eq!(part(&held, 35_999, &echoes), (rest[4..].to_owned(), None));
+            assert_eq!(read_through(&held, &echoes).0, format!("{main}{}", &rest[10..]));
+        }
     }
 
     fn ids(answer: &Map<String, Value>) -> Vec<String> {
@@ -1135,14 +1345,14 @@ mod tests {
             "omitted": 7, "controls": i64::MAX, "links": i64::MAX, "view": [1000, 1000],
         });
         let data = lying.as_object().unwrap();
-        let first = combine(data, "https://main.example", &[], 0, 0);
+        let first = combine(data, "https://main.example", &[], [0, 0], &[]);
         assert_eq!(first["more"], json!({"textFrom": 12, "elementsFrom": 0}));
         let on = ReadOn { text: Some(12), elements: Some(0) };
         let sizes = sizes_of(data, &[], &["https://main.example".to_owned()]);
         let parts = window(&sizes, on);
-        assert_eq!(parts[0].args(true), vec![json!(true), json!(12), json!([0, PAST])]);
+        assert_eq!(parts[0].args(true, 0), vec![json!(true), json!(12), json!([0, PAST]), json!(0)]);
         let empty = json!({"text": "", "elements": [], "view": [1000, 1000]});
-        let part = read_on(on, &sizes, &parts, &["x".to_owned()], empty.as_object().unwrap(), &[], [0, 0, 0]);
+        let part = read_on(on, &sizes, &["x".to_owned()], empty.as_object().unwrap(), &[], [0, 0, 0], &[]);
         assert!(!part.contains_key("more"), "{part:?}");
         assert_eq!(part["elementsLeft"], json!(2 * PAST));
     }

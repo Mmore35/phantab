@@ -51,19 +51,24 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   As before: a request an idle page starts later (a click that fetches) is not waited for, nor is a
   tab phantab did not open itself until it navigates, and on an idle page a wrong selector still fails
   after 1.5 s [50].
-- A snapshot of a page longer than its limits (180 controls, 6,000 characters of text) had no way to
+- A snapshot of a page longer than its limits (180 controls, 18,000 characters of text) had no way to
   the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
-  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change [51].
+  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change.
+  A password or code the site showed back is redacted before the text is cut, so no part shows a
+  piece of one, and no part starts or ends on half a character [51].
 - Sign-in through Bitwarden on a laptop whose network re-signs HTTPS with a company certificate: phantab
-  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` built on Node 22.19 or later trusts
-  the certificates the system trusts. `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still
-  kept out of `bw`'s environment [52].
+  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` that runs on Node 22.19 or later
+  (24.6 or later in the 24 line) trusts the certificates the system trusts. That is a `bw.js` run by
+  your own Node today; the standalone `bw` 2026.10.1 carries Node 22.15.1 and does not read it yet.
+  `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still kept out of `bw`'s environment [52].
 - `phantab bitwarden connect` in Git Bash on Windows asked its `yes` and then failed at the password,
   which Windows cannot read hidden from that window. It now checks before its first question and stops
   with the command to run in Windows Terminal, PowerShell or cmd [53].
 - `browser_sign_up` refused a form on `www.example.com` that sends to `accounts.example.com`. A form may
   now send to any host of the page's registrable domain, by the Public Suffix List, as a saved login is
-  matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site [54].
+  matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site, and
+  one case is now refused that was not: a page on a shared suffix's own host (`github.io`, `localhost`)
+  that sends to a name under it [54].
 - `browser_sign_in` and `browser_sign_up` read a form's buttons in English only: a "Siguiente" or
   「ログイン」 button was no sign-in button, and a "Registrarse" form or a newsletter box was not told
   apart. They now read Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese

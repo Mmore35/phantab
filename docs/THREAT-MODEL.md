@@ -579,7 +579,8 @@ its anchored words and a test where it must not fire.
   180 elements, 500 shadow roots, 3 s per frame, reported through `framesUnread`, `framesSkipped` and
   `elementsOmitted`. The caps are per call: a snapshot they cut says where the rest starts (`more`), and
   a call with its `textFrom` or `elementsFrom` reads the next part under the same caps and the same
-  rules for what is read. While a password is filled, reads and screenshots are blocked. The sign-in's scripts of
+  rules for what is read. A value SR-45 redacts is taken out of the text before the text is cut to a
+  part, so no part starts or ends inside one and shows a piece of it. While a password is filled, reads and screenshots are blocked. The sign-in's scripts of
   phantab's own are `CONTROL`, which hands the locator click the control, and `WATCH_INPUT`,
   `INPUT_SEEN` and `STOP_WATCH`. They take no argument and read no field
   value: the last three listen for a trusted pointer move in the control's document;
@@ -1084,10 +1085,14 @@ its anchored words and a test where it must not fire.
   life, phantab redacts every form of the value (`[redacted]`) from every answer and error the agent
   gets (snapshots, text, URLs, tab titles, act, wait and status results), holding only keyed digests
   of them, never a value (SR-38). A screenshot of that tab is refused until the tab closes, a fresh
-  attach to it included. With no key to redact by, the page is held as unconfirmed instead. Not
-  covered: the owner's live view, a value cut by the `tabs` length limits or split across DOM nodes,
-  screenshots of another tab the site opens, and a service restart.
-  *L3: scripted sign-in pages, and `signin_echo` (each echo fixture through `phantab serve`); L4.*
+  attach to it included. With no key to redact by, the page is held as unconfirmed instead. A
+  snapshot's text is redacted before it is cut to a part (SR-34), wherever a read-on starts. Not
+  covered: the owner's live view, a value cut by another length limit (a control's name at 160
+  characters, the `tabs` limits) or split across DOM nodes, screenshots of another tab the site
+  opens, and a service restart.
+  *L1: `engine::read` (a part that starts or ends at each unit of a value); L3: scripted sign-in
+  pages, and `signin_echo` (each echo fixture through `phantab serve`, and read-ons that cut the value
+  on a long page); L4.*
 - **SR-46** Under `guardrails: full` (`docs/GUARDRAILS.md`): at most 2 password sends per account an
   hour and 6 a day. In `parity`, the default, and in `light` the owner has the limits and the stops
   off: phantab neither reads nor writes the guard file, and nothing in phantab slows repeated
@@ -1220,7 +1225,8 @@ they apply; these are its own.
   `https`, every ancestor frame is the form's origin, and every action goes to the page's host or a
   host of the same registrable domain (the Public Suffix List with its private section, as a saved
   login is matched, SR-67: `www` may send to `accounts`), never another site, another name on a shared
-  suffix (`b.github.io` from `a.github.io`) or, from an IP address or `localhost`, any other host. A saved password is
+  suffix (`b.github.io` from `a.github.io`), a name under a shared suffix from the suffix's own host
+  (`a.github.io` from `github.io`) or, from an IP address or `localhost`, any other host. A saved password is
   reused only from the login saved for this exact origin and this exact username; a login for the
   parent domain or another username is not reused, more than one is `ambiguous`, and a
   master-password-reprompt login is `refused`. *L1: the URL and site checks; L3: reuse, ambiguity and
