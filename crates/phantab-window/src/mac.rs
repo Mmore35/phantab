@@ -44,7 +44,7 @@ impl WindowControl for MacWindowControl {
     async fn hide(&self, _handle: NativeHandle) -> Result<()> {
         Err(WindowError::Unsupported(PLATFORM))
     }
-    async fn show(&self, _handle: NativeHandle, _maximize: bool) -> Result<()> {
+    async fn show(&self, _handle: NativeHandle, _maximize: bool) -> Result<bool> {
         Err(WindowError::Unsupported(PLATFORM))
     }
     async fn is_visible(&self, _handle: NativeHandle) -> Result<bool> {

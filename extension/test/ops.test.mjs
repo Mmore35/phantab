@@ -172,6 +172,13 @@ test('focus activates the tab and focuses its window', async () => {
   assert.deepEqual(fake.callsOf('windows.update'), [[3, { focused: true }]]);
 });
 
+test('focus with window false activates the tab and leaves the window unfocused', async () => {
+  const fake = await startWorker({ windows: [{ id: 3 }], tabs: [{ id: 5, windowId: 3 }] });
+  assert.deepEqual(await fake.op('focus', { tabId: 5, window: false }, 1), { id: 1, result: {} });
+  assert.deepEqual(fake.callsOf('tabs.update'), [[5, { active: true }]]);
+  assert.deepEqual(fake.callsOf('windows.update'), []);
+});
+
 test('markShown ignores windows it did not create', async () => {
   const fake = await startWorker({ windows: [{ id: 3 }], tabs: [{ id: 5, windowId: 3 }] });
   const writes = fake.callsOf('storage.session.set').length;
