@@ -14,6 +14,37 @@ use crate::sign_in_guard::{GuardError, clear_guard};
 /// Methods that act on no page, so they need no stable client id.
 const CLIENTLESS: &[&str] = &["doctor", "status", "connect", "tabs", "shutdown"];
 
+/// How long `handover` waits for the old service to exit before it starts the next one.
+const HANDOVER_EXIT_WAIT: Duration = Duration::from_secs(10);
+
+/// `phantab handover`: the running service saves its pages and exits without closing them, and the next
+/// one, started from the binary installed now, takes them back (docs/ARCHITECTURE.md, Handover). An
+/// update's restart: no agent loses its page. Prints the old service's answer.
+#[allow(clippy::print_stdout)] // stdout is the result
+async fn handover() -> i32 {
+    let before = crate::runtime::read_endpoint().ok().map(|e| e.pid);
+    let result = match rpc("handover", json!({}), "operator", false).await {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let deadline = tokio::time::Instant::now() + HANDOVER_EXIT_WAIT;
+    while tokio::time::Instant::now() < deadline
+        && crate::runtime::read_endpoint().ok().map(|e| e.pid) == before
+        && before.is_some()
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if let Err(e) = crate::runtime::ensure_service(true).await {
+        eprintln!("The pages were handed over, but the next service did not start: {e:#}");
+        return 1;
+    }
+    println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());
+    0
+}
+
 /// The task id a CLI caller works under: ours, then the agent session's own.
 fn client_id() -> Option<String> {
     [paths::CLIENT_ENV, "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CLAUDE_SESSION_ID"]
@@ -211,6 +242,9 @@ pub async fn run(args: &[String]) -> i32 {
     if method == "restart_quiet" {
         eprintln!("Run phantab chrome restart-quiet.");
         return 1;
+    }
+    if method == "handover" {
+        return handover().await;
     }
     // A plain token, not JSON; acts on no page, so it needs no client id.
     if method == "check-wait" {
