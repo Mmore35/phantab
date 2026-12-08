@@ -14,6 +14,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A call that reaches a service that is handing over is retried by the client for up to 30 s [24].
 - The extension reloads itself when a service of another version welcomes it and it holds nothing, so
   an update's extension files take effect without a trip to `chrome://extensions` [24].
+- `phantab --version` prints the installed build and exits. It needs no `PHANTAB_CLIENT` and starts
+  no service; before, it asked for a client ID. The install guides' Update step names it beside
+  `phantab status`, which gives the running service's `version` [28].
 
 ### Changed
 - The service and the bridge accept a range of protocol versions, so an older and a newer half keep
