@@ -57,7 +57,10 @@ fn link(bridge: &Arc<Bridge>) -> Ext {
 async fn extension(bridge: &Arc<Bridge>, instance: &str) -> Ext {
     let mut ext = link(bridge);
     ext.send(&json!({ "hello": { "version": "1.0.0", "protocol": 1, "instance": instance } })).await;
-    assert_eq!(ext.next().await, Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS })));
+    assert_eq!(
+        ext.next().await,
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
+    );
     ext
 }
 
@@ -403,9 +406,17 @@ fn a_same_id_extension_from_another_folder_is_refused() {
     prefs("Preferences", &json!({}));
     assert_eq!(check(), ProfileCheck::Ok);
 
-    // Listed without a folder: Chrome has not written it yet, so wait.
+    // Listed without a folder: Chrome has not written it yet, or reset its protected settings, which
+    // waiting never ends. Not final, so it passes once Chrome writes the folder; the error names the
+    // owner's fix and the folder to load.
     prefs("Secure Preferences", &json!({ "location": 4 }));
-    assert!(matches!(check(), ProfileCheck::Failed { final_: false, .. }));
+    let ProfileCheck::Failed { final_, error } = check() else { panic!("a record without a folder passed") };
+    assert!(!final_, "{error}");
+    assert!(
+        error.contains("turn on Developer mode and click the phantab bridge's reload button")
+            && error.contains(&ext.display().to_string()),
+        "{error}"
+    );
 
     // The installed folder is gone: nothing can match it.
     prefs("Secure Preferences", &json!({ "path": ext }));
@@ -544,7 +555,10 @@ async fn extension_in(bridge: &Arc<Bridge>, instance: &str, profile: &str) -> Ex
     let mut ext = link(bridge);
     let hello = json!({ "version": "1.0.0", "protocol": 1, "instance": instance, "profile": profile });
     ext.send(&json!({ "hello": hello })).await;
-    assert_eq!(ext.next().await, Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS })));
+    assert_eq!(
+        ext.next().await,
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
+    );
     ext
 }
 
@@ -660,6 +674,23 @@ fn every_allowed_profile_uses_its_own_copy_and_no_other_profile_lists_one() {
     let ProfileCheck::Failed { final_, error } = check("Profile 2") else { panic!("unlisted passed") };
     assert!(!final_ && error.contains(&work.display().to_string()), "not loaded yet, so wait: {error}");
 
+    // An extra profile listing its copy without a folder (Chrome reset its settings) names that profile's
+    // own copy to load again, never the usual one.
+    let no_folder = json!({ (EXTENSION_ID.as_str()): { "location": 4 } });
+    write(
+        &dir.path().join("Profile 2").join("Preferences"),
+        &json!({ "extensions": { "settings": no_folder } }),
+    );
+    let ProfileCheck::Failed { final_, error } = check("Profile 2") else { panic!("no folder passed") };
+    assert!(!final_, "{error}");
+    let (work_dir, usual_dir) = (work.display().to_string(), usual.display().to_string());
+    assert!(
+        error.contains("Chrome profile folder Profile 2 lists the phantab bridge without its folder")
+            && error.contains(&work_dir),
+        "{error}"
+    );
+    assert!(!error.replace(&work_dir, "").contains(&usual_dir), "{error}");
+
     prefs("Profile 2", Some(&work));
     assert_eq!((check("Default"), check("Profile 2")), (ProfileCheck::Ok, ProfileCheck::Ok));
 
@@ -733,7 +764,8 @@ async fn devtools_commands_are_relayed_only_with_the_setting() {
         let mut events = bridge.subscribe();
         let mut ext = link(&bridge);
         ext.send(&json!({ "hello": { "version": "1.0.0", "protocol": 1, "instance": "one" } })).await;
-        let mut welcome = json!({ "welcome": true, "events": phantab_cdp::EVENTS });
+        let mut welcome =
+            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") });
         if on {
             welcome["devTools"] = json!(true);
         }

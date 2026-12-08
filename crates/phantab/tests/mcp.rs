@@ -293,7 +293,8 @@ fn concurrent_tool_calls_each_get_their_own_answer() {
 
 /// A stand-in service on 127.0.0.1 that keeps its connections, as this version's does: `/hello`
 /// proves `token` and says `keep`, and `/rpc` answers `{"method", "args"}` of the call it got, with
-/// [`OPENED`] as `pageId` for an `open`. A call
+/// [`OPENED`] as `pageId` for an `open`. A call that carries a `selector` is refused as Chrome refuses
+/// one it cannot parse. A call
 /// whose url ends `?n=<i>` is answered after `(16 - i) * 20` ms, so answers come back in reverse.
 /// Every request is recorded as (connection, request line, whether it carried the token).
 struct KeepingService {
@@ -375,11 +376,16 @@ impl KeepingService {
                 if let Some(i) = i.and_then(|i| i.parse::<u64>().ok()) {
                     std::thread::sleep(Duration::from_millis(16u64.saturating_sub(i) * 20));
                 }
-                let mut result = json!({ "method": call["method"], "args": call["args"] });
-                if call["method"] == "open" {
-                    result["pageId"] = json!(OPENED);
+                if let Some(selector) = call["args"]["selector"].as_str() {
+                    // Chrome's own words for a selector it cannot parse.
+                    json!({ "error": format!("SyntaxError: Failed to execute 'querySelector' on 'Document': '{selector}' is not a valid selector.") })
+                } else {
+                    let mut result = json!({ "method": call["method"], "args": call["args"] });
+                    if call["method"] == "open" {
+                        result["pageId"] = json!(OPENED);
+                    }
+                    json!({ "result": result })
                 }
-                json!({ "result": result })
             };
             let answer = answer.to_string();
             let head = format!(
@@ -502,4 +508,39 @@ fn a_sign_in_with_a_url_opens_the_page_and_signs_in_there() {
     // The service echoes the arguments it got; the answer shows the page id short, as every answer does.
     assert_eq!(lines[1]["args"], json!({ "pageId": &OPENED[..8], "account": "me" }));
     assert_eq!(posts(&service), 2);
+}
+
+/// A refused selector gets the CSS hint in the three tools that take one, and only when the agent wrote
+/// Playwright's syntax: a CSS selector's refusal, whatever its words, keeps Chrome's message alone.
+#[test]
+fn a_refused_playwright_selector_says_it_must_be_css() {
+    let rt = Runtime::new();
+    let token = "7c".repeat(32);
+    let service = KeepingService::start(&token);
+    let endpoint = rt.path().join("endpoint.json");
+    let endpoint_json = json!({
+        "port": service.port, "token": token, "pid": 1,
+        "protocol": phantab::paths::SERVICE_PROTOCOL, "source": "fake"
+    });
+    std::fs::write(&endpoint, endpoint_json.to_string()).unwrap();
+    let _unadvertise = Unadvertise(endpoint);
+    let mut mcp = Mcp::start(&rt, &[]);
+    mcp.initialize();
+    let opened = mcp.call(2, "browser_open", &json!({ "url": "https://a.test/" }));
+    assert!(opened["isError"].is_null(), "{opened}");
+    let page = &OPENED[..8];
+    let hint = "A selector is CSS, as document.querySelector reads it";
+    for (id, tool, arguments, hinted) in [
+        (3, "browser_act", json!({ "pageId": page, "steps": [["click", "text=Delete product"]] }), true),
+        (4, "browser_wait", json!({ "pageId": page, "selector": "button:has-text('Release')" }), true),
+        (5, "browser_screenshot", json!({ "pageId": page, "selector": "li >> nth=5" }), true),
+        (6, "browser_act", json!({ "pageId": page, "steps": [["click", "#pay"]] }), false),
+        (7, "browser_wait", json!({ "pageId": page, "selector": "#pay" }), false),
+    ] {
+        let answer = mcp.call(id, tool, &arguments);
+        let text = answer["content"][0]["text"].as_str().unwrap_or_default();
+        assert_eq!(answer["isError"], json!(true), "{tool}: {answer}");
+        assert!(text.contains("is not a valid selector"), "{tool}: {text}");
+        assert_eq!(text.contains(hint), hinted, "{tool} {arguments}: {text}");
+    }
 }

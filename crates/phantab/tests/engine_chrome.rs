@@ -340,7 +340,8 @@ async fn shared_pages_through_the_service_ownership_site_locks_waits_actions_and
     );
     assert!(t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
     let bad = lane.act("c", &c, json!({ "action": "click", "selector": "a >> nth=0" })).await.unwrap_err();
-    assert!(bad.contains("not a valid selector"), "{bad}");
+    // The CSS hint (mcp.rs `with_selector_hint`) matches this form: the selector quoted as written.
+    assert!(bad.contains("'a >> nth=0' is not a valid selector"), "{bad}");
     let twin = lane.fixtures.twin_url("/engine/basic");
     let moved = lane.act("c", &c, json!({ "action": "navigate", "url": twin })).await.unwrap();
     assert_eq!(moved["url"], json!(twin), "{moved}");
