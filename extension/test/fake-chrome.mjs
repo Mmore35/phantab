@@ -37,13 +37,14 @@ export async function settle(rounds = 5) { for (let i = 0; i < rounds; i++) awai
  * Builds a fake chrome, installs it as the global, and starts a fresh copy of the worker
  * (a new module URL each time, so module state never leaks between tests).
  */
-export async function startWorker({ windows = [], tabs = [], session = {}, connectFailures = 0, start = true, worker = WORKER, files = {} } = {}) {
+export async function startWorker({ windows = [], tabs = [], session = {}, local = {}, connectFailures = 0, start = true, worker = WORKER, files = {} } = {}) {
   const calls = [];
   const record = (name, ...args) => { calls.push({ name, args }); };
   const state = {
     windows: new Map(windows.map(w => [w.id, { type: 'normal', incognito: false, focused: false, state: 'normal', ...w }])),
     tabs: new Map(tabs.map(t => [t.id, { title: `Tab ${t.id}`, url: `https://example.test/${t.id}`, ...t }])),
     session: structuredClone(session),
+    local: structuredClone(local),
     lastFocused: windows.find(w => w.lastFocused)?.id,
     nextId: 1000,
     connectFailures,
@@ -108,6 +109,8 @@ export async function startWorker({ windows = [], tabs = [], session = {}, conne
         return port;
       },
       onStartup: new FakeEvent(),
+      // Recorded only: a real reload ends the worker.
+      reload: call('runtime.reload', async () => {}),
     },
     debugger: {
       // Like Chrome: one debugger per tab, and commands only on an attached tab.
@@ -207,6 +210,12 @@ export async function startWorker({ windows = [], tabs = [], session = {}, conne
         // Like Chrome: a key or an array of keys; missing keys are left out.
         get: call('storage.session.get', async keys => Object.fromEntries([keys].flat().filter(k => k in state.session).map(k => [k, structuredClone(state.session[k])]))),
         set: call('storage.session.set', async items => { Object.assign(state.session, structuredClone(items)); }),
+      },
+      // Unlike session, kept through an extension reload (the handover deadline, the reload guard).
+      local: {
+        get: call('storage.local.get', async keys => Object.fromEntries([keys].flat().filter(k => k in state.local).map(k => [k, structuredClone(state.local[k])]))),
+        set: call('storage.local.set', async items => { Object.assign(state.local, structuredClone(items)); }),
+        remove: call('storage.local.remove', async keys => { for (const k of [keys].flat()) delete state.local[k]; }),
       },
     },
     alarms: {
