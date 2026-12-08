@@ -117,6 +117,9 @@ otherwise read it. Removing the stray `~/node_modules` also works.
 - `cargo deny` and `cargo audit` fetch the RustSec advisory database on each run, so a tree that passed
   yesterday can fail today with no change of its own (RUSTSEC-2026-0462 failed every branch at once). Run
   `cargo audit` on main first: if main fails too, the fix is a dependency PR to main, not a branch change.
+- On Windows, stopping `check.sh` partway can leave a `phantab.exe serve` running from the
+  CARGO_TARGET_DIR. The next run's `cargo test` then fails to link with `cannot open output file
+  ...\deps\phantab-<hash>.exe: Permission denied`. Stop that process (its parent is gone), then rerun.
 
 ## 3. Checks
 No CI runs the checks on a push or a PR: `scripts/check.sh` runs them by hand, once on Windows and once
