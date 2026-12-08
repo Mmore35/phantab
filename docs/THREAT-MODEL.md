@@ -1213,7 +1213,9 @@ they apply; these are its own.
   create, edit, read-back, failures and ask-first.*
 - **SR-79** It fills only the page's origin: every URL above the form and every place it sends to is
   `https`, every ancestor frame is the form's origin, and every action goes to the page's host or a
-  host above or below it, never a sibling, another site or a bare top-level name. A saved password is
+  host of the same registrable domain (the Public Suffix List with its private section, as a saved
+  login is matched, SR-67: `www` may send to `accounts`), never another site, another name on a shared
+  suffix (`b.github.io` from `a.github.io`) or, from an IP address or `localhost`, any other host. A saved password is
   reused only from the login saved for this exact origin and this exact username; a login for the
   parent domain or another username is not reused, more than one is `ambiguous`, and a
   master-password-reprompt login is `refused`. *L1: the URL and site checks; L3: reuse, ambiguity and
