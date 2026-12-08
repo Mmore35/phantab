@@ -1495,8 +1495,8 @@ they apply; these are its own.
   recorded (the runtime and each client file still there), which writes the new binary beside the old,
   verifies its size and SHA-256, renames a busy one aside on Windows (`phantab.exe.old-<pid>-<nanos>`)
   and renames the new one in. The attestation's signer is matched exactly, as the certificate identity
-  `https://github.com/<repo>/.github/workflows/release.yml@refs/tags/<tag>` (gh's `--signer-workflow`
-  matches only a prefix). Before installing it keeps a rollback copy of the installed binary and
+  `https://github.com/<repo>/.github/workflows/release.yml@refs/tags/<tag>` (before gh 2.102,
+  `--signer-workflow` matched only a prefix; the identity is compared with its case). Before installing it keeps a rollback copy of the installed binary and
   extension, refusing to when either is not what install wrote (the binary's recorded hash, the
   extension's record of files, SR-53, SR-74): the rollback installs from that copy, where install's own
   check of the installed folder never looks. It writes a journal: a failed install is put back at once

@@ -361,15 +361,19 @@ fn recover(updates: &Path) -> Result<()> {
             way_out(updates)
         );
     }
-    eprintln!("phantab update: an earlier update of {tag} stopped mid-install; putting the old one back.");
+    // `counted` is written only when the install failed and putting the old one back failed too.
+    let counted = journal.get("counted") == Some(&Value::Bool(true));
+    let what =
+        if counted { "failed, and putting the old one back failed too" } else { "stopped mid-install" };
+    eprintln!("phantab update: an earlier update of {tag} {what}; putting the old one back.");
     if let Err(e) = roll_back(updates, &flags) {
         bail!(
-            "An earlier update of {tag} stopped mid-install, and putting the old one back failed: {e:#}. {}",
+            "An earlier update of {tag} {what}, and putting the old one back failed again: {e:#}. {}",
             way_out(updates)
         );
     }
     remove_journal(updates);
-    if !tag.is_empty() && journal.get("counted") != Some(&Value::Bool(true)) {
+    if !tag.is_empty() && !counted {
         count_failure(updates, &tag);
     }
     Ok(())
@@ -492,9 +496,9 @@ struct Step<'a> {
     folder: &'a str,
 }
 
-/// A failed run, and whether it counts against the release ([`QUARANTINE_AFTER`]). Only what is the
-/// release's own doing counts: files that are not what it says they are, or an install of it that fails
-/// or installs another version than its tag. What may be this machine's or the network's does not: `gh`
+/// A failed run, and whether it counts against the release ([`QUARANTINE_AFTER`]). Only the release's
+/// checks and its install count: files that are not what it says they are, or an install of it that
+/// fails (for whatever reason) or installs another version than its tag. What may be this machine's or the network's does not: `gh`
 /// and the attestation lookup (an old `gh`, Sigstore out of reach), the install record, the rollback copy.
 /// Those change nothing, and the next run tries again, so a good release is never skipped for them.
 struct Failed {
@@ -541,13 +545,15 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
             remove_journal(updates);
             Err(counted(e.context(format!("{installed} was put back"))))
         }
-        // The journal stays, so the next run tries the rollback again; it is counted once, here.
+        // The journal stays, so the next run tries the rollback again. The failure is counted once: here
+        // when the journal says so, else by the run whose rollback works.
         Err(back) => {
-            let _ = write_journal(updates, tag, installed, &flags, true);
-            Err(counted(anyhow!(
-                "{e:#}, and putting {installed} back failed too: {back:#}. {}",
-                way_out(updates)
-            )))
+            let error =
+                anyhow!("{e:#}, and putting {installed} back failed too: {back:#}. {}", way_out(updates));
+            match write_journal(updates, tag, installed, &flags, true) {
+                Ok(()) => Err(counted(error)),
+                Err(_) => Err(not_counted(error)),
+            }
         }
     }
 }

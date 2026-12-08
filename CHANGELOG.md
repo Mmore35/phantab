@@ -21,10 +21,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   `skipped`, `error`) for a person or any scheduler. A failed install is put back at once, an
   interrupted one at the next run, and a release that fails three times is skipped. `--health` waits
   for the running service to be the installed build. Needs the GitHub CLI; `updateRepository` in
-  `config.json` names another repository (`docs/INSTALL-WINDOWS.md` § 5).
-- Each release's files now carry a build provenance attestation from the release workflow.
+  `config.json` names another repository (`docs/INSTALL-WINDOWS.md` § 5) [49].
+- Each release's files now carry a build provenance attestation from the release workflow [49].
 - The install record now holds the installed version and which client each config file is, so an
-  update can reinstall the same way.
+  update can reinstall the same way [49].
 - `phantab --version` prints the installed build and exits. It needs no `PHANTAB_CLIENT` and starts
   no service; before, it asked for a client ID. The install guides' Update step names it beside
   `phantab status`, which gives the running service's `version` [28].

@@ -131,10 +131,12 @@ impl Gh {
     /// `gh attestation verify`: `file` was built by this repository's release workflow, from tag `tag`,
     /// on a GitHub-hosted runner. The only check of who made the file; the digests only say it is whole.
     ///
-    /// The signer is named exactly, as the certificate's identity: `--signer-workflow` is a regular
-    /// expression anchored only at its start, so `…/release.yml` would also admit a `release.ymlX.yml`.
-    /// The identity holds the workflow file's path at the tag, not its content: whoever can push a tag can
-    /// change that file in it (THREAT-MODEL T101).
+    /// The signer is named exactly, as the certificate's identity: before gh 2.102, `--signer-workflow`
+    /// was a regular expression anchored only at its start, so `…/release.yml` also admitted a
+    /// `release.ymlX.yml`. The identity holds the workflow file's path at the tag, not its content:
+    /// whoever can push a tag can change that file in it (THREAT-MODEL T101). The identity is compared
+    /// with its case: an `updateRepository` spelled `owner/name` in another case than GitHub's fails
+    /// here on every release, so its error names that.
     ///
     /// # Errors
     /// No such attestation, or `gh` could not check.
@@ -153,7 +155,12 @@ impl Gh {
             source_ref.as_ref(),
             "--deny-self-hosted-runners".as_ref(),
         ];
-        self.run(&format!("verify the build attestation of {tag}"), &args).map(drop)
+        self.run(&format!("verify the build attestation of {tag}"), &args).map(drop).with_context(|| {
+            format!(
+                "{tag} has no build attestation from {}'s release.yml that gh could find (gh 2.68 or later;                  an updateRepository must be spelled in GitHub's own case)",
+                self.repo
+            )
+        })
     }
 }
 

@@ -408,6 +408,40 @@ fn a_changed_install_is_not_kept_to_roll_back_to() {
     assert_eq!(s.journal(), None);
 }
 
+/// Marks the install as one that records its extension's files (SR-74), as every install since does.
+fn mark_recorded(s: &Setup) {
+    let mut config: Value =
+        serde_json::from_slice(&std::fs::read(s.rt.path().join("config.json")).unwrap()).unwrap();
+    config[phantab::extension_files::MARKER] = json!(true);
+    s.rt.write_config(&config);
+}
+
+/// An install as it is since SR-74, its extension's files recorded and unchanged, is kept and updated.
+#[test]
+fn an_install_whose_files_match_their_record_updates() {
+    let s = Setup::new();
+    let root = s.rt.path();
+    let files = phantab::extension_files::hashes(&root.join("extension")).unwrap();
+    std::fs::write(root.join("extension-files.json"), phantab::extension_files::render(&files)).unwrap();
+    mark_recorded(&s);
+    let (answer, code) = s.update();
+    assert_eq!(answer, json!({ "state": "updated", "from": "0.1.0", "to": "0.2.0" }), "{answer}");
+    assert_eq!(code, 0);
+}
+
+/// Deleting the record of the extension's files must not turn its check off: an install that records
+/// them and has none is refused, as `doctor` and install refuse it.
+#[test]
+fn an_install_whose_record_of_files_was_deleted_is_not_kept() {
+    let s = Setup::new();
+    mark_recorded(&s);
+    let (answer, code) = s.update();
+    assert!(answer["reason"].as_str().unwrap().contains("cannot be checked"), "{answer}");
+    assert_eq!(code, 1);
+    assert_eq!(s.installs(), [] as [Install; 0]);
+    assert_eq!(s.failures(), json!({}), "the release is not at fault");
+}
+
 /// A release tagged with another version than its build installs, but every later run would see it as
 /// older than its tag and install it again: it is a failed install, put back and counted.
 #[test]
@@ -469,6 +503,22 @@ fn a_failed_rollback_keeps_the_journal_and_says_how_out() {
     assert_eq!(answer, json!({ "state": "updated", "from": "0.1.0", "to": "0.2.0" }), "{answer}");
     assert_eq!(s.journal(), None);
     assert_eq!(s.failures(), json!({}), "counted once, and cleared by the install that worked");
+}
+
+/// The run whose rollback failed counted its failure; the next run, putting the old one back, does not
+/// count it again. Its attestation then fails, which is not counted, so nothing clears the count.
+#[test]
+fn a_failed_rollback_is_counted_once() {
+    let s = Setup::new();
+    s.control(&json!({ "version": "0.2.0", "fail": true }), &json!({ "version": "0.1.0", "fail": true }));
+    let _ = s.update();
+    assert_eq!(s.failures(), json!({ TAG: 1 }));
+    s.control(&json!({ "version": "0.2.0" }), &json!({ "version": "0.1.0" }));
+    std::fs::write(s.gh.join("attest-fail"), "").unwrap();
+    let (answer, _) = s.update();
+    assert!(answer["reason"].as_str().unwrap().contains("attestation"), "{answer}");
+    assert_eq!(s.journal(), None, "the old one is back");
+    assert_eq!(s.failures(), json!({ TAG: 1 }), "counted once");
 }
 
 /// A journal with no install flags would reinstall with install's defaults, not where this install is.
