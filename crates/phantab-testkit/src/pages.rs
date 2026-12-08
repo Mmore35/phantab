@@ -58,6 +58,7 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("sign-in/framed-signup", include_str!("../fixtures/sign-in/framed-signup.html")),
     ("sign-in/form-attr", include_str!("../fixtures/sign-in/form-attr.html")),
     ("sign-in/and-checkout", include_str!("../fixtures/sign-in/and-checkout.html")),
+    ("sign-in/and-pay", include_str!("../fixtures/sign-in/and-pay.html")),
     ("sign-in/beside-loose", include_str!("../fixtures/sign-in/beside-loose.html")),
     ("sign-in/beside-unmarked", include_str!("../fixtures/sign-in/beside-unmarked.html")),
     ("sign-in/actionfield", include_str!("../fixtures/sign-in/actionfield.html")),
