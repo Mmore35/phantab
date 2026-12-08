@@ -406,8 +406,10 @@ English, Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese,
 another language a password form with one submit button is still sent; one with several buttons ends in
 `no-clear-submit`, and a username-only first step in `not-sign-in-step`. `browser_sign_up` reads the
 same languages to tell a sign-up form from a sign-in form, and both read a button that pays ("Pagar
-ahora", "Kauf bestätigen", 「购买」) in them. German "Anmelden" is the word on a sign-in button and on a
-newsletter's: a lone e-mail box under it is taken for a sign-in step, as one under "Submit" is.
+ahora", "Kauf bestätigen", 「购买」) in them. German "Anmelden" is the word on a sign-in button, on a
+newsletter's and on a sign-up's: a lone e-mail box under it is taken for a sign-in step, as one under
+"Submit" is, and `browser_sign_up` answers `sign-in-form` for a sign-up form with one password box
+whose button says "Jetzt anmelden".
 
 `browser_sign_up` shares `not-ready`, `no-provider`, `ask-first`, `locked`, `provider-failed`,
 `refused`, `ambiguous`, `busy`, `stopped`, `owner-has-page` and `failed`. Three of them differ there:
