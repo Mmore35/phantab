@@ -53,6 +53,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   to `seconds` (at most 60, as a plain pause), 15 s when left out [33].
 - A Bitwarden sign-in whose `bw sync` hung answered `busy` although the local copy could answer. The
   sync now stops with 20 s left, as much as the list after it needs, and the local copy answers [33].
+- The gate's `provider_conformance` canary test read every file changed in the shared temp folder while
+  it ran. Beside other gates' browser profiles, that grew past 10 GB and the test never ended. It now
+  reads only temp entries made during the test, which is where anything Phantab wrote would be. A
+  canary planted there still fails it [35].
 - The DevTools MCP acceptance test read a page while it was handed to the owner, which [27]'s
   detached hand-off refuses, so the gate's `cargo test` failed on main. It now expects that refusal,
   and reads the draft after `browser_resume` [36].
