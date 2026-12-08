@@ -289,6 +289,9 @@ a page with a check stays attached, since the view streams it through the debugg
 request, which is read through it, and a check inside another site's frame, which the small read
 cannot see.
 
+A site's own "I am human" box counts too, as on Amazon's `/checkpoint/continue` page: it pops up the
+same way, and goes back once you tick it and continue. A "Keep me signed in" box does not.
+
 A check only counts when a person could act on it. Invisible checks (reCAPTCHA scores, hCaptcha and
 Turnstile in their invisible modes) sit in zero-size, hidden or offscreen frames on ordinary sign-in
 pages; they neither stop a sign-in nor pop the page up. A check you have solved keeps its box on the
