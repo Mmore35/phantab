@@ -17,8 +17,8 @@ use super::host::{Host, Phase, SignInRecord};
 use super::label::{Echoed, Outcome, label, reason};
 use super::options::{debug_logging_on, ms};
 use super::page::{
-    AIM_AT, BLANK, BLANK_INPUTS, CONTROL, FILL_FIELDS, FIND_SIGN_IN, HREF, INPUT_SEEN, LANDED, READ_INPUTS,
-    REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
+    AIM_AT, BLANK, BLANK_INPUTS, CONTROL, FILL_FIELDS, FIND_SIGN_IN, HOLDS, HREF, INPUT_SEEN, LANDED,
+    READ_INPUTS, REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
 };
 use super::passkey;
 use super::provider::Answer;
@@ -85,6 +85,8 @@ struct Scan {
     unread: usize,
     main_read: bool,
     captcha: bool,
+    /// A frame with a card field sits where the chosen frame's sign-in types ([`card_frame_inside`]).
+    card_frame: bool,
 }
 
 /// Whether a frame is detached now (a frame the page no longer knows is).
@@ -189,6 +191,33 @@ async fn captcha_walls(page: &Page, frame: &FrameInfo, main: &FrameId) -> bool {
     shows && !solved
 }
 
+/// Whether a frame that reports a card field sits where `chosen`'s sign-in types or presses. A payment
+/// provider keeps its card field in an `<iframe>` inside the checkout's `<form>`, and the form's own
+/// document then shows no card field at all. The chosen frame's sign-in object answers for the frame's
+/// element in its document ([`HOLDS`]; for a frame further down, the frame above it there). A frame
+/// beside the form, or anywhere outside the chosen frame, does not count: sign-in types nothing there
+/// (the guard rule, CONTRIBUTING.md). One whose place cannot be read does: unknown is not clear.
+async fn card_frame_inside(page: &Page, reports: &[Arc<Found>], chosen: &Found) -> bool {
+    for x in reports.iter().filter(|x| x.frame != chosen.frame && flag(&x.report, "cards")) {
+        let mut child = Some(x.frame.clone());
+        for _ in 0..32 {
+            let up = child.as_ref().and_then(|f| page.frame_info(f)).and_then(|i| i.parent);
+            if up.is_none() || up.as_ref() == Some(&chosen.frame) {
+                child = child.filter(|_| up.is_some());
+                break;
+            }
+            child = up;
+        }
+        let Some(child) = child else { continue };
+        let args = vec![Arg::Handle(&chosen.handle)];
+        match page.frame_element_evaluate_with(&child, HOLDS, args).await {
+            Ok(Some(v)) if v.as_bool() == Some(false) => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
 /// `scan(r,engine)`. `None` where the scan cannot be read.
 async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
     if r.detached() {
@@ -229,7 +258,14 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
                     .cloned()
             },
         );
+    // After the reads, since it asks about the chosen frame: at most 700 ms more, and nothing at all
+    // unless another frame has a card field. Unanswered counts as inside.
+    let card_frame = match &chosen {
+        Some(c) => timeout(ms(700), card_frame_inside(&page, &reports, c)).await.unwrap_or(true),
+        None => false,
+    };
     Some(Scan {
+        card_frame,
         unread: results.iter().filter(|x| x.is_none()).count(),
         main_read: results.first().is_some_and(|x| x.as_ref().is_some_and(Option::is_some)),
         reports,
@@ -242,7 +278,7 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
 /// What one frame's own fields say against a sign-in there: a card field, a new password, or two
 /// password fields. Read from the frame sign-in fills and no other (the guard rule, CONTRIBUTING.md):
 /// sign-in types into one frame, so a sign-up widget or a payment provider's card frame beside it
-/// receives nothing.
+/// receives nothing. A card frame inside the form it fills is [`card_frame_inside`]'s.
 fn not_a_sign_in(report: &Value) -> Option<&'static str> {
     if flag(report, "cards") {
         return Some("card-fields");
@@ -256,12 +292,17 @@ fn not_a_sign_in(report: &Value) -> Option<&'static str> {
 
 /// `refusal(s)`: why this is not a page to sign in on, checked in a fixed order. Other frames count
 /// only for what stops the whole page: a human check, or a passkey ask when no frame has a field.
-/// `refuses_pay` is [`Host::refuses_pay`]: with it, a form whose button reads as paying is no sign-in.
+/// `refuses_pay` is [`Host::refuses_pay`]: with it, a form whose sign-in button also reads as paying is
+/// no sign-in. One whose button reads as paying alone carries `refuse` in its report and is none at any
+/// setting.
 fn refusal(s: &Scan, refuses_pay: bool) -> Option<Outcome> {
     let any = |name: &str| s.reports.iter().any(|x| flag(&x.report, name));
     let chosen = s.chosen.as_ref().map(|c| &c.report);
     if let Some(why) = chosen.and_then(not_a_sign_in) {
         return Some(Outcome::with("not-a-sign-in", why));
+    }
+    if s.card_frame {
+        return Some(Outcome::with("not-a-sign-in", "card-fields"));
     }
     if refuses_pay && chosen.is_some_and(|c| flag(c, "pays")) {
         return Some(Outcome::with("not-a-sign-in", "pay-button"));
