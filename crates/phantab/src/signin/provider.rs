@@ -343,7 +343,7 @@ pub(crate) fn open_answer_with(
 }
 
 /// `askProvider`: one key pair for this call, the request on stdin, and the answer reduced. Only
-/// [`ask_for_test`] calls it now: a sign-in asks through its source (`source.rs`, `ask_command`).
+/// [`ask_for_test`] calls it (sign-ins call [`ask_command`]), so it is built with `test-seams` alone.
 #[cfg(feature = "test-seams")]
 pub(crate) async fn ask_provider(command: &Value, request: &Request, ms: Duration) -> Answer {
     ask_command(command, None, false, request, ms).await

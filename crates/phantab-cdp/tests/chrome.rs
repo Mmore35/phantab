@@ -151,6 +151,7 @@ async fn start_fixtures() -> Fixtures {
             "/" => Some(("<!doctype html><title>home</title><p id=p>hello</p>".to_owned(), false)),
             "/oopif" => Some((oopif.clone(), false)),
             "/form" => Some((form.clone(), false)),
+            "/controlled" => Some((CONTROLLED.to_owned(), false)),
             "/framed-form" => Some((framed_form.clone(), false)),
             "/isolation" => Some((ISOLATION.to_owned(), false)),
             "/scrolled" => Some((scrolled.clone(), false)),
@@ -414,6 +415,40 @@ async fn forms_and_keyboard(page: &Page, fx: &Fixtures) {
 
     page.mouse_wheel(100.0).await.unwrap();
     page.mouse_reset().await.unwrap();
+}
+
+/// `/controlled`: a field whose value the page's script holds, as a React controlled input does. Like
+/// React it puts a setter of its own on the element that records what is written through it, takes an
+/// `input` for a change only when the field differs from that record, puts its own value back after
+/// each `input` and, as many components do, renders again when the field takes the focus.
+const CONTROLLED: &str = "<!doctype html><body><input id=c><script>
+  const el = document.getElementById('c');
+  const own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  window.state = 'old';
+  let tracked = '';
+  Object.defineProperty(el, 'value', { configurable: true,
+    get() { return own.get.call(this); },
+    set(v) { tracked = String(v); own.set.call(this, v); } });
+  const render = () => { if (el.value !== window.state) el.value = window.state; };
+  render();
+  el.addEventListener('input', () => { if (el.value !== tracked) { tracked = el.value; window.state = el.value; } render(); });
+  el.addEventListener('focus', render);
+</script></body>";
+
+/// Fill on a field the page's script holds (`/controlled`): the page's own value ends as the text
+/// filled, typed or set at once, and a clear empties it. Fill used to append to it (`oldnew`), and a
+/// long value never reached it.
+async fn controlled_fields(page: &Page, fx: &Fixtures) {
+    page.goto(&format!("{}/controlled", fx.parent), NAV).await.unwrap();
+    page.emulate_focus(true).await.unwrap();
+    let state = || eval(page, "() => [window.state, document.getElementById('c').value]");
+    page.fill("#c", "new").await.unwrap();
+    assert_eq!(state().await, json!(["new", "new"]), "typed after a clear");
+    let long = "y".repeat(120);
+    page.fill("#c", &long).await.unwrap();
+    assert_eq!(state().await, json!([long, long]), "set at once");
+    page.fill("#c", "").await.unwrap();
+    assert_eq!(state().await, json!(["", ""]), "cleared");
 }
 
 /// `/xform`: a form for `/framed-form`'s frame. It has its own `#top`, which the main document's wins
@@ -1277,6 +1312,7 @@ async fn real_chrome() {
         oopif(&browser, &page, &fx).await;
         screenshot(&page, &fx).await;
         forms_and_keyboard(&page, &fx).await;
+        controlled_fields(&page, &fx).await;
         framed_forms(&page, &fx).await;
         isolation(&page, &fx).await;
         scrolled(&page, &fx).await;
