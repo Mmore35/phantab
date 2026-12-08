@@ -34,7 +34,10 @@ that forbids unsigned programs blocks it until phantab is allowed by its SHA-256
 **Update:** quit Claude Code, unpack the new bundle, run `bash install.sh` again (it keeps your profile),
 then click the extension's reload button. A phantab service still running the old build is stopped, so it
 starts again as the new one; if it still has pages, the install says so: run `phantab shutdown` once they
-are drained. Until then the agent's `browser_status` shows `serviceStale`. **Undo:** remove the extension in Chrome, quit Claude Code, then
+are drained. Until then the agent's `browser_status` shows `serviceStale`. To see which build runs:
+`phantab --version` names the installed one, `phantab status` the service's `version`, and the extension's
+details page in `chrome://extensions` its own.
+**Undo:** remove the extension in Chrome, quit Claude Code, then
 `bash install.sh --uninstall --remove-files`.
 Each new agent window shows for about a second before it minimizes (`docs/MAC.md`). Saved logins
 through Bitwarden are a separate, later step (`docs/BITWARDEN.md`).
