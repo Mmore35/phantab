@@ -2571,6 +2571,48 @@ async fn a_document_a_password_was_filled_into_runs_no_script() {
     lane.finish().await;
 }
 
+/// THREAT-MODEL SR-45, `docs/GUARDRAILS.md`: a sign-in form whose button reads as paying (a store's
+/// "Sign in and check out" for a returning customer) is signed in at parity, where the agent could
+/// press that button itself. With `light` it is refused before the provider is asked or a key is typed.
+/// A card field in the form refuses in every mode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sign_in_presses_a_button_that_reads_as_paying_at_parity_and_refuses_it_with_guardrails() {
+    use phantab_testkit::sign_in::PASSWORD;
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_signing(&chrome, "parity", &json!({})).await;
+    for (client, path) in [("a", "/sign-in/and-checkout"), ("b", "/sign-in/pay")] {
+        let page = lane.open(client, path).await;
+        let signed = lane.ok("sign_in", json!({ "pageId": page }), client).await;
+        assert_eq!(signed["status"], json!("submitted"), "{path}: {signed}");
+    }
+    let sent = lane.fixtures.posts();
+    assert_eq!(sent.iter().filter(|p| p.form("pass").as_deref() == Some(PASSWORD)).count(), 2, "{sent:?}");
+    let page = lane.open("c", "/sign-in/card").await;
+    let card = lane.ok("sign_in", json!({ "pageId": page }), "c").await;
+    assert_eq!(
+        (&card["status"], &card["reason"]),
+        (&json!("not-a-sign-in"), &json!("card-fields")),
+        "{card}"
+    );
+    assert_eq!(lane.fixtures.posts().len(), 2, "the card form was not sent");
+    lane.finish().await;
+
+    let lane = Lane::start_signing(&chrome, "light", &json!({})).await;
+    for (client, path) in [("a", "/sign-in/and-checkout"), ("b", "/sign-in/pay")] {
+        let page = lane.open(client, path).await;
+        let refused = lane.ok("sign_in", json!({ "pageId": page }), client).await;
+        assert_eq!(
+            (&refused["status"], &refused["reason"]),
+            (&json!("not-a-sign-in"), &json!("pay-button")),
+            "{path}: {refused}"
+        );
+    }
+    assert_eq!(lane.provider_asked(), 0, "refused before the saved login was asked for");
+    assert!(lane.fixtures.posts().is_empty(), "{:?}", lane.fixtures.posts());
+    lane.finish().await;
+}
+
 /// THREAT-MODEL SR-90: a script that never started marks nothing. Refused with the setting off,
 /// refused for the owner's yes under `light`, refused on a page handed to the owner: the sign-in after
 /// each goes on and fills.

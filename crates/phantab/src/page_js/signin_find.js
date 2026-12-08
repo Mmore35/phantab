@@ -67,8 +67,9 @@
     const one=list=>new Set(list.map(label)).size===1?list[0]:null;
     // A submit with its own formaction posts somewhere other than the form's sign-in (Craigslist's "E-mail a login link" beside "Log in"), so it never stands in for the form's own submit.
     const own=el=>{const a=attr.call(el,'formaction');return a===null||!a.trim()||!!form&&a===attr.call(form,'action');};
-    if(pool.some(el=>typed(el)&&PAY.test(label(el)))||go.some(el=>PAY.test(label(el))))report.refuse='pay-button';
-    else if(goSubmits.length){control=one(goSubmits)||one(goSubmits.filter(own));if(!control)report.wall='no-clear-submit';}
+    // phantab: a control that reads as paying is only marked here. Whether sign-in presses it is the guardrails setting's to say (pipeline.rs refusal): at parity the agent can click that button itself, so sign-in goes on and picks its control as for any form.
+    if(pool.some(el=>typed(el)&&PAY.test(label(el)))||go.some(el=>PAY.test(label(el))))report.pays=true;
+    if(goSubmits.length){control=one(goSubmits)||one(goSubmits.filter(own));if(!control)report.wall='no-clear-submit';}
     else if(form&&plain.length){control=plain.length===1?plain[0]:null;if(!control)report.wall='no-clear-submit';}
     else if(go.length){control=one(go);if(!control)report.wall='no-clear-submit';}
     else if(submits.length){if(submits.some(el=>SIGNUP.test(label(el))))report.refuse='sign-up';else report.wall='no-clear-submit';}

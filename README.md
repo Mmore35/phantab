@@ -381,7 +381,8 @@ Reasons, by status:
 | `wall` | `form-posts-in-the-clear` | The form would put the login in the address (a GET form). |
 | `wall` | `field-not-editable` | The password field cannot be typed into. |
 | `not-a-sign-in` | `new-password`, `two-passwords`, `sign-up` | The form asks for a new password, or its button reads as signing up, subscribing or resetting a password. The answer adds `next: browser_sign_up`. A sign-up form elsewhere on the page or in another frame does not count. |
-| `not-a-sign-in` | `card-fields`, `pay-button` | The form sign-in would fill takes a card or pays. A card form elsewhere on the page, or a payment provider's frame, does not count: sign-in never types into it. |
+| `not-a-sign-in` | `card-fields` | The form sign-in would fill takes a card. A card form elsewhere on the page, or a payment provider's frame, does not count: sign-in never types into it. |
+| `not-a-sign-in` | `pay-button` | With `guardrails` `light` or `full`: the form's button reads as paying ("Pay now", "Sign in and check out"). At `parity` sign-in presses it, as the agent could. |
 | `not-a-sign-in` | `not-sign-in-step` | A lone text field that does not look like a sign-in's first step. |
 | `not-a-sign-in` | `no-field` | The page has no field to sign in with. |
 | `stopped` | `rejected` | An earlier sign-in with this account ended `still-asking`. The owner lifts it with `phantab sign-in-clear <host>`. |

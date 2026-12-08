@@ -256,11 +256,15 @@ fn not_a_sign_in(report: &Value) -> Option<&'static str> {
 
 /// `refusal(s)`: why this is not a page to sign in on, checked in a fixed order. Other frames count
 /// only for what stops the whole page: a human check, or a passkey ask when no frame has a field.
-fn refusal(s: &Scan) -> Option<Outcome> {
+/// `refuses_pay` is [`Host::refuses_pay`]: with it, a form whose button reads as paying is no sign-in.
+fn refusal(s: &Scan, refuses_pay: bool) -> Option<Outcome> {
     let any = |name: &str| s.reports.iter().any(|x| flag(&x.report, name));
     let chosen = s.chosen.as_ref().map(|c| &c.report);
     if let Some(why) = chosen.and_then(not_a_sign_in) {
         return Some(Outcome::with("not-a-sign-in", why));
+    }
+    if refuses_pay && chosen.is_some_and(|c| flag(c, "pays")) {
+        return Some(Outcome::with("not-a-sign-in", "pay-button"));
     }
     if let Some(why) = chosen.and_then(|c| word(c, "refuse")) {
         return Some(Outcome { reason: why, ..Outcome::of("not-a-sign-in") });
@@ -612,7 +616,7 @@ async fn observe(
     let early = replaced && !recovered && r.page().main_frame().is_ok_and(|main| main == found.frame);
     let next = settle(r, stop, recovered, early, t.quiet_ms).await;
     let Some(next) = next else { return Outcome::of("unknown") };
-    let refused = refusal(&next);
+    let refused = refusal(&next, host.refuses_pay());
     // What the page asks for next is a passkey: by its words, or by a request waiting for an answer.
     // Neither is a submit to report as done.
     if refused.as_ref().is_some_and(is_passkey_wall) || passkey::waiting(&r.page()).await {
@@ -719,9 +723,9 @@ pub(super) async fn top_href(r: &dyn SignInRecord) -> Option<Value> {
 }
 
 /// `reread`: the handles die with a re-attach and nothing has gone out yet, so read again.
-async fn reread(r: &dyn SignInRecord, found: &mut Arc<Found>, read_at: &mut u64) -> bool {
+async fn reread(host: &dyn Host, r: &dyn SignInRecord, found: &mut Arc<Found>, read_at: &mut u64) -> bool {
     let Some(again) = timeout(ms(4000), scan(r)).await.ok().flatten() else { return false };
-    if !again.main_read || refusal(&again).is_some() {
+    if !again.main_read || refusal(&again, host.refuses_pay()).is_some() {
         return false;
     }
     let Some(chosen) = again.chosen.clone() else { return false };
@@ -789,7 +793,7 @@ async fn fill_and_click(
     }
     let report = asked.report;
     let asking = json!({ "href": report.get("href"), "ancestors": report.get("ancestors"), "action": report.get("action") });
-    if (r.detached() || r.detaches() != *read_at) && !reread(r, found, read_at).await {
+    if (r.detached() || r.detaches() != *read_at) && !reread(host, r, found, read_at).await {
         return Some(Outcome::of("not-ready"));
     }
     if top_href(r).await.as_ref() != Some(asked.top) {
@@ -810,7 +814,7 @@ async fn fill_and_click(
         while r.detaches() == *read_at && Instant::now() < end {
             sleep(ms(25)).await;
         }
-        if r.detaches() != *read_at && reread(r, found, read_at).await && host.mark_fill(r).await {
+        if r.detaches() != *read_at && reread(host, r, found, read_at).await && host.mark_fill(r).await {
             filled = fill(found, &asking, values).await;
         }
     }
@@ -983,7 +987,7 @@ async fn hover_first(page: &Page, found: &Found, x: f64, y: f64) {
 async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant) -> Result<Outcome, Thrown> {
     let options = host.options();
     let (t, allow_loopback) = (options.times(), options.allow_loopback());
-    let guard_file = host.guard_file();
+    let (guard_file, refuses_pay) = (host.guard_file(), host.refuses_pay());
     let mut s = timeout(ms(8000), scan(r)).await.ok().flatten();
     if s.as_ref().is_some_and(|s| s.unread > 0) {
         sleep(ms(1000)).await;
@@ -993,7 +997,7 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     // A form drawn by script, or in a frame still loading, arrives after the page says it has loaded.
     let stop = start + ms(t.find_ms);
     while s.chosen.is_none()
-        && !refusal(&s).is_some_and(|x| x.status.starts_with("wall"))
+        && !refusal(&s, refuses_pay).is_some_and(|x| x.status.starts_with("wall"))
         && Instant::now() < stop
     {
         sleep(ms(300)).await;
@@ -1001,7 +1005,7 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
             s = again;
         }
     }
-    let refused = refusal(&s);
+    let refused = refusal(&s, refuses_pay);
     // A passkey request already waiting (the page asked on load, or the agent clicked "Sign in with a
     // passkey"): filling the form under the owner's pop-up would only race him.
     let fillable =

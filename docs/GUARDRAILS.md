@@ -44,6 +44,11 @@ Three more steps are asked about whatever the page reads as:
 
 A `hover` is never asked about.
 
+`browser_sign_in` has no step of yours to wait on, so with `light` or `full` it refuses a form whose
+button reads as paying (`not-a-sign-in`, `pay-button`) before it asks for the saved login. At `parity`
+it signs in there, as the agent could with a click: a store's "Sign in and check out" is a sign-in.
+A form that takes a card is refused in every mode.
+
 Phantab refuses the step once, with `Confirm first: this looks like <kind>. …`. The agent asks you, and
 only after you approve that step does it repeat it with `ownerConfirmed: true`, the same flag `resume`
 takes. Phantab reads the page only to decide; the refusal names the kind, never the page's text.
@@ -56,6 +61,7 @@ Phantab cannot read lets the step through (see § Gaps).
 | Guardrail | `parity` | `light` | `full` |
 |---|---|---|---|
 | Sensitive-set confirmation (above), with every upload, dialog accept and move onto a page a form sent | off | on | on |
+| `browser_sign_in` refuses a form whose button reads as paying | off | on | on |
 | Sign-in send limits: 2 password sends an hour, 6 a day, per account | off | off | on |
 | Sign-in stops: an account stops after a rejected or unknown result, and a damaged guard file stops all, until `phantab sign-in-clear` | off | off | on |
 | `resume` on a shown tab waits for your handback (`ownerConfirmed` or the viewer's Return to agent) | off | off | on |
@@ -124,10 +130,6 @@ These are coordination and correctness. They protect your own work, not you from
 
 Follow-ups, each its own change:
 
-- **The pay-button sign-in refusal.** `sign_in` will not press a submit button that reads as a payment.
-  It sits in `signin_find.js`, a page script shared by every mode, and lifting it alone
-  leaves the password filled then blanked. It moves behind the setting once the sign-in sweep (#10)
-  lands.
 - **HTTP(S) only.** `open` and `navigate` take only website URLs (no `file:`, `chrome:` or `javascript:`).
 
 ## Developer tools (`devTools`)
