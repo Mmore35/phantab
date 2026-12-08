@@ -202,6 +202,25 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    // Must not fire: a registry's username step, in Japanese. "registry" in the path and the form's id and
+    // "registrant" in the field's name are not signing up, and the placeholder says "the address you
+    // registered", which holds the word for registering.
+    case!("a registry's username step in Japanese is a sign-in step", async {
+        cx.fx.reset();
+        let r = cx.open("registry-step").await;
+        assert_eq!(cx.sign(&r).await, status("next-step"));
+        assert_eq!(cx.sign(&r).await, status("submitted"));
+        assert_eq!(cx.post_field(0, "registrant_email").as_deref(), Some(USERNAME));
+        assert!(cx.posted(1, "pass", PASSWORD), "the value was not posted");
+        cx.lane.close(&r).await;
+    });
+
+    // Must not fire: "Sparkasse" is a bank's name that ends in "Kasse", the German checkout.
+    case!("a button that names a savings bank does not read as paying", async {
+        assert_eq!(cx.once("sparkasse").await, status("submitted"));
+        assert_eq!(cx.posts().len(), 1);
+    });
+
     case!("password then code, and another account answering a held page is refused", async {
         cx.fx.reset();
         let r = cx.open("passthencode").await;
@@ -495,9 +514,108 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             format!("<form action=/s>{user}{pass}<button>Log in to example.com</button><button>Hilfe</button></form>"),
             "Log in to example.com",
         ));
+            // A button that pays is no sign-in button in any of them. "Confirm" and "continue" are read now,
+            // so a username step under one would be pressed.
+            for pay in [
+                "Continuar al pago",
+                "Valider et payer",
+                "Weiter zur Kasse",
+                "Confirmar compra",
+                "Conferma e paga",
+                "Doorgaan naar betalen",
+                "Подтвердить и оплатить",
+                "注文を確定する",
+                "确认支付",
+                "결제 계속하기",
+            ] {
+                rows.push((format!("<form action=/s>{user}<button>{pay}</button></form>"), "pay-button"));
+            }
+            // The same for a password typed to confirm a purchase, in no form; for a form with two submits;
+            // and for one with a single button, which was pressed in every language but English.
+            for (pay, other) in [("Kauf bestätigen", "Abbrechen"), ("确认支付", "取消")] {
+                rows.push((
+                    format!(
+                        "<div>{pass}<button type=button>{pay}</button><button type=button>{other}</button></div>"
+                    ),
+                    "pay-button",
+                ));
+            }
+            // "Kostenpflichtig anmelden" registers for something that costs, and "acceder al pago" goes to
+            // the payment: neither word says the button signs in.
+            for (pay, other) in [
+                ("Confirmar y pagar", "Editar pedido"),
+                ("Pagar ahora", ""),
+                ("Kostenpflichtig anmelden", ""),
+                ("Acceder al pago", ""),
+            ] {
+                let other =
+                    if other.is_empty() { String::new() } else { format!("<button>{other}</button>") };
+                rows.push((
+                    format!("<form action=/s>{user}{pass}<button>{pay}</button>{other}</form>"),
+                    "pay-button",
+                ));
+            }
+            // A button that signs in and pays is marked and still read as a sign-in, as "Sign in and check
+            // out" is: whether it is pressed is the guardrails setting's to say.
+            for (both, want) in [
+                ("Iniciar sesión y pagar", "pays Iniciar sesión y pagar"),
+                ("Einloggen und zur Kasse", "pays Einloggen und zur Kasse"),
+                ("ログインして購入", "pays ログインして購入"),
+                ("登录并支付", "pays 登录并支付"),
+            ] {
+                rows.push((format!("<form action=/s>{user}{pass}<button>{both}</button></form>"), want));
+            }
+            // Whole words only: "PagBank" is no "pago" and a "página" no "paga", and 支付宝 (Alipay) is a
+            // way to sign in.
+            rows.push((
+                format!("<form action=/s>{user}{pass}<button>Entrar no PagBank</button></form>"),
+                "Entrar no PagBank",
+            ));
+            rows.push((
+                format!("<form action=/s>{user}<button>Siguiente página</button></form>"),
+                "Siguiente página",
+            ));
+            rows.push((
+                format!(
+                    "<form action=/s>{user}{pass}<button>登录</button><button type=button>支付宝登录</button></form>"
+                ),
+                "登录",
+            ));
+            // "registry", "registrar" and "registrant" in a form's action or a field's name are not signing
+            // up, nor is "the address you registered" in a placeholder.
+            for action in ["/registry/session", "/registrar/session"] {
+                rows.push((format!("<form action={action}>{user}<button>Next</button></form>"), "Next"));
+            }
+            rows.push((
+                "<form action=/s><input type=email name=registrant_email><button>Next</button></form>"
+                    .to_owned(),
+                "Next",
+            ));
+            for (says, go) in [
+                ("ご登録のメールアドレス", "Next"),
+                ("ご登録のメールアドレス", "次へ"),
+                ("请输入注册邮箱", "下一步"),
+                ("가입한 이메일", "다음"),
+            ] {
+                rows.push((
+                    format!(
+                        "<form action=/s><input type=email name=email placeholder=\"{says}\"><button>{go}</button></form>"
+                    ),
+                    go,
+                ));
+            }
+            // On a button, "Registrar" is Spanish for signing up. "Entra ID" beside "Sign in" is another way
+            // in, not Italian for "sign in".
+            rows.push((format!("<form action=/s>{user}{pass}<button>Registrar</button></form>"), "sign-up"));
+            rows.push((
+                format!(
+                    "<form action=/s>{user}{pass}<button>Sign in</button><button>Entra ID</button></form>"
+                ),
+                "Sign in",
+            ));
             let forms: Vec<&str> = rows.iter().map(|(form, _)| form.as_str()).collect();
             let js = format!(
-                "()=>{{const find={FIND};return {}.map(h=>{{document.body.innerHTML=h;const o=find(),c=o.control;return o.report.refuse||o.report.wall||(c?c.innerText:'none');}});}}",
+                "()=>{{const find={FIND};return {}.map(h=>{{document.body.innerHTML=h;const o=find(),c=o.control;return o.report.refuse||o.report.wall||(o.report.pays?'pays ':'')+(c?c.innerText:'none');}});}}",
                 json!(forms)
             );
             let r = cx.open("blank").await;
@@ -562,6 +680,8 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         // A form without a button, pressed by one beside a card field in no form.
         ("card-by-button", "card-fields"),
         ("pay", "pay-button"),
+        // A password typed to confirm a purchase, in German and in no form.
+        ("pay-confirm", "pay-button"),
         ("subscribe", "not-sign-in-step"),
         ("forgot-password", "not-sign-in-step"),
         ("signup", "sign-up"),

@@ -68,8 +68,9 @@ pub(crate) const NO_INTERACTION_ENV: &str = "BW_NOINTERACTION";
 /// value in the service's environment never passes. It adds no authority the machine does not already
 /// trust, and turns no check off.
 ///
-/// Node reads it from 22.19 and 24.6 on. The `bw` 2026.10.1 phantab pins runs on Node 22.15.1, which
-/// ignores it, so there it changes nothing: docs/BITWARDEN.md § Running bw.
+/// Node reads it from 22.19 on in its 22 line and from 24.6 on. The standalone `bw` 2026.10.1 carries
+/// Node 22.15.1, which ignores it, so there it changes nothing; `node` with `bw.js` runs on the owner's
+/// own Node, where it works when that Node reads it: docs/BITWARDEN.md § Running bw.
 pub(crate) const SYSTEM_CA_ENV: &str = "NODE_USE_SYSTEM_CA";
 
 /// One `bw` command.
@@ -124,7 +125,8 @@ impl std::fmt::Debug for Ran {
 }
 
 /// The environment of one `bw` child without its secrets: each allowed variable that is set, then
-/// phantab's own ([`SYSTEM_CA_ENV`] among them). On Windows, where `http_proxy` and `HTTP_PROXY` are one variable, a name is taken once.
+/// phantab's own ([`SYSTEM_CA_ENV`] among them). On Windows, where `http_proxy` and `HTTP_PROXY` are one
+/// variable, a name is taken once.
 /// A `proxy` in the config replaces every proxy variable the service has.
 pub(crate) fn bw_env(config: &Config, call: &Call<'_>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     bw_env_from(config, call, |name| std::env::var_os(name))

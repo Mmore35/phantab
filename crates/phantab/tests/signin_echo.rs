@@ -231,6 +231,63 @@ async fn an_echo_is_redacted_from_every_answer_and_the_sign_in_goes_on() {
     lane.finish().await;
 }
 
+/// On a long page, under `guardrails: parity`: a read-on (`textFrom`) that starts or ends at any unit
+/// of the value the page showed back shows no piece of it, and one that starts or ends in the middle
+/// of a character (an emoji is two units) starts after it or stops before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_on_that_cuts_the_value_shown_back_shows_no_piece_of_it() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome, "parity").await;
+    lane.account("account-echo-long");
+    let opened = lane.ok("open", json!({ "url": lane.fixtures.url("/sign-in/echo-long") }), "a").await;
+    let page = opened["pageId"].as_str().unwrap().to_owned();
+    lane.sign_echoed(&page).await;
+
+    let part = async |from: u64| {
+        let answer = lane.ok("snapshot", json!({ "pageId": page, "textFrom": from }), "a").await;
+        let more = answer.get("more").and_then(|m| m["textFrom"].as_u64());
+        (answer["text"].as_str().unwrap().to_owned(), more)
+    };
+    // Where the page's text holds the value and the emoji, in the units a snapshot counts in: the
+    // text before the value is ASCII and holds nothing to redact, so its units are its bytes.
+    let first = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+    assert_eq!(first["more"], json!({ "textFrom": 18_000 }), "{}", first["more"]);
+    let mut text = first["text"].as_str().unwrap().to_owned();
+    assert!(!text.contains("you typed"), "the value is past the first part");
+    text.push_str(&part(18_000).await.0);
+    let shown = text.find("you typed [redacted] and then \u{1F600} came after.").expect("the line, redacted");
+    let value = u64::try_from(shown + "you typed ".len()).unwrap();
+    let emoji = value + u64::try_from(PASSWORD.len() + " and then ".len()).unwrap();
+
+    // A failure names the unit, never the text: it may hold a piece of the value.
+    let len = u64::try_from(PASSWORD.len()).unwrap();
+    for k in 0..len {
+        let (text, _) = part(value + k).await;
+        let rest = if k == 0 { "[redacted] and then" } else { " and then" };
+        assert!(text.starts_with(rest), "a part from {k} units into the value");
+    }
+    for k in 1..len {
+        let from = value + k - 18_000;
+        let (text, more) = part(from).await;
+        assert!(text.ends_with("you typed [redacted]"), "a part that ends {k} units into the value");
+        assert_eq!(more, Some(value + k), "the next part starts where this one's units end");
+    }
+
+    // The emoji: a part that would end on its first half stops before it, the next starts with it,
+    // and one from its second half starts after it.
+    let (text, more) = part(emoji + 1 - 18_000).await;
+    assert!(text.ends_with(" and then "), "{}", &text[text.len() - 30..]);
+    assert_eq!(more, Some(emoji));
+    let (text, _) = part(emoji).await;
+    assert!(text.starts_with("\u{1F600} came after."), "{}", text.chars().take(30).collect::<String>());
+    let (text, _) = part(emoji + 1).await;
+    assert!(text.starts_with(" came after."), "{}", text.chars().take(30).collect::<String>());
+
+    lane.ok("close", json!({ "pageId": page }), "a").await;
+    lane.finish().await;
+}
+
 /// On the owner's own tab, under `guardrails: light`: the sign-in goes on, the tab stays open after the
 /// agent lets it go, its title and URL in the tab list come back redacted, and a fresh attach to it is
 /// still redacted and still refuses screenshots.

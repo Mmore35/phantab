@@ -45,7 +45,7 @@ Three more steps are asked about whatever the page reads as:
 A `hover` is never asked about.
 
 `browser_sign_in` has no step of yours to wait on. A form whose button reads as paying alone ("Pay
-now", "Place order") is never a sign-in: it answers `not-a-sign-in`, `pay-button` in every mode, and a
+now", "Place order", or the same in the ten other languages sign-in reads) is never a sign-in: it answers `not-a-sign-in`, `pay-button` in every mode, and a
 form that takes a card answers `card-fields` in every mode. A sign-in button that also reads as paying
 (a store's "Sign in and check out") is a sign-in at `parity`, as the agent could press it with a click;
 with `light` or `full` it is refused as `pay-button` before the saved login is asked for.

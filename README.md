@@ -405,7 +405,9 @@ phantab reads a form's buttons ("Sign in", "Next", "Sign up", "Continue with …
 English, Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese and Korean. In
 another language a password form with one submit button is still sent; one with several buttons ends in
 `no-clear-submit`, and a username-only first step in `not-sign-in-step`. `browser_sign_up` reads the
-same languages to tell a sign-up form from a sign-in form.
+same languages to tell a sign-up form from a sign-in form, and both read a button that pays ("Pagar
+ahora", "Kauf bestätigen", 「购买」) in them. German "Anmelden" is the word on a sign-in button and on a
+newsletter's: a lone e-mail box under it is taken for a sign-in step, as one under "Submit" is.
 
 `browser_sign_up` shares `not-ready`, `no-provider`, `ask-first`, `locked`, `provider-failed`,
 `refused`, `ambiguous`, `busy`, `stopped`, `owner-has-page` and `failed`. Three of them differ there:
