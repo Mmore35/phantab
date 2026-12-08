@@ -37,8 +37,11 @@
   const username=texts.find(el=>auto(el).includes('username'))||texts.find(el=>auto(el).includes('email')||type(el)==='email')||texts.find(el=>USER.test(named(el)))||before||null;
   const primary=password||code||username;
   const form=primary?.form||null;
+  const inside=(box,el)=>{for(let n=el;n;n=hostAbove(n))if(contains.call(box,n))return true;return false;};
+  // phantab: a card field counts only where sign-in types: the form it fills or, with no form, this frame. A checkout keeps its card form beside a "returning customer" sign-in, and sign-in never fills that one.
+  const ours=el=>!form||formOf(el)===form||inside(form,el);
   const report={passwordCount:mine.length,password:!!password,code:!!code,username:!!username,newPassword:mine.some(fresh),
-    cards:all('input,select').some(el=>auto(el).some(t=>t.startsWith('cc-')))||inputs.some(el=>CARD.test(named(el))),
+    cards:all('input,select').some(el=>ours(el)&&auto(el).some(t=>t.startsWith('cc-')))||inputs.some(el=>ours(el)&&CARD.test(named(el))),
     passkey:!primary&&/passkey|security key|use your (fingerprint|face)/i.test(doc('body')?.innerText||''),
     captchaPage:/just a moment|are you (a )?(human|robot)|captcha/i.test(doc('title'))};
   // A control whose words are elsewhere names them with aria-labelledby, as a screen reader reads it: Amazon's Continue is <input type=submit value="" aria-labelledby=…>.
@@ -47,7 +50,6 @@
   const label=el=>((tagOf.call(el)==='INPUT'?el.value||attr.call(el,'alt'):inner(el))||labelledBy(el)||attr.call(el,'aria-label')||attr.call(el,'title')||'').trim().toLowerCase().slice(0,80);
   const typed=el=>tagOf.call(el)==='INPUT'?['submit','image'].includes(type(el)):tagOf.call(el)==='BUTTON'&&(!attr.call(el,'type')||type(el)==='submit');
   const clickable=el=>tagOf.call(el)==='INPUT'?['submit','image','button'].includes(type(el)):tagOf.call(el)==='BUTTON'?type(el)!=='reset':tagOf.call(el)==='A'?low(el,'role')==='button'||/^(#|javascript:)/.test(low(el,'href')):true;
-  const inside=(box,el)=>{for(let n=el;n;n=hostAbove(n))if(contains.call(box,n))return true;return false;};
   const reads=el=>GO.test(label(el))&&!AWAY.test(label(el));
   let control=null,submitByForm=false;
   if(primary){

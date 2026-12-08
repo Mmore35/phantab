@@ -318,12 +318,51 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
     });
 
+    case!(
+        "a sign-in form with a sign-up widget in another frame signs in: the widget is not typed into",
+        async {
+            assert_eq!(cx.once("framed-signup").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
+        }
+    );
+
+    case!(
+        "a sign-up form on the page and the sign-in form in a frame: the frame's form is signed in",
+        async {
+            assert_eq!(cx.once("signup-over-framed").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert_eq!(cx.post_field(0, "user").as_deref(), Some(USERNAME));
+            assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
+        }
+    );
+
+    case!(
+        "a returning-customer sign-in beside a checkout's card form (WooCommerce's checkout) signs in",
+        async {
+            assert_eq!(cx.once("checkout").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert_eq!(cx.post_field(0, "username").as_deref(), Some(USERNAME));
+            assert!(cx.posted(0, "password", PASSWORD), "the password was not posted");
+            assert_eq!(cx.post_field(0, "cardnumber"), None, "the card form's fields were sent");
+        }
+    );
+
+    case!("a sign-in form beside a payment provider's card frame signs in", async {
+        assert_eq!(cx.once("cardframe").await, status("submitted"));
+        assert_eq!(cx.posts().len(), 1);
+        assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
+    });
+
     for (page, reason) in [
         ("change", "new-password"),
         ("noform-signup", "new-password"),
         ("beside-loose", "new-password"),
         ("form-attr", "new-password"),
-        ("framed-signup", "new-password"),
+        ("only-framed-signup", "new-password"),
         ("beside-unmarked", "two-passwords"),
     ] {
         case!(
@@ -377,7 +416,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         ("newpass", "new-password"),
         ("twopass", "two-passwords"),
         ("card", "card-fields"),
-        ("cardframe", "card-fields"),
+        ("noform-card", "card-fields"),
         ("pay", "pay-button"),
         ("subscribe", "not-sign-in-step"),
         ("forgot-password", "not-sign-in-step"),

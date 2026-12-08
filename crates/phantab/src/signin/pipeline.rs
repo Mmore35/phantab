@@ -216,12 +216,19 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
     let captcha = walls.into_iter().any(|wall| wall);
     let reports: Vec<Arc<Found>> = results.iter().flatten().flatten().cloned().collect();
     let pick = |name: &str| reports.iter().find(|x| flag(&x.report, name)).cloned();
-    let chosen = pick("password").or_else(|| pick("code")).or_else(|| pick("username")).or_else(|| {
-        reports
-            .iter()
-            .find(|x| x.report.get("wall").and_then(Value::as_str) == Some("field-not-editable"))
-            .cloned()
-    });
+    // A sign-up widget in one frame and the sign-in form in another: the frame whose form is a
+    // sign-in comes first, wherever it sits. With none, the first password frame says why not.
+    let signs_in = |x: &&Arc<Found>| flag(&x.report, "password") && not_a_sign_in(&x.report).is_none();
+    let chosen = reports.iter().find(signs_in).cloned();
+    let chosen =
+        chosen.or_else(|| pick("password")).or_else(|| pick("code")).or_else(|| pick("username")).or_else(
+            || {
+                reports
+                    .iter()
+                    .find(|x| x.report.get("wall").and_then(Value::as_str) == Some("field-not-editable"))
+                    .cloned()
+            },
+        );
     Some(Scan {
         unread: results.iter().filter(|x| x.is_none()).count(),
         main_read: results.first().is_some_and(|x| x.as_ref().is_some_and(Option::is_some)),
@@ -232,22 +239,29 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
     })
 }
 
-/// `refusal(s)`: why this is not a page to sign in on, checked in a fixed order.
+/// What one frame's own fields say against a sign-in there: a card field, a new password, or two
+/// password fields. Read from the frame sign-in fills and no other (the guard rule, CONTRIBUTING.md):
+/// sign-in types into one frame, so a sign-up widget or a payment provider's card frame beside it
+/// receives nothing.
+fn not_a_sign_in(report: &Value) -> Option<&'static str> {
+    if flag(report, "cards") {
+        return Some("card-fields");
+    }
+    if flag(report, "newPassword") {
+        return Some("new-password");
+    }
+    let count = report.get("passwordCount").and_then(Value::as_f64);
+    count.is_some_and(|n| n >= 2.0).then_some("two-passwords")
+}
+
+/// `refusal(s)`: why this is not a page to sign in on, checked in a fixed order. Other frames count
+/// only for what stops the whole page: a human check, or a passkey ask when no frame has a field.
 fn refusal(s: &Scan) -> Option<Outcome> {
     let any = |name: &str| s.reports.iter().any(|x| flag(&x.report, name));
-    if any("cards") {
-        return Some(Outcome::with("not-a-sign-in", "card-fields"));
-    }
-    if any("newPassword") {
-        return Some(Outcome::with("not-a-sign-in", "new-password"));
-    }
-    // `reduce((n,x)=>n+x.report.passwordCount,0)>=2`; a missing count makes the sum NaN, never >= 2.
-    let count: Option<f64> =
-        s.reports.iter().map(|x| x.report.get("passwordCount").and_then(Value::as_f64)).sum();
-    if count.is_some_and(|n| n >= 2.0) {
-        return Some(Outcome::with("not-a-sign-in", "two-passwords"));
-    }
     let chosen = s.chosen.as_ref().map(|c| &c.report);
+    if let Some(why) = chosen.and_then(not_a_sign_in) {
+        return Some(Outcome::with("not-a-sign-in", why));
+    }
     if let Some(why) = chosen.and_then(|c| word(c, "refuse")) {
         return Some(Outcome { reason: why, ..Outcome::of("not-a-sign-in") });
     }
