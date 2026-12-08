@@ -106,7 +106,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "show",
-            "Show the exact working page to the owner and pause agent writes. Shared workspaces reveal the actual Chrome window with unsaved state intact; isolated headless pages use a local interactive view. While the owner has a shared page, Phantab detaches from its tab, so the site sees an ordinary tab (not with a remote view or a passkey request): it is not read or captured until it is handed back. With verification true, hand the owner the page's verification check (one reported as state widget); Phantab takes the page back by itself once it clears, and the result's verification.wake, started in the background before you end your turn, exits then so your harness wakes you. With release true, the page becomes the owner's ordinary tab for good, as when the work is done and the owner submits it: your record of it ends (it leaves browser_pages, and there is nothing to resume or close) and the tab stays open. Not for isolated-headless pages.",
+            "Show the exact working page to the owner and pause agent writes. Shared workspaces reveal the actual Chrome window with unsaved state intact; isolated headless pages use a local interactive view. The window comes up above the owner's other windows without taking their keyboard; onScreen false in the result means something they use still covers it, and its note says what to tell them. While the owner has a shared page, Phantab detaches from its tab, so the site sees an ordinary tab (not with a remote view or a passkey request): it is not read or captured until it is handed back. With verification true, hand the owner the page's verification check (one reported as state widget); Phantab takes the page back by itself once it clears, and the result's verification.wake, started in the background before you end your turn, exits then so your harness wakes you. With release true, the page becomes the owner's ordinary tab for good, as when the work is done and the owner submits it: your record of it ends (it leaves browser_pages, and there is nothing to resume or close) and the tab stays open. Not for isolated-headless pages.",
             json!({ "pageId": s(), "verification": { "type": "boolean" }, "release": { "type": "boolean" } }),
             &["pageId"],
         ),
@@ -575,7 +575,7 @@ fn word(s: &str) -> String {
 }
 
 /// A version's numbers, so `0.10.0` reads as newer than `0.9.1`. Text past the numbers is ignored.
-fn version_numbers(v: &str) -> Vec<u64> {
+pub(crate) fn version_numbers(v: &str) -> Vec<u64> {
     v.split('.')
         .map(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0))
         .collect()
