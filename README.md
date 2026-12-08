@@ -389,7 +389,7 @@ Reasons, by status:
 | `wall` | `field-not-editable` | The password field cannot be typed into. |
 | `not-a-sign-in` | `new-password`, `two-passwords`, `sign-up` | The form asks for a new password, or its button reads as signing up, subscribing or resetting a password. The answer adds `next: browser_sign_up`. For a form with a password field, a sign-up form elsewhere on the page or in another frame does not count. |
 | `not-a-sign-in` | `card-fields` | The form sign-in would fill takes a card; a payment provider's card frame inside that form is its card field, wherever the card fields sit in that frame's page. A card form elsewhere on the page, or a provider's frame beside the form, does not count: sign-in never types into it. |
-| `not-a-sign-in` | `pay-button` | The form's button reads as paying ("Pay now", "Place order"). A sign-in button that also reads as paying ("Sign in and check out") is refused only with `guardrails` `light` or `full`; at `parity` sign-in presses it, as the agent could. |
+| `not-a-sign-in` | `pay-button` | The form's button names a payment ("Pay now", "Place order", "Log in and pay now"). A sign-in button whose only pay word is "check out" ("Sign in and check out") is refused only with `guardrails` `light` or `full`; at `parity` sign-in presses it, as the agent could. |
 | `not-a-sign-in` | `not-sign-in-step` | A lone text field that does not look like a sign-in's first step. |
 | `not-a-sign-in` | `no-field` | The page has no field to sign in with. |
 | `stopped` | `rejected` | An earlier sign-in with this account ended `still-asking`. The owner lifts it with `phantab sign-in-clear <host>`. |
@@ -406,8 +406,10 @@ English, Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese,
 another language a password form with one submit button is still sent; one with several buttons ends in
 `no-clear-submit`, and a username-only first step in `not-sign-in-step`. `browser_sign_up` reads the
 same languages to tell a sign-up form from a sign-in form, and both read a button that pays ("Pagar
-ahora", "Kauf bestätigen", 「购买」) in them. German "Anmelden" is the word on a sign-in button and on a
-newsletter's: a lone e-mail box under it is taken for a sign-in step, as one under "Submit" is.
+ahora", "Kauf bestätigen", 「购买」) in them. German "Anmelden" is the word on a sign-in button, on a
+newsletter's and on a sign-up's: a lone e-mail box under it is taken for a sign-in step, as one under
+"Submit" is, and `browser_sign_up` answers `sign-in-form` for a sign-up form with one password box
+whose button says "Jetzt anmelden".
 
 `browser_sign_up` shares `not-ready`, `no-provider`, `ask-first`, `locked`, `provider-failed`,
 `refused`, `ambiguous`, `busy`, `stopped`, `owner-has-page` and `failed`. Three of them differ there:

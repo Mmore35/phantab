@@ -379,6 +379,8 @@ async fn browser_sign_up_against_a_real_chrome_and_a_memory_source() {
             "登録して購入",
             "注册并支付",
             "가입 후 결제",
+            "Konto erstellen und weiter zur Zahlungsart",
+            "Account aanmaken en aankoop bevestigen",
         ] {
             rows.push(("Plain", form(pay), "pay-button"));
         }

@@ -527,12 +527,28 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 "注文を確定する",
                 "确认支付",
                 "결제 계속하기",
+                // A noun for the purchase and the pay words German builds into longer ones.
+                "Aankoop bevestigen",
+                "Weiter zur Zahlungsart",
+                "Weiter zum Bezahlvorgang",
+                "Continuer vers la caisse",
+                "Valider et régler",
             ] {
                 rows.push((format!("<form action=/s>{user}<button>{pay}</button></form>"), "pay-button"));
             }
+            // Must not fire: a bank's name is no checkout, and "Zahlen" before more letters is "numbers".
+            for go in [
+                "Continuer vers la Caisse d’Epargne",
+                "Accedi a Cassa di Risparmio",
+                "Weiter zum Zahlenrätsel",
+            ] {
+                rows.push((format!("<form action=/s>{user}<button>{go}</button></form>"), go));
+            }
             // The same for a password typed to confirm a purchase, in no form; for a form with two submits;
             // and for one with a single button, which was pressed in every language but English.
-            for (pay, other) in [("Kauf bestätigen", "Abbrechen"), ("确认支付", "取消")] {
+            for (pay, other) in
+                [("Kauf bestätigen", "Abbrechen"), ("Aankoop bevestigen", "Annuleren"), ("确认支付", "取消")]
+            {
                 rows.push((
                     format!(
                         "<div>{pass}<button type=button>{pay}</button><button type=button>{other}</button></div>"
@@ -555,13 +571,20 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                     "pay-button",
                 ));
             }
-            // A button that signs in and pays is marked and still read as a sign-in, as "Sign in and check
-            // out" is: whether it is pressed is the guardrails setting's to say.
+            // A button that signs in and checks out is marked and still read as a sign-in, as "Sign in and
+            // check out" is: whether it is pressed is the guardrails setting's to say. One that signs in and
+            // names a payment is no sign-in, as "Log in and pay now" is none.
             for (both, want) in [
-                ("Iniciar sesión y pagar", "pays Iniciar sesión y pagar"),
                 ("Einloggen und zur Kasse", "pays Einloggen und zur Kasse"),
-                ("ログインして購入", "pays ログインして購入"),
-                ("登录并支付", "pays 登录并支付"),
+                ("Inloggen en afrekenen", "pays Inloggen en afrekenen"),
+                ("ログインしてレジへ進む", "pays ログインしてレジへ進む"),
+                ("登录并结算", "pays 登录并结算"),
+                ("Iniciar sesión y pagar", "pay-button"),
+                ("Se connecter et payer", "pay-button"),
+                ("Einloggen und zur Kasse, jetzt kaufen", "pay-button"),
+                ("ログインして購入", "pay-button"),
+                ("登录并支付", "pay-button"),
+                ("로그인 후 결제", "pay-button"),
             ] {
                 rows.push((format!("<form action=/s>{user}{pass}<button>{both}</button></form>"), want));
             }
@@ -604,9 +627,11 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                     go,
                 ));
             }
-            // On a button, "Registrar" is Spanish for signing up. "Entra ID" beside "Sign in" is another way
-            // in, not Italian for "sign in".
-            rows.push((format!("<form action=/s>{user}{pass}<button>Registrar</button></form>"), "sign-up"));
+            // On a button, "Registrar" is Spanish for signing up, and "Registrar-se" Portuguese with its
+            // pronoun. "Entra ID" beside "Sign in" is another way in, not Italian for "sign in".
+            for up in ["Registrar", "Registrar-se", "Registrar-me"] {
+                rows.push((format!("<form action=/s>{user}{pass}<button>{up}</button></form>"), "sign-up"));
+            }
             rows.push((
                 format!(
                     "<form action=/s>{user}{pass}<button>Sign in</button><button>Entra ID</button></form>"

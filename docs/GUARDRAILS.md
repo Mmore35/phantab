@@ -44,11 +44,13 @@ Three more steps are asked about whatever the page reads as:
 
 A `hover` is never asked about.
 
-`browser_sign_in` has no step of yours to wait on. A form whose button reads as paying alone ("Pay
-now", "Place order", or the same in the ten other languages sign-in reads) is never a sign-in: it answers `not-a-sign-in`, `pay-button` in every mode, and a
-form that takes a card answers `card-fields` in every mode. A sign-in button that also reads as paying
-(a store's "Sign in and check out") is a sign-in at `parity`, as the agent could press it with a click;
-with `light` or `full` it is refused as `pay-button` before the saved login is asked for.
+`browser_sign_in` has no step of yours to wait on. A form whose button names a payment ("Pay now",
+"Place order", and "Log in and pay now" or "Sign in to buy" with them, or the same in the ten other
+languages sign-in reads) is never a sign-in: it answers `not-a-sign-in`, `pay-button` in every mode,
+and a form that takes a card answers `card-fields` in every mode. A sign-in button whose only pay word
+is "check out" (a store's "Sign in and check out", which opens the checkout and pays nothing) is a
+sign-in at `parity`, as the agent could press it with a click; with `light` or `full` it is refused as
+`pay-button` before the saved login is asked for.
 
 Phantab refuses the step once, with `Confirm first: this looks like <kind>. …`. The agent asks you, and
 only after you approve that step does it repeat it with `ownerConfirmed: true`, the same flag `resume`
@@ -62,7 +64,7 @@ Phantab cannot read lets the step through (see § Gaps).
 | Guardrail | `parity` | `light` | `full` |
 |---|---|---|---|
 | Sensitive-set confirmation (above), with every upload, dialog accept and move onto a page a form sent | off | on | on |
-| `browser_sign_in` refuses a sign-in button that also reads as paying ("Sign in and check out") | off | on | on |
+| `browser_sign_in` refuses a sign-in button that also reads as checking out ("Sign in and check out") | off | on | on |
 | Sign-in send limits: 2 password sends an hour, 6 a day, per account | off | off | on |
 | Sign-in stops: an account stops after a rejected or unknown result, and a damaged guard file stops all, until `phantab sign-in-clear` | off | off | on |
 | `resume` on a shown tab waits for your handback (`ownerConfirmed` or the viewer's Return to agent) | off | off | on |

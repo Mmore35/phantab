@@ -219,13 +219,20 @@ fn no_hidden_input(why: &std::io::Error, exe: Option<&Path>) -> String {
     let exe = exe.map_or_else(|| "phantab".to_owned(), |p| p.display().to_string());
     // A path of these characters runs as written in PowerShell and in cmd. Any other is quoted, and the
     // two quote differently: PowerShell runs a quoted path only after `&` and reads `$` and a backtick
-    // inside double quotes, so it gets single quotes (a `'` in the path doubled); cmd knows only double
-    // quotes, which a Windows path cannot hold.
+    // inside double quotes, so it gets single quotes, with each `'` in the path doubled and each curly
+    // quote too (U+2018 to U+201B), which PowerShell also ends a single-quoted string at; cmd knows
+    // only double quotes, which a Windows path cannot hold.
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '\\' | '/' | ':' | '.' | '_' | '-');
     let command = if exe.chars().all(plain) {
         format!("  {exe} bitwarden connect")
     } else {
-        let single = exe.replace('\'', "''");
+        let mut single = String::with_capacity(exe.len() + 2);
+        for c in exe.chars() {
+            single.push(c);
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                single.push(c);
+            }
+        }
         format!("  in PowerShell: & '{single}' bitwarden connect\n  in cmd: \"{exe}\" bitwarden connect")
     };
     format!(
@@ -472,6 +479,16 @@ mod tests {
         assert!(
             odd.ends_with("in cmd: \"C:\\Users\\O'Brien\\R&D\\a$b(1)\\phantab.exe\" bitwarden connect"),
             "{odd}"
+        );
+        // PowerShell reads a curly quote as it reads `'`, so a folder named with one is doubled too.
+        let curly = no_hidden_input(&why, Some(Path::new("C:\\Users\\O\u{2019}Brien\\phantab.exe")));
+        assert!(
+            curly.contains("& 'C:\\Users\\O\u{2019}\u{2019}Brien\\phantab.exe' bitwarden connect\n"),
+            "{curly}"
+        );
+        assert!(
+            curly.ends_with("in cmd: \"C:\\Users\\O\u{2019}Brien\\phantab.exe\" bitwarden connect"),
+            "{curly}"
         );
         let windows = no_hidden_input(&why, Some(Path::new(r"C:\Tools\phantab-0.6\phantab.exe")));
         assert!(windows.ends_with("\n  C:\\Tools\\phantab-0.6\\phantab.exe bitwarden connect"), "{windows}");

@@ -592,7 +592,7 @@ phantab's security.
    so from whichever client started the service (§ Running bw); `NODE_EXTRA_CA_CERTS`,
    `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` never do. The system's certificate store is
    trusted through `NODE_USE_SYSTEM_CA=1`, which phantab sets; the standalone `bw` 2026.10.1 carries a
-   Node that does not read it yet, and a `bw.js` run by your own Node 22.19 or later does (§ Running
-   bw).
+   Node that does not read it yet, and a `bw.js` run by your own Node does when that Node reads it:
+   22.19 or later in the 22 line, 24.6 or later after it (§ Running bw).
 8. PIN unlock: deferred. The CLI has none (`cli-v2026.10.1`), so it would need phase 2 or a desktop-app
    bridge; desktop biometrics through the CLI is the same follow-up.

@@ -131,7 +131,7 @@ pub(crate) mod tests {
         ("actionable.js", "d7dce2882d8e53274b13862ece6d8f55622ac23696c86d8ee3b66f84697511c5"),
         ("present.js", "10aef376a543e1a0e9b3957ec0432541bfdb1b37920755c79b8febe5e714d296"),
         ("attached.js", "edfafc9a50abcc12b3d0bcbc015e178d3b25350f530a667029222c8fac9ff01c"),
-        ("read_frame.js", "002c7d8f667be5705aee657d4c2e8e37a2c860381dd9865d501e975145354ed0"),
+        ("read_frame.js", "04af1a9563386f6db21995e880f435c0ae58a56998f4361bc7be2fb3e769588c"),
         ("title_is.js", "c39aa650861140b8f6eee917025d12e6b423ac10ebf26639a43a5dc43c3abfc9"),
         ("select_options.js", "00a830ec9a4699ccc585f0855d24b786e8e438e7760061384886436e3a6b2d1a"),
     ];
