@@ -26,6 +26,18 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   site where it must not fire [45].
 
 ### Fixed
+- `browser_sign_in` refused a sign-in form that shares its page with a card form (a store checkout's
+  returning-customer sign-in), a payment provider's card frame, or a sign-up widget in another frame,
+  as `card-fields` or `new-password`. It now reads those signs only from the form and the frame it
+  fills; a form that itself takes a card or asks for a new password is still refused [46].
+- `browser_sign_in` refused a sign-in form whose button reads as paying ("Sign in and check out") at
+  every `guardrails` setting. At `parity` it now presses it like any other submit; `light` and `full`
+  still answer `pay-button` before anything is filled, and a card field in the form still refuses at
+  every setting [47].
+- `browser_snapshot` hid the value of any field whose name or id held the letters of a secret word:
+  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. It now goes by the
+  words of the name, so those are shown and `userPassword`, `user_pass`, `otpCode`, `cardNumber`,
+  `cvv2` and `ssn` are hidden as before [48].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
@@ -95,18 +107,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   and `change` [40].
 - A Bitwarden CLI test shared one 5-second deadline across three runs and failed once in a loaded full
   test run; each run now has its own [40].
-- `browser_sign_in` refused a sign-in form that shares its page with a card form (a store checkout's
-  returning-customer sign-in), a payment provider's card frame, or a sign-up widget in another frame,
-  as `card-fields` or `new-password`. It now reads those signs only from the form and the frame it
-  fills; a form that itself takes a card or asks for a new password is still refused [46].
-- `browser_sign_in` refused a sign-in form whose button reads as paying ("Sign in and check out") at
-  every `guardrails` setting. At `parity` it now presses it like any other submit; `light` and `full`
-  still answer `pay-button` before anything is filled, and a card field in the form still refuses at
-  every setting [47].
-- `browser_snapshot` hid the value of any field whose name or id held the letters of a secret word:
-  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. It now goes by the
-  words of the name, so those are shown and `userPassword`, `user_pass`, `otpCode`, `cardNumber`,
-  `cvv2` and `ssn` are hidden as before [48].
+- `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
+  `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and

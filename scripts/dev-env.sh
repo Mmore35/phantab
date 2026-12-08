@@ -10,8 +10,11 @@
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
 # ${LOCALAPPDATA:-}: scripts/check.sh and release.sh source this under `set -u`, and macOS has no LOCALAPPDATA.
 if [ -n "${LOCALAPPDATA:-}" ]; then
-  for d in "$(cygpath "$LOCALAPPDATA" 2>/dev/null || echo "$LOCALAPPDATA")"/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.*/mingw64/bin; do
-    [ -x "$d/dlltool.exe" ] && PATH="$d:$PATH" && break
+  # A sourced script shares the caller's variables: a plain `d` here overwrote a caller's own `d` (a
+  # `for d in <worktrees>` loop that sourced this), so the name is this file's own and is unset after.
+  for _phantab_winlibs in "$(cygpath "$LOCALAPPDATA" 2>/dev/null || echo "$LOCALAPPDATA")"/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.*/mingw64/bin; do
+    [ -x "$_phantab_winlibs/dlltool.exe" ] && PATH="$_phantab_winlibs:$PATH" && break
   done
+  unset _phantab_winlibs
 fi
 export PATH
