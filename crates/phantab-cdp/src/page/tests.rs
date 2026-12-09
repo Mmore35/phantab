@@ -492,15 +492,16 @@ async fn both_scripts_go_to_an_agent_page_and_a_refused_watch_does_not_fail_atta
 }
 
 #[tokio::test]
-async fn passkey_asks_reads_the_main_world_and_takes_only_three_numbers() {
+async fn passkey_asks_reads_the_main_world_and_takes_only_four_numbers() {
     for (value, want) in [
         (
-            json!({"asked": 2, "pending": 1, "answered": 0}),
-            Some(PasskeyAsks { asked: 2, pending: 1, answered: 0 }),
+            json!({"asked": 2, "pending": 1, "answered": 0, "loading": 1}),
+            Some(PasskeyAsks { asked: 2, pending: 1, answered: 0, loading: 1 }),
         ),
         (Value::Null, None),
-        (json!({"asked": "2", "pending": 1, "answered": 0}), None),
-        (json!({"asked": -1, "pending": 0, "answered": 0}), None),
+        (json!({"asked": "2", "pending": 1, "answered": 0, "loading": 0}), None),
+        (json!({"asked": 2, "pending": 1, "answered": 0}), None),
+        (json!({"asked": -1, "pending": 0, "answered": 0, "loading": 0}), None),
         (json!("child"), None),
     ] {
         let reply = value.clone();
@@ -2536,6 +2537,13 @@ async fn the_measuring_world_is_its_own_and_its_answer_comes_back_by_value() {
     assert_eq!(rig.mock.last("Page.removeScriptToEvaluateOnNewDocument").unwrap().1["identifier"], "7");
 }
 
+/// Whether a new-document script is [`passkey_direct_on_load`]'s, for any time it runs until.
+fn is_on_load(source: &Value) -> bool {
+    let head = passkey_direct_on_load(0);
+    let head = head.split("0)").next().unwrap_or_default();
+    source.as_str().is_some_and(|s| s.starts_with(head) && s.ends_with("catch (e) {} })();"))
+}
+
 /// What the `WebAuthn` steps of a rig sent, in order: the direct-mode calls as `direct <on>`, the on-load script as `on-load add` and `on-load remove <id>`.
 fn passkey_steps(rig: &Rig) -> Vec<String> {
     rig.mock
@@ -2547,7 +2555,7 @@ fn passkey_steps(rig: &Rig) -> Vec<String> {
                 Some(format!("direct {}", p["arguments"][0]["value"]))
             }
             m if m.starts_with("WebAuthn.") => Some(m.to_owned()),
-            "Page.addScriptToEvaluateOnNewDocument" if p["source"] == PASSKEY_DIRECT_ON_LOAD => {
+            "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
                 assert_eq!(p["runImmediately"], false, "{p}");
                 Some("on-load add".to_owned())
             }
@@ -2562,7 +2570,7 @@ async fn passkey_rig(refuse: &'static str, direct: Value) -> Rig {
     let rig = Rig::new(handler(move |_, m, p| match m {
         _ if m == refuse => Some(Reply::Err(CdpError::Other("refused".into()))),
         "WebAuthn.addVirtualAuthenticator" => Some(Reply::Ok(json!({"authenticatorId": "A1"}))),
-        "Page.addScriptToEvaluateOnNewDocument" if p["source"] == PASSKEY_DIRECT_ON_LOAD => {
+        "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
             Some(Reply::Ok(json!({"identifier": "S9"})))
         }
         "Runtime.callFunctionOn" => {
@@ -2627,11 +2635,26 @@ async fn arm_passkey_on_load_also_starts_new_documents_in_direct_mode_until_remo
         "direct true",
     ];
     assert_eq!(passkey_steps(&rig), armed_steps);
-    // The script only ever turns direct mode on, and only in a top document.
+    // The script only ever turns direct mode on, only in a top document, and only for two minutes:
+    // one whose removal is lost ends by itself.
+    let script = passkey_direct_on_load(1234);
     assert!(
-        PASSKEY_DIRECT_ON_LOAD.contains("window === window.top")
-            && PASSKEY_DIRECT_ON_LOAD.contains("direct(true)")
+        script.contains("if (!(Date.now() < 1234)) return;")
+            && script.contains("window === window.top")
+            && script.contains("direct(true)")
     );
+    let added = rig.mock.calls().into_iter().find_map(|(_, m, p)| {
+        (m == "Page.addScriptToEvaluateOnNewDocument")
+            .then(|| p["source"].as_str().unwrap_or_default().to_owned())
+    });
+    let until: u128 = added
+        .as_deref()
+        .and_then(|s| s.split("Date.now() < ").nth(1))
+        .and_then(|s| s.split(')').next())
+        .and_then(|n| n.parse().ok())
+        .expect("an expiry");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    assert!((now + 100_000..=now + 120_000).contains(&until), "{until} vs {now}");
     drop(armed);
     let mock = rig.mock.clone();
     wait_for(|| mock.count("WebAuthn.disable") == 1).await;

@@ -617,6 +617,71 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    // Opened again only where a GET shows the same page and the request is the page's own, made as it
+    // loaded: otherwise the reload would throw the page's state or request away.
+    let post_to = "(to)=>{ const f = document.createElement('form'); f.method = 'post'; f.action = to; \
+        document.body.append(f); f.submit(); return true; }";
+    let submit = |to: &str| format!("()=>({post_to})({})", json!(to));
+    case!(
+        "a passkey request the page made after it loaded is the owner's: no reload, nothing asked",
+        async {
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let r = cx.lane.open_counted("a", &key_site).await;
+            r.wait_loaded("/sign-in/passkey-site").await;
+            // The page's own button, pressed as the agent would: its request waits on the stand-in.
+            r.eval_main("()=>{ window.kept = 1; document.querySelector('button').click(); return true; }")
+                .await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.requests().len(), 0);
+            assert_eq!(
+                r.eval_main("()=>window.kept ?? null").await,
+                json!(1),
+                "the page was not opened again"
+            );
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!("a passkey page a form's POST showed is not opened again, even when it asks as it loads", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main(&submit("/post/topasskey?onload=1")).await;
+        r.wait_loaded("/post/topasskey").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(cx.posts().len(), 1, "the form was sent once, and its page never loaded again");
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey page a redirect brought after a form's POST is opened again and signs in", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main(&submit("/redirect?status=303&to=%2Fsign-in%2Fpasskey-site%3Fonload%3D1")).await;
+        r.wait_loaded("/sign-in/passkey-site").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        assert_eq!(cx.requests().len(), 1);
+        assert_eq!(cx.posts().len(), 1, "the form was sent once");
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey reload that lands elsewhere is the owner's wall", async {
+        // The address the page shows now redirects (a step that expired): nothing is observed there.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?onload=1")).await;
+        r.eval_main(
+            "()=>{ history.replaceState(null, '', '/redirect?to=%2Fsign-in%2Flanded'); return true; }",
+        )
+        .await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 1);
+        cx.lane.close(&r).await;
+    });
+
     case!("a command provider that does not release passkeys is never asked for one", async {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));

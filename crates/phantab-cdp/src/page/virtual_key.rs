@@ -1,13 +1,14 @@
 //! One saved passkey in a CDP virtual authenticator, for the one sign-in that loads it (THREAT-MODEL
 //! SR-93). [`Page::arm_passkey`] turns on the tab's `WebAuthn` environment, adds one authenticator
 //! that holds one credential, and turns on the frame's direct mode ([`PASSKEY_DIRECT`]); the
-//! [`VirtualKey`] it answers takes all of it down again. [`Page::arm_passkey_on_load`] also starts the
-//! tab's next top documents in direct mode ([`PASSKEY_DIRECT_ON_LOAD`]), for a page that asks on load:
-//! the request already waiting cannot move to the key, so the caller opens the page again. The
-//! [`VirtualKey`] it answers, awaited by [`VirtualKey::remove`] or, dropped
-//! without it (a call cancelled mid-way), from a spawned task. Nothing here keeps or logs the key.
+//! [`VirtualKey`] it answers takes all of it down again: awaited by [`VirtualKey::remove`] or, dropped
+//! without it (a call cancelled mid-way), from a spawned task. [`Page::arm_passkey_on_load`] also
+//! starts the tab's next top documents in direct mode ([`passkey_direct_on_load`]), for a page that
+//! asks on load: the request already waiting cannot move to the key, so the caller opens the page
+//! again. Nothing here keeps or logs the key.
 
 use std::fmt;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
@@ -50,14 +51,30 @@ fn authenticator() -> Value {
 /// Turns [`super::PASSKEY_WATCH`]'s direct mode on in a new top document, as its own new-document script
 /// after the watch's: the watch has already run there, and no page script has. Never in a frame: only
 /// the document the sign-in opens asks the armed key.
-pub const PASSKEY_DIRECT_ON_LOAD: &str = "(() => { try { const w = window.__phantabPasskeys;     if (window === window.top && w && typeof w.direct === 'function') w.direct(true); } catch (e) {} })();";
+///
+/// Only until `until`, in milliseconds since the epoch on the page's clock, the machine's: past it the
+/// script does nothing. One whose removal was lost (a call dropped while Chrome added it, or a reply
+/// with no identifier) so ends by itself, instead of starting every later document in direct mode
+/// (THREAT-MODEL SR-93).
+#[must_use]
+pub fn passkey_direct_on_load(until: u128) -> String {
+    format!(
+        "(() => {{ try {{ if (!(Date.now() < {until})) return; const w = window.__phantabPasskeys; \
+         if (window === window.top && w && typeof w.direct === 'function') w.direct(true); }} \
+         catch (e) {{}} }})();"
+    )
+}
+
+/// How long [`passkey_direct_on_load`] can act: one reload and the request it makes again, well
+/// inside a sign-in call.
+const ON_LOAD_FOR: Duration = Duration::from_secs(120);
 
 /// What [`Page::arm_passkey`] set up, until it is removed.
 pub struct VirtualKey {
     page: Page,
     frame: FrameId,
     authenticator: Option<String>,
-    /// [`PASSKEY_DIRECT_ON_LOAD`]'s identifier, while it is added.
+    /// [`passkey_direct_on_load`]'s identifier, while it is added.
     on_load: Option<String>,
     /// Whether anything may still be up: cleared once a teardown has started.
     live: bool,
@@ -107,11 +124,14 @@ impl VirtualKey {
             .send("WebAuthn.addCredential", json!({"authenticatorId": id, "credential": credential}))
             .await?;
         if on_load {
+            let until =
+                SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default() + ON_LOAD_FOR;
+            let source = passkey_direct_on_load(until.as_millis());
             let reply = self
                 .page
                 .send(
                     "Page.addScriptToEvaluateOnNewDocument",
-                    json!({"source": PASSKEY_DIRECT_ON_LOAD, "runImmediately": false}),
+                    json!({"source": source, "runImmediately": false}),
                 )
                 .await?;
             let id = reply.get("identifier").and_then(Value::as_str).ok_or_else(|| {
@@ -168,7 +188,7 @@ impl Page {
     }
 
     /// [`Self::arm_passkey`], and every new top document of the tab starts in direct mode too
-    /// ([`PASSKEY_DIRECT_ON_LOAD`]) until the key is removed: for a page that asks on load, which the
+    /// ([`passkey_direct_on_load`]) until the key is removed: for a page that asks on load, which the
     /// caller then opens again.
     ///
     /// # Errors

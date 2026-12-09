@@ -1235,13 +1235,13 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
         page.evaluate_main(&main, native, vec![phantab_cdp::Arg::Value(extra)]).await.unwrap()
     };
     assert_eq!(call(json!({})).await, json!("AbortError"));
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 1, pending: 0, answered: 0 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 1, pending: 0, answered: 0, loading: 0 }));
     // Autofill asks nothing until the owner picks a passkey; a request with no `publicKey` is not one.
     assert_eq!(call(json!({"mediation": "conditional"})).await, json!("AbortError"));
     let plain = "async () => { try { await navigator.credentials.get({ signal: AbortSignal.abort() }); } \
         catch (e) { return e.name; } }";
     assert_eq!(page.evaluate_main(&main, plain, vec![]).await.unwrap(), json!("AbortError"));
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 1, pending: 0, answered: 0 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 1, pending: 0, answered: 0, loading: 0 }));
 
     // A Bitwarden-like override: it binds what is there, assigns its own, and answers later.
     let manager = "() => { const fallback = navigator.credentials.get.bind(navigator.credentials); \
@@ -1250,10 +1250,10 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
         window.got = navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } }); \
         return typeof navigator.credentials.get; }";
     assert_eq!(page.evaluate_main(&main, manager, vec![]).await.unwrap(), json!("function"));
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 1, answered: 0 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 1, answered: 0, loading: 0 }));
     let released = "async () => { window.release(); return (await window.got).id; }";
     assert_eq!(page.evaluate_main(&main, released, vec![]).await.unwrap(), json!("fake"), "passed through");
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
 
     // A fresh iframe's initial about:blank gets the script too, with its own numbers.
     let framed = "async () => { const f = document.body.appendChild(document.createElement('iframe')); \
@@ -1262,9 +1262,9 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
         return w.__phantabPasskeys.read(); }";
     assert_eq!(
         page.evaluate_main(&main, framed, vec![]).await.unwrap(),
-        json!({"asked": 1, "pending": 0, "answered": 0})
+        json!({"asked": 1, "pending": 0, "answered": 0, "loading": 0})
     );
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
     page.close().await.unwrap();
 
     // Off by default: nothing is counted, and the read says so.

@@ -141,6 +141,24 @@ impl Rec {
         let main = page.main_frame().unwrap();
         page.evaluate_main(&main, js, vec![]).await.unwrap()
     }
+
+    /// Until the tab shows `path` and has finished loading it: after a navigation the page started
+    /// itself (a form it submitted), which no `goto` waits for.
+    pub async fn wait_loaded(&self, path: &str) {
+        let want = json!([path, "complete"]);
+        for _ in 0..150 {
+            let page = SignInRecord::page(self);
+            if let Ok(main) = page.main_frame()
+                && let Ok(now) =
+                    page.evaluate_main(&main, "()=>[location.pathname, document.readyState]", vec![]).await
+                && now == want
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the tab never finished loading {path}");
+    }
 }
 
 async fn prepare(page: &Page) {

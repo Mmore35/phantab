@@ -2,32 +2,29 @@
 //! allows it ([`Host::passkeys`]: `guardrails: parity`). `None` from [`sign_in`] is the wall as before:
 //! the tab goes to the owner.
 //!
-//! One call: a request the page already made and is waiting on (it asked on load, as GitHub's
-//! two-factor page does), or else the one passkey control in the main document ([`PASSKEY_CONTROL`]) →
+//! One call: the page's passkey watch running in its main frame → a request the page made on its own
+//! as it loaded and is waiting on (as GitHub's two-factor page does), on a page a GET shows again, or
+//! else, with no request waiting, the one passkey control in the main document ([`PASSKEY_CONTROL`]) →
 //! the top URL secure and Chrome's frame tree on it → the guard → the provider, for `want: ["passkey"]`
 //! and that URL alone → the key's `rpId` the page's site or above it → in the queue, the page unchanged,
 //! the send recorded, the key armed on this tab ([`Page::arm_passkey`]) and the control pressed, or, for
 //! a waiting request, the key armed for the page's next documents too ([`Page::arm_passkey_on_load`])
-//! and the page opened again at its address: the waiting request cannot move to a key armed after it,
-//! and the new document asks again → until the page's request settles or the page moves on, then the
-//! key taken down whatever happened → what the page asks next.
+//! → after the queue, the page opened again at its address with a GET, which has to land there: the
+//! waiting request cannot move to a key armed after it, and the new document asks again → until the
+//! page's request settles or the page moves on, then the key taken down whatever happened → what the
+//! page asks next.
 //!
-//! Anything that stops it before the key is armed (no key, two, a key for another site, another
-//! account's, a page not on HTTPS) leaves the wall to the owner, as before: never a refusal the
-//! hand-off would not have been.
+//! Anything that stops it before the key is armed or the page opened again (no watch, a request
+//! waiting that the page did not make as it loaded, a page a form's POST showed, no key, two, a key
+//! for another site, another account's, a page not on HTTPS, the guard, no time left) leaves the wall
+//! to the owner, as before: never a refusal the hand-off would not have been. So does a reload that
+//! fails or lands elsewhere.
 //!
 //! The key goes only to Chrome, as the `WebAuthn` commands' parameters, never into the page, a result
 //! or a log. Every way out of the press removes it; a call dropped mid-way removes it from a spawned
 //! task ([`phantab_cdp::VirtualKey`]).
 
 use phantab_cdp::{ClickError, FrameId, JsHandle, Page, PasskeyAsks, VirtualKey, VirtualPasskey};
-
-/// How the armed key is asked for: the page's one passkey control pressed, or the page opened again
-/// because it asks on load.
-enum Press<'a> {
-    Control(&'a JsHandle),
-    Reopen,
-}
 use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -46,15 +43,41 @@ use crate::sign_in_guard::{
     account_stopped, host_stopped, now_millis, read_guard, record_send, stop_account,
 };
 
+/// How the armed key is asked for: the page's one passkey control pressed, or the page opened again
+/// because it asked as it loaded.
+enum Press<'a> {
+    Control(&'a JsHandle),
+    Reopen,
+}
+
+/// The navigation's redirects, read in phantab's isolated world, where the page's scripts cannot
+/// change `performance`. Same-origin ones only: Chrome counts none across origins.
+const REDIRECTS: &str =
+    "() => { const n = performance.getEntriesByType('navigation')[0]; return n ? n.redirectCount : 0; }";
+
 /// Whether the tab's main frame is still `main`, on the document `top` names.
 fn on(page: &Page, main: &FrameId, top: &str) -> bool {
     page.main_frame().ok().as_ref() == Some(main)
         && page.frame_info(main).is_some_and(|f| !f.detached && same_document(top, &f.url))
 }
 
+/// Whether a GET of the page's address shows it again: not the answer to a form's POST, which a GET
+/// may not show (or may spend). A page a redirect brought after the POST, as most sign-in forms do,
+/// was itself a GET.
+async fn reloadable(page: &Page, main: &FrameId) -> bool {
+    let Ok(history) = page.history().await else { return false };
+    let Some(entry) = history.entries.get(history.current) else { return false };
+    if entry.transition != "form_submit" {
+        return true;
+    }
+    let redirects = timeout(ms(1000), page.evaluate(main, REDIRECTS, vec![])).await;
+    matches!(redirects, Ok(Ok(n)) if n.as_u64().is_some_and(|n| n > 0))
+}
+
 /// Signs in on a passkey wall with the provider's saved passkey for the page's site, or `None` to hand
-/// the wall to the owner: passkeys off, no request waiting and no single passkey control, or no
-/// passkey the provider would release.
+/// the wall to the owner: passkeys off, no watch in the main frame, a request waiting that is not one
+/// to open again, no request waiting and no single passkey control, or no passkey the provider would
+/// release.
 pub(super) async fn sign_in(
     host: &dyn Host,
     r: &dyn SignInRecord,
@@ -66,7 +89,19 @@ pub(super) async fn sign_in(
     }
     let page = r.page();
     let Ok(main) = page.main_frame() else { return Ok(None) };
-    if passkey::waiting(&page).await {
+    // No watch in the main frame (an owner's tab runs none): nothing to send the request to the key,
+    // so nothing is asked for or armed.
+    if !matches!(timeout(ms(1000), page.passkey_asks(&main)).await, Ok(Ok(Some(_)))) {
+        return Ok(None);
+    }
+    let asks = passkey::asks(&page).await;
+    if asks.pending > 0 {
+        // Only a request the page made on its own as it loaded is made again by opening it again. One
+        // made after a press (the agent's, or a page's later step) would be thrown away, and the page
+        // shown again at its start.
+        if asks.loading < asks.pending || !reloadable(&page, &main).await {
+            return Ok(None);
+        }
         return Box::pin(with_control(host, r, args, start, &main, Press::Reopen)).await;
     }
     let found = timeout(ms(3000), page.evaluate_handle(&main, PASSKEY_CONTROL, vec![])).await;
@@ -91,22 +126,25 @@ async fn with_control(
     let options = host.options();
     let (t, allow_loopback) = (options.times(), options.allow_loopback());
     let guard_file = host.guard_file();
-    let Some(top) = top_href(r).await else { return Ok(Some(Outcome::of("not-ready"))) };
-    let Some(top) = top.as_str().map(str::to_owned) else { return Ok(Some(Outcome::of("not-ready"))) };
-    if !secure(&top, allow_loopback)? {
+    let Some(top) = top_href(r).await.and_then(|v| v.as_str().map(str::to_owned)) else { return Ok(None) };
+    if !matches!(secure(&top, allow_loopback), Ok(true)) {
         return Ok(None);
     }
-    let url = strip(&top)?;
-    let hosts = vec![host_of(&url)?];
-    if !on(&r.page(), main, &top) {
-        return Ok(Some(Outcome::of("not-ready")));
+    // A GET of an address with a fragment may only move within the document, which asks nothing again.
+    let reopen = matches!(press, Press::Reopen);
+    if reopen && top.contains('#') {
+        return Ok(None);
     }
-    let Ok(guard) = read_guard(&guard_file) else { return Ok(Some(Outcome::with("stopped", "guard-file"))) };
-    if let Some(why) = host_stopped(&guard, &hosts)? {
-        return Ok(Some(Outcome::with("stopped", why)));
+    let Some((url, site)) = strip(&top).ok().and_then(|url| host_of(&url).ok().map(|h| (url, h))) else {
+        return Ok(None);
+    };
+    let hosts = vec![site];
+    if !on(&r.page(), main, &top) || start.elapsed() >= ms(t.fill_by_ms) {
+        return Ok(None);
     }
-    if start.elapsed() >= ms(t.fill_by_ms) {
-        return Ok(Some(Outcome::of("busy")));
+    let Ok(guard) = read_guard(&guard_file) else { return Ok(None) };
+    if !matches!(host_stopped(&guard, &hosts), Ok(None)) {
+        return Ok(None);
     }
     let held = r.account().filter(|(_, at)| at.elapsed() < HELD).map(|(key, _)| key);
     let account = args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned);
@@ -128,16 +166,32 @@ async fn with_control(
     if held.as_ref().is_some_and(|h| *h != key) || !saved.fits(&hosts[0]) {
         return Ok(None);
     }
-    let Ok(guard) = read_guard(&guard_file) else { return Ok(Some(Outcome::with("stopped", "guard-file"))) };
-    if let Some(why) = account_stopped(&guard, &key)? {
-        return Ok(Some(Outcome::with("stopped", why)));
+    let Ok(guard) = read_guard(&guard_file) else { return Ok(None) };
+    if !matches!(account_stopped(&guard, &key), Ok(None)) {
+        return Ok(None);
     }
     r.set_account(key.clone());
     let queued = Box::pin(arm_and_press(host, r, main, press, &top, saved, &key, &hosts, start));
     let (armed, before) = match host.serializer().run(queued).await {
-        Ok(armed) => armed,
+        Ok(Some(armed)) => armed,
+        Ok(None) => return Ok(None),
         Err(out) => return Ok(Some(out)),
     };
+    // Opened again after the queue, as an agent's `navigate` would be, so other calls are not held for
+    // the load. A GET of the address the page shows, never a reload that could post a form again; the
+    // new document's counts start at none. It has to land on that address: a failed load, or one sent
+    // elsewhere (a step that expired), is the owner's wall.
+    if reopen {
+        let page = r.page();
+        let left = (start + ms(t.call_ms)).saturating_duration_since(Instant::now());
+        let landed = page.goto(&top, ms(t.observe_ms).min(left)).await.is_ok()
+            && !r.detached()
+            && on(&page, main, &top);
+        if !landed {
+            armed.remove().await;
+            return Ok((!r.is_current()).then(|| Outcome::with("failed", "page-ended")));
+        }
+    }
     let outcome = observe(host, r, main, &top, armed, before, start).await;
     if outcome.status == "unknown" {
         drop(stop_account(&guard_file, &key, &hosts, "unknown").await);
@@ -147,7 +201,8 @@ async fn with_control(
 
 /// The queued part, as a fill and click are: the page unchanged since it was read, the send recorded
 /// (a passkey is no password, so it does not count towards the limit), the key armed, the control
-/// pressed. The armed key and the page's passkey counts before the press, once the press may have gone.
+/// pressed. The armed key and the page's passkey counts before the press, once the press may have gone;
+/// `None` for the owner's wall, nothing armed.
 #[expect(clippy::too_many_arguments, reason = "what the call learned, as `Asked` carries for a fill")]
 async fn arm_and_press(
     host: &dyn Host,
@@ -159,7 +214,7 @@ async fn arm_and_press(
     key: &str,
     hosts: &[String],
     start: Instant,
-) -> Result<(VirtualKey, PasskeyAsks), Outcome> {
+) -> Result<Option<(VirtualKey, PasskeyAsks)>, Outcome> {
     if !r.is_current() {
         return Err(Outcome::with("failed", "page-ended"));
     }
@@ -167,21 +222,19 @@ async fn arm_and_press(
         return Err(Outcome::of("owner-has-page"));
     }
     if start.elapsed() > ms(host.options().times().fill_by_ms) {
-        return Err(Outcome::of("busy"));
+        return Ok(None);
     }
     let page = r.page();
     if r.detached()
         || top_href(r).await.as_ref().and_then(Value::as_str) != Some(top)
         || !on(&page, main, top)
     {
-        return Err(Outcome::of("not-ready"));
+        return Ok(None);
     }
-    match record_send(&host.guard_file(), key, hosts, false, now_millis()).await {
-        Ok(None) => {}
-        Ok(Some(why)) => return Err(Outcome::with("stopped", why)),
-        Err(_) => return Err(Outcome::with("stopped", "guard-file")),
+    if !matches!(record_send(&host.guard_file(), key, hosts, false, now_millis()).await, Ok(None)) {
+        return Ok(None);
     }
-    let Some(before) = passkey::read(&page).await else { return Err(Outcome::of("not-ready")) };
+    let Some(before) = passkey::read(&page).await else { return Ok(None) };
     let loaded = VirtualPasskey {
         credential_id: saved.credential_id.expose(),
         rp_id: &saved.rp_id,
@@ -193,19 +246,11 @@ async fn arm_and_press(
     let control = match press {
         Press::Control(control) => control,
         Press::Reopen => {
-            let Ok(armed) = page.arm_passkey_on_load(main, &loaded).await else { return Err(passkey_wall()) };
-            // A GET of the address the page shows, never a reload that could post a form again. The new
-            // document's counts start at none.
-            let t = host.options().times();
-            let left = (start + ms(t.call_ms)).saturating_duration_since(Instant::now());
-            if page.goto(top, ms(t.observe_ms).min(left)).await.is_err() && !r.is_current() {
-                armed.remove().await;
-                return Err(Outcome::with("failed", "page-ended"));
-            }
-            return Ok((armed, PasskeyAsks::default()));
+            let Ok(armed) = page.arm_passkey_on_load(main, &loaded).await else { return Ok(None) };
+            return Ok(Some((armed, PasskeyAsks::default())));
         }
     };
-    let Ok(armed) = page.arm_passkey(main, &loaded).await else { return Err(passkey_wall()) };
+    let Ok(armed) = page.arm_passkey(main, &loaded).await else { return Ok(None) };
     match page.press_element(control).await {
         Ok(()) => {}
         Err(ClickError::NotPressed(e)) => {
@@ -216,7 +261,7 @@ async fn arm_and_press(
             let _ = page.mouse_reset().await;
         }
     }
-    Ok((armed, before))
+    Ok(Some((armed, before)))
 }
 
 /// Until the page's request settles or the page moves on, then the key comes down, then what the page

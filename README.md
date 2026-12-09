@@ -66,8 +66,8 @@ has the test and the recorded runs, so you can run it yourself.
   network and console streams, most of a heavy page's protocol traffic, only for a page whose agent
   asks for them with the developer tools (below).
 - **It knows when to stop.** Human checks are never answered for you, nor passkeys outside your vault:
-  phantab shows you the page and waits. Optional guardrails ask for your confirmation before payments, password changes
-  and deletions.
+  phantab shows you the page and waits. Optional guardrails ask for your confirmation before payments,
+  password changes and deletions.
 - **Passwords stay out of the conversation.** `browser_sign_in` fills a saved login from Bitwarden or
   your own provider command, and the agent never sees the password. `browser_sign_up` makes a new
   account's password, saves it in Bitwarden and types it in, unseen too.
@@ -294,11 +294,13 @@ page, so once its own response field is filled the sign-in goes on.
 With `guardrails` at `parity` (the default), a sign-in that meets a passkey request and finds that
 passkey saved in your vault uses it, for that site and that one sign-in, and takes it out of Chrome again
 straight after. Your vault unlock stands in for Windows Hello or Touch ID there (`docs/THREAT-MODEL.md`
-SR-93). Otherwise (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
+SR-93). A request the page made as it loaded is answered by loading the page once more; one it made
+later, or on a page a form sent, cannot be answered without throwing the page away, so that one is
+yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
 `guardrails` at `light` or `full`) it shows you the page at once, and the agent tells you in one line.
 Confirm it in the pop-up (Bitwarden, Windows Hello or Touch ID); the page hides itself again once the site has
-its answer, and the agent goes on. phantab never answers a passkey request with your own Windows Hello,
-phone or security key. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
+its answer, and the agent goes on. Only a passkey saved in your vault is ever used for you: Windows
+Hello, your phone or a security key answer only when you confirm them. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
 does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
 
 ## When an agent makes an account for you

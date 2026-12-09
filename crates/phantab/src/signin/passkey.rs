@@ -37,6 +37,7 @@ pub(crate) async fn read(page: &Page) -> Option<PasskeyAsks> {
         asked: sum.asked.saturating_add(a.asked),
         pending: sum.pending.saturating_add(a.pending),
         answered: sum.answered.saturating_add(a.answered),
+        loading: sum.loading.saturating_add(a.loading),
     }))
 }
 

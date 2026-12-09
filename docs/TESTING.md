@@ -433,7 +433,7 @@ A dev-dependency of every crate with browser or service tests.
 | `GET /cookie/set` | `set`, with an httpOnly cookie no page shows (`DEVTOOLS_COOKIE`) |
 | `GET /cookie/check` | whether that cookie and the `Authorization` value `engine/devtools` builds came along; never their values |
 | any `/hook/<name>` | `ok`, held while a gate of that name is closed |
-| `POST /post/<name>` | recorded as a post; `userstep` answers the password step, `tocode` the code step, `tokey` the security-key step, `wrong` the wrong-password page, `echo` `<title>Oops</title><p>You typed <escaped pass></p>`, `thendetach` the landed page plus a script that fetches `/hook/detach-me` after 500 ms; anything else `<title>Landed</title><p>Welcome back</p>` |
+| `POST /post/<name>` | recorded as a post; `userstep` answers the password step, `tocode` the code step, `tokey` the security-key step, `topasskey` `sign-in/passkey-site` (its query kept, so `?onload=1` asks as it loads), `wrong` the wrong-password page, `echo` `<title>Oops</title><p>You typed <escaped pass></p>`, `thendetach` the landed page plus a script that fetches `/hook/detach-me` after 500 ms; anything else `<title>Landed</title><p>Welcome back</p>` |
 | `GET /post/<name>` | a GET form's submit: recorded as a post, landed page |
 | `/captcha-frame/*[?fixture=<key>]` | a stub page for captcha frame URLs, or the fixture page `<key>` there, so a stand-in check can sit at a provider-looking URL |
 | anything else | 404 `none` |
