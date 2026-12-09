@@ -138,7 +138,7 @@ unsafe_check() {
     esac
   done
   [ "$nroots" -gt 0 ] || { echo "no crate roots found under crates/"; status=1; }
-  # ci.yml's '\bunsafe\s*(\{|fn\b|impl\b|extern\b|trait\b)' in POSIX classes: macOS's BSD grep may lack \b, \s.
+  # The removed ci.yml's '\bunsafe\s*(\{|fn\b|impl\b|extern\b|trait\b)' in POSIX classes: macOS's BSD grep may lack \b, \s.
   # The output is captured first: in a pipeline into `grep -v`, the first grep's error would be lost.
   local w='[^[:alnum:]_]' hits
   rc=0

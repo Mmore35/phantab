@@ -30,7 +30,11 @@ jobs:
       run:
         shell: bash
     steps:
+      # On a PR, the PR's head itself, not GitHub's merge of it into main: the merge gate is passed at a PR's
+      # head, and check.sh's first line names the commit it checked.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
