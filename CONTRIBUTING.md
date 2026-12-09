@@ -130,7 +130,8 @@ make an attested release (THREAT-MODEL R24), so keep that to the maintainers.
 - `--all-targets` builds the `phantab` and `phantab-cdp` libs with `test-seams` on (each one's self
   dev-dependency), so an item only test-seams code uses (an import, a helper) passes it and still
   fails the release build as unused.
-  Also run `cargo clippy --workspace --locked -- -D warnings` (no `--all-targets`) on both targets.
+  Also run `cargo clippy --workspace --locked -- -D warnings` (no `--all-targets`) on both targets;
+  `scripts/check.sh` runs it for the platform it is on.
 - Two worktrees sharing one `CARGO_TARGET_DIR` overwrite each other's crates (Cargo names a workspace
   member's artifacts without its path), and a newer build from the other tree can look fresh: errors
   name items your tree has (`cannot find function`). `touch` your changed `.rs` files and build again,

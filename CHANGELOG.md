@@ -32,11 +32,20 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
   if it had never been loaded. It now fails at once and says when and why the link dropped, and that
   it comes back by itself [63].
+- `scripts/check.sh` now also runs `cargo clippy --workspace --locked -- -D warnings`, test-seams off
+  as released. Main failed it once on `ask_provider`, which only test-seams code called (fixed in [40]),
+  and no gate step saw it [32].
 - `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
   as with a script that calls `location.replace()` at once: the wait looked only for the first
   document's load. It now follows the document the page sends itself on to [64].
+- A Bitwarden CLI test wrote over its copy of the fake `bw` in place and then started it again; on
+  macOS arm64, where the fake is a signed program, that start failed once. The copy is now replaced by
+  rename [58].
 - A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
   the pageId it was kept as, so the page can still be read where it got to or closed [64].
+- Two `scripts/gate-heads.sh` runs could go at once from different worktrees, and each failed the
+  other's timing-bound tests. It now refuses, with exit 75, while another run in the repository, or
+  anything it started, is still going [67].
 
 ## 0.6.3 (2026-12-09)
 
