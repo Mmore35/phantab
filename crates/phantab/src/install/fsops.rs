@@ -157,7 +157,7 @@ pub(crate) fn replace_tree(src: &Path, dst: &Path) -> Result<()> {
 }
 
 /// Removes `path` whether it is a folder, a file or a link (a link itself, never its target).
-fn remove_tree(path: &Path) -> Result<()> {
+pub(crate) fn remove_tree(path: &Path) -> Result<()> {
     let result = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => Err(e),
@@ -171,7 +171,7 @@ fn remove_tree(path: &Path) -> Result<()> {
 /// `shutil.copytree(src, dst, dirs_exist_ok=True)`: copies every file over, keeps files only `dst` has.
 /// Only plain files and folders: a symlink or junction inside `src` is refused, not followed, so the copy
 /// never takes in a file from outside the folder named (a link to `~/.ssh`, say).
-fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst).with_context(|| format!("Could not create {}", dst.display()))?;
     for entry in fs::read_dir(src).with_context(|| format!("Could not read {}", src.display()))? {
         let entry = entry?;
@@ -243,7 +243,7 @@ fn remove_moved_aside(dest: &Path) {
 }
 
 #[cfg(unix)]
-fn set_executable(path: &Path) -> Result<()> {
+pub(crate) fn set_executable(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o755))
         .with_context(|| format!("Could not mark {} executable", path.display()))
@@ -251,7 +251,7 @@ fn set_executable(path: &Path) -> Result<()> {
 
 #[cfg(not(unix))]
 #[allow(clippy::unnecessary_wraps)]
-fn set_executable(_path: &Path) -> Result<()> {
+pub(crate) fn set_executable(_path: &Path) -> Result<()> {
     Ok(())
 }
 

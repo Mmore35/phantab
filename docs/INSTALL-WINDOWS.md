@@ -50,12 +50,13 @@ the only check: do not skip it. Run in the folder (the `Set-Content` line only i
 ```
 Add `--dev-tools` to that line for the developer tools.
 
-**Update:** quit Claude Code, unzip the new bundle, run step 1 again (it keeps your profile), then click
-the extension's reload button. A phantab service still running the old build is stopped, so it starts
-again as the new one; if it still has pages, the install says so: run `phantab shutdown` once they are
-drained. Until then the agent's `browser_status` shows `serviceStale`. To see which build runs: `phantab --version`
-names the installed one, `phantab status` the service's `version`, and the extension's details page in
-`chrome://extensions` its own. **Undo:** first remove the extension in Chrome and quit Claude Code, then
+**Update:** `phantab update` does it for you, pages kept (§ 5). By hand: quit Claude Code, unzip the new
+bundle, run step 1 again (it keeps your profile), then click the extension's reload button. A phantab
+service still running the old build is stopped, so it starts again as the new one; if it still has pages,
+the install says so: run `phantab shutdown` once they are drained. Until then the agent's
+`browser_status` shows `serviceStale`. To see which build runs: `phantab --version` names the installed
+one, `phantab status` the service's `version`, and the extension's details page in `chrome://extensions`
+its own. **Undo:** first remove the extension in Chrome and quit Claude Code, then
 `.\install.ps1 -Uninstall -RemoveFiles`. If it stops partway, run the same line again.
 Saved logins through Bitwarden are a separate, later step (`docs/BITWARDEN.md`).
 
@@ -86,3 +87,76 @@ analysis of a trace, Lighthouse audits, a screencast and logpoints (`docs/COMING
 has the whole list and what replaces the rest). For those, keep Chrome DevTools MCP as a second MCP
 entry. It starts and drives its own Chrome, with its own profile and none of your sign-ins, so the two
 do not share pages.
+
+## 5. Updating (`phantab update`)
+`phantab update` installs the latest release when it is newer than yours, without closing a page. It
+needs the [GitHub CLI](https://cli.github.com/) (`gh`) 2.68 or later, signed in once with
+`gh auth login`. An install from before `phantab update` existed is updated by hand once (§ 3). Run it
+from the installed copy:
+
+```
+& "$env:LOCALAPPDATA\phantab\bin\phantab.exe" update
+```
+
+Before it installs anything it checks the bundle three ways: against GitHub's own digest of the file,
+against the `.sha256` beside it, and with `gh attestation verify`, which proves the zip was built on a
+GitHub-hosted runner by this repository's `release.yml`, as that file was at the release's tag (so you
+trust whoever can push a tag there: `docs/THREAT-MODEL.md` R24). It then checks
+every file against `SHA256SUMS.txt`, and installs with the bundle's own `phantab install` and the same
+settings as your last install (the profile, the client configs, `-DevTools`). The running phantab
+service then hands its pages over to the new build (`docs/ARCHITECTURE.md` § Handover): each agent keeps
+its page, its tabs and its hidden windows. The extension picks up its new files by itself once it holds
+no page; until then, or if it does not, click its reload button at `chrome://extensions`.
+
+It prints one line of JSON, `state` first:
+
+| `state` | Meaning | Exit |
+|---|---|---|
+| `current` | Nothing newer; `installed` and `latest` say which. | 0 |
+| `updated` | `from` → `to` installed, and the service moved onto it (or none was running). | 0 |
+| `pending` | Installed, but the running service refused to hand over for now (`reason`: a sign-in, a trace, a call running…). Run it again later; the next run completes it. | 0 |
+| `skipped` | Nothing done: the latest release failed here three times, so it is left alone until a newer one is published; or another update is running. | 0 |
+| `error` | Nothing changed, or what changed was put back (`reason` says which), except when `reason` says putting it back failed too: see below. | 1 |
+
+A failed install puts your previous version back at once, with the same settings. If the PC stops
+partway (a crash, a power cut), the next run puts it back first. Only one update runs at a time.
+`phantab update --health` waits up to 30 s for the running service to be the installed build: exit 0
+when it is, or when none runs (its next start is the new build).
+
+- **What counts toward the three failures.** The release's checks and its install: a file that is not
+  what GitHub, the `.sha256` or `SHA256SUMS.txt` say, a zip holding more than its folder, or an install
+  that fails (whatever the cause, a full disk included) or installs another version than its tag. A failure of `gh` itself, of the attestation
+  check (an older `gh`, no network), or of reading your install changes nothing and is not counted; the
+  next run tries again. To try a skipped release again, delete
+  `%LOCALAPPDATA%\phantab\updates\failures.json`.
+- **A changed install.** If the installed `phantab.exe` or extension is not what the last install wrote
+  (`phantab doctor` names it), the update refuses before it changes anything: there would be no clean
+  copy to put back. Reinstall by hand (§ 3), then update.
+- **When putting it back fails too.** Rare: the new install and the old one both failed, for something
+  outside them (a client config that cannot be written, Chrome moved). The install may be half done, and
+  every later run stops at the same error until you run `phantab install` from a release bundle by hand
+  and then delete `%LOCALAPPDATA%\phantab\updates\transaction.json`.
+
+It follows `Mmore35/phantab`. A fork can name its own in `%LOCALAPPDATA%\phantab\config.json`,
+`"updateRepository": "owner/name"`, spelled in the same upper and lower case as on GitHub; that
+repository's releases must come from its own copy of `.github/workflows/release.yml`. Otherwise the
+attestation check refuses every release.
+
+**On a schedule.** It does nothing while you are up to date, so any scheduler can run it, for instance
+Task Scheduler, once a day, set up from PowerShell:
+
+```powershell
+$action = New-ScheduledTaskAction -Execute "$env:LOCALAPPDATA\phantab\bin\phantab.exe" -Argument update
+$trigger = New-ScheduledTaskTrigger -Daily -At 9am
+$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable
+Register-ScheduledTask -TaskName "phantab update" -Action $action -Trigger $trigger -Settings $settings
+```
+
+(The same with `schtasks /TR` needs its inner quotes escaped one way in cmd.exe and another in
+PowerShell; the cmdlets take the program and its argument apart, so nothing is quoted.
+`-StartWhenAvailable` runs a day's update missed while the PC was off once it is on again.)
+
+Task Scheduler keeps only the exit code; a console window shows while it runs. To keep the JSON, run
+it from a script of yours that saves the output. `gh` must be signed in for the user the task runs as.
+The manual update in § 3 still works, and is the way for a release that has no attestation (one
+made by hand).

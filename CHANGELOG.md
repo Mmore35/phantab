@@ -10,6 +10,17 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   a new extension worker, and each call that timed out or ran past the client's 90 s, so a drop can be
   traced afterwards. `status` keeps only the last disconnect. The file stays under about 256 KB, with
   one older copy [63].
+- `phantab update`: installs the latest published release of the repository it follows when it is
+  newer, after checking GitHub's digest of the bundle, its `.sha256`, its build attestation
+  (`gh attestation verify`) and every file against `SHA256SUMS.txt`, then asks the running service to
+  hand over, so no page is lost. It prints one line of JSON (`current`, `updated`, `pending`,
+  `skipped`, `error`) for a person or any scheduler. A failed install is put back at once, an
+  interrupted one at the next run, and a release that fails three times is skipped. `--health` waits
+  for the running service to be the installed build. Needs the GitHub CLI; `updateRepository` in
+  `config.json` names another repository (`docs/INSTALL-WINDOWS.md` § 5) [49].
+- Each release's files now carry a build provenance attestation from the release workflow [49].
+- The install record now holds the installed version and which client each config file is, so an
+  update can reinstall the same way [49].
 
 ### Changed
 - The merge gate runs in the new `ci` workflow at every push to a PR: `scripts/check.sh` on a GitHub
