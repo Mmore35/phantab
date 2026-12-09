@@ -99,10 +99,12 @@ pub(super) async fn sign_in(
     }
     let page = r.page();
     let Ok(main) = page.main_frame() else { return Ok(None) };
+    // The whole page's counts first, then the main frame's: a main-frame request that settles between
+    // the two reads leaves the main frame fewer waiting than the page, which is refused below.
+    let asks = passkey::asks(&page).await;
     // No watch in the main frame (an owner's tab runs none): nothing to send the request to the key,
     // so nothing is asked for or armed.
     let Ok(Ok(Some(own))) = timeout(ms(1000), page.passkey_asks(&main)).await else { return Ok(None) };
-    let asks = passkey::asks(&page).await;
     if asks.pending > 0 {
         // Only a request the main document made on its own as it loaded is made again by opening the
         // page again. One a frame made (only the main frame goes direct, and a frame's own load may
@@ -193,10 +195,10 @@ async fn with_control(
     if reopen {
         let page = r.page();
         let left = (start + ms(t.call_ms)).saturating_duration_since(Instant::now());
-        let landed = page.goto(&top, ms(t.observe_ms).min(left)).await.is_ok()
+        let arrived = page.goto(&top, ms(t.observe_ms).min(left)).await.is_ok()
             && !r.detached()
             && landed(&page, main, &top);
-        if !landed {
+        if !arrived {
             armed.remove().await;
             return Ok((!r.is_current()).then(|| Outcome::with("failed", "page-ended")));
         }
