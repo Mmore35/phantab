@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Changed
+- The macOS half of the merge gate runs in the new `ci` workflow, `scripts/check.sh --chrome
+  --real-extension` on a GitHub macOS runner at every push to a PR, so a merge no longer waits for a
+  maintainer's Mac (`docs/TESTING.md` § 3) [69].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added
