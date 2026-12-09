@@ -8,6 +8,7 @@ pub mod cdp_methods;
 pub mod cli;
 pub mod engine;
 pub mod engine_api;
+pub mod event_log;
 pub mod extension_files;
 pub mod hello;
 pub mod host;

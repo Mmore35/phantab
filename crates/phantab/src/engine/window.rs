@@ -33,10 +33,8 @@ use crate::engine_api::{EngineError, EngineResult};
 use crate::page_js::TITLE_IS;
 use crate::util::{js_string, truthy, uuid_v4};
 
-/// How long an open waits for its page to load.
-const OPEN_WITHIN: Duration = Duration::from_secs(30);
-/// The least an open that re-attaches after a detach still has for its page, whatever is left of
-/// [`OPEN_WITHIN`]; one deadline for all its tries.
+/// The least an open that re-attaches after a detach still has for its page, whatever is left of its
+/// wait ([`super::ops::open_wait`]); one deadline for all its tries.
 const REATTACH_WITHIN: Duration = Duration::from_secs(10);
 /// The opened page has left the start page, whose title is the token, and parsed: read through the
 /// prototype, as `title_is.js` does (SR-34).
@@ -49,6 +47,9 @@ pub(crate) struct Workspace {
     pub tab_id: TabId,
     pub window_id: Option<Value>,
     pub native: Option<NativeHandle>,
+    /// The navigation's timeout, when it ran out: the page is kept where it got to, for the caller to
+    /// record and name with the error (#61).
+    pub timed_out: Option<EngineError>,
 }
 
 fn tab_of(v: &Value) -> EngineResult<TabId> {
@@ -218,8 +219,9 @@ impl Engine {
     }
 
     /// `owner`'s spare window in `profile`, navigated to `url`, as a new workspace; `None` when there is
-    /// none or its navigation failed (then it is closed and the caller makes a new window). A spare in
-    /// another profile stays: its window holds that profile's login.
+    /// none or its navigation failed (then it is closed and the caller makes a new window). A navigation
+    /// that only ran out of time keeps the window, with `timed_out` set: another window would wait as
+    /// long again. A spare in another profile stays: its window holds that profile's login.
     pub(crate) async fn reuse_spare(&self, profile: &Profile, owner: &str, url: &str) -> Option<Workspace> {
         let spare = self.take_spare(|s| s.owner == owner && s.linked.link.profile == *profile)?;
         // A blank the page started itself commits late enough to cut short a navigation sent before it, so
@@ -230,16 +232,21 @@ impl Engine {
         let _ = spare.blanked.await;
         // What the closed page left (an answered "Leave site?") is not the new page's to report.
         let _ = spare.linked.page.take_dialogs();
-        if spare.linked.page.goto(url, Duration::from_secs(30)).await.is_err() {
-            self.close_link(&spare.linked.link);
-            let _ = self.bridge().op_in(profile, "closeTab", json!({ "tabId": spare.tab_id })).await;
-            return None;
-        }
+        let timed_out = match spare.linked.page.goto(url, super::ops::open_wait()).await {
+            Ok(()) => None,
+            Err(e) if e.is_timeout() => Some(e.into()),
+            Err(_) => {
+                self.close_link(&spare.linked.link);
+                let _ = self.bridge().op_in(profile, "closeTab", json!({ "tabId": spare.tab_id })).await;
+                return None;
+            }
+        };
         Some(Workspace {
             linked: spare.linked,
             tab_id: spare.tab_id,
             window_id: spare.window_id,
             native: spare.native,
+            timed_out,
         })
     }
 
@@ -276,8 +283,8 @@ impl Engine {
         let mut linked: Option<Linked> = None;
         let result = self.fill_workspace(&key, url, &token, guard.as_mut(), &mut linked).await;
         let out = match result {
-            Ok(native) => match linked.take() {
-                Some(linked) => Ok(Workspace { linked, tab_id: tab, window_id, native }),
+            Ok((native, timed_out)) => match linked.take() {
+                Some(linked) => Ok(Workspace { linked, tab_id: tab, window_id, native, timed_out }),
                 None => Err(EngineError("Chrome did not expose the tab as a page.".to_owned())),
             },
             Err(e) => {
@@ -315,7 +322,7 @@ impl Engine {
         token: &str,
         guard: Option<&mut phantab_window::ArmGuard>,
         linked: &mut Option<Linked>,
-    ) -> EngineResult<Option<NativeHandle>> {
+    ) -> EngineResult<(Option<NativeHandle>, Option<EngineError>)> {
         let (profile, tab) = (&key.0, key.1);
         let p = self.page_for(profile, tab, true).await?;
         if let Some(c) = self.st().creating.get_mut(key) {
@@ -352,18 +359,24 @@ impl Engine {
             _ => None,
         };
         Self::prepare(&page).await?;
-        let end = Instant::now() + OPEN_WITHIN;
-        let navigated = page.goto(url, OPEN_WITHIN).await;
+        let wait = super::ops::open_wait();
+        let end = Instant::now() + wait;
+        let navigated = page.goto(url, wait).await;
         if navigated.is_err() {
             self.await_detach_report(key).await;
         }
         let Some(detached) = self.creating_detached(key) else {
-            navigated?;
-            return Ok(native);
+            // A navigation that only ran out of time leaves a page where it got to: kept, as `navigate`
+            // keeps one, so the caller can see where it landed (#61). Any other failure closes the window.
+            return match navigated {
+                Ok(()) => Ok((native, None)),
+                Err(e) if e.is_timeout() => Ok((native, Some(e.into()))),
+                Err(e) => Err(e.into()),
+            };
         };
         let end = end.max(Instant::now() + REATTACH_WITHIN);
         self.reattach_opening(key, token, &detached, linked, end).await?;
-        Ok(native)
+        Ok((native, None))
     }
 
     /// Chrome fails a command a moment before it reports the detach behind it: waits up to 500 ms for
