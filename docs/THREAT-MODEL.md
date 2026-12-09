@@ -1777,6 +1777,8 @@ These remain after every requirement holds. The README must say them in plain wo
   such a release reaches every install that follows the repository within a day, not at the next manual
   update. What narrows it is on GitHub, not in phantab: few people with push access, a ruleset that lets
   only the owner create `v*` tags, and publishing a draft only after reading what built it (SR-54, T101).
+  The project's repository has such a ruleset since 2026-12-08: only its admins can create, move or
+  delete a `v*` tag. A stolen admin token still passes it, and a fork's own repository has none of it.
 
 ## Out of scope
 
