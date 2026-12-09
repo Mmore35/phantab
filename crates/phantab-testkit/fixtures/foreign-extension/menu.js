@@ -4,6 +4,8 @@
 // on blur. ?autoclose=<ms> removes them after a delay, as a click elsewhere does; ?sticky
 // keeps them through blur until then; ?reinit makes fresh elements on every focus, as
 // Bitwarden's re-init (on its login or a setting change) does once.
+// Runs from document start, so a field a page focuses while it loads opens the menu during
+// the navigation.
 const query = new URLSearchParams(location.search);
 let elements = null;
 function make(tag) {
