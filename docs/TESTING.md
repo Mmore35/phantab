@@ -450,6 +450,7 @@ A dev-dependency of every crate with browser or service tests.
 | `/captcha-frame/*[?fixture=<key>]` | a stub page for captcha frame URLs, or the fixture page `<key>` there, so a stand-in check can sit at a provider-looking URL |
 | anything else | 404 `none` |
 
+<!-- The count below is the fixture .html files under crates/phantab-testkit/fixtures, less one. Merging main into a stack of branches that each add fixtures: git raises no conflict on a level where the branch's count happens to equal its base's new count, and main's additions drop silently from there up. Check each level's count against its files after the merge. -->
 ### Fixture pages (210)
 | Group | Keys |
 |---|---|
