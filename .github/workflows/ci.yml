@@ -62,7 +62,9 @@ jobs:
           tool: cargo-deny
       # cargo-audit ships for Windows as a .zip, which install-action unpacks with unzip, and some Windows
       # runner images have no unzip (PR #69's run of 2d16b65: "unzip: command not found"). So it comes here,
-      # unpacked by PowerShell, at a set release checked against GitHub's digest for that file.
+      # unpacked by PowerShell, at a set release checked against GitHub's digest for that file. The macOS job
+      # takes install-action's latest; bump this version and digest by hand when cargo-audit releases (the
+      # same pair is in release.yml).
       - name: cargo-audit
         shell: pwsh
         run: |

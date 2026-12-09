@@ -144,8 +144,9 @@ nvm's or Homebrew's newer node first for the run.
   leaves it to the next call, as designed. A macOS job that fails only on these cases gets one rerun at
   the same head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun that fails
   on any case is the job's fail, and so is any other failure. The rerun is not for a PR that changes
-  what these cases test (`engine/verify.rs`, `engine/devtools.rs`, the extension): its job passes on its
-  first run, or its PR waits for a macOS `--chrome` run by hand that passes.
+  what these cases test (`engine/verify.rs`, `engine/devtools.rs`, `crates/phantab-cdp`, the
+  extension): its job passes on its first run, or its PR waits for a macOS `--chrome` run by hand
+  that passes.
 
 ## 3. Checks
 `scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have
