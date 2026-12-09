@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::Outcome;
 use super::seal::{KeyPair, Request, digest};
-use super::secret::{Secret, Values};
+use super::secret::{NotTaken, Passkey, Secret, Values};
 
 /// The most stdout the service reads before it gives up on the provider, in bytes, so a provider that
 /// answers in multi-byte text is cut off at fewer characters.
@@ -327,6 +327,16 @@ pub(crate) fn open_answer_with(
     };
     let mut out = Values::default();
     for name in want {
+        // The one wanted alone (THREAT-MODEL SR-93): an object, not a string. Asked only of a source
+        // that releases passkeys, which no shipped command provider is yet.
+        if *name == "passkey" {
+            match values.get("passkey").map(Passkey::take) {
+                Some(Ok(key)) => out.passkey = Some(key),
+                Some(Err(NotTaken::Counts)) => return Answer::Not(Outcome::with("wall", "passkey")),
+                _ => return Answer::Not(Outcome::of("provider-failed")),
+            }
+            continue;
+        }
         let Some(Value::String(v)) =
             values.get_mut(*name).filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
         else {
@@ -609,6 +619,38 @@ mod tests {
         let other = KeyPair::generate().unwrap();
         let theirs = json!({"status": "ok", "sealed": seal(other.public(), &json!({"digest": digest(&j), "accountKey": "k", "values": values})).unwrap()});
         assert_eq!(outcome(&theirs), "refused");
+    }
+
+    #[test]
+    fn a_sealed_passkey_is_taken_alone_and_only_at_counter_zero() {
+        let pair = KeyPair::generate().unwrap();
+        let r = Request { want: vec!["passkey"], ..request() };
+        let j = r.to_json();
+        let answer = |values: Value| json!({"status": "ok", "sealed": seal(pair.public(), &json!({"digest": digest(&j), "accountKey": "k1", "values": values})).unwrap()});
+        // id-ecPublicKey and prime256v1 inside a few other bytes: a shape, not a key a site would take.
+        let key = "MBMGByqGSM49AgEGCCqGSM49AwEH";
+        let passkey = |counter: i64| {
+            json!({"passkey": {"credentialId": "AQID", "rpId": "a.test",
+            "userHandle": "BAU", "privateKey": key, "counter": counter}, "password": "p"})
+        };
+        let Answer::Ok { values, account_key } = open_answer(&pair, &j, &r.want, &answer(passkey(0))) else {
+            panic!("refused a good passkey")
+        };
+        assert_eq!(account_key, "k1");
+        let k = values.passkey.as_ref().unwrap();
+        assert_eq!((k.rp_id.as_str(), k.credential_id.expose()), ("a.test", "AQID"));
+        assert!(values.password.is_none() && values.username.is_none(), "only what was asked");
+        let outcome = |a: &Value| match open_answer(&pair, &j, &r.want, a) {
+            Answer::Ok { .. } => Outcome::of("ok"),
+            Answer::Not(o) => o,
+        };
+        assert_eq!(outcome(&answer(passkey(5))), Outcome::with("wall", "passkey"));
+        assert_eq!(outcome(&answer(json!({"passkey": "AQID"}))), Outcome::of("provider-failed"));
+        assert_eq!(outcome(&answer(json!({"password": "p"}))), Outcome::of("provider-failed"));
+        assert_eq!(
+            outcome(&answer(json!({"passkey": {"rpId": "a.test", "counter": 0}}))),
+            Outcome::of("provider-failed")
+        );
     }
 
     #[test]

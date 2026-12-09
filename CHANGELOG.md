@@ -70,6 +70,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `phantab bitwarden connect` in Git Bash on Windows asked its `yes` and then failed at the password,
   which Windows cannot read hidden from that window. It now checks before its first question and stops
   with the command to run in Windows Terminal, PowerShell or cmd [53].
+- A sign-in that met a passkey request handed it to you even when that passkey was saved in your
+  Bitwarden vault, so a site that asks for a passkey (GitHub's second step, say) waited on you. At
+  `guardrails: parity` phantab now signs in with the vault's passkey through a virtual authenticator
+  on that one tab, for that one site, and takes it out again straight after. A passkey the page asked
+  for as it loaded is answered after one GET reload, never a form's post sent again; one it asked for
+  later stays yours. Windows Hello, a phone or a security key, and `light` and `full`, stay yours too
+  (README § When a site wants your passkey, THREAT-MODEL SR-93) [65].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
@@ -155,6 +162,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
+- serde, serde_core and serde_derive 1.0.230: 1.0.229 was yanked, which failed the gate's cargo-deny and
+  cargo-audit steps on main [66].
 - serde_json 1.0.157, past RUSTSEC-2026-0649 (a `RawValue` read from a map skipped JSON validation;
   phantab turns `raw_value` on) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could
   overflow the stack; phantab parses what Chrome and pages send). Both failed the gate's cargo-deny and
