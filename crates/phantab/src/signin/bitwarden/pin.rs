@@ -770,10 +770,18 @@ mod tests {
         dir.join(if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() })
     }
 
-    /// The temporary folder, by its real path on unix (macOS's `/var` is a link to `/private/var`), as the
-    /// pin resolves it.
+    /// The temporary folder by its real path, as the pin resolves it: on unix through its links (macOS's
+    /// `/var` is a link to `/private/var`), on Windows by its long name, which a path read back from a
+    /// handle has. A GitHub runner's TEMP is an 8.3 one (`C:\Users\RUNNER~1`); canonicalize gives the long
+    /// name, with a `\\?\` the pin's paths do not have.
     fn real_dir(dir: &tempfile::TempDir) -> PathBuf {
-        if cfg!(windows) { dir.path().to_path_buf() } else { std::fs::canonicalize(dir.path()).unwrap() }
+        let real = std::fs::canonicalize(dir.path()).unwrap();
+        if cfg!(windows) {
+            let text = real.to_str().unwrap();
+            PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
+        } else {
+            real
+        }
     }
 
     /// A Node program and a `bw.js` beside it, in `dir`.
