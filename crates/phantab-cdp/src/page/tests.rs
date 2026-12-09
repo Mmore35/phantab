@@ -492,15 +492,16 @@ async fn both_scripts_go_to_an_agent_page_and_a_refused_watch_does_not_fail_atta
 }
 
 #[tokio::test]
-async fn passkey_asks_reads_the_main_world_and_takes_only_three_numbers() {
+async fn passkey_asks_reads_the_main_world_and_takes_only_four_numbers() {
     for (value, want) in [
         (
-            json!({"asked": 2, "pending": 1, "answered": 0}),
-            Some(PasskeyAsks { asked: 2, pending: 1, answered: 0 }),
+            json!({"asked": 2, "pending": 1, "answered": 0, "loading": 1}),
+            Some(PasskeyAsks { asked: 2, pending: 1, answered: 0, loading: 1 }),
         ),
         (Value::Null, None),
-        (json!({"asked": "2", "pending": 1, "answered": 0}), None),
-        (json!({"asked": -1, "pending": 0, "answered": 0}), None),
+        (json!({"asked": "2", "pending": 1, "answered": 0, "loading": 0}), None),
+        (json!({"asked": 2, "pending": 1, "answered": 0}), None),
+        (json!({"asked": -1, "pending": 0, "answered": 0, "loading": 0}), None),
         (json!("child"), None),
     ] {
         let reply = value.clone();
@@ -2534,4 +2535,186 @@ async fn the_measuring_world_is_its_own_and_its_answer_comes_back_by_value() {
     assert!(e.to_string().contains("Error: no"), "{e}");
     rig.page.remove_measure_script("7").await.unwrap();
     assert_eq!(rig.mock.last("Page.removeScriptToEvaluateOnNewDocument").unwrap().1["identifier"], "7");
+}
+
+/// Whether a new-document script is [`passkey_direct_on_load`]'s, for any time it runs until.
+fn is_on_load(source: &Value) -> bool {
+    let head = passkey_direct_on_load(0);
+    let head = head.split("0)").next().unwrap_or_default();
+    source.as_str().is_some_and(|s| s.starts_with(head) && s.ends_with("catch (e) {} })();"))
+}
+
+/// What the `WebAuthn` steps of a rig sent, in order: the direct-mode calls as `direct <on>`, the on-load script as `on-load add` and `on-load remove <id>`.
+fn passkey_steps(rig: &Rig) -> Vec<String> {
+    rig.mock
+        .calls()
+        .into_iter()
+        .filter_map(|(_, m, p)| match m.as_str() {
+            "Runtime.callFunctionOn" if p["functionDeclaration"] == PASSKEY_DIRECT => {
+                assert_eq!(p["executionContextId"], 7, "the main world: {p}");
+                Some(format!("direct {}", p["arguments"][0]["value"]))
+            }
+            m if m.starts_with("WebAuthn.") => Some(m.to_owned()),
+            "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
+                assert_eq!(p["runImmediately"], false, "{p}");
+                Some("on-load add".to_owned())
+            }
+            "Page.removeScriptToEvaluateOnNewDocument" => Some(format!("on-load remove {}", p["identifier"])),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A rig whose `WebAuthn` commands answer, but `refuse`, and whose direct-mode call answers `direct`.
+async fn passkey_rig(refuse: &'static str, direct: Value) -> Rig {
+    let rig = Rig::new(handler(move |_, m, p| match m {
+        _ if m == refuse => Some(Reply::Err(CdpError::Other("refused".into()))),
+        "WebAuthn.addVirtualAuthenticator" => Some(Reply::Ok(json!({"authenticatorId": "A1"}))),
+        "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
+            Some(Reply::Ok(json!({"identifier": "S9"})))
+        }
+        "Runtime.callFunctionOn" => {
+            Some(Reply::Ok(json!({"result": {"type": "boolean", "value": direct.clone()}})))
+        }
+        _ => None,
+    }))
+    .await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    rig
+}
+
+const KEY: VirtualPasskey<'static> =
+    VirtualPasskey { credential_id: "AQID", rp_id: "a.test", user_handle: Some("BAU="), private_key: "S2V5" };
+
+#[tokio::test]
+async fn arm_passkey_loads_one_credential_and_remove_takes_it_all_down() {
+    let rig = passkey_rig("", json!(true)).await;
+    let main = FrameId::from("MAIN");
+    let armed = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    assert_eq!(format!("{armed:?} {KEY:?}"), "VirtualKey VirtualPasskey([redacted])");
+    assert_eq!(
+        passkey_steps(&rig),
+        ["WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "WebAuthn.addCredential", "direct true"]
+    );
+    assert_eq!(rig.mock.last("WebAuthn.enable").unwrap().1, json!({"enableUI": false}));
+    let options = &rig.mock.last("WebAuthn.addVirtualAuthenticator").unwrap().1["options"];
+    assert_eq!(
+        (&options["transport"], &options["isUserVerified"], &options["automaticPresenceSimulation"]),
+        (&json!("internal"), &json!(true), &json!(true))
+    );
+    assert_eq!(
+        rig.mock.last("WebAuthn.addCredential").unwrap().1,
+        json!({"authenticatorId": "A1", "credential": {
+            "credentialId": "AQID", "isResidentCredential": true, "rpId": "a.test", "privateKey": "S2V5",
+            "userHandle": "BAU=", "signCount": -1, "backupEligibility": true, "backupState": true,
+        }})
+    );
+    armed.remove().await;
+    assert_eq!(
+        passkey_steps(&rig)[4..],
+        ["direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+    assert_eq!(
+        rig.mock.last("WebAuthn.removeVirtualAuthenticator").unwrap().1,
+        json!({"authenticatorId": "A1"})
+    );
+    rig.settle().await;
+    assert_eq!(passkey_steps(&rig).len(), 7, "removed once");
+}
+
+#[tokio::test]
+async fn arm_passkey_on_load_also_starts_new_documents_in_direct_mode_until_removed() {
+    let rig = passkey_rig("", json!(true)).await;
+    let armed = rig.page.arm_passkey_on_load(&FrameId::from("MAIN"), &KEY).await.unwrap();
+    let armed_steps = [
+        "WebAuthn.enable",
+        "WebAuthn.addVirtualAuthenticator",
+        "WebAuthn.addCredential",
+        "on-load add",
+        "direct true",
+    ];
+    assert_eq!(passkey_steps(&rig), armed_steps);
+    // The script only ever turns direct mode on, only in a top document, and only for two minutes:
+    // one whose removal is lost ends by itself.
+    let script = passkey_direct_on_load(1234);
+    assert!(
+        script.contains("if (!(Date.now() < 1234)) return;")
+            && script.contains("window === window.top")
+            && script.contains("direct(true)")
+    );
+    let added = rig.mock.calls().into_iter().find_map(|(_, m, p)| {
+        (m == "Page.addScriptToEvaluateOnNewDocument")
+            .then(|| p["source"].as_str().unwrap_or_default().to_owned())
+    });
+    let until: u128 = added
+        .as_deref()
+        .and_then(|s| s.split("Date.now() < ").nth(1))
+        .and_then(|s| s.split(')').next())
+        .and_then(|n| n.parse().ok())
+        .expect("an expiry");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    assert!((now + 100_000..=now + 120_000).contains(&until), "{until} vs {now}");
+    drop(armed);
+    let mock = rig.mock.clone();
+    wait_for(|| mock.count("WebAuthn.disable") == 1).await;
+    assert_eq!(
+        passkey_steps(&rig)[5..],
+        ["on-load remove \"S9\"", "direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+
+    // Refused at the script: what was set up comes down, and there is no script to remove.
+    let rig = passkey_rig("Page.addScriptToEvaluateOnNewDocument", json!(true)).await;
+    rig.page.arm_passkey_on_load(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    assert_eq!(
+        passkey_steps(&rig)[3..],
+        ["on-load add", "direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_virtual_key_is_still_taken_down() {
+    let rig = passkey_rig("", json!(true)).await;
+    let armed = rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap();
+    drop(armed);
+    let mock = rig.mock.clone();
+    wait_for(|| mock.count("WebAuthn.disable") == 1).await;
+    assert_eq!(
+        passkey_steps(&rig)[4..],
+        ["direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_arm_takes_down_what_it_set_up() {
+    // A credential without a user handle is not resident.
+    let key = VirtualPasskey { user_handle: None, ..KEY };
+    let rig = passkey_rig("WebAuthn.addCredential", json!(true)).await;
+    rig.page.arm_passkey(&FrameId::from("MAIN"), &key).await.unwrap_err();
+    let credential = &rig.mock.last("WebAuthn.addCredential").unwrap().1["credential"];
+    assert_eq!((&credential["isResidentCredential"], credential.get("userHandle")), (&json!(false), None));
+    assert_eq!(
+        passkey_steps(&rig),
+        [
+            "WebAuthn.enable",
+            "WebAuthn.addVirtualAuthenticator",
+            "WebAuthn.addCredential",
+            "direct false",
+            "WebAuthn.removeVirtualAuthenticator",
+            "WebAuthn.disable"
+        ]
+    );
+
+    // A frame with no watch running: no direct mode, so no key either.
+    let rig = passkey_rig("", json!(false)).await;
+    rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    assert_eq!(
+        passkey_steps(&rig)[3..],
+        ["direct true", "direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+
+    // Refused at the environment: nothing to remove but the environment.
+    let rig = passkey_rig("WebAuthn.enable", json!(true)).await;
+    rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    assert_eq!(passkey_steps(&rig), ["WebAuthn.enable", "direct false", "WebAuthn.disable"]);
 }
