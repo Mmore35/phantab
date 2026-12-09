@@ -22,6 +22,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The install record now holds the installed version and which client each config file is, so an
   update can reinstall the same way [49].
 
+### Changed
+- `CONTRIBUTING.md` has a guard rule: a check that refuses, stops or hides something names what it
+  protects, reads only that scope, matches whole words (a list that hides a secret may match inside a
+  name, and then lists the ordinary words it lets through), and ships with a test page shaped like a
+  real site where it must not fire [45].
+
 ### Fixed
 - A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
   if it had never been loaded. It now fails at once and says when and why the link dropped, and that
@@ -40,31 +46,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Two `scripts/gate-heads.sh` runs could go at once from different worktrees, and each failed the
   other's timing-bound tests. It now refuses, with exit 75, while another run in the repository, or
   anything it started, is still going [67].
-
-## 0.6.3 (2026-12-09)
-
-### Added
-- `phantab handover`: the running service passes its pages to the next start, so a restart keeps
-  every agent's page (same page IDs, tabs and hidden windows), and exits; the command then starts the
-  next service. It is refused, and the service keeps running, while an owner holds a page, a sign-in,
-  sign-up or verification hand-off is on one, an isolated page or a trace is open, or a call is running
-  (`docs/ARCHITECTURE.md` § Handover) [24].
-- A call that reaches a service that is handing over is retried by the client for up to 30 s [24].
-- The extension reloads itself when a service of another version welcomes it and it holds nothing, so
-  an update's extension files take effect without a trip to `chrome://extensions` [24].
-- `phantab --version` prints the installed build and exits. It needs no `PHANTAB_CLIENT` and starts
-  no service; before, it asked for a client ID. The install guides' Update step names it beside
-  `phantab status`, which gives the running service's `version` [28].
-
-### Changed
-- The service and the bridge accept a range of protocol versions, so an older and a newer half keep
-  talking during an update [24].
-- `CONTRIBUTING.md` has a guard rule: a check that refuses, stops or hides something names what it
-  protects, reads only that scope, matches whole words (a list that hides a secret may match inside a
-  name, and then lists the ordinary words it lets through), and ships with a test page shaped like a
-  real site where it must not fire [45].
-
-### Fixed
 - `browser_sign_in` refused a password form that shares its page with a card form (a store checkout's
   returning-customer sign-in), a payment provider's card frame beside it, or a sign-up widget in
   another frame, as `card-fields` or `new-password`. It now reads those signs only from the forms it
@@ -123,13 +104,35 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   or a shop's "One more step to your order". Those words now make a check only beside a sign of one:
   a check's frame that shows, a shown element named for a captcha (reCAPTCHA's badge is not one; its
   picture challenge, once it shows, is), a picture addressed as a captcha in a form that asks for its
-  letters (or beside a field when there is no form), or a page with three controls or fewer and no field to type into. So do the words that
-  ask whether you are human inside a longer title, which a post named "Are you a robot?
+  letters (or beside a field when there is no form), or a page with three controls or fewer and no
+  field to type into. So do the words that ask whether you are human inside a longer title, which a
+  post named "Are you a robot?
   Introducing…" has, pictures of captchas and all. Cloudflare's own two titles and a title that is
   only those human words ("Verify you are human") are a check as before. Given up: a check a site
   draws itself under one of those titles, with nothing named for a captcha and with a field to type
   into or more than three controls on the page, is no longer recognised (`docs/ARCHITECTURE.md`)
   [59].
+
+## 0.6.3 (2026-12-09)
+
+### Added
+- `phantab handover`: the running service passes its pages to the next start, so a restart keeps
+  every agent's page (same page IDs, tabs and hidden windows), and exits; the command then starts the
+  next service. It is refused, and the service keeps running, while an owner holds a page, a sign-in,
+  sign-up or verification hand-off is on one, an isolated page or a trace is open, or a call is running
+  (`docs/ARCHITECTURE.md` § Handover) [24].
+- A call that reaches a service that is handing over is retried by the client for up to 30 s [24].
+- The extension reloads itself when a service of another version welcomes it and it holds nothing, so
+  an update's extension files take effect without a trip to `chrome://extensions` [24].
+- `phantab --version` prints the installed build and exits. It needs no `PHANTAB_CLIENT` and starts
+  no service; before, it asked for a client ID. The install guides' Update step names it beside
+  `phantab status`, which gives the running service's `version` [28].
+
+### Changed
+- The service and the bridge accept a range of protocol versions, so an older and a newer half keep
+  talking during an update [24].
+
+### Fixed
 - A sign-in that met a passkey request handed it to you even when that passkey was saved in your
   Bitwarden vault, so a site that asks for a passkey (GitHub's second step, say) waited on you. At
   `guardrails: parity` phantab now signs in with the vault's passkey through a virtual authenticator
