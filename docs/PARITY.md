@@ -40,8 +40,10 @@ page is to paste the password into the chat, where it stays: in the model's cont
 transcript on disk, in the provider's logs.
 
 ## Where parity stops, on purpose
-- **Proof that a person is present stays with the person.** Human checks and passkeys are never
-  answered for you. phantab shows you the page and waits.
+- **Proof that a person is present stays with the person.** Human checks are never answered for you,
+  nor a passkey on Windows Hello, your phone or a security key: phantab shows you the page and waits.
+  A passkey saved in your vault is used as a saved password is, at `parity` only (README § When a site
+  wants your passkey).
 - **Parity is also the risk.** An agent with your access can do as you whatever it is talked into, by
   you or by a page it reads. `parity` is the name of the default guardrails setting for that reason:
   phantab adds nothing, and your agent's own rules and approvals are the guardrails. `light` and `full`

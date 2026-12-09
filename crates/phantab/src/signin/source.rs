@@ -87,23 +87,38 @@ pub(crate) struct CommandSource {
     /// `None`: v1, which answers sign-ins (lookup and totp) and nothing else.
     caps: Option<Caps>,
     pin: Option<PinList>,
+    /// Test builds only (`testReleasesPasskeys` in a v1 config): the fake provider releases the
+    /// fixture passkey, so the Chrome tests drive the virtual authenticator without a real vault. A
+    /// shipped build never sets it: there only the built-in Bitwarden source releases a passkey.
+    releases_passkeys: bool,
 }
 
 impl CommandSource {
-    fn v1(command: Value) -> CommandSource {
-        CommandSource { command, caps: None, pin: None }
+    fn v1(config: &Value) -> CommandSource {
+        CommandSource {
+            command: config.get("command").cloned().unwrap_or(Value::Null),
+            caps: None,
+            pin: None,
+            releases_passkeys: cfg!(feature = "test-seams")
+                && config.get("testReleasesPasskeys") == Some(&Value::Bool(true)),
+        }
     }
 }
 
 #[async_trait]
 impl CredentialSource for CommandSource {
     fn caps(&self) -> Caps {
-        self.caps.unwrap_or(Caps::LOOKUP.with(Caps::TOTP))
+        let caps = self.caps.unwrap_or(Caps::LOOKUP.with(Caps::TOTP));
+        if self.releases_passkeys { caps.with(Caps::PASSKEY_RELEASE) } else { caps }
     }
 
     async fn ask(&self, request: &Request, budget: Duration) -> Answer {
         if !self.caps().has(Caps::LOOKUP) {
             return Answer::Not(Outcome::of("none"));
+        }
+        // A passkey only from a source that releases one: the wall stays the owner's.
+        if request.want.contains(&"passkey") && !self.caps().has(Caps::PASSKEY_RELEASE) {
+            return Answer::Not(Outcome::with("wall", "passkey"));
         }
         ask_command(&self.command, self.pin.as_deref(), self.caps.is_some(), request, budget).await
     }
@@ -459,9 +474,7 @@ pub(crate) fn open_with(
     // A config from before the list, and no vault named: the one source, exactly as before.
     if config.get(LIST).is_none() && vault.is_none() {
         return match named_one(config) {
-            Named::Command => {
-                Box::new(CommandSource::v1(config.get("command").cloned().unwrap_or(Value::Null)))
-            }
+            Named::Command => Box::new(CommandSource::v1(config)),
             Named::Bitwarden => match Config::parse(config.get("bitwarden"), bitwarden_dir) {
                 Ok(c) => Box::new(BitwardenSource::new(c, store)),
                 Err(_) => Box::new(Misconfigured),
@@ -484,7 +497,9 @@ pub(crate) fn open_with(
     let mut chain = Chain { entries: Vec::new(), save_to: list.save_to, vault: vault.map(str::to_owned) };
     for e in list.entries {
         let source: Box<dyn CredentialSource> = match e.kind {
-            Kind::Command { command, caps, pin } => Box::new(CommandSource { command, caps, pin }),
+            Kind::Command { command, caps, pin } => {
+                Box::new(CommandSource { command, caps, pin, releases_passkeys: false })
+            }
             Kind::Bitwarden(v) => match (Config::parse(v.get("bitwarden"), bitwarden_dir), store.take()) {
                 (Ok(c), Some(store)) => Box::new(BitwardenSource::new(c, store)),
                 _ => Box::new(Misconfigured),
@@ -543,11 +558,19 @@ pub async fn providers_ask_for_test(
     match source.ask(&request, Duration::from_millis(ms)).await {
         Answer::Not(outcome) => (super::label::label(&outcome), None),
         Answer::Ok { values, account_key } => {
-            let pairs =
+            let mut pairs: Vec<(String, String)> =
                 [("username", &values.username), ("password", &values.password), ("code", &values.code)]
                     .into_iter()
                     .filter_map(|(n, v)| v.as_ref().map(|v| (n.to_owned(), v.expose().to_owned())))
                     .collect();
+            if let Some(k) = &values.passkey {
+                pairs.push(("passkey.credentialId".into(), k.credential_id.expose().to_owned()));
+                pairs.push(("passkey.rpId".into(), k.rp_id.clone()));
+                if let Some(h) = &k.user_handle {
+                    pairs.push(("passkey.userHandle".into(), h.expose().to_owned()));
+                }
+                pairs.push(("passkey.privateKey".into(), k.private_key.expose().to_owned()));
+            }
             (serde_json::json!({"status": "ok"}), Some((account_key, pairs)))
         }
     }
@@ -769,6 +792,21 @@ mod tests {
         let wrong = json!({"source": "nope"});
         let answer = open(Some(&wrong), dir.path()).create(&request, Duration::from_secs(5)).await;
         assert!(matches!(answer, Created::Not(o) if o == Outcome::of("provider-failed")));
+    }
+
+    #[tokio::test]
+    async fn a_command_provider_is_never_asked_for_a_passkey() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = Request {
+            urls: vec!["https://a.test/".into()],
+            account: None,
+            account_key: None,
+            want: vec!["passkey"],
+        };
+        // Its program would fail the test's way (provider-failed) if it ran; the wall stays the owner's.
+        let command = json!({"command": [dir.path().join("never-run").to_string_lossy()]});
+        let answer = open(Some(&command), dir.path()).ask(&request, Duration::from_secs(5)).await;
+        assert!(matches!(answer, Answer::Not(o) if o == Outcome::with("wall", "passkey")));
     }
 
     #[tokio::test]
