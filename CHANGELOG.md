@@ -32,6 +32,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
   as with a script that calls `location.replace()` at once: the wait looked only for the first
   document's load. It now follows the document the page sends itself on to [64].
+- A Bitwarden CLI test wrote over its copy of the fake `bw` in place and then started it again; on
+  macOS arm64, where the fake is a signed program, that start failed once. The copy is now replaced by
+  rename [58].
 - A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
   the pageId it was kept as, so the page can still be read where it got to or closed [64].
 
