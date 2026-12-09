@@ -11,7 +11,7 @@ sees. When the owner wants, a window is handed over and handed back.
 - Lean results: an agent pays tokens for every byte phantab returns, so results say only what changed.
 - Windows and macOS.
 - Tested as a black box (lanes below), on both OSes: `scripts/check.sh` on a Windows machine and a
-  macOS arm64 machine, the latter in the `ci` workflow on a GitHub runner (`docs/TESTING.md` § 3).
+  macOS arm64 machine, both in the `ci` workflow on GitHub runners (`docs/TESTING.md` § 3).
 
 ## Pieces
 

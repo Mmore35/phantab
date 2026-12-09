@@ -6,9 +6,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Changed
-- The macOS half of the merge gate runs in the new `ci` workflow, `scripts/check.sh --chrome
-  --real-extension` on a GitHub macOS runner at every push to a PR, so a merge no longer waits for a
-  maintainer's Mac (`docs/TESTING.md` § 3) [69].
+- The merge gate runs in the new `ci` workflow at every push to a PR: `scripts/check.sh` on a GitHub
+  Windows runner and `scripts/check.sh --chrome --real-extension` on a GitHub macOS runner, so a merge no
+  longer waits for a maintainer's Windows PC or Mac, and PRs are gated side by side (`docs/TESTING.md` § 3)
+  [69].
 
 ## 0.6.3 (2026-12-09)
 

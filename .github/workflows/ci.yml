@@ -1,12 +1,12 @@
-# phantab's macOS merge gate: scripts/check.sh --chrome --real-extension on a GitHub macOS runner (Apple
-# silicon), at every push to a pull request and to main. A green run at a PR's head is the macOS half of the
-# merge gate (CONTRIBUTING.md § Tests and the gate), so a merge no longer waits for a maintainer's Mac to be
-# awake, unlocked and free. The Windows half stays `scripts/check.sh` on a Windows x64 machine
-# (docs/TESTING.md § 3).
+# phantab's merge gate on GitHub runners, at every push to a pull request and to main: scripts/check.sh on a
+# Windows x64 runner (no flags, as a Windows machine runs it by hand) and scripts/check.sh --chrome
+# --real-extension on a macOS runner (Apple silicon). A run green in both jobs at a PR's head is the merge
+# gate (CONTRIBUTING.md § Tests and the gate), so a merge waits for no maintainer's machine to be awake and
+# free, and PRs are gated side by side instead of one after another on one PC.
 #
-# It runs the same script a Mac runs by hand, so the two cannot drift: what the gate checks is check.sh's
-# business, not this file's. The runner image's own /Applications/Google Chrome.app is the test Chrome
-# (check.sh --chrome picks it); a copy from a setup action killed every renderer on macOS (the
+# Each job runs the same script a machine runs by hand, so the two cannot drift: what the gate checks is
+# check.sh's business, not this file's. The macOS runner image's own /Applications/Google Chrome.app is the
+# test Chrome (check.sh --chrome picks it); a copy from a setup action killed every renderer on macOS (the
 # old ci.yml). A runner's screen is unlocked, so lane 4 also sees the agent window as a person would.
 #
 # Every action is named by its full commit, with the release it is in a comment (THREAT-MODEL SR-56);
@@ -23,6 +23,47 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # On a PR, the PR's head itself, not GitHub's merge of it into main: the merge gate is passed at a PR's
+      # head, and check.sh's first line names the commit it checked.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      # GNU (x86_64-pc-windows-gnu), what a Windows maintainer's PC and the Windows release build with; the
+      # runner's rustup defaults to MSVC. Its raw-dylib imports need dlltool and its links gcc: MSYS2's
+      # MinGW-w64 provides both, as in release.yml (a PC gets them from WinLibs, scripts/dev-env.sh).
+      - name: rust toolchain (windows-gnu)
+        run: |
+          rustup set default-host x86_64-pc-windows-gnu
+          rustup toolchain install
+          rustup show active-toolchain
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2.33.0
+        with:
+          msystem: MINGW64
+          release: false
+          update: false
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
+      - name: MinGW-w64 on PATH
+        run: |
+          echo 'C:\msys64\mingw64\bin' >> "$GITHUB_PATH"
+          /c/msys64/mingw64/bin/dlltool.exe --version | head -n 1
+      # SR-55 and SR-56: without them check.sh reports INCOMPLETE, which is not a pass.
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-deny,cargo-audit
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: check.sh
+        run: scripts/check.sh
+
   macos:
     runs-on: macos-15
     timeout-minutes: 120
