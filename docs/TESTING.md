@@ -143,6 +143,11 @@ nvm's or Homebrew's newer node first for the run.
   lane minutes later. `cargo test -p phantab-window --lib` ended with exit code 0xc0000409 and 23 of
   its 96 tests unfinished (`win32`, `quiet_win32`, `secure_dir`), with no test named as failed; it
   passed at the next head, which holds the same crate. Run the step again before reading the diff.
+- A `target/debug/phantab.exe serve` that a test started can outlive its run and keep the file open.
+  Every later head in that worktree then fails to link (`cannot open output file …phantab-<hash>.exe:
+  Permission denied`), and the Chrome lanes before it fail by the dozen, docs-only heads too. Before
+  rerunning, stop any process whose path is the worktree's `target\debug\phantab.exe` (not the
+  installed one under `%LOCALAPPDATA%\phantab`).
 
 ## 3. Checks
 No CI runs the checks on a push or a PR: `scripts/check.sh` runs them by hand, once on Windows and once
