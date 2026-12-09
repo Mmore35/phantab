@@ -40,6 +40,9 @@ pub(crate) struct Workspace {
     pub tab_id: TabId,
     pub window_id: Option<Value>,
     pub native: Option<NativeHandle>,
+    /// The navigation's timeout, when it ran out: the page is kept where it got to, for the caller to
+    /// record and name with the error (#61).
+    pub timed_out: Option<EngineError>,
 }
 
 fn tab_of(v: &Value) -> EngineResult<TabId> {
@@ -209,8 +212,9 @@ impl Engine {
     }
 
     /// `owner`'s spare window in `profile`, navigated to `url`, as a new workspace; `None` when there is
-    /// none or its navigation failed (then it is closed and the caller makes a new window). A spare in
-    /// another profile stays: its window holds that profile's login.
+    /// none or its navigation failed (then it is closed and the caller makes a new window). A navigation
+    /// that only ran out of time keeps the window, with `timed_out` set: another window would wait as
+    /// long again. A spare in another profile stays: its window holds that profile's login.
     pub(crate) async fn reuse_spare(&self, profile: &Profile, owner: &str, url: &str) -> Option<Workspace> {
         let spare = self.take_spare(|s| s.owner == owner && s.linked.link.profile == *profile)?;
         // A blank the page started itself commits late enough to cut short a navigation sent before it, so
@@ -221,16 +225,21 @@ impl Engine {
         let _ = spare.blanked.await;
         // What the closed page left (an answered "Leave site?") is not the new page's to report.
         let _ = spare.linked.page.take_dialogs();
-        if spare.linked.page.goto(url, Duration::from_secs(30)).await.is_err() {
-            self.close_link(&spare.linked.link);
-            let _ = self.bridge().op_in(profile, "closeTab", json!({ "tabId": spare.tab_id })).await;
-            return None;
-        }
+        let timed_out = match spare.linked.page.goto(url, super::ops::open_wait()).await {
+            Ok(()) => None,
+            Err(e) if e.is_timeout() => Some(e.into()),
+            Err(_) => {
+                self.close_link(&spare.linked.link);
+                let _ = self.bridge().op_in(profile, "closeTab", json!({ "tabId": spare.tab_id })).await;
+                return None;
+            }
+        };
         Some(Workspace {
             linked: spare.linked,
             tab_id: spare.tab_id,
             window_id: spare.window_id,
             native: spare.native,
+            timed_out,
         })
     }
 
@@ -267,8 +276,8 @@ impl Engine {
         let mut linked: Option<Linked> = None;
         let result = self.fill_workspace(&key, url, &token, guard.as_mut(), &mut linked).await;
         let out = match result {
-            Ok(native) => match linked.take() {
-                Some(linked) => Ok(Workspace { linked, tab_id: tab, window_id, native }),
+            Ok((native, timed_out)) => match linked.take() {
+                Some(linked) => Ok(Workspace { linked, tab_id: tab, window_id, native, timed_out }),
                 None => Err(EngineError("Chrome did not expose the tab as a page.".to_owned())),
             },
             Err(e) => {
@@ -306,7 +315,7 @@ impl Engine {
         token: &str,
         guard: Option<&mut phantab_window::ArmGuard>,
         linked: &mut Option<Linked>,
-    ) -> EngineResult<Option<NativeHandle>> {
+    ) -> EngineResult<(Option<NativeHandle>, Option<EngineError>)> {
         let (profile, tab) = (&key.0, key.1);
         let p = self.page_for(profile, tab, true).await?;
         if let Some(c) = self.st().creating.get_mut(key) {
@@ -343,11 +352,17 @@ impl Engine {
             _ => None,
         };
         Self::prepare(&page).await?;
-        page.goto(url, Duration::from_secs(30)).await?;
+        // A navigation that only ran out of time leaves a page where it got to: kept, as `navigate` keeps
+        // one, so the caller can see where it landed (#61). Any other failure closes the window.
+        let timed_out = match page.goto(url, super::ops::open_wait()).await {
+            Ok(()) => None,
+            Err(e) if e.is_timeout() => Some(e.into()),
+            Err(e) => return Err(e.into()),
+        };
         if let Some(d) = self.creating_detached(key) {
             return Err(EngineError(d));
         }
-        Ok(native)
+        Ok((native, timed_out))
     }
 
     /// Whether the record's own window is a workspace window this engine hides itself (`OsHook`) and reads

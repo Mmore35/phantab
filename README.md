@@ -458,6 +458,12 @@ Claude Code and Codex; for others, point the client at `phantab mcp` (§ Connect
 agent can collect data from pages it can reach in your browser, including ones behind your login. Keep
 to each site's terms. For large crawls of public pages, a headless crawler is a better tool.
 
+**A call failed because the bridge disconnected. What happened?** The extension brings the link back by
+itself, usually within a minute; until then a call fails at once and says when and why the link
+dropped. `phantab.log` in the runtime folder (`%LOCALAPPDATA%\phantab` on Windows) keeps each link up
+and down with its reason, each new extension worker, and each call that ran out of time. It holds no
+page address or content, and it is cut to the last 256 KB or so, with one older file `phantab.log.1`.
+
 **Does it work with Edge, Brave or Firefox?** It is built and tested for Google Chrome 125 or later.
 Other browsers are not supported.
 
