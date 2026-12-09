@@ -183,4 +183,10 @@ impl Host for Engine {
         self.mark_document_filled(&r, document);
         true
     }
+
+    /// A Phantab guardrail (`docs/GUARDRAILS.md`): on at `parity`, where the agent has the owner's
+    /// access; under `light` and `full` a passkey stays the owner's to give, by the hand-off.
+    fn passkeys(&self) -> bool {
+        !self.guardrails().confirms()
+    }
 }
