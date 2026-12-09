@@ -643,6 +643,39 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         }
     );
 
+    case!(
+        "a passkey request a frame made as it loaded is the owner's: the page is not opened again",
+        async {
+            // Only the main frame goes direct, and a frame's own load may follow a step taken in it.
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let r = cx.lane.open_counted("a", &key_site).await;
+            r.wait_loaded("/sign-in/passkey-site").await;
+            r.eval_main(
+                "()=>{ window.kept = 1; const f = document.createElement('iframe'); \
+             f.src = '/sign-in/passkey-site?onload=1'; document.body.append(f); return true; }",
+            )
+            .await;
+            let framed = "()=>{ try { return document.querySelector('iframe').contentWindow.__phantabPasskeys.read(); } \
+            catch (e) { return null; } }";
+            for _ in 0..50 {
+                if r.eval_main(framed).await["pending"] == json!(1) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(r.eval_main(framed).await["loading"], json!(1), "the frame asked as it loaded");
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.requests().len(), 0);
+            assert_eq!(
+                r.eval_main("()=>window.kept ?? null").await,
+                json!(1),
+                "the page was not opened again"
+            );
+            cx.lane.close(&r).await;
+        }
+    );
+
     case!("a passkey page a form's POST showed is not opened again, even when it asks as it loads", async {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));

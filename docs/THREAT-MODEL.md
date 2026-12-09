@@ -1020,8 +1020,9 @@ Each requirement is a release blocker, and each is tested in the lanes named.
 - **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request with the owner's own
   authenticator: it counts them in an agent's page and hands the tab to the owner (or, under parity,
   answers with a passkey saved in the vault, SR-93). The counter (`PASSKEY_WATCH`) runs in the page's main
-  world, passes every call through unchanged and keeps three integers, never what was asked or
-  answered; only those three leave the page, checked as non-negative integers. A page can forge or
+  world, passes every call through unchanged (except in SR-93's direct mode) and keeps four integers
+  (asked, waiting, answered, and waiting since the page loaded), never what was asked or answered;
+  only those four leave the page, checked as non-negative integers. A page can forge or
   hide them: forging only shows its tab to the owner (as `browser_show` does), and hiding leaves the
   sign-in as it was before. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits
   (SR-68) do not hold it back; it keeps the hand-off's other rules (writes on the site refused, SR-69's
@@ -1067,16 +1068,18 @@ Each requirement is a release blocker, and each is tested in the lanes named.
     fails takes down what was set up and hands the wall over. A request the page makes after that
     reaches the owner's own authenticators, which answer only with the owner's action.
   - *A request already waiting.* Chrome does not move a request already made to a new authenticator,
-    so phantab cannot answer it in place. Only a request the page made as it loaded (the watch counts
-    those apart) is opened again, and only where a GET shows the same page: the current history entry
-    was not a form's POST, or a redirect brought it (POST, then 303). A request made after load (the
-    page's own button, a step it took) is the owner's, as is a page a form's POST showed or a URL with a
-    fragment: a reload would throw the page's state away or send nothing it could act on. To open it
+    so phantab cannot answer it in place. Only a request the main document made as it loaded (the
+    watch counts those apart, per frame) is opened again, and only where a GET shows the same page:
+    the current history entry was not a form's POST, or a redirect brought it (POST, then 302 or 303;
+    a 307 or 308 reads the same and is opened again with a GET too, which may show the step before).
+    A request made after load (the page's own button, a step it took), one a frame made, a page a
+    form's POST showed and a URL with a fragment are the owner's: a reload would throw the page's
+    state away or send nothing it could act on. To open it
     again the key is armed with a script on the tab's new documents that turns direct mode on in the
     top frame only (`passkey_direct_on_load`), which does nothing after 2 minutes, and the top page's
     own URL is loaded again with a GET, outside the tab's queue: a form's post is never sent again. The
-    reload must land on that URL; one that fails or redirects elsewhere takes the key down and hands the
-    wall over. The script is removed (`Page.removeScriptToEvaluateOnNewDocument`, moved to the base
+    reload must land on that URL, its query included; one that fails or redirects elsewhere takes the
+    key down and hands the wall over. The script is removed (`Page.removeScriptToEvaluateOnNewDocument`, moved to the base
     list for this) with the key, first, on every exit.
   - *Re-authentication.* A single passkey control on a page already signed in (a step-up before a
     sensitive action) is a passkey wall like any other, and is answered as a password field asked again
@@ -1087,12 +1090,13 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   - The counts that say whether the request was answered are the page's main world's, so it can forge
     them; that changes only what its own sign-in reports.
   *L1: the protocol's shape, Bitwarden's read of `fido2Credentials`, the `rpId` rule, the allow-list's
-  `WebAuthn` commands; L2: arm and removal on a real tab; L3: a fixture site that checks the assertion
-  against the fixture key signs in, a site it turns down and a counting key hand the wall over, a key
-  for another site never loads, passkeys off asks nothing, and no form of the key is in a result or a
-  runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
-  303, while one made after load, a page a POST showed and a reload that lands elsewhere hand the wall
-  over.*
+  `WebAuthn` commands; L2: on a real tab, an armed key answers past an override that never does, on the
+  next document too, and once removed the environment and direct mode are off, the next document too;
+  L3: a fixture site that checks the assertion against the fixture key signs in, a site it turns down
+  and a counting key hand the wall over, a key for another site never loads, passkeys off asks
+  nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
+  303, while one made after load, one a frame made as it loaded, a page a POST showed and a reload that
+  lands elsewhere hand the wall over.*
 
 ### Sign-in and credentials
 - **SR-38** Credential values live only in `Zeroizing`/`secrecy` types whose `Debug` prints

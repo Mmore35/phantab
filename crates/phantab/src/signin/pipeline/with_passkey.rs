@@ -18,7 +18,8 @@
 //! waiting that the page did not make as it loaded, a page a form's POST showed, no key, two, a key
 //! for another site, another account's, a page not on HTTPS, the guard, no time left) leaves the wall
 //! to the owner, as before: never a refusal the hand-off would not have been. So does a reload that
-//! fails or lands elsewhere.
+//! fails or lands elsewhere. A page that ended meanwhile, or one the owner took (`browser_show`), says
+//! so instead, as a fill's queue does: there is no wall left to hand over.
 //!
 //! The key goes only to Chrome, as the `WebAuthn` commands' parameters, never into the page, a result
 //! or a log. Every way out of the press removes it; a call dropped mid-way removes it from a spawned
@@ -61,9 +62,18 @@ fn on(page: &Page, main: &FrameId, top: &str) -> bool {
         && page.frame_info(main).is_some_and(|f| !f.detached && same_document(top, &f.url))
 }
 
+/// Whether the reload landed on `top` itself, its query included: a redirect to the same path with
+/// another query (a flow the server restarted) shows another page.
+fn landed(page: &Page, main: &FrameId, top: &str) -> bool {
+    page.main_frame().ok().as_ref() == Some(main)
+        && page.frame_info(main).is_some_and(|f| !f.detached && f.url == top)
+}
+
 /// Whether a GET of the page's address shows it again: not the answer to a form's POST, which a GET
-/// may not show (or may spend). A page a redirect brought after the POST, as most sign-in forms do,
-/// was itself a GET.
+/// may not show (or may spend). A page a redirect brought after the POST, as most sign-in forms do
+/// (302 or 303), was itself a GET. Neither the history nor the navigation's timing says which
+/// redirect it was: a 307 or 308, which carries the POST on, reads the same, and its page is opened
+/// again with a GET too (THREAT-MODEL SR-93).
 async fn reloadable(page: &Page, main: &FrameId) -> bool {
     let Ok(history) = page.history().await else { return false };
     let Some(entry) = history.entries.get(history.current) else { return false };
@@ -91,15 +101,14 @@ pub(super) async fn sign_in(
     let Ok(main) = page.main_frame() else { return Ok(None) };
     // No watch in the main frame (an owner's tab runs none): nothing to send the request to the key,
     // so nothing is asked for or armed.
-    if !matches!(timeout(ms(1000), page.passkey_asks(&main)).await, Ok(Ok(Some(_)))) {
-        return Ok(None);
-    }
+    let Ok(Ok(Some(own))) = timeout(ms(1000), page.passkey_asks(&main)).await else { return Ok(None) };
     let asks = passkey::asks(&page).await;
     if asks.pending > 0 {
-        // Only a request the page made on its own as it loaded is made again by opening it again. One
-        // made after a press (the agent's, or a page's later step) would be thrown away, and the page
-        // shown again at its start.
-        if asks.loading < asks.pending || !reloadable(&page, &main).await {
+        // Only a request the main document made on its own as it loaded is made again by opening the
+        // page again. One a frame made (only the main frame goes direct, and a frame's own load may
+        // follow a step the agent took in it), or one made after a press (the agent's, or a page's
+        // later step), would be thrown away, and the page shown again at its start.
+        if own.pending < asks.pending || own.loading < own.pending || !reloadable(&page, &main).await {
             return Ok(None);
         }
         return Box::pin(with_control(host, r, args, start, &main, Press::Reopen)).await;
@@ -186,7 +195,7 @@ async fn with_control(
         let left = (start + ms(t.call_ms)).saturating_duration_since(Instant::now());
         let landed = page.goto(&top, ms(t.observe_ms).min(left)).await.is_ok()
             && !r.detached()
-            && on(&page, main, &top);
+            && landed(&page, main, &top);
         if !landed {
             armed.remove().await;
             return Ok((!r.is_current()).then(|| Outcome::with("failed", "page-ended")));
