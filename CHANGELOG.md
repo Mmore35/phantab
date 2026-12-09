@@ -5,10 +5,35 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## 0.6.4 (unreleased)
 
+### Added
+- The service keeps `phantab.log` in its runtime folder: each bridge link up and down with its reason,
+  a new extension worker, and each call that timed out or ran past the client's 90 s, so a drop can be
+  traced afterwards. `status` keeps only the last disconnect. The file stays under about 256 KB, with
+  one older copy [63].
+- `phantab update`: installs the latest published release of the repository it follows when it is
+  newer, after checking GitHub's digest of the bundle, its `.sha256`, its build attestation
+  (`gh attestation verify`) and every file against `SHA256SUMS.txt`, then asks the running service to
+  hand over, so no page is lost. It prints one line of JSON (`current`, `updated`, `pending`,
+  `skipped`, `error`) for a person or any scheduler. A failed install is put back at once, an
+  interrupted one at the next run, and a release that fails three times is skipped. `--health` waits
+  for the running service to be the installed build. Needs the GitHub CLI; `updateRepository` in
+  `config.json` names another repository (`docs/INSTALL-WINDOWS.md` § 5) [49].
+- Each release's files now carry a build provenance attestation from the release workflow [49].
+- The install record now holds the installed version and which client each config file is, so an
+  update can reinstall the same way [49].
+
 ### Fixed
+- A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
+  if it had never been loaded. It now fails at once and says when and why the link dropped, and that
+  it comes back by itself [63].
 - `scripts/check.sh` now also runs `cargo clippy --workspace --locked -- -D warnings`, test-seams off
   as released. Main failed it once on `ask_provider`, which only test-seams code called (fixed in [40]),
   and no gate step saw it [32].
+- `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
+  as with a script that calls `location.replace()` at once: the wait looked only for the first
+  document's load. It now follows the document the page sends itself on to [64].
+- A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
+  the pageId it was kept as, so the page can still be read where it got to or closed [64].
 
 ## 0.6.3 (2026-12-09)
 
