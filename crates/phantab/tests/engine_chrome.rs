@@ -2301,8 +2301,8 @@ async fn a_cpu_slowdown_lengthens_the_load_and_a_trace_ends_at_its_time_limit() 
 
 /// #61: an `open` of a page whose own script sends it on before it loads (an inline `location.replace()`)
 /// ends on the page it lands on. An `open` that runs out of time (shortened here, a test seam) keeps its
-/// page where it got to and names it in the error, from a new window and from a spare alike, so the
-/// caller can read where it landed or close it.
+/// page where it got to and names it in the error, from a new window, from a spare and isolated-headless
+/// alike, so the caller can read where it landed or close it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_open_follows_a_page_that_sends_itself_on_and_keeps_one_that_runs_out_of_time() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -2311,11 +2311,21 @@ async fn an_open_follows_a_page_that_sends_itself_on_and_keeps_one_that_runs_out
     let a = lane.open("a", "/engine/sends-on").await;
     assert_eq!(lane.snap("a", &a).await["title"], json!("Browser fixture"));
 
-    let slow = json!({ "url": lane.fixtures.url("/slow?ms=6000&then=/engine/basic") });
-    for from in ["a new window", "a spare"] {
-        let tabs = lane.ext.created_tabs().len();
-        let failed = lane.err("open", slow.clone(), "b").await;
-        assert!(failed.contains("Navigation timeout of 3000 ms"), "{from}: {failed}");
+    let slow = lane.fixtures.url("/slow?ms=6000&then=/engine/basic");
+    let windows = || lane.ext.ops().iter().filter(|op| *op == "createWindow").count();
+    // A hidden open makes its window with `createWindow`, so the window count tells a spare (none made)
+    // from a new window (one made). An isolated-headless open runs in its own browser and makes none.
+    for (from, args, made) in [
+        ("a new window", json!({ "url": slow }), 1),
+        ("a spare", json!({ "url": slow }), 0),
+        ("isolated-headless", json!({ "url": slow, "mode": "isolated-headless" }), 0),
+    ] {
+        let before = windows();
+        let failed = lane.err("open", args, "b").await;
+        assert!(
+            failed.contains("Navigation timeout of 3000 ms exceeded. The page is kept"),
+            "{from}: {failed}"
+        );
         let pages = lane.ok("pages", json!({}), "b").await;
         let kept = pages
             .as_array()
@@ -2325,9 +2335,7 @@ async fn an_open_follows_a_page_that_sends_itself_on_and_keeps_one_that_runs_out
             .find(|id| failed.contains(&format!("pageId {id}")))
             .unwrap_or_else(|| panic!("{from}: the error names a page b holds: {failed} {pages}"))
             .to_owned();
-        if from == "a spare" {
-            assert_eq!(lane.ext.created_tabs().len(), tabs, "the open took the spare");
-        }
+        assert_eq!(windows() - before, made, "{from}: windows made: {:?}", lane.ext.ops());
         // The kept page lands once the slow page answers, and reads.
         let landed = lane
             .until(Duration::from_secs(15), async || {

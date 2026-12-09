@@ -410,8 +410,10 @@ impl Engine {
     /// An `open` whose navigation ran out of time: the page is kept where it got to, as `navigate` keeps
     /// one, and the error names it so the caller can read where it landed or close it (#61).
     fn kept_after_timeout(e: &EngineError, id: &str) -> EngineError {
+        let said = e.to_string();
         EngineError(format!(
-            "{e} The page is kept where it got to, as pageId {id}: read it with snapshot or evaluate, or close it."
+            "{}. The page is kept where it got to, as pageId {id}: read it with snapshot or evaluate, or close it.",
+            said.trim_end_matches('.')
         ))
     }
 
