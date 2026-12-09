@@ -95,8 +95,9 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          # The Node a maintainer's machine runs, as a Mac gate by hand did: on Node 22 (package.json's floor)
-          # two close-tab tests failed here (PR #69's first run), which the floor's own check has yet to settle.
+          # The Node a maintainer's machine runs, as a Mac gate by hand did. The close-tab tests that failed here
+          # on Node 22 (PR #69's first run) failed on Node 26 too: an earlier test's worker reached a later
+          # test's fake on this slow runner, which test/fake-chrome.mjs now stops. Node 22 was not the cause.
           node-version: 26
       # rust-toolchain.toml pins the version. rustup no longer installs it on first use, so ask.
       - name: rust toolchain
