@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.4 (unreleased)
+
+### Fixed
+- Two `scripts/gate-heads.sh` runs could go at once from different worktrees, and each failed the
+  other's timing-bound tests. It now refuses, with exit 75, while another run in the repository, or
+  anything it started, is still going [67].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added
@@ -101,9 +108,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   test run; each run now has its own [40].
 - `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
   `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
-- Two `scripts/gate-heads.sh` runs could go at once from different worktrees, and each failed the
-  other's timing-bound tests. It now refuses, with exit 75, while another run in the repository is
-  still going [67].
 - A hand-off's window (`browser_show`, a verification check) could open right behind the app the owner
   was using, out of sight, while the result read as shown: Windows refuses a background program the
   foreground, and Chrome's focus with it. The window now comes up above the owner's other windows
