@@ -44,6 +44,13 @@ copy since deleted (a testkit test then fails with `NotFound`). Give each copy i
 run `cargo clean -p phantab -p phantab-cdp -p phantab-testkit -p phantab-window` each time you switch
 between the trees, before trusting a result: going back is the same trap the other way.
 
+A `phantab serve` left running from a target dir (an interrupted test, its parent gone) keeps the
+binary it started from locked, and Windows keeps that lock on the `debug/deps/phantab-<hash>.exe`
+behind `debug/phantab.exe` even after cargo re-links `debug/phantab.exe` elsewhere. A later
+`cargo test` that writes that file again then fails to link with `cannot open output file
+...\deps\phantab-<hash>.exe: Permission denied`. List what runs from the dir
+(`Get-CimInstance Win32_Process | ? ExecutablePath -like '*<target dir>*'`) and stop the stray.
+
 ### Commands
 | Want | Command |
 |---|---|
