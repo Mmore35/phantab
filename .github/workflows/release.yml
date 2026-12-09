@@ -13,6 +13,10 @@
 #
 # What a release holds, per platform: the bare binary, extension.zip, and the bundle zip a user installs
 # from (phantab-windows-x64-bundle.zip, phantab-macos-arm64-bundle.zip), each with a .sha256.
+#
+# Every file of a tag's release also gets a build provenance attestation, made in the draft job before
+# the upload (THREAT-MODEL SR-54). `phantab update` installs a bundle only when `gh attestation verify`
+# finds it was built by this workflow, from that tag, on a GitHub-hosted runner.
 name: release
 on:
   push:
@@ -79,7 +83,22 @@ jobs:
       # SR-55 and SR-56: release.sh refuses a release without them.
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
-          tool: cargo-deny,cargo-audit
+          tool: ${{ runner.os == 'Windows' && 'cargo-deny' || 'cargo-deny,cargo-audit' }}
+      # On Windows cargo-audit comes as in ci.yml, unpacked by PowerShell: some Windows runner images have no
+      # unzip, which install-action needs for its .zip. Bump its version and digest with ci.yml's.
+      - name: cargo-audit (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = '0.22.2'
+          $sha256 = '0a7316540862c13d954f648917ceacca593747baed6eec180fafa590be2710ab'
+          $name = "cargo-audit-x86_64-pc-windows-msvc-v$version"
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          Invoke-WebRequest "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$version/$name.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha256) { throw "cargo-audit $version's zip does not match its digest" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          Copy-Item (Join-Path $env:RUNNER_TEMP "$name\cargo-audit.exe") (Join-Path $env:USERPROFILE '.cargo\bin') -Force
+          cargo audit --version
       - name: which build
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -107,8 +126,12 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # contents: the draft release. id-token and attestations: the build provenance attestations, signed
+    # with this job's OIDC identity (the workflow, the tag and the runner).
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -127,6 +150,9 @@ jobs:
             [ -e "dist/$GITHUB_REF_NAME/${f##*/}" ] || cp "$f" "dist/$GITHUB_REF_NAME/"
           done
           ls -l "dist/$GITHUB_REF_NAME"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/${{ github.ref_name }}/*
       - name: release.sh upload (a draft only)
         env:
           GH_TOKEN: ${{ github.token }}

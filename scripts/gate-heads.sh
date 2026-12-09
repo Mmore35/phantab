@@ -30,9 +30,16 @@
 #   <common git dir>/gate-runs/<run>/status      "<sha> <RESULT> exit <n>" per commit, then "DONE <summary>"
 #   <common git dir>/gate-runs/<run>/runner.log  the job's own output
 # It prints that folder and exits 0 once the job has started; read `status` to follow it.
+#
+# One run at a time per repository: it refuses (exit 75) while another run's job, from any worktree,
+# or anything it started is still alive, until its status ends in DONE. Two at once load the machine
+# enough to fail the timing-bound tests of both, as two chats' runs on one Windows desktop did on
+# 2026-12-08, and a busy check found no cargo running at the moment the other run was between heads.
+# Other cargo runs are not seen: start a gate only on a quiet machine. To stop a run, end its whole
+# process group (kill -- -<pid>): a plain kill ends the job but not the check.sh it is running.
 set -euo pipefail
 
-usage() { sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; }
 refuse() { echo "gate-heads.sh: $*" >&2; exit 64; }
 
 check_args=()
@@ -67,6 +74,9 @@ if [ -n "$run_dir" ]; then
   # The detached job itself. Every commit runs, even after one fails. An empty array is written
   # ${a[@]+"${a[@]}"}: macOS's bash 3.2 calls a bare "${a[@]}" unbound under set -u.
   status="$run_dir/status"
+  # The launcher's one-at-a-time check reads this; once DONE is written it is ignored. The job leads
+  # its own process group (setsid below), so this pid names the group too.
+  echo "$$" >"$run_dir/pid"
   restore() {
     [ -n "$return_to" ] || return 0
     git checkout -q "$return_to" || echo "gate-heads.sh: could not check out $return_to again"
@@ -122,6 +132,22 @@ done
 # The common git dir, not this worktree's own: removing the worktree after a PASS must not delete
 # the evidence.
 common_dir="$(cd "$(git rev-parse --git-common-dir)" && pwd)"
+for other in "$common_dir"/gate-runs/*/pid; do
+  [ -f "$other" ] || continue
+  dir="$(dirname "$other")"
+  # DONE comes only after every head's check.sh returned. ABORTED does not say that: a job ended by a
+  # plain kill writes it while the check.sh it was running goes on, so that run still faces the check.
+  grep -q '^DONE' "$dir/status" 2>/dev/null && continue
+  pid="$(cat "$other")"
+  # The whole group, not just the job: a job bash killed hard leaves no status line, and the check.sh
+  # it was running goes on with its cargo (the 12-08 8-head run's last head did, ~85 min).
+  if kill -0 -- "-$pid" 2>/dev/null; then
+    echo "gate-heads.sh: another gate run is going (pid $pid): $dir" >&2
+    echo "  Start this one once its status ends in DONE or nothing it started runs: two at once" >&2
+    echo "  fail each other's timing. To stop it, end its whole group: kill -- -$pid" >&2
+    exit 75
+  fi
+done
 run_dir="$common_dir/gate-runs/$(date -u +%Y%m%dT%H%M%SZ)-$(basename "$(pwd)")"
 mkdir -p "$run_dir"
 # The job runs a copy kept outside the tree: bash reads a script as it runs, and the job checks out

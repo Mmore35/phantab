@@ -2165,11 +2165,23 @@ async fn recording_traffic_is_counted() {
     // No developer-tools event crosses for a page nobody asked about: what crosses is what crossed before.
     assert_eq!((off.devtools, unasked.devtools), (0, 0));
     assert!(recording.devtools > 0, "{recording:?}");
-    // Chrome's own count of a load's events (lifecycle, frames, its iframe's) moves by a few from run to
-    // run with timing, so the other counts are compared within that: 4 events, or a tenth.
+    // Chrome's own count of a load's events (lifecycle, frames, its iframe's) moves from load to load with
+    // timing: 45 to 52 on the macOS ci runner, where a swing of 5 failed a tolerance of 4 or a tenth on the
+    // events forwarded (#69). So the page never asked is held to what the extension holds back, which does
+    // not move with Chrome's count (12 of every load there): what crosses is all that crossed before.
     let near = |a: usize, b: usize| a.abs_diff(b) <= 4.max(a.max(b) / 10);
-    assert!(near(unasked.forwarded, off.forwarded), "a page never asked forwards what it did before");
-    assert!(near(recording.forwarded - recording.devtools, unasked.forwarded), "{recording:?} {unasked:?}");
+    let held = |t: &cdp_extension::Traffic| t.sent - t.forwarded;
+    assert!(
+        near(held(&unasked), held(&off)),
+        "a page never asked forwards what it did before: {off:?} {unasked:?}"
+    );
+    // A recording page also has Chrome send events the recording asked for, by a number that moves too,
+    // so its other events are compared within Chrome's swing, a fifth: still far from a page's events twice.
+    let within_a_fifth = |a: usize, b: usize| a.abs_diff(b) <= 4.max(a.max(b) / 5);
+    assert!(
+        within_a_fifth(recording.forwarded - recording.devtools, unasked.forwarded),
+        "{recording:?} {unasked:?}"
+    );
 }
 
 /// Starts a trace of page `a` with a reload, saving it at `file`, waits for the fixture's layout shift,
@@ -2296,6 +2308,57 @@ async fn a_cpu_slowdown_lengthens_the_load_and_a_trace_ends_at_its_time_limit() 
     assert!(stopped["ended"].as_str().unwrap().starts_with("time limit"), "{stopped}");
     let trace: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert!(trace["traceEvents"].is_array());
+    lane.finish().await;
+}
+
+/// #61: an `open` of a page whose own script sends it on before it loads (an inline `location.replace()`)
+/// ends on the page it lands on. An `open` that runs out of time (shortened here, a test seam) keeps its
+/// page where it got to and names it in the error, from a new window, from a spare and isolated-headless
+/// alike, so the caller can read where it landed or close it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_follows_a_page_that_sends_itself_on_and_keeps_one_that_runs_out_of_time() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_dev_tools_env(&chrome, &[("PHANTAB_TEST_OPEN_WAIT_MS", "3000")]).await;
+    let a = lane.open("a", "/engine/sends-on").await;
+    assert_eq!(lane.snap("a", &a).await["title"], json!("Browser fixture"));
+
+    let slow = lane.fixtures.url("/slow?ms=6000&then=/engine/basic");
+    let windows = || lane.ext.ops().iter().filter(|op| *op == "createWindow").count();
+    // A hidden open makes its window with `createWindow`, so the window count tells a spare (none made)
+    // from a new window (one made). An isolated-headless open runs in its own browser and makes none.
+    for (from, args, made) in [
+        ("a new window", json!({ "url": slow }), 1),
+        ("a spare", json!({ "url": slow }), 0),
+        ("isolated-headless", json!({ "url": slow, "mode": "isolated-headless" }), 0),
+    ] {
+        let before = windows();
+        let failed = lane.err("open", args, "b").await;
+        assert!(
+            failed.contains("Navigation timeout of 3000 ms exceeded. The page is kept"),
+            "{from}: {failed}"
+        );
+        let pages = lane.ok("pages", json!({}), "b").await;
+        let kept = pages
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["pageId"].as_str())
+            .find(|id| failed.contains(&format!("pageId {id}")))
+            .unwrap_or_else(|| panic!("{from}: the error names a page b holds: {failed} {pages}"))
+            .to_owned();
+        assert_eq!(windows() - before, made, "{from}: windows made: {:?}", lane.ext.ops());
+        // The kept page lands once the slow page answers, and reads.
+        let landed = lane
+            .until(Duration::from_secs(15), async || {
+                lane.call("snapshot", json!({ "pageId": kept }), "b")
+                    .await
+                    .is_ok_and(|s| s["title"] == json!("Browser fixture"))
+            })
+            .await;
+        assert!(landed, "{from}: the kept page landed");
+        lane.ok("close", json!({ "pageId": kept }), "b").await;
+    }
     lane.finish().await;
 }
 

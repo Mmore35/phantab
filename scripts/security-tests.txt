@@ -108,6 +108,22 @@ all install drift_names_a_changed_binary_manifest_and_registration
 all install install_locks_the_binary_folder_keeps_modes_and_replaces_the_extension_whole
 all install workflows_name_every_action_by_its_commit
 
+# A release that is not what this repository's workflow built, or an install that changed, reaches
+# `phantab update` (SR-54, T101).
+# tests/update.rs is built where a release bundle is made: Windows x64 and macOS arm64.
+all update a_zip_that_does_not_match_githubs_digest_installs_nothing
+all update a_zip_with_no_build_attestation_installs_nothing
+all update a_newer_release_is_checked_then_installed_where_the_old_one_was
+all update a_bundle_that_does_not_match_its_sums_installs_nothing
+all update a_zip_holding_more_than_the_bundle_folder_installs_nothing
+all update a_draft_or_pre_release_is_never_installed
+all update a_changed_install_is_not_kept_to_roll_back_to
+all update an_install_whose_record_of_files_was_deleted_is_not_kept
+all update a_journal_with_no_flags_is_refused
+all lib update::release::tests::a_link_in_the_bundle_is_refused
+all lib update::release::tests::a_sums_line_cannot_leave_the_folder
+all lib update::release::tests::a_repository_is_owner_slash_name
+
 # An agent, or any shell without the owner at it, restarts the owner's Chrome (SR-49).
 all cli_host chrome_restart_quiet_is_the_owners_at_a_terminal
 all lib engine::tests::quiet::restart_quiet_needs_quiet_debugging_on_and_no_agent_pages

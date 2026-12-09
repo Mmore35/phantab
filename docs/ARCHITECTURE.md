@@ -11,7 +11,7 @@ sees. When the owner wants, a window is handed over and handed back.
 - Lean results: an agent pays tokens for every byte phantab returns, so results say only what changed.
 - Windows and macOS.
 - Tested as a black box (lanes below), on both OSes: `scripts/check.sh` on a Windows machine and a
-  macOS arm64 machine (`docs/TESTING.md` § 3; there is no CI).
+  macOS arm64 machine, both in the `ci` workflow on GitHub runners (`docs/TESTING.md` § 3).
 
 ## Pieces
 
@@ -99,6 +99,7 @@ again.
 | Thing | Value |
 |---|---|
 | Runtime dir | env `PHANTAB_RUNTIME`; else Windows `%LOCALAPPDATA%\phantab`, macOS `~/Library/Application Support/phantab` |
+| Event log | `phantab.log` in the runtime dir: link up (extension version and worker) and down (reason), calls that timed out or ran past the client's 90 s; at 256 KiB it becomes `phantab.log.1` (`event_log.rs`) |
 | Native host name | `dev.phantab.bridge` |
 | Bridge HTTP upgrade | `Upgrade: phantab-bridge` on `/bridge` |
 | Health | `{service:'phantab',version:<crate version>,protocol:1}` |

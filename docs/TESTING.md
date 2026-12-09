@@ -49,7 +49,7 @@ between the trees, before trusting a result: going back is the same trap the oth
 |---|---|
 | Format check | `cargo fmt --all --check` |
 | Everything `scripts/check.sh` gates (§ 3) | `scripts/check.sh` (Git Bash or macOS bash) |
-| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, then `cargo clippy --workspace --locked -- -D warnings` (test-seams off, as released) |
 | Lanes 1 and 3 (no Chrome) | `cargo test --workspace` |
 | One crate | `cargo test -p phantab-testkit` (or `-p phantab-cdp`, `-p phantab-window`, `-p phantab`) |
 | One file | `cargo test -p phantab --test bridge` |
@@ -121,11 +121,18 @@ nvm's or Homebrew's newer node first for the run.
 | `PHANTAB_CLIENT` | the CLI; tests clear it and set it per case | CLI client id |
 | `PHANTAB_TEST_*` | test builds only: passed through to a fake sign-in provider (SR-14) | fake provider control |
 | `PHANTAB_TEST_TRACE_RELOAD_MS` | the service, test builds only (`test-seams`) | how long a trace's reload waits, in ms, instead of the 30 s navigation time limit |
+| `PHANTAB_TEST_OPEN_WAIT_MS` | the service, test builds only (`test-seams`) | how long `open` waits for its page, in ms, instead of the 30 s navigation time limit |
 | `CARGO_TARGET_DIR` | cargo | keep parallel sessions apart |
 
 ### Traps
 - Building a `git checkout-index` copy in the same CARGO_TARGET_DIR leaves test binaries pointing at
   the copy; after deleting it, `cargo clean -p <workspace crates>` before testing.
+- The provider files (`signin_bitwarden`, `signin_provider`, `signin_chain`, `provider_conformance`) run
+  each call within a deadline of seconds. On a machine busy with other builds, a `scripts/check.sh` run
+  can see their stand-ins outlast it: `busy` where a test wants `ok` or `provider-failed`, a `locked`
+  chain that never reaches its next vault, or "the grandchild never ran". Run each failing file alone
+  (`cargo test -p phantab --locked --test <file>`) before taking that for the change's: all four passed
+  alone after failing that way in a gate run beside three others.
 - `cargo deny` and `cargo audit` fetch the RustSec advisory database on each run, so a tree that passed
   yesterday can fail today with no change of its own (RUSTSEC-2026-0462 failed every branch at once). Run
   `cargo audit` on main first: if main fails too, the fix is a dependency PR to main, not a branch change.
@@ -136,10 +143,30 @@ nvm's or Homebrew's newer node first for the run.
   runs that passed. `engine_chrome`'s `recording_traffic_is_counted` compares counts of Chrome's events
   within a tolerance. Both failed in a run beside other gates, and both passed alone five times out of
   five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's.
+- The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
+  case each time. Four cases have: the two above, `verification`'s
+  `a_link_hands_the_check_to_another_device_and_opens_nothing_else`, and `engine_chrome`'s
+  `moving_onto_a_page_a_form_sent_is_asked_about_first`. The two `verification` ones fail when the open's
+  look at the page takes longer than the detector's call budget (`CALL_BUDGET`, 300 ms,
+  `engine/verify.rs`). The open then reports no check where the case expects one (`left: Null`) and
+  leaves it to the next call, as designed. The `engine_chrome` one is not a time limit but a defect: it
+  reads the title by `snapshot` while the page navigates, and a snapshot that lands mid-navigation fails
+  ("Execution context was destroyed", from `read_page` in `engine/read.rs`) instead of waiting for the
+  new document. It is listed only until `snapshot` waits for the new document (reported 2026-12-09); the
+  fix takes it off this list. A macOS job that fails only on these cases gets one rerun at the same head
+  (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun that fails on any case is
+  the job's fail, and so is any other failure. The rerun is not for a PR that changes what these cases
+  test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`, `engine/read.rs`,
+  `engine/guardrails.rs`, `signin/`, `crates/phantab-cdp`, the extension): its job passes on its
+  first run, or its PR waits for a macOS `--chrome` run by hand that passes.
 
 ## 3. Checks
-No CI runs the checks on a push or a PR: `scripts/check.sh` runs them by hand, once on Windows and once
-on macOS, and a PR merges when both have passed at its head. Releases have a workflow,
+`scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have
+passed at its head. Both run in the `ci` workflow (`.github/workflows/ci.yml`) at every push to a PR and
+to main: `scripts/check.sh` on a GitHub Windows x64 runner (the GNU toolchain, as a Windows PC builds), and
+`scripts/check.sh --chrome --real-extension` on a GitHub macOS runner (Apple silicon). So a merge waits for
+no one's machine, and PRs are gated side by side. A run by hand on that platform (below) still counts for a
+job the workflow cannot run. Releases have a workflow,
 `.github/workflows/release.yml`, that runs the same release scripts on GitHub's runners and leaves a
 draft release; the scripts also run by hand.
 
@@ -151,8 +178,12 @@ can take over an hour; on a warm cache one head takes about 7 minutes.
 
 **To run a gate in the background, use `scripts/gate-heads.sh`.** It takes check.sh's flags and
 one or more commits, starts them as one detached job in its own session, and returns at once. Each
-commit gets a log, a line in a status file, and an optional `--notify` command run per head. Two traps
-it closes:
+commit gets a log, a line in a status file, and an optional `--notify` command run per head. It
+refuses (exit 75) while another gate run in the repository is still going, from any worktree, until
+that run's status ends in DONE or nothing it started still runs: two at once load the machine enough to
+fail each other's timing-bound tests. Stop a run with `kill -- -<pid>` (its whole process group); a
+plain kill leaves its check.sh running. Other cargo runs it cannot see, so start a gate on a quiet
+machine. Two traps it closes:
 - A job started from a tool or terminal that ends its child processes when it exits (an automation
   harness, an editor's task runner) dies part way with nothing reported. A detached job outlives it.
 - On Apple silicon, a job whose parent is an x86_64 process (an Intel python, say) runs bash and
@@ -169,6 +200,7 @@ repository's common git dir, so they stay after `git worktree remove`. The table
 |---|---|
 | format | `cargo fmt --all --check` |
 | lints | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| lints, release build | `cargo clippy --workspace --locked -- -D warnings`: test-seams off, so an item only test-seams code uses is caught |
 | SR-58 | every crate root outside `phantab-window` has `#![forbid(unsafe_code)]`; no `unsafe` block, fn, impl, extern or trait, and no `allow(unsafe_code)`, outside `phantab-window` |
 | SR-73 | `cargo tree -p phantab -e normal,build,features --target all` names no `test-seams`: the release build leaves the feature off |
 | SR-55 | `cargo deny check` |
@@ -208,10 +240,11 @@ What that means:
   one runs, a Windows-only regression that only those lanes see (Win32 window control, the HKCU native
   host in lane 4) can merge unseen.
 - Nothing runs on a schedule. The advisory checks (SR-55, SR-56) run when someone runs
-  `scripts/check.sh`. Run it on both platforms before each release, so a RUSTSEC entry published since
+  `scripts/check.sh`, in the `ci` workflow too. Run it on both platforms before each release, so a RUSTSEC entry published since
   the last change is caught.
 - Before merging, `scripts/check.sh` on Windows and `scripts/check.sh --chrome --real-extension` on
-  macOS must both end `RESULT: PASSED` at the PR's head. A Mac that goes to sleep stalls the run until
+  macOS must both end `RESULT: PASSED` at the PR's head; the `ci` workflow's two green jobs at the head
+  are those runs. When a Mac runs it by hand instead: a Mac that goes to sleep stalls the run until
   it wakes; gate-heads.sh runs the job under `caffeinate`, which keeps a Mac awake only on AC power. A
   MacBook on battery with its lid closed still sleeps, waking for about 30 s every 15 to 18 minutes, and a
   gate run then crawls: plug it in before starting one.
@@ -324,6 +357,7 @@ exists.
 | A page, or a planted program, gets between the owner's passwords and the sign-in form; a site shows the value back on the page; a page holds a password, card number or code in a field a snapshot reads | `signin_provider`, `signin_bitwarden`, `signin_fake_page`, `lib`, `signin_echo` and `engine_chrome` (real Chrome) |
 | An agent saves a screenshot or snapshot to a relative path, a missing folder or a file it would replace | `lib`, `engine_chrome` (real Chrome) |
 | A changed binary, a test build or a moved workflow action reaches an install or a release | `install`, `lib` |
+| `phantab update` is handed a release this repository's workflow did not build (a swapped zip, no attestation, files off their sums, a zip holding more than its folder or a link, a draft), or an install that changed since it was written | `update`, `lib` |
 | An agent reads a request's cookie or authorization header, or reaches the developer tools with `devTools` off | `cdp` (phantab-cdp's unit tests), `lib`, `bridge`, `mcp`, the extension's `ops` and `events` tests, `engine_chrome` (real Chrome) |
 | An agent's script and a password phantab filled share a page, in either order | `lib`, `signin_fake_page`, `engine_chrome` (real Chrome) |
 | An agent, or any shell without the owner at it, restarts the owner's Chrome | `cli_host`, `lib` |
