@@ -3,6 +3,19 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.4 (unreleased)
+
+### Added
+- The service keeps `phantab.log` in its runtime folder: each bridge link up and down with its reason,
+  a new extension worker, and each call that timed out or ran past the client's 90 s, so a drop can be
+  traced afterwards. `status` keeps only the last disconnect. The file stays under about 256 KB, with
+  one older copy [63].
+
+### Fixed
+- A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
+  if it had never been loaded. It now fails at once and says when and why the link dropped, and that
+  it comes back by itself [63].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added
