@@ -27,6 +27,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   protects, reads only that scope, matches whole words (a list that hides a secret may match inside a
   name, and then lists the ordinary words it lets through), and ships with a test page shaped like a
   real site where it must not fire [45].
+- The merge gate runs in the new `ci` workflow at every push to a PR: `scripts/check.sh` on a GitHub
+  Windows runner and `scripts/check.sh --chrome --real-extension` on a GitHub macOS runner, so a merge no
+  longer waits for a maintainer's Windows PC or Mac, and PRs are gated side by side (`docs/TESTING.md` § 3)
+  [69].
 
 ### Fixed
 - A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as

@@ -2352,11 +2352,23 @@ async fn recording_traffic_is_counted() {
     // No developer-tools event crosses for a page nobody asked about: what crosses is what crossed before.
     assert_eq!((off.devtools, unasked.devtools), (0, 0));
     assert!(recording.devtools > 0, "{recording:?}");
-    // Chrome's own count of a load's events (lifecycle, frames, its iframe's) moves by a few from run to
-    // run with timing, so the other counts are compared within that: 4 events, or a tenth.
+    // Chrome's own count of a load's events (lifecycle, frames, its iframe's) moves from load to load with
+    // timing: 45 to 52 on the macOS ci runner, where a swing of 5 failed a tolerance of 4 or a tenth on the
+    // events forwarded (#69). So the page never asked is held to what the extension holds back, which does
+    // not move with Chrome's count (12 of every load there): what crosses is all that crossed before.
     let near = |a: usize, b: usize| a.abs_diff(b) <= 4.max(a.max(b) / 10);
-    assert!(near(unasked.forwarded, off.forwarded), "a page never asked forwards what it did before");
-    assert!(near(recording.forwarded - recording.devtools, unasked.forwarded), "{recording:?} {unasked:?}");
+    let held = |t: &cdp_extension::Traffic| t.sent - t.forwarded;
+    assert!(
+        near(held(&unasked), held(&off)),
+        "a page never asked forwards what it did before: {off:?} {unasked:?}"
+    );
+    // A recording page also has Chrome send events the recording asked for, by a number that moves too,
+    // so its other events are compared within Chrome's swing, a fifth: still far from a page's events twice.
+    let within_a_fifth = |a: usize, b: usize| a.abs_diff(b) <= 4.max(a.max(b) / 5);
+    assert!(
+        within_a_fifth(recording.forwarded - recording.devtools, unasked.forwarded),
+        "{recording:?} {unasked:?}"
+    );
 }
 
 /// Starts a trace of page `a` with a reload, saving it at `file`, waits for the fixture's layout shift,
