@@ -55,8 +55,11 @@ add `cargo install cargo-deny cargo-audit --locked` once.
 - In the background, or for several commits at once: `scripts/gate-heads.sh` with the same flags
   (`docs/TESTING.md` § 3).
 
-There is no CI on pushes or PRs. You run the gate on your platform; a maintainer runs the other
-platform's gate at the PR's head before merging.
+The `ci` workflow (`.github/workflows/ci.yml`) runs the macOS gate, `scripts/check.sh --chrome
+--real-extension`, on a GitHub macOS runner at every push to a PR. A PR merges when that run is green at
+its head and `scripts/check.sh` has passed on Windows at the same head: you run the gate on Windows, or a
+maintainer does before merging. A macOS run by hand at the head still counts, for when the workflow cannot
+run.
 
 ## What a PR should include
 - One change, described: what it fixes or adds, and why.

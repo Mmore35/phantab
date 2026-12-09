@@ -1,0 +1,50 @@
+# phantab's macOS merge gate: scripts/check.sh --chrome --real-extension on a GitHub macOS runner (Apple
+# silicon), at every push to a pull request and to main. A green run at a PR's head is the macOS half of the
+# merge gate (CONTRIBUTING.md § Tests and the gate), so a merge no longer waits for a maintainer's Mac to be
+# awake, unlocked and free. The Windows half stays `scripts/check.sh` on a Windows x64 machine
+# (docs/TESTING.md § 3).
+#
+# It runs the same script a Mac runs by hand, so the two cannot drift: what the gate checks is check.sh's
+# business, not this file's. The runner image's own /Applications/Google Chrome.app is the test Chrome
+# (check.sh --chrome picks it); a copy from a setup action killed every renderer on macOS (the
+# old ci.yml). A runner's screen is unlocked, so lane 4 also sees the agent window as a person would.
+#
+# Every action is named by its full commit, with the release it is in a comment (THREAT-MODEL SR-56);
+# `tests/install.rs` refuses anything else.
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      # rust-toolchain.toml pins the version. rustup no longer installs it on first use, so ask.
+      - name: rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+      # SR-55 and SR-56: without them check.sh reports INCOMPLETE, which is not a pass.
+      - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-deny,cargo-audit
+      # A warm target dir: a cold build of the workspace is most of a run. The cache is keyed on the
+      # toolchain and Cargo.lock; a PR reads main's.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: check.sh --chrome --real-extension
+        run: scripts/check.sh --chrome --real-extension

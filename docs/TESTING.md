@@ -138,8 +138,11 @@ nvm's or Homebrew's newer node first for the run.
   five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's.
 
 ## 3. Checks
-No CI runs the checks on a push or a PR: `scripts/check.sh` runs them by hand, once on Windows and once
-on macOS, and a PR merges when both have passed at its head. Releases have a workflow,
+`scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have
+passed at its head. The macOS run is the `ci` workflow (`.github/workflows/ci.yml`): `scripts/check.sh
+--chrome --real-extension` on a GitHub macOS runner (Apple silicon), at every push to a PR and to main, so a
+merge waits for no one's Mac. A run by hand on an Apple silicon Mac (below) still counts, for when the
+workflow cannot run. The Windows run is by hand. Releases have a workflow,
 `.github/workflows/release.yml`, that runs the same release scripts on GitHub's runners and leaves a
 draft release; the scripts also run by hand.
 
@@ -208,10 +211,11 @@ What that means:
   one runs, a Windows-only regression that only those lanes see (Win32 window control, the HKCU native
   host in lane 4) can merge unseen.
 - Nothing runs on a schedule. The advisory checks (SR-55, SR-56) run when someone runs
-  `scripts/check.sh`. Run it on both platforms before each release, so a RUSTSEC entry published since
+  `scripts/check.sh` and in the `ci` workflow. Run it on both platforms before each release, so a RUSTSEC entry published since
   the last change is caught.
 - Before merging, `scripts/check.sh` on Windows and `scripts/check.sh --chrome --real-extension` on
-  macOS must both end `RESULT: PASSED` at the PR's head. A Mac that goes to sleep stalls the run until
+  macOS must both end `RESULT: PASSED` at the PR's head; the `ci` workflow's green run at the head is the
+  macOS one. When a Mac runs it by hand instead: a Mac that goes to sleep stalls the run until
   it wakes; gate-heads.sh runs the job under `caffeinate`, which keeps a Mac awake only on AC power. A
   MacBook on battery with its lid closed still sleeps, waking for about 30 s every 15 to 18 minutes, and a
   gate run then crawls: plug it in before starting one.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The local check, run on a build machine: Git Bash on Windows x64, bash on macOS arm64. It stands in
-# for the GitHub Actions ci.yml where Actions cannot run. docs/TESTING.md § 3 says which machine runs
-# what.
+# The merge gate's check: Git Bash on Windows x64, bash on macOS arm64. On macOS the `ci` workflow
+# (.github/workflows/ci.yml) runs it on a GitHub runner; a Mac can run it by hand too. docs/TESTING.md § 3
+# says which machine runs what.
 #
 #   scripts/check.sh                    format, lints, SR-58, cargo-deny, cargo-audit, tests, extension,
 #                                       the security lane (scripts/security-check.sh)

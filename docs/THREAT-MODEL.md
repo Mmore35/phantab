@@ -235,7 +235,7 @@ Each maps to a numbered requirement.
   the process memory goes away with it, and core dumps are off. The panic hook prints the location,
   not the payload. SR-59.
 - **cargo-deny and cargo-audit.** Advisories, licences, bans and sources are checked by
-  `scripts/check.sh`, run by hand before each merge and each release; `scripts/release.sh` refuses to
+  `scripts/check.sh`, run before each merge (on macOS by the `ci` workflow) and each release; `scripts/release.sh` refuses to
   build while either fails. Nothing checks them on a schedule any more. SR-55, SR-56.
 - **unsafe.** Only in `phantab-window`'s OS modules, each block with `// SAFETY:`. SR-58.
 - **Runtime dir permissions.** Windows: a protected DACL for the owner SID and SYSTEM only, and a
@@ -532,7 +532,7 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   moved since it was recorded is refused. *L5: an unrelated Chrome window at the same rect is restored
   and never activated.*
   phantab status: the L5 test (`crates/phantab-window/tests/window_lane.rs`) no longer runs
-  automatically. There is no CI, it is Windows-only (on the Mac it passes without running), and it opens
+  automatically. The `ci` workflow runs macOS only, the lane is Windows-only (on the Mac it passes without running), and it opens
   real Chrome windows, so it is not run on a desktop in use. It runs only by hand, with `scripts/check.sh
   --chrome` on a spare Windows machine or a Windows desktop session where pop-ups are OK. SR-25's L5
   check is in the same lane.
