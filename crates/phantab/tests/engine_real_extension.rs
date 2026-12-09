@@ -676,10 +676,14 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
     assert!(listed.as_ref().is_some_and(|p| p["detached"].is_null()), "{pages}");
     let closed = ok(&svc, "close", json!({ "pageId": page })).await;
     assert_eq!(closed["closedOwnedTab"], json!(true), "{closed}");
-    // Extensions.uninstall is newer than loadUnpacked; a Chrome without it keeps the stand-in, whose menu
-    // then detaches a later page here once, which that page's next call re-attaches.
-    let removed = browser.connection().send(None, "Extensions.uninstall", json!({ "id": menu_id })).await;
-    eprintln!("lane4 menu: open {menu_open_ms} ms, stand-in removed: {:?}", removed.map(drop));
+    // Left loaded, the stand-in's menu would detach an action on a later page here, which fails it
+    // (SR-35) far from this cause.
+    browser
+        .connection()
+        .send(None, "Extensions.uninstall", json!({ "id": menu_id }))
+        .await
+        .expect("Extensions.uninstall: this Chrome cannot remove the stand-in password manager");
+    eprintln!("lane4 menu: open {menu_open_ms} ms");
 
     // SR-76: a second profile, driven by name through the same calls. A second start with the same
     // user-data dir hands its command line to the running Chrome, which opens Profile 2 (made new) and

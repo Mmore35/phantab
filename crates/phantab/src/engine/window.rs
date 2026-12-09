@@ -444,7 +444,8 @@ impl Engine {
                     "The opened page",
                     LEFT_START,
                     &[Value::String(token.to_owned())],
-                    end.saturating_duration_since(Instant::now()),
+                    // At least one check: a try that re-attached late still reads a page that is ready.
+                    end.saturating_duration_since(Instant::now()).max(Duration::from_secs(1)),
                     None,
                 )
                 .await
