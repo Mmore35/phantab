@@ -123,6 +123,9 @@ impl CredentialSource for Chain {
         if request.want.contains(&"code") {
             need = need.with(Caps::TOTP);
         }
+        if request.want.contains(&"passkey") {
+            need = need.with(Caps::PASSKEY_RELEASE);
+        }
         let asked = Request { account_key: key, ..request.clone() };
         let mut best: Option<Outcome> = None;
         for entry in entries.into_iter().filter(|e| e.source.caps().has(need)) {
@@ -364,6 +367,15 @@ mod tests {
         let c = chain(&[("w", false, &[], &write_only)]);
         assert_eq!(ask(&c, None).await, "none");
         assert_eq!(write_only.asks.load(Ordering::SeqCst), 0);
+        // A passkey only from a source that releases one (the built-in Bitwarden source).
+        let releases = std::sync::Arc::new(Fixed::new("ok", ALL.with(Caps::PASSKEY_RELEASE)));
+        let c = chain(&[("one", false, &[], &totp), ("two", false, &[], &releases)]);
+        let passkey = c.ask(&request(None, &["passkey"]), Duration::from_secs(5)).await;
+        assert_eq!(status(&passkey), "ok two:k");
+        let asked = totp.asks.load(Ordering::SeqCst);
+        let c = chain(&[("one", false, &[], &totp)]);
+        assert_eq!(status(&c.ask(&request(None, &["passkey"]), Duration::from_secs(5)).await), "none");
+        assert_eq!(totp.asks.load(Ordering::SeqCst), asked, "never asked for a passkey");
     }
 
     #[tokio::test]

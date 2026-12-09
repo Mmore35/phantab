@@ -36,6 +36,10 @@ same.
 | `sites` | `https` origins the owner pins to this provider. A sign-in or sign-up on a pinned origin uses only the providers pinned to it. |
 | `signInSaveTo` | Where a sign-up saves when nothing else picks (below). It must be a provider that declares `create`. |
 
+A saved passkey (THREAT-MODEL SR-93) comes only from the built-in Bitwarden source, which declares
+`passkey-release`. A command provider cannot declare it yet and is never asked for one: a passkey wall
+it holds the login for stays the owner's, as before.
+
 The legacy `signInProvider` still works. With no list it is the one provider, named `default`. A list
 that does not check (a duplicate name, an unknown key or `source`, two Bitwarden sources, caps without a
 pin, a site that is not an `https` origin, a `signInSaveTo` that cannot create) fails closed: every call

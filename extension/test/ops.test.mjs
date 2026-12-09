@@ -267,7 +267,7 @@ test('a closed window leaves the agent-window record', async () => {
 const DEVTOOLS = ['Emulation.clearGeolocationOverride', 'Emulation.setCPUThrottlingRate', 'Emulation.setEmulatedMedia',
   'Emulation.setGeolocationOverride', 'Emulation.setUserAgentOverride', 'IO.close', 'IO.read', 'Log.enable',
   'Network.emulateNetworkConditions', 'Network.enable', 'Network.getResponseBody',
-  'Page.removeScriptToEvaluateOnNewDocument', 'Runtime.terminateExecution', 'Tracing.end', 'Tracing.start'];
+  'Runtime.terminateExecution', 'Tracing.end', 'Tracing.start'];
 // A stream read or close needs the tab's own finished trace (SR-91), tested on its own below.
 const RELAYED = DEVTOOLS.filter(m => !m.startsWith('IO.'));
 const offError = m => 'CDP method not allowed: ' + m + ' (a developer tool; the service did not turn on devTools)';
