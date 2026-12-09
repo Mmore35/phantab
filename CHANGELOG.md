@@ -29,6 +29,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   [69].
 
 ### Fixed
+- A page that focuses a field while it loads, as Shopify's admin sign-in does, could not be opened
+  hidden next to a password manager: the manager's menu over the field made Chrome detach the page
+  during the open, and the open closed its window and answered "The page was not opened and its window
+  was closed; open it again." every time. The open now removes the menu's frames, as a call on an open
+  page does, attaches again and goes on; a menu that comes back three times still ends the open as
+  before [72].
 - A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
   if it had never been loaded. It now fails at once and says when and why the link dropped, and that
   it comes back by itself [63].
