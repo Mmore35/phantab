@@ -140,10 +140,12 @@ nvm's or Homebrew's newer node first for the run.
   case each time. Three cases have: the two above, and `verification`'s
   `a_link_hands_the_check_to_another_device_and_opens_nothing_else`. The two `verification` ones fail
   when the open's look at the page takes longer than the detector's call budget (`CALL_BUDGET`, 300 ms,
-  `engine/verify.rs`). The open then reports no check (`left: Null`, `right: "checking"`) and leaves it
-  to the next call, as designed. A macOS job that fails only on these cases gets one rerun at the same
-  head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. Any other failure, or the
-  same case failing twice, is the change's until shown otherwise.
+  `engine/verify.rs`). The open then reports no check where the case expects one (`left: Null`) and
+  leaves it to the next call, as designed. A macOS job that fails only on these cases gets one rerun at
+  the same head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun that fails
+  on any case is the job's fail, and so is any other failure. The rerun is not for a PR that changes
+  what these cases test (`engine/verify.rs`, `engine/devtools.rs`, the extension): its job passes on its
+  first run, or its PR waits for a macOS `--chrome` run by hand that passes.
 
 ## 3. Checks
 `scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have
