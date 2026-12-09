@@ -49,7 +49,7 @@ between the trees, before trusting a result: going back is the same trap the oth
 |---|---|
 | Format check | `cargo fmt --all --check` |
 | Everything `scripts/check.sh` gates (§ 3) | `scripts/check.sh` (Git Bash or macOS bash) |
-| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, then `cargo clippy --workspace --locked -- -D warnings` (test-seams off, as released) |
 | Lanes 1 and 3 (no Chrome) | `cargo test --workspace` |
 | One crate | `cargo test -p phantab-testkit` (or `-p phantab-cdp`, `-p phantab-window`, `-p phantab`) |
 | One file | `cargo test -p phantab --test bridge` |
@@ -127,6 +127,12 @@ nvm's or Homebrew's newer node first for the run.
 ### Traps
 - Building a `git checkout-index` copy in the same CARGO_TARGET_DIR leaves test binaries pointing at
   the copy; after deleting it, `cargo clean -p <workspace crates>` before testing.
+- The provider files (`signin_bitwarden`, `signin_provider`, `signin_chain`, `provider_conformance`) run
+  each call within a deadline of seconds. On a machine busy with other builds, a `scripts/check.sh` run
+  can see their stand-ins outlast it: `busy` where a test wants `ok` or `provider-failed`, a `locked`
+  chain that never reaches its next vault, or "the grandchild never ran". Run each failing file alone
+  (`cargo test -p phantab --locked --test <file>`) before taking that for the change's: all four passed
+  alone after failing that way in a gate run beside three others.
 - `cargo deny` and `cargo audit` fetch the RustSec advisory database on each run, so a tree that passed
   yesterday can fail today with no change of its own (RUSTSEC-2026-0462 failed every branch at once). Run
   `cargo audit` on main first: if main fails too, the fix is a dependency PR to main, not a branch change.
@@ -170,6 +176,7 @@ repository's common git dir, so they stay after `git worktree remove`. The table
 |---|---|
 | format | `cargo fmt --all --check` |
 | lints | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| lints, release build | `cargo clippy --workspace --locked -- -D warnings`: test-seams off, so an item only test-seams code uses is caught |
 | SR-58 | every crate root outside `phantab-window` has `#![forbid(unsafe_code)]`; no `unsafe` block, fn, impl, extern or trait, and no `allow(unsafe_code)`, outside `phantab-window` |
 | SR-73 | `cargo tree -p phantab -e normal,build,features --target all` names no `test-seams`: the release build leaves the feature off |
 | SR-55 | `cargo deny check` |

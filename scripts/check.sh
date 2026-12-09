@@ -196,6 +196,9 @@ if [ "$chrome" = 1 ]; then echo "PHANTAB_TEST_CHROME=$PHANTAB_TEST_CHROME"; else
 
 step "cargo fmt" cargo fmt --all --check
 step "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+# Without --all-targets: test-seams is off, as in the release build, so an item only test-seams code
+# uses is reported unused here and nowhere else (CONTRIBUTING.md).
+step "cargo clippy, release build" cargo clippy --workspace --locked -- -D warnings
 step "SR-58 unsafe stays in phantab-window" unsafe_check
 step "SR-73 a release build has no test-seams" release_features_check
 
