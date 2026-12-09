@@ -99,7 +99,11 @@ fn timeout_said(error: &str) -> Option<String> {
         return number(ms).then(|| format!("Navigation timeout of {ms} ms exceeded"));
     }
     let end = error.find(" timed out.")?;
-    let method = error[..end].rsplit(' ').next()?;
+    // Split on what is not part of a method name: phantab's own re-attach error wraps the CDP one in
+    // parentheses ("re-attaching failed (Page.enable timed out. …").
+    // Split on what is not part of a method name: phantab's own re-attach error wraps the CDP one in
+    // parentheses ("re-attaching failed (Page.enable timed out. …").
+    let method = error[..end].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).next()?;
     let (domain, name) = method.split_once('.')?;
     let cdp = domain.starts_with(|c: char| c.is_ascii_uppercase())
         && op(domain)
@@ -142,6 +146,11 @@ mod tests {
         log.call_ended("open", Duration::from_secs(25), &cdp, limit);
         log.call_ended("evaluate", Duration::from_secs(2), &page_said, limit);
         log.call_ended("open", Duration::from_secs(30), &nav, limit);
+        let reattach: Result<(), String> =
+            Err("The page detached. The page is still detached: re-attaching failed \
+             (Page.enable timed out. Chrome had not answered the tab after 25 s.). Retry, or close the page."
+                .to_owned());
+        log.call_ended("snapshot", Duration::from_secs(75), &reattach, limit);
         // A page's script that throws phantab's words with its own inside them leaves no line.
         for thrown in [
             "Error: api.shop.example timed out.",
@@ -158,6 +167,7 @@ mod tests {
                 "call snapshot ran 17280 s, past the client's 90 s limit, and failed",
                 "call open failed on a timeout after 25 s: Page.enable timed out.",
                 "call open failed on a timeout after 30 s: Navigation timeout of 30000 ms exceeded",
+                "call snapshot failed on a timeout after 75 s: Page.enable timed out.",
             ]
         );
     }
