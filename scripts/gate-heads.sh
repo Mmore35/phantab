@@ -32,7 +32,7 @@
 # It prints that folder and exits 0 once the job has started; read `status` to follow it.
 #
 # One run at a time per repository: it refuses (exit 75) while another run's job, from any worktree,
-# is still alive. Two at once load the machine enough to fail the timing-bound tests of both, as
+# or anything it started is still alive. Two at once load the machine enough to fail the timing-bound tests of both, as
 # two chats' runs on one Windows desktop did on 2026-12-08, and a busy check found no cargo running at
 # the moment the other run was between heads. Other cargo runs are not seen: start a gate only on a
 # quiet machine.
@@ -73,7 +73,8 @@ if [ -n "$run_dir" ]; then
   # The detached job itself. Every commit runs, even after one fails. An empty array is written
   # ${a[@]+"${a[@]}"}: macOS's bash 3.2 calls a bare "${a[@]}" unbound under set -u.
   status="$run_dir/status"
-  # The launcher's one-at-a-time check reads this; once DONE or ABORTED is written it is ignored.
+  # The launcher's one-at-a-time check reads this; once DONE or ABORTED is written it is ignored. The
+  # job leads its own process group (setsid below), so this pid names the group too.
   echo "$$" >"$run_dir/pid"
   restore() {
     [ -n "$return_to" ] || return 0
@@ -135,7 +136,9 @@ for other in "$common_dir"/gate-runs/*/pid; do
   dir="$(dirname "$other")"
   grep -qE '^(DONE|ABORTED)' "$dir/status" 2>/dev/null && continue
   pid="$(cat "$other")"
-  if kill -0 "$pid" 2>/dev/null; then
+  # The whole group, not just the job: a job bash killed hard leaves no ABORTED line, and the
+  # check.sh it was running goes on with its cargo (the 12-08 8-head run's last head did, ~85 min).
+  if kill -0 -- "-$pid" 2>/dev/null; then
     echo "gate-heads.sh: another gate run is going (pid $pid): $dir" >&2
     echo "  Start this one when its status ends in DONE or ABORTED: two at once fail each other's timing." >&2
     exit 75
