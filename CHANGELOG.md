@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.4 (unreleased)
+
+### Fixed
+- `scripts/check.sh` now also runs `cargo clippy --workspace --locked -- -D warnings`, test-seams off
+  as released. Main failed it once on `ask_provider`, which only test-seams code called (fixed in [40]),
+  and no gate step saw it [32].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added
@@ -49,9 +56,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A click by selector in a hidden agent window was a DOM `click()`: an untrusted click at 0,0 with no
   pointer events, which sites' bot checks score, and Amazon walled the owner's account pages after a
   run of them. It is now the same pressed and released pointer as in every other window [31].
-- `scripts/check.sh` now also runs `cargo clippy --workspace --locked -- -D warnings`, test-seams off
-  as released. Main failed it once on `ask_provider`, which only test-seams code called (fixed in [40]),
-  and no gate step saw it [32].
 - `browser_sign_in` refused Amazon's email step as `not-sign-in-step`: its Continue is a submit with
   no words of its own, named by `aria-labelledby`. A control's name now includes the text its
   `aria-labelledby` points to, as a screen reader reads it [33].
