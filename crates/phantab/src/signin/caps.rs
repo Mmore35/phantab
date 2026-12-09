@@ -17,8 +17,8 @@ impl Caps {
     pub(crate) const CREATE: Caps = Caps(1 << 2);
     /// Change a saved login. Declared; nothing asks for it yet.
     pub(crate) const UPDATE: Caps = Caps(1 << 3);
-    /// Hand a passkey's private key to phantab's virtual authenticator. Declared; no source answers it
-    /// until passkey sign-in is built.
+    /// Hand a passkey's private key to phantab's virtual authenticator (THREAT-MODEL SR-93). Only the
+    /// built-in Bitwarden source answers it; a command provider may not declare it yet.
     pub(crate) const PASSKEY_RELEASE: Caps = Caps(1 << 4);
     /// Sign a passkey challenge inside the vault, the key never leaving it. Declared only.
     pub(crate) const PASSKEY_SIGN: Caps = Caps(1 << 5);

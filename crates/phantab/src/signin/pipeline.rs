@@ -36,6 +36,8 @@ use crate::sign_in_guard::{
 };
 use crate::util::truthy;
 
+mod with_passkey;
+
 /// What fails inside `run` without a label of its own (a URL the URL parser rejects, a guard entry of
 /// the wrong shape). `signIn` answers it `failed` / `error`.
 #[derive(Debug)]
@@ -1274,6 +1276,18 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         // Boxed, as the fill is: the sign-in's state goes on the heap, not into the engine's future.
         Ok(()) => Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED),
         Err(_) => Outcome::FAILED,
+    };
+    // Any passkey wall (a login saved with a passkey alone, a page that asks for one on load, a second
+    // step after the password): first the saved passkey, where the host allows it (THREAT-MODEL SR-93),
+    // as the owner's password manager would answer it. `None` leaves the wall the owner's.
+    let outcome = if is_passkey_wall(&outcome) {
+        match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start)).await {
+            Ok(Some(o)) => o,
+            Ok(None) => outcome,
+            Err(Thrown) => Outcome::FAILED,
+        }
+    } else {
+        outcome
     };
     let mut out = label(&outcome);
     // A passkey is the owner's to give: the tab goes to him, as a verification hand-off of kind

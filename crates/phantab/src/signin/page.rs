@@ -1,7 +1,8 @@
 //! The sign-in call's in-page functions (THREAT-MODEL SR-34), hardened by the reads in [`PATCHES`], and
 //! the one-line lambdas the call runs on their handles. Each file holds the function expression alone, as
 //! `page_js` does. [`WATCH_INPUT`], [`INPUT_SEEN`] and [`STOP_WATCH`] watch a frame's
-//! inputs while the pointer aims at a field.
+//! inputs while the pointer aims at a field. [`PASSKEY_CONTROL`] finds a
+//! page's one passkey control (SR-93).
 
 /// `findSignIn`: the page-side object a call keeps a handle on, with a report safe to bring back.
 pub(crate) const FIND_SIGN_IN: &str = include_str!("../page_js/signin_find.js");
@@ -37,6 +38,10 @@ pub(crate) const CONTROL: &str = "o=>o.control";
 pub(crate) const WATCH_INPUT: &str = "o=>{o.inputSeen=false;const c=new AbortController();o.stopWatch=()=>c.abort();const d=Object.getOwnPropertyDescriptor(Node.prototype,'ownerDocument').get.call(o.control);EventTarget.prototype.addEventListener.call(d,'pointermove',e=>{if(e.isTrusted)o.inputSeen=true},{capture:true,signal:c.signal});return true}";
 /// Whether that move came; once it has, the watch ends.
 pub(crate) const INPUT_SEEN: &str = "o=>{const s=o.inputSeen===true;if(s)o.stopWatch?.();return s}";
+/// phantab's own (THREAT-MODEL SR-93), so not in [`SOURCES`]: the one visible control in the main
+/// document whose words sign in with a passkey (not one that creates, manages or explains one), or
+/// null. A passkey sign-in presses it once a key is armed for the page's site.
+pub(crate) const PASSKEY_CONTROL: &str = include_str!("../page_js/signin_passkey.js");
 /// Ends the watch when the wait gave up on it.
 pub(crate) const STOP_WATCH: &str = "o=>{o.stopWatch?.()}";
 
