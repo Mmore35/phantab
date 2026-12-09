@@ -130,6 +130,7 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("sign-in/passkey-ask", include_str!("../fixtures/sign-in/passkey-ask.html")),
     ("sign-in/passkey-onload", include_str!("../fixtures/sign-in/passkey-onload.html")),
     ("sign-in/passlate", include_str!("../fixtures/sign-in/passlate.html")),
+    ("sign-in/passkey-site", include_str!("../fixtures/sign-in/passkey-site.html")),
     ("sign-in/passstep", include_str!("../fixtures/sign-in/passstep.html")),
     ("sign-in/passthenkey", include_str!("../fixtures/sign-in/passthenkey.html")),
     ("sign-in/passthencode", include_str!("../fixtures/sign-in/passthencode.html")),

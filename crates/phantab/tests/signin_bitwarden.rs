@@ -539,6 +539,59 @@ async fn a_passkey_with_no_password_is_a_passkey_wall() {
     assert_eq!(f.ask(vec!["password"]).await["status"], "ok", "a saved password still signs in");
 }
 
+/// A `passkey` call gets the login's one saved passkey as the protocol carries it (THREAT-MODEL SR-93):
+/// a GUID id as its sixteen bytes, every binary field in standard base64 for CDP. Anything it cannot
+/// load is the owner's to give: `wall` / `passkey`. No password is fetched with it.
+#[tokio::test]
+async fn a_passkey_call_gets_the_one_saved_passkey() {
+    // A fixture-shaped key: id-ecPublicKey and prime256v1 in a short DER, no key any site would take.
+    let key = "MBMGByqGSM49AgEGCCqGSM49AwEH";
+    let saved = |counter: &str| {
+        json!({"credentialId": "00010203-0405-0607-0809-0a0b0c0d0e0f", "keyType": "public-key",
+            "keyAlgorithm": "ECDSA", "keyCurve": "P-256", "keyValue": key, "rpId": "site.test",
+            "userHandle": "BAU", "counter": counter, "discoverable": "true"})
+    };
+    let f = Fake::new();
+    let mut item = one_login();
+    item["login"]["fido2Credentials"] = json!([saved("0")]);
+    f.control(&json!({"items": [item]}));
+    let (label, got) = f.ask_with(&json!({}), &[PAGE], None, None, vec!["passkey"], 20_000).await;
+    assert_eq!(label, json!({"status": "ok"}));
+    let (account_key, pairs) = got.unwrap();
+    assert_eq!(account_key, key_of(ID1));
+    let pairs: std::collections::HashMap<_, _> = pairs.into_iter().collect();
+    assert_eq!(pairs.len(), 4, "only the passkey: {:?}", pairs.keys());
+    assert_eq!(pairs["passkey.credentialId"], "AAECAwQFBgcICQoLDA0ODw==");
+    assert_eq!(pairs["passkey.rpId"], "site.test");
+    assert_eq!(pairs["passkey.userHandle"], "BAU=");
+    assert_eq!(pairs["passkey.privateKey"], "MBMGByqGSM49AgEGCCqGSM49AwEH");
+    assert!(!f.commands().iter().any(|c| c == "get"), "no totp or item fetched: {:?}", f.commands());
+    assert!(!f.log_text().contains(key), "the key is not logged");
+
+    let wall = json!({"status": "wall", "reason": "passkey"});
+    let mut rsa = saved("0");
+    rsa["keyAlgorithm"] = json!("RSA");
+    let mut bad_id = saved("0");
+    bad_id["credentialId"] = json!("not-a-guid");
+    let mut no_key = saved("0");
+    no_key["keyValue"] = Value::Null;
+    for (credentials, want) in [
+        (json!([saved("3")]), wall.clone()),
+        (json!([saved("0"), saved("0")]), wall.clone()),
+        (json!([rsa]), wall.clone()),
+        (json!([bad_id]), wall.clone()),
+        (json!([no_key]), wall.clone()),
+        (json!([]), json!({"status": "none"})),
+        (Value::Null, json!({"status": "none"})),
+    ] {
+        let f = Fake::new();
+        let mut item = one_login();
+        item["login"]["fido2Credentials"] = credentials.clone();
+        f.control(&json!({"items": [item]}));
+        assert_eq!(f.ask(vec!["passkey"]).await, want, "{credentials}");
+    }
+}
+
 #[tokio::test]
 async fn bad_output_fails_and_a_slow_cli_is_busy() {
     for (fields, want) in [
