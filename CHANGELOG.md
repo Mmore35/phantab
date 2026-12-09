@@ -3,6 +3,15 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.4 (unreleased)
+
+### Fixed
+- `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
+  as with a script that calls `location.replace()` at once: the wait looked only for the first
+  document's load. It now follows the document the page sends itself on to [64].
+- A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
+  the pageId it was kept as, so the page can still be read where it got to or closed [64].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added
@@ -23,11 +32,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   talking during an update [24].
 
 ### Fixed
-- `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
-  as with a script that calls `location.replace()` at once: the wait looked only for the first
-  document's load. It now follows the document the page sends itself on to [64].
-- A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
-  the pageId it was kept as, so the page can still be read where it got to or closed [64].
 - A sign-in that met a passkey request handed it to you even when that passkey was saved in your
   Bitwarden vault, so a site that asks for a passkey (GitHub's second step, say) waited on you. At
   `guardrails: parity` phantab now signs in with the vault's passkey through a virtual authenticator
