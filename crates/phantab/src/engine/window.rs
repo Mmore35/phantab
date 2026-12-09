@@ -27,11 +27,20 @@ use tokio::time::Instant;
 
 use super::record::Rec;
 use super::relay::Linked;
-use super::{Creating, Engine};
+use super::{Creating, Engine, RELOAD};
 use crate::bridge::{Profile, TabId};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::page_js::TITLE_IS;
 use crate::util::uuid_v4;
+
+/// How long an open waits for its page to load.
+const OPEN_WITHIN: Duration = Duration::from_secs(30);
+/// The least an open that re-attached after a detach still waits for its page, whatever is left of
+/// [`OPEN_WITHIN`].
+const REATTACH_WITHIN: Duration = Duration::from_secs(10);
+/// The opened page has left the start page, whose title is the token, and parsed: read through the
+/// prototype, as `title_is.js` does (SR-34).
+const LEFT_START: &str = "t=>{const g=k=>Object.getOwnPropertyDescriptor(Document.prototype,k).get.call(document);return g('title')!==t&&g('readyState')!=='loading'||'loading'}";
 
 /// A new hidden agent window and its page.
 #[derive(Debug)]
@@ -343,11 +352,96 @@ impl Engine {
             _ => None,
         };
         Self::prepare(&page).await?;
-        page.goto(url, Duration::from_secs(30)).await?;
-        if let Some(d) = self.creating_detached(key) {
-            return Err(EngineError(d));
+        let end = Instant::now() + OPEN_WITHIN;
+        let navigated = page.goto(url, OPEN_WITHIN).await;
+        if navigated.is_err() {
+            // Chrome fails the navigation's wait a moment before it reports the detach behind it.
+            let seen = Instant::now() + Duration::from_millis(500);
+            while self.creating_detached(key).is_none() && Instant::now() < seen {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
         }
+        let Some(detached) = self.creating_detached(key) else {
+            navigated?;
+            return Ok(native);
+        };
+        let within = end.saturating_duration_since(Instant::now()).max(REATTACH_WITHIN);
+        self.reattach_opening(key, token, &detached, linked, within).await?;
         Ok(native)
+    }
+
+    /// The page being opened detached, Chrome's answer to another extension's page in its tab (a
+    /// password manager's menu over the field a sign-in page focuses on load, as Shopify's admin does).
+    /// The open goes on, as [`Engine::recover`] does for a page already open: the window is a hidden
+    /// agent window, so the other extension's frames go and the tab is attached again; then the open
+    /// waits for the page to have left its start page and parsed. A menu put back by the focus that
+    /// `prepare` brings back detaches once more before the guard has emptied it, so it takes up to three
+    /// tries. `tab_ended` closed the detached link; a try's own link is closed by the next one, or by the
+    /// caller when the open fails. A failure is left as the creation's detach, which the caller reports
+    /// with the closed window.
+    async fn reattach_opening(
+        &self,
+        key: &(Profile, TabId),
+        token: &str,
+        detached: &str,
+        linked: &mut Option<Linked>,
+        within: Duration,
+    ) -> EngineResult<()> {
+        let (profile, tab) = (&key.0, key.1);
+        let fail = |message: String| {
+            if let Some(c) = self.st().creating.get_mut(key) {
+                c.detached = Some(message.clone());
+            }
+            EngineError(message)
+        };
+        let mut last = String::new();
+        for i in 0..3 {
+            if i > 0 {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            if let Some(c) = self.st().creating.get_mut(key) {
+                c.detached = None;
+            }
+            if let Some(p) = linked.take() {
+                self.close_link(&p.link);
+            }
+            if let Err(e) = self.bridge().op_in(profile, "clearForeignFrames", json!({ "tabId": tab })).await
+            {
+                let e = e.to_string();
+                return Err(fail(if e.contains("Unknown bridge operation") {
+                    format!("{detached} {RELOAD}")
+                } else {
+                    format!("{detached} Removing the other extension's frames failed: {e}")
+                }));
+            }
+            let tried = async {
+                let p = self.page_for(profile, tab, true).await?;
+                if let Some(c) = self.st().creating.get_mut(key) {
+                    c.route = Some(p.link.route);
+                }
+                let page = p.page.clone();
+                *linked = Some(p);
+                // A detach ends the screencast that keeps a hidden window rendering.
+                let _ = self.bridge().op_in(profile, "keepRendering", json!({ "tabId": tab })).await;
+                Self::prepare(&page).await?;
+                super::until(
+                    &page,
+                    "The opened page",
+                    LEFT_START,
+                    &[Value::String(token.to_owned())],
+                    within,
+                    None,
+                )
+                .await
+            }
+            .await;
+            last = match (tried, self.creating_detached(key)) {
+                (Ok(()), None) => return Ok(()),
+                (Err(e), None) => format!("{detached} Re-attaching failed: {}", e.0),
+                (_, Some(again)) => format!("{again} It came back after 3 re-attaches."),
+            };
+        }
+        Err(fail(last))
     }
 
     /// Whether the record's own window is a workspace window this engine hides itself (`OsHook`) and reads

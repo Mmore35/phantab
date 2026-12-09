@@ -3,6 +3,16 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.4 (unreleased)
+
+### Fixed
+- A page that focuses a field while it loads, as Shopify's admin sign-in does, could not be opened
+  hidden next to a password manager: the manager's menu over the field made Chrome detach the page
+  during the open, and the open closed its window and answered "The page was not opened and its window
+  was closed; open it again." every time. The open now removes the menu's frames, as a call on an open
+  page does, attaches again and goes on; a menu that comes back three times still ends the open as
+  before [PR].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added

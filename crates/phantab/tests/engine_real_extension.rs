@@ -654,6 +654,31 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
     assert_eq!(closed["closedOwnedTab"], json!(true), "{closed}");
     assert_eq!(window_of(child).await, None, "the popup went with the agent's window");
 
+    // A password manager's menu in the field a sign-in page focuses while it loads (Shopify's admin)
+    // detached the page during the open, which closed its window: "The page was not opened and its
+    // window was closed; open it again", every time. The open now clears the menu and goes on. The
+    // stand-in is loaded only for this step: later pages here have fields of their own.
+    let menu = browser
+        .connection()
+        .send(None, "Extensions.loadUnpacked", json!({ "path": phantab_testkit::foreign_extension_dir() }))
+        .await
+        .unwrap();
+    let menu_id = menu["id"].as_str().unwrap().to_owned();
+    let t = Instant::now();
+    let opened = rpc(&svc, "open", json!({ "url": fixtures.url("/engine/autofocus") }), "l4").await;
+    let menu_open_ms = ms(t);
+    let opened = opened.unwrap_or_else(|e| panic!("the open with a menu in its focused field failed: {e}"));
+    let page = opened["pageId"].as_str().unwrap().to_owned();
+    let snap = ok(&svc, "snapshot", json!({ "pageId": page })).await;
+    assert_eq!(snap["title"], json!("Autofocus fixture"), "{snap}");
+    let pages = ok(&svc, "pages", json!({})).await;
+    let listed = pages.as_array().unwrap().iter().find(|p| p["pageId"] == json!(page)).cloned();
+    assert!(listed.as_ref().is_some_and(|p| p["detached"].is_null()), "{pages}");
+    let closed = ok(&svc, "close", json!({ "pageId": page })).await;
+    assert_eq!(closed["closedOwnedTab"], json!(true), "{closed}");
+    browser.connection().send(None, "Extensions.uninstall", json!({ "id": menu_id })).await.unwrap();
+    eprintln!("lane4 menu: open {menu_open_ms} ms");
+
     // SR-76: a second profile, driven by name through the same calls. A second start with the same
     // user-data dir hands its command line to the running Chrome, which opens Profile 2 (made new) and
     // exits; that window's tab is the owner's own. Extensions.loadUnpacked loads into the last-active

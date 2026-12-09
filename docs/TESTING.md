@@ -461,7 +461,8 @@ not. No real third-party CAPTCHA is ever loaded.
 inserts, in a closed shadow root, an iframe of its own `overlay/menu.html`: the shape of a password
 manager's autofill menu, which makes Chrome detach the debugger. Query switches on the page URL:
 `?sticky` (the frame comes back after removal), `?reinit` (re-inserts on every mutation),
-`?autoclose=<ms>`. Load it next to the bridge with `Extensions.loadUnpacked`.
+`?autoclose=<ms>`. It runs from document start, so `engine/autofocus`, which focuses its field while it
+loads, gets the frame during the navigation. Load it next to the bridge with `Extensions.loadUnpacked`.
 
 ## 6. Writing a test
 - Browser tests: `let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };`

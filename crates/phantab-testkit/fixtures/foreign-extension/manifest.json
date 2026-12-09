@@ -4,6 +4,6 @@
   "version": "1.0.0",
   "default_locale": "en",
   "description": "Test stand-in for a password manager's inline autofill menu (Bitwarden 2026.10).",
-  "content_scripts": [{"matches": ["http://127.0.0.1/*"], "js": ["menu.js"]}],
+  "content_scripts": [{"matches": ["http://127.0.0.1/*"], "js": ["menu.js"], "run_at": "document_start"}],
   "web_accessible_resources": [{"matches": ["<all_urls>"], "resources": ["overlay/menu.html"], "use_dynamic_url": true}]
 }
