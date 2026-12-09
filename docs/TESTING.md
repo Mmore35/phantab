@@ -158,8 +158,12 @@ can take over an hour; on a warm cache one head takes about 7 minutes.
 
 **To run a gate in the background, use `scripts/gate-heads.sh`.** It takes check.sh's flags and
 one or more commits, starts them as one detached job in its own session, and returns at once. Each
-commit gets a log, a line in a status file, and an optional `--notify` command run per head. Two traps
-it closes:
+commit gets a log, a line in a status file, and an optional `--notify` command run per head. It
+refuses (exit 75) while another gate run in the repository is still going, from any worktree, until
+that run's status ends in DONE or nothing it started still runs: two at once load the machine enough to
+fail each other's timing-bound tests. Stop a run with `kill -- -<pid>` (its whole process group); a
+plain kill leaves its check.sh running. Other cargo runs it cannot see, so start a gate on a quiet
+machine. Two traps it closes:
 - A job started from a tool or terminal that ends its child processes when it exits (an automation
   harness, an editor's task runner) dies part way with nothing reported. A detached job outlives it.
 - On Apple silicon, a job whose parent is an x86_64 process (an Intel python, say) runs bash and

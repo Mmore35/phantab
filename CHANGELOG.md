@@ -37,6 +37,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   rename [58].
 - A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
   the pageId it was kept as, so the page can still be read where it got to or closed [64].
+- Two `scripts/gate-heads.sh` runs could go at once from different worktrees, and each failed the
+  other's timing-bound tests. It now refuses, with exit 75, while another run in the repository, or
+  anything it started, is still going [67].
 
 ## 0.6.3 (2026-12-09)
 
