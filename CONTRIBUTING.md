@@ -55,8 +55,11 @@ add `cargo install cargo-deny cargo-audit --locked` once.
 - In the background, or for several commits at once: `scripts/gate-heads.sh` with the same flags
   (`docs/TESTING.md` § 3).
 
-There is no CI on pushes or PRs. You run the gate on your platform; a maintainer runs the other
-platform's gate at the PR's head before merging.
+The `ci` workflow (`.github/workflows/ci.yml`) runs both at every push to a PR, on GitHub's runners:
+`scripts/check.sh` on Windows x64 and `scripts/check.sh --chrome --real-extension` on macOS. A PR merges
+when both of its jobs are green at the PR's head. A macOS job that fails only on a Chrome-lane case
+named in `docs/TESTING.md` § Traps gets one rerun, unless the PR changes what that case tests. A run
+by hand on that platform at the same head still counts for a job the workflow cannot run.
 
 ## What a PR should include
 - One change, described: what it fixes or adds, and why.
@@ -127,7 +130,8 @@ make an attested release (THREAT-MODEL R24), so keep that to the maintainers.
 - `--all-targets` builds the `phantab` and `phantab-cdp` libs with `test-seams` on (each one's self
   dev-dependency), so an item only test-seams code uses (an import, a helper) passes it and still
   fails the release build as unused.
-  Also run `cargo clippy --workspace --locked -- -D warnings` (no `--all-targets`) on both targets.
+  Also run `cargo clippy --workspace --locked -- -D warnings` (no `--all-targets`) on both targets;
+  `scripts/check.sh` runs it for the platform it is on.
 - Two worktrees sharing one `CARGO_TARGET_DIR` overwrite each other's crates (Cargo names a workspace
   member's artifacts without its path), and a newer build from the other tree can look fresh: errors
   name items your tree has (`cannot find function`). `touch` your changed `.rs` files and build again,

@@ -527,6 +527,9 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
     let unpacked = release::unzip(&zip, &step.dir.join("unpacked"), step.folder).map_err(counted)?;
     release::check_sums(&unpacked).map_err(counted)?;
     let program = unpacked.join(exe_name());
+    // The macOS bundle's zip records every file as 0644 (scripts/bundle-macos.sh), so `phantab` comes out
+    // of it not executable; install.sh marks it so for a first install, and this does for an update.
+    fsops::set_executable(&program).map_err(not_counted)?;
 
     let flags = install_flags(step.runtime).map_err(not_counted)?;
     keep_rollback(step.runtime, updates).map_err(not_counted)?;

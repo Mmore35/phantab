@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The local check, run on a build machine: Git Bash on Windows x64, bash on macOS arm64. It stands in
-# for the GitHub Actions ci.yml where Actions cannot run. docs/TESTING.md § 3 says which machine runs
-# what.
+# The merge gate's check: Git Bash on Windows x64, bash on macOS arm64. The `ci` workflow
+# (.github/workflows/ci.yml) runs it on a GitHub runner of each; a machine can run it by hand too.
+# docs/TESTING.md § 3 says which machine runs what.
 #
 #   scripts/check.sh                    format, lints, SR-58, cargo-deny, cargo-audit, tests, extension,
 #                                       the security lane (scripts/security-check.sh)
@@ -138,7 +138,7 @@ unsafe_check() {
     esac
   done
   [ "$nroots" -gt 0 ] || { echo "no crate roots found under crates/"; status=1; }
-  # ci.yml's '\bunsafe\s*(\{|fn\b|impl\b|extern\b|trait\b)' in POSIX classes: macOS's BSD grep may lack \b, \s.
+  # The removed ci.yml's '\bunsafe\s*(\{|fn\b|impl\b|extern\b|trait\b)' in POSIX classes: macOS's BSD grep may lack \b, \s.
   # The output is captured first: in a pipeline into `grep -v`, the first grep's error would be lost.
   local w='[^[:alnum:]_]' hits
   rc=0
@@ -196,6 +196,9 @@ if [ "$chrome" = 1 ]; then echo "PHANTAB_TEST_CHROME=$PHANTAB_TEST_CHROME"; else
 
 step "cargo fmt" cargo fmt --all --check
 step "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
+# Without --all-targets: test-seams is off, as in the release build, so an item only test-seams code
+# uses is reported unused here and nowhere else (CONTRIBUTING.md).
+step "cargo clippy, release build" cargo clippy --workspace --locked -- -D warnings
 step "SR-58 unsafe stays in phantab-window" unsafe_check
 step "SR-73 a release build has no test-seams" release_features_check
 
