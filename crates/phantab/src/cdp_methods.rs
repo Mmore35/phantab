@@ -466,7 +466,11 @@ mod tests {
         assert_eq!(parsed, SOURCE.matches('\'').count() / 2, "a quoted line the parser missed");
         for m in ALLOWED.iter() {
             let domain = m.split('.').next().unwrap_or_default();
-            assert!(["DOM", "Emulation", "Input", "Page", "Runtime", "Target"].contains(&domain), "{m}");
+            // `WebAuthn`: a sign-in's own virtual authenticator, on the tab it signs in (SR-93).
+            assert!(
+                ["DOM", "Emulation", "Input", "Page", "Runtime", "Target", "WebAuthn"].contains(&domain),
+                "{m}"
+            );
             assert!(!["Network", "Storage", "Fetch", "Browser", "Security"].contains(&domain), "{m}");
             assert!(!["Target.createBrowserContext", "Page.setDownloadBehavior"].contains(m), "{m}");
             assert!(!BROWSER_ONLY.contains(m), "{m} is browser-level; the relay must not carry it");
@@ -479,9 +483,21 @@ mod tests {
             !allowed("Network.enable") && devtools("Network.enable"),
             "a developer tool in the first part"
         );
+        // Only the commands a sign-in's own authenticator needs: none that reads a key back out.
+        let webauthn: Vec<&str> = ALLOWED.iter().copied().filter(|m| m.starts_with("WebAuthn.")).collect();
+        assert_eq!(
+            webauthn,
+            [
+                "WebAuthn.addCredential",
+                "WebAuthn.addVirtualAuthenticator",
+                "WebAuthn.disable",
+                "WebAuthn.enable",
+                "WebAuthn.removeVirtualAuthenticator",
+            ]
+        );
     }
 
-    /// SR-90, L1: the developer-tools part holds the four commands it names and none of the bans, and
+    /// SR-90, L1: the developer-tools part holds the commands it names and none of the bans, and
     /// its events are the service's [`phantab_cdp::DEVTOOLS_EVENTS`], never an `...ExtraInfo` one.
     #[test]
     fn the_developer_tools_part_is_exact_and_holds_no_cookie_command() {
@@ -497,7 +513,6 @@ mod tests {
             "Network.emulateNetworkConditions",
             "Network.enable",
             "Network.getResponseBody",
-            "Page.removeScriptToEvaluateOnNewDocument",
             "Runtime.terminateExecution",
             "Tracing.end",
             "Tracing.start",
