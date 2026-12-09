@@ -136,6 +136,14 @@ nvm's or Homebrew's newer node first for the run.
   runs that passed. `engine_chrome`'s `recording_traffic_is_counted` compares counts of Chrome's events
   within a tolerance. Both failed in a run beside other gates, and both passed alone five times out of
   five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's.
+- The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
+  case each time. Three cases have: the two above, and `verification`'s
+  `a_link_hands_the_check_to_another_device_and_opens_nothing_else`. The two `verification` ones fail
+  when the open's look at the page takes longer than the detector's call budget (`CALL_BUDGET`, 300 ms,
+  `engine/verify.rs`). The open then reports no check (`left: Null`, `right: "checking"`) and leaves it
+  to the next call, as designed. A macOS job that fails only on these cases gets one rerun at the same
+  head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. Any other failure, or the
+  same case failing twice, is the change's until shown otherwise.
 
 ## 3. Checks
 `scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have
