@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.4 (unreleased)
+
+### Fixed
+- A Bitwarden CLI test wrote over its copy of the fake `bw` in place and then started it again; on
+  macOS arm64, where the fake is a signed program, that start failed once. The copy is now replaced by
+  rename [58].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added
@@ -107,9 +114,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   without taking their keyboard, even from their own Chrome window, and fills the screen without being
   maximized. When something still covers it, its taskbar button flashes and the result says
   `onScreen: false`, with a `note` on what to tell the owner [34].
-- A Bitwarden CLI test wrote over its copy of the fake `bw` in place and then started it again; on
-  macOS arm64, where the fake is a signed program, that start failed once. The copy is now replaced by
-  rename [58].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
