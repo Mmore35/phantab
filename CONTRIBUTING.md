@@ -57,8 +57,8 @@ add `cargo install cargo-deny cargo-audit --locked` once.
 
 The `ci` workflow (`.github/workflows/ci.yml`) runs both at every push to a PR, on GitHub's runners:
 `scripts/check.sh` on Windows x64 and `scripts/check.sh --chrome --real-extension` on macOS. A PR merges
-when both of its jobs are green at the PR's head. A macOS job that fails only on a time-bound Chrome-lane
-case named in `docs/TESTING.md` § Traps gets one rerun, unless the PR changes what that case tests. A run
+when both of its jobs are green at the PR's head. A macOS job that fails only on a Chrome-lane case
+named in `docs/TESTING.md` § Traps gets one rerun, unless the PR changes what that case tests. A run
 by hand on that platform at the same head still counts for a job the workflow cannot run.
 
 ## What a PR should include
