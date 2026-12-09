@@ -373,7 +373,10 @@ Every test, in every lane:
    never printed; a test that needs them reads them from the temp `endpoint.json`.
 7. **Loopback only.** The fixture server binds `127.0.0.1` (and `[::1]` for the twin). Nothing goes to
    the network. `allowLoopback` (plain-HTTP sign-in on `127.0.0.1` and `localhost`) exists only in
-   test builds (SR-45).
+   test builds (SR-45). So is `testReleasesPasskeys` on a one-command provider config: the fake
+   provider stands in for the Bitwarden source and releases the fixture passkey
+   (`Lane::releasing_passkeys`); a shipped build ignores the key, and no command provider is asked for a
+   passkey there (THREAT-MODEL SR-93).
 8. **No OS passkey dialog.** A request that reaches Chrome's own `WebAuthn` with no authenticator of
    its own goes to the OS: Windows draws its passkey dialog on the owner's screen, even for a headless
    Chrome. A test page that asks for a passkey replaces `navigator.credentials.get` (or `.create`)
@@ -381,7 +384,9 @@ Every test, in every lane:
    only with an
    aborted signal and a CDP virtual authenticator (`WebAuthn.enable`, `addVirtualAuthenticator`) set
    on the page's own session before it loads. Never send `WebAuthn.disable` while the page can still
-   call it.
+   call it. `sign-in/passkey-site` keeps a stand-in that never answers, so only the sign-in's own
+   armed key (direct mode, after its authenticator is up) reaches the real one; its key is the fixture
+   key `phantab_testkit::sign_in::PASSKEY_KEY`, made for it alone.
 
 ## 5. Test kit: `crates/phantab-testkit`
 A dev-dependency of every crate with browser or service tests.
@@ -433,7 +438,7 @@ A dev-dependency of every crate with browser or service tests.
 | `/captcha-frame/*[?fixture=<key>]` | a stub page for captcha frame URLs, or the fixture page `<key>` there, so a stand-in check can sit at a provider-looking URL |
 | anything else | 404 `none` |
 
-### Fixture pages (182)
+### Fixture pages (183)
 | Group | Keys |
 |---|---|
 | engine | `engine/basic`, `engine/dialogs`, `engine/framed-task` (a task form in a frame, inside open shadow roots), `engine/task-form`, `engine/record` (a filled record beside password, card and code fields), `engine/framed-pay` (`engine/clobber-pay` in a frame), `engine/two-frames` (two `engine/one-frame` frames, one holding its controls only in an open shadow root), `engine/handoff`, `engine/login`, `engine/moves`, `engine/popup`, `engine/shots` (a page taller than the view, with a box in the document, one in an open shadow root, one in `engine/shot-frame`, a website frame, and one below the tall part), `engine/wait`, `engine/hover` (a menu that opens on CSS `:hover`), `engine/press` (a button that logs each pointer and mouse event of a press, trusted or not, and the click's point), `engine/drag` (a list sorted by mouse events), `engine/drag-covered` (that list under a clear submit button over the whole view, or with `?over=drop` over the drop item alone; with `later=1` the button shows on the first `mousemove`; with `slide=1` that `mousemove` covers the drop item with something clear for 600 ms and lays the button over the start at 300 ms), `engine/drag-html5` (the same list sorted by HTML5 drag and drop), `engine/upload` (a single and a multiple file input beside a text field), `engine/upload-frame` (`engine/upload` in another site's frame), `engine/history` (a page with an in-memory counter and a link on), `engine/resend` (a form that posts), `engine/devtools` (a page that logs an error, throws, fails two requests and is sent an httpOnly cookie, framing `engine/devtools-frame` from the twin site), `engine/measure` (a late picture that is the largest paint, a layout shift 300 ms after load, a fixed amount of computing inline and from a timer, and the `engine/devtools` cookie and header; `?late=<ms>` sets the picture's wait), `changes`, `navigates` |
@@ -441,7 +446,7 @@ A dev-dependency of every crate with browser or service tests.
 | sign-in, one step | `sign-in/one`, `framed`, `nested`, `crossframe`, `shadow`, `noform`, `outside`, `deep`, `react`, `jsaction`, `actionfield`, `landed`, `beside-signup` (beside a separate sign-up form, as Hacker News's login page), `signup-first` (below one), `linkbutton` (a sign-in submit beside one with its own `formaction`, as Craigslist's login) |
 | sign-in, steps | `userstep`, `passstep`, `passthencode`, `code`, `passthenkey`, `securitykey`, `codebeside`, `opensframe`, `inertpass`, `aca`, `aca-c`, `labelledby` (a Continue named only by `aria-labelledby`, as Amazon's email step) |
 | sign-in, refusals | `newpass`, `twopass`, `card`, `cardframe`, `cardonly`, `pay`, `subscribe`, `forgot-password`, `signup`, `blank`, `change`, `noform-signup`, `beside-loose`, `form-attr`, `framed-signup`, `beside-unmarked` (a new or second password that is not another sign-up form's) |
-| sign-in, walls | `passkey`, `passkey-ask`, `passkey-onload`, `captcha`, `captcha-frame`, `captcha-invisible`, `captcha-zero`, `captcha-hidden`, `captcha-offscreen`, `captcha-solved`, `captcha-unsolved`, `captcha-framed-solved`, `captcha-framed-unsolved`, `captcha-other-kind`, `captcha-shadow-solved`, `captcha-scrolled`, `captcha-shadow-scrolled`, `captcha-slotted-scrolled`, `captcha-rtl`, `captcha-inner-rtl`, `captcha-column-reverse`, `captcha-parked-long`, `captcha-parked-fixed`, `code-boxes`, `readonly`, `twobuttons`, `twosubmits`, `nobutton`, `otherform`, `ignores`, `aimframe`, `closedframe`, `overframe` |
+| sign-in, walls | `passkey`, `passkey-ask`, `passkey-onload`, `passkey-site` (a site that checks a passkey assertion against its fixture key; `?onload=1` asks as it loads), `captcha`, `captcha-frame`, `captcha-invisible`, `captcha-zero`, `captcha-hidden`, `captcha-offscreen`, `captcha-solved`, `captcha-unsolved`, `captcha-framed-solved`, `captcha-framed-unsolved`, `captcha-other-kind`, `captcha-shadow-solved`, `captcha-scrolled`, `captcha-shadow-scrolled`, `captcha-slotted-scrolled`, `captcha-rtl`, `captcha-inner-rtl`, `captcha-column-reverse`, `captcha-parked-long`, `captcha-parked-fixed`, `code-boxes`, `readonly`, `twobuttons`, `twosubmits`, `nobutton`, `otherform`, `ignores`, `aimframe`, `closedframe`, `overframe` |
 | verification | `verify/box`, `verify/shop`, `verify/wall`, `verify/autoclear`, `verify/never`, `verify/widget`, `verify/challenge-only`, `verify/captcha-word-title`, `verify/hold`, `verify/slider`, `verify/offscreen`, `verify/nested` (a check inside another frame), `verify/nested-widget`, `verify/checkpoint` (a site's own "I am human" box on a page of its links, as Amazon's), `verify/own-box` (that box in a contact form beside a newsletter box), `verify/remember` (a "Keep me signed in" box, not a check) |
 | sign-in, hazards | `leaves`, `plainhttp`, `getform`, `getshadow`, `echo`, `wrong`, `hides`, `moves`, `detaching`, `landsthendetaches`, `leak-dom`, `leak-hash`, `leak-url`, `clobber-base`, `clobber-id`, `clobber-get`, `clobber-doc`, `tamper`, `leak-clobber`, `unresolved`, `form-button`, `rerender` |
 | parity benchmark | `parity/signin`, `parity/signin2`, `parity/join` (`docs/PARITY.md`) |

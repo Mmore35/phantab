@@ -35,6 +35,7 @@ pub use handle::{Arg, JsHandle};
 pub use input::combo_keys;
 pub use page::{
     BoundingBox, DIALOG_MESSAGE_LIMIT, Dialog, FrameId, FrameInfo, History, HistoryEntry, MEASURE_WORLD,
-    PASSKEY_WATCH, Page, PageOptions, PasskeyAsks,
+    PASSKEY_DIRECT, PASSKEY_DIRECT_ON_LOAD, PASSKEY_WATCH, Page, PageOptions, PasskeyAsks, VirtualKey,
+    VirtualPasskey,
 };
 pub use transport::{RelayFuture, RelaySendFn, RelayTransport, SessionId, Transport, TransportEvent};

@@ -139,11 +139,18 @@ pub const POPUPS_AS_TABS: &str = "(() => { const open = window.open; \
 /// It runs in the main world, as [`POPUPS_AS_TABS`] does and for the same reason, so the page can
 /// forge the numbers. That only makes the engine hand the tab to the owner, which `browser_show` can
 /// do anyway (THREAT-MODEL SR-75).
+///
+/// `direct(true)` ([`PASSKEY_DIRECT`]) makes `navigator.credentials.get` and `.create` answer the
+/// browser's own methods, still counted, whatever was assigned over them, until `direct(false)` or the
+/// document ends: a sign-in that armed a virtual authenticator ([`Page::arm_passkey`]) sends the site's
+/// request to it, past a password manager's override (Bitwarden's would open its own pop-up). The page
+/// can call it too, which gives it nothing it lacks: `CredentialsContainer.prototype.get.call` reaches
+/// the same method (THREAT-MODEL SR-93).
 pub const PASSKEY_WATCH: &str = "(() => { try { \
     const C = window.CredentialsContainer, creds = window.navigator && navigator.credentials; \
     if (!C || !creds || Object.prototype.hasOwnProperty.call(window, '__phantabPasskeys')) return; \
     const apply = Reflect.apply, then = Promise.prototype.then, own = Object.prototype.hasOwnProperty; \
-    let asked = 0, pending = 0, answered = 0; \
+    let asked = 0, pending = 0, answered = 0, direct = false; const natives = {}; \
     const counted = (args) => { try { const o = args[0]; \
     return !!o && typeof o === 'object' && 'publicKey' in o && o.mediation !== 'conditional'; } \
     catch (e) { return false; } }; \
@@ -156,19 +163,25 @@ pub const PASSKEY_WATCH: &str = "(() => { try { \
     for (const name of ['get', 'create']) { \
     const d = Object.getOwnPropertyDescriptor(C.prototype, name); \
     if (!d || typeof d.value !== 'function') continue; \
-    Object.defineProperty(C.prototype, name, { value: watch(d.value), writable: d.writable, \
+    const native = natives[name] = watch(d.value); \
+    Object.defineProperty(C.prototype, name, { value: native, writable: d.writable, \
     enumerable: d.enumerable, configurable: d.configurable }); \
     let assigned = own.call(creds, name) ? watch(creds[name]) : undefined; \
     Object.defineProperty(creds, name, { configurable: true, enumerable: false, \
-    get() { return assigned !== undefined ? assigned : C.prototype[name]; }, \
+    get() { return direct ? native : assigned !== undefined ? assigned : C.prototype[name]; }, \
     set(v) { assigned = watch(v); } }); } \
     Object.defineProperty(window, '__phantabPasskeys', \
-    { value: Object.freeze({ read: () => ({ asked, pending, answered }) }) }); \
+    { value: Object.freeze({ read: () => ({ asked, pending, answered }), \
+    direct: (on) => { direct = on === true; return direct; } }) }); \
     } catch (e) {} })();";
 
 /// Reads [`PASSKEY_WATCH`]'s numbers in the frame's main world: `{asked, pending, answered}`, or
 /// `null` where the script is not running.
 pub const PASSKEY_READ: &str = "() => { const w = window.__phantabPasskeys; return w && typeof w.read === 'function' ? w.read() : null; }";
+
+/// Turns [`PASSKEY_WATCH`]'s direct mode on or off in the frame's main world; `true` once the mode is
+/// what was asked, `false` where the script is not running.
+pub const PASSKEY_DIRECT: &str = "(on) => { const w = window.__phantabPasskeys; return !!w && typeof w.direct === 'function' && w.direct(on) === on; }";
 
 /// The frame's passkey requests so far, as [`PASSKEY_WATCH`] counts them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -2314,6 +2327,9 @@ fn raced_script(function: &str, limit: Duration) -> (String, String) {
     );
     (wrapped, token)
 }
+
+mod virtual_key;
+pub use virtual_key::{PASSKEY_DIRECT_ON_LOAD, VirtualKey, VirtualPasskey};
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -248,6 +248,8 @@ pub struct Lane {
     serializer: Serializer,
     /// What `Host::echoed` was handed: the engine's redaction, which these lanes leave to the test.
     pub echoes: Arc<Mutex<Vec<Arc<Echo>>>>,
+    /// [`Host::passkeys`]: on, as the engine at its default `parity`.
+    passkeys: bool,
 }
 
 #[async_trait]
@@ -279,6 +281,10 @@ impl Host for Lane {
 
     fn echoed(&self, _record: &dyn SignInRecord, echo: Arc<Echo>) {
         self.echoes.lock().unwrap().push(echo);
+    }
+
+    fn passkeys(&self) -> bool {
+        self.passkeys
     }
 
     async fn end_leak(&self, record: &dyn SignInRecord) {
@@ -331,12 +337,29 @@ impl Lane {
             options: Self::test_options(),
             serializer: Serializer::default(),
             echoes: Arc::default(),
+            passkeys: true,
         }
     }
 
     /// Another engine on the same records (`new Engine(config, e.bridge, options)`).
     pub fn with(&self, provider: Option<Value>, options: Options) -> Lane {
         Lane { provider, options, ..self.clone() }
+    }
+
+    /// This engine with a provider that releases the fixture passkey (`testReleasesPasskeys`, test
+    /// builds only): the command provider stands in for the vault's Bitwarden source, the only one a
+    /// shipped build asks for a passkey.
+    pub fn releasing_passkeys(&self) -> Lane {
+        let mut provider = self.provider.clone();
+        if let Some(p) = provider.as_mut() {
+            p["testReleasesPasskeys"] = json!(true);
+        }
+        Lane { provider, ..self.clone() }
+    }
+
+    /// This engine with saved passkeys off, as under `guardrails: light` or `full`.
+    pub fn without_passkeys(&self) -> Lane {
+        Lane { passkeys: false, ..self.clone() }
     }
 
     pub fn get(&self, id: &str) -> Option<Arc<Rec>> {
@@ -396,7 +419,19 @@ impl Lane {
         self.adopt(page, owner, true).await
     }
 
-    /// `e.attach(owner, {tabId})` on a tab the owner opened.
+    /// [`Self::open`] counted as the engine's is, with no authenticator of the test's own: for a page
+    /// whose only way to the browser's `WebAuthn` is the sign-in's own armed key (`sign-in/passkey-site`).
+    pub async fn open_counted(&self, owner: &str, url: &str) -> Arc<Rec> {
+        let page = self
+            .browser
+            .new_page_with(PageOptions { watch_passkeys: true, ..PageOptions::default() })
+            .await
+            .unwrap();
+        page.goto(url, Duration::from_secs(30)).await.unwrap();
+        self.adopt(page, owner, true).await
+    }
+
+    /// `e.attach(owner, {tabId})` on a tab the owner opened: released, never closed, on a leak.
     pub async fn attach_owner_tab(&self, owner: &str, url: &str) -> Arc<Rec> {
         let page = self.browser.new_page().await.unwrap();
         page.goto(url, Duration::from_secs(30)).await.unwrap();
