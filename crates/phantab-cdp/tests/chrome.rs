@@ -1277,7 +1277,7 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
 /// THREAT-MODEL SR-93's arm and removal on a real tab. An armed key answers the main frame's request
 /// past a password manager's override that never answers (direct mode), and with the on-load script
 /// also on the tab's next document; once removed, the `WebAuthn` environment is off, direct mode is off
-/// and the next document starts without it. The key is a fresh P-256 key the page's WebCrypto makes, for
+/// and the next document starts without it. The key is a fresh P-256 key the page's `WebCrypto` makes, for
 /// `localhost` (an IP address cannot be an `rpId`). A safety authenticator is added before anything can
 /// reach Chrome's own `WebAuthn` again (see [`virtual_authenticator`]).
 async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
