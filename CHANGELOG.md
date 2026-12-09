@@ -108,6 +108,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
+- serde, serde_core and serde_derive 1.0.230: 1.0.229 was yanked, which failed the gate's cargo-deny and
+  cargo-audit steps on main [66].
 - serde_json 1.0.157, past RUSTSEC-2026-0649 (a `RawValue` read from a map skipped JSON validation;
   phantab turns `raw_value` on) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could
   overflow the stack; phantab parses what Chrome and pages send). Both failed the gate's cargo-deny and
