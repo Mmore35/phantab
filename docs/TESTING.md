@@ -124,6 +124,10 @@ nvm's or Homebrew's newer node first for the run.
 | `CARGO_TARGET_DIR` | cargo | keep parallel sessions apart |
 
 ### Traps
+- Merging main into a stack of branches can merge cleanly and still not compile: main moved a call
+  into a new file while a branch changed the function's arguments, so the moved copy keeps the old
+  call (the passkey path's `refusal` in PR 47's merge). Run `cargo clippy --workspace --all-targets`
+  on every level of the stack before pushing the merges, not only on the top.
 - Building a `git checkout-index` copy in the same CARGO_TARGET_DIR leaves test binaries pointing at
   the copy; after deleting it, `cargo clean -p <workspace crates>` before testing.
 - `cargo deny` and `cargo audit` fetch the RustSec advisory database on each run, so a tree that passed
