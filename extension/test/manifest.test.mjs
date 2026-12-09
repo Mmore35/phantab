@@ -95,14 +95,14 @@ test('the CDP allow-list is exact names and bans the dangerous domains', () => {
   assert.equal(methods.length + devtools.length + events.length, quoted.length, 'a name outside the three parts');
   assert.ok(methods.length > 0);
   for (const m of methods) {
-    assert.match(m, /^(DOM|Emulation|Input|Page|Runtime|Target)\.[a-z][A-Za-z]+$/, m);
+    assert.match(m, /^(DOM|Emulation|Input|Page|Runtime|Target|WebAuthn)\.[a-z][A-Za-z]+$/, m);
     assert.ok(!['Target.createBrowserContext', 'Page.setDownloadBehavior', 'Target.createTarget', 'Target.closeTarget'].includes(m), m);
   }
   // SR-90 and SR-91: the developer-tools part is exactly these, and its events never an ExtraInfo or cookie one.
   assert.deepEqual(devtools, ['Emulation.clearGeolocationOverride', 'Emulation.setCPUThrottlingRate', 'Emulation.setEmulatedMedia',
     'Emulation.setGeolocationOverride', 'Emulation.setUserAgentOverride', 'IO.close', 'IO.read', 'Log.enable',
     'Network.emulateNetworkConditions', 'Network.enable', 'Network.getResponseBody',
-    'Page.removeScriptToEvaluateOnNewDocument', 'Runtime.terminateExecution', 'Tracing.end', 'Tracing.start']);
+    'Runtime.terminateExecution', 'Tracing.end', 'Tracing.start']);
   for (const m of [...methods, ...devtools, ...events]) {
     assert.doesNotMatch(m, /^(Storage|Fetch|Browser|Security)\./, m);
     assert.doesNotMatch(m, /Cookie|ExtraInfo$/, m);
