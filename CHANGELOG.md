@@ -46,6 +46,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Two `scripts/gate-heads.sh` runs could go at once from different worktrees, and each failed the
   other's timing-bound tests. It now refuses, with exit 75, while another run in the repository, or
   anything it started, is still going [67].
+- The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
+  sync; in a loaded full test run the sync found the time spent and was skipped, and
+  `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
 
 ## 0.6.3 (2026-12-09)
 

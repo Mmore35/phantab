@@ -142,7 +142,11 @@ nvm's or Homebrew's newer node first for the run.
   both opens' time counts against the grace. On a machine at full CPU it cleared 4.7 to 6.4 s in, in
   runs that passed. `engine_chrome`'s `recording_traffic_is_counted` compares counts of Chrome's events
   within a tolerance. Both failed in a run beside other gates, and both passed alone five times out of
-  five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's.
+  five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's. Others
+  seen failing in a Windows full run at 100% CPU and passing alone at the same head: `verification`'s
+  `done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back`, the lib test
+  `engine::tests::a_failure_acts_on_a_reported_detach_and_wakes_on_one_that_comes_later` (a timing
+  bound), `signin_chrome`'s one case, and three `engine_chrome` cases timing out on `Page.navigate`.
 - The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
   case each time. Four cases have: the two above, `verification`'s
   `a_link_hands_the_check_to_another_device_and_opens_nothing_else`, and `engine_chrome`'s
