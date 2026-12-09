@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 use futures_util::FutureExt as _;
 use phantab::sign_in_guard::{clear_guard, iso, now_millis};
 use phantab::signin::{Phase, SignInRecord as _, check_call};
-use phantab_testkit::sign_in::{CODE, PASSWORD, USERNAME, find_leak, fixture_leak_forms};
+use phantab_testkit::sign_in::{
+    CODE, PASSKEY_ID, PASSKEY_KEY, PASSKEY_USER, PASSWORD, USERNAME, find_leak, fixture_leak_forms,
+    passkey_leak_forms,
+};
 use phantab_testkit::{RecordedRequest, skip_unless_chrome};
 use serde_json::{Value, json};
 use signin_support::{ALL_STATUSES, Fixture, Lane, Rec, Seen};
@@ -39,7 +42,8 @@ impl Cx {
     async fn sign_on(&self, lane: &Lane, r: &Rec, args: Value) -> Value {
         let result = lane.sign("a", &r.id, &args).await.unwrap();
         self.seen.note(&result);
-        assert!(find_leak(&result.to_string(), &fixture_leak_forms()).is_none(), "a value is in the result");
+        let forms = [fixture_leak_forms(), passkey_leak_forms()].concat();
+        assert!(find_leak(&result.to_string(), &forms).is_none(), "a value is in the result");
         if self.lane.has(&r.id) && r.phase() != Some(Phase::Unblanked) {
             let left = r.input_values().await;
             let status = &result["status"];
@@ -925,6 +929,219 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    // A saved passkey signs in where the host allows it (README § When a site wants your passkey,
+    // THREAT-MODEL SR-93): the fixture key for `localhost`, on `sign-in/passkey-site` on the localhost
+    // twin. The page's own stand-in never answers; only the sign-in's armed key does, and the page checks
+    // its assertion. The fake provider releases it only on `keyed`, as the vault's Bitwarden source does.
+    let saved = |user: &str, counter: u32| {
+        json!({"values": {"passkey": {"credentialId": PASSKEY_ID, "rpId": "localhost", "userHandle": user,
+            "privateKey": PASSKEY_KEY, "counter": counter}}})
+    };
+    let key_site = cx.fx.server.twin_url("/sign-in/passkey-site");
+    let said = "()=>[location.pathname, document.getElementById('said')?.textContent ?? null]";
+    let keyed = cx.lane.releasing_passkeys();
+    case!("a saved passkey signs in on its own site, asked for alone", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!((&asked[0]["want"], &asked[0]["urls"]), (&json!(["passkey"]), &json!([key_site])));
+        assert_eq!(cx.posts().len(), 0);
+        let forms = passkey_leak_forms();
+        for entry in walk(cx.fx.runtime.path()) {
+            if entry.file_name().is_some_and(|n| n == "provider.json") {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&entry).unwrap_or_default()).into_owned();
+            assert!(find_leak(&text, &forms).is_none(), "{} holds the key", entry.display());
+        }
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey the site turns down is the owner's wall again", async {
+        cx.fx.reset();
+        cx.control(&saved("b3RoZXI", 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        let [path, text] = r.eval_main(said).await.as_array().cloned().unwrap().try_into().unwrap();
+        assert_eq!((path, text), (json!("/sign-in/passkey-site"), json!("That passkey did not sign you in")));
+        cx.lane.close(&r).await;
+    });
+
+    case!("a saved passkey for another site never loads", async {
+        // 127.0.0.1 is not under `localhost`: the wall goes to the owner before anything is armed or
+        // pressed.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &cx.fx.url("passkey-site")).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 1);
+        assert_eq!(
+            r.eval_main(said).await,
+            json!(["/sign-in/passkey-site", ""]),
+            "the page was never pressed"
+        );
+        cx.lane.close(&r).await;
+    });
+
+    case!("a saved passkey that counts is the owner's to give", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 3));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(
+            r.eval_main(said).await,
+            json!(["/sign-in/passkey-site", ""]),
+            "the page was never pressed"
+        );
+        cx.lane.close(&r).await;
+    });
+
+    case!("a saved passkey answers a request the page made as it loaded, after one GET reload", async {
+        // The page asked before any key was armed; Chrome does not move a waiting request, so the
+        // sign-in arms first and opens the page's own URL again.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let onload = format!("{key_site}?onload=1");
+        let r = cx.lane.open_counted("a", &onload).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(
+            (&asked[0]["want"], &asked[0]["urls"]),
+            (&json!(["passkey"]), &json!([key_site])),
+            "the URL without its query"
+        );
+        assert_eq!(cx.posts().len(), 0, "nothing posted, the reload included");
+        cx.lane.close(&r).await;
+    });
+
+    // Opened again only where a GET shows the same page and the request is the page's own, made as it
+    // loaded: otherwise the reload would throw the page's state or request away.
+    let post_to = "(to)=>{ const f = document.createElement('form'); f.method = 'post'; f.action = to; \
+        document.body.append(f); f.submit(); return true; }";
+    let submit = |to: &str| format!("()=>({post_to})({})", json!(to));
+    case!(
+        "a passkey request the page made after it loaded is the owner's: no reload, nothing asked",
+        async {
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let r = cx.lane.open_counted("a", &key_site).await;
+            r.wait_loaded("/sign-in/passkey-site").await;
+            // The page's own button, pressed as the agent would: its request waits on the stand-in.
+            r.eval_main("()=>{ window.kept = 1; document.querySelector('button').click(); return true; }")
+                .await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.requests().len(), 0);
+            assert_eq!(
+                r.eval_main("()=>window.kept ?? null").await,
+                json!(1),
+                "the page was not opened again"
+            );
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
+        "a passkey request a frame made as it loaded is the owner's: the page is not opened again",
+        async {
+            // Only the main frame goes direct, and a frame's own load may follow a step taken in it.
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let r = cx.lane.open_counted("a", &key_site).await;
+            r.wait_loaded("/sign-in/passkey-site").await;
+            r.eval_main(
+                "()=>{ window.kept = 1; const f = document.createElement('iframe'); \
+             f.src = '/sign-in/passkey-site?onload=1'; document.body.append(f); return true; }",
+            )
+            .await;
+            let framed = "()=>{ try { return document.querySelector('iframe').contentWindow.__phantabPasskeys.read(); } \
+            catch (e) { return null; } }";
+            for _ in 0..50 {
+                if r.eval_main(framed).await["pending"] == json!(1) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(r.eval_main(framed).await["loading"], json!(1), "the frame asked as it loaded");
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.requests().len(), 0);
+            assert_eq!(
+                r.eval_main("()=>window.kept ?? null").await,
+                json!(1),
+                "the page was not opened again"
+            );
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!("a passkey page a form's POST showed is not opened again, even when it asks as it loads", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main(&submit("/post/topasskey?onload=1")).await;
+        r.wait_loaded("/post/topasskey").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(cx.posts().len(), 1, "the form was sent once, and its page never loaded again");
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey page a redirect brought after a form's POST is opened again and signs in", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main(&submit("/redirect?status=303&to=%2Fsign-in%2Fpasskey-site%3Fonload%3D1")).await;
+        r.wait_loaded("/sign-in/passkey-site").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        assert_eq!(cx.requests().len(), 1);
+        assert_eq!(cx.posts().len(), 1, "the form was sent once");
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey reload that lands elsewhere is the owner's wall", async {
+        // The address the page shows now redirects (a step that expired): nothing is observed there.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?onload=1")).await;
+        r.eval_main(
+            "()=>{ history.replaceState(null, '', '/redirect?to=%2Fsign-in%2Flanded'); return true; }",
+        )
+        .await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 1);
+        cx.lane.close(&r).await;
+    });
+
+    case!("a command provider that does not release passkeys is never asked for one", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        assert_eq!(cx.sign(&r).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/passkey-site", ""]));
+        cx.lane.close(&r).await;
+    });
+
+    case!(
+        "with saved passkeys off (guardrails light or full) the wall is handed over, nothing asked",
+        async {
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let off = keyed.without_passkeys();
+            let r = cx.lane.open_counted("a", &key_site).await;
+            assert_eq!(cx.sign_on(&off, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.requests().len(), 0);
+            assert_eq!(r.eval_main(said).await, json!(["/sign-in/passkey-site", ""]));
+            cx.lane.close(&r).await;
+        }
+    );
+
     case!("A->C->A framing names C to the provider", async {
         cx.fx.reset();
         cx.control(&json!({"wallIfUrl": "localhost"}));
@@ -1395,7 +1612,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             let signed = cx.sign(&r).await;
             cx.echoed(&r, &signed).await;
             cx.lane.close(&r).await;
-            let forms = fixture_leak_forms();
+            let forms = [fixture_leak_forms(), passkey_leak_forms()].concat();
             let results = cx.seen.results.lock().unwrap().join("\n");
             assert!(find_leak(&results, &forms).is_none(), "tool results hold a value");
             let mut searched = 0;

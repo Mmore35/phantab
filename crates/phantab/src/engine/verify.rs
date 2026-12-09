@@ -1105,10 +1105,10 @@ mod tests {
     #[test]
     fn a_passkey_hand_off_ends_when_the_page_has_its_answer_or_moves_on() {
         use phantab_cdp::PasskeyAsks;
-        let asks = |asked, pending, answered| Some(PasskeyAsks { asked, pending, answered });
+        let asks = |asked, pending, answered| Some(PasskeyAsks { asked, pending, answered, loading: 0 });
         let from = PasskeyFrom {
             url: "https://a.example/login".into(),
-            asks: PasskeyAsks { asked: 1, pending: 1, answered: 0 },
+            asks: PasskeyAsks { asked: 1, pending: 1, answered: 0, loading: 0 },
         };
         let here = "https://a.example/login";
         // Waiting, or the pop-up closed with no answer: still the owner's.

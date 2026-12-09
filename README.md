@@ -65,9 +65,9 @@ has the test and the recorded runs, so you can run it yourself.
   unchanged fields left out. phantab never turns on Chrome's audit event stream, and turns on its
   network and console streams, most of a heavy page's protocol traffic, only for a page whose agent
   asks for them with the developer tools (below).
-- **It knows when to stop.** Human checks and passkeys are never answered for you: phantab shows you
-  the page and waits. Optional guardrails ask for your confirmation before payments, password changes
-  and deletions.
+- **It knows when to stop.** Human checks are never answered for you, nor passkeys outside your vault:
+  phantab shows you the page and waits. Optional guardrails ask for your confirmation before payments,
+  password changes and deletions.
 - **Passwords stay out of the conversation.** `browser_sign_in` fills a saved login from Bitwarden or
   your own provider command, and the agent never sees the password. `browser_sign_up` makes a new
   account's password, saves it in Bitwarden and types it in, unseen too.
@@ -268,9 +268,9 @@ a page it reads, it can do as you, on every site you are signed in to. Read this
   content scripts and nothing a web page can message. It is loaded unpacked, so Chrome does not review
   or update it; you install each version yourself.
 - **What it protects.** The service listens only on 127.0.0.1, behind a random token; saved logins are
-  filled without the agent ever seeing a password; human checks and passkeys are left to you. The full
-  model, its open risks included, is `docs/THREAT-MODEL.md`; a security audit and its open findings are
-  in `docs/SECURITY-AUDIT-2026-11.md`. Report a vulnerability privately: `SECURITY.md`.
+  filled without the agent ever seeing a password; human checks, and passkeys not saved in your vault,
+  are left to you. The full model, its open risks included, is `docs/THREAT-MODEL.md`; a security audit
+  and its open findings are in `docs/SECURITY-AUDIT-2026-11.md`. Report a vulnerability privately: `SECURITY.md`.
 
 ## When a site asks if you're human
 The page pops up after a few seconds so you can do the check, and hides itself once it clears. The agent
@@ -295,9 +295,17 @@ pages; they neither stop a sign-in nor pop the page up. A check you have solved 
 page, so once its own response field is filled the sign-in goes on.
 
 ## When a site wants your passkey
-A sign-in that meets a passkey request shows you the page at once, and the agent tells you in one line.
+With `guardrails` at `parity` (the default), a sign-in that meets a passkey request and finds that
+passkey saved in your vault uses it, for that site and that one sign-in, and takes it out of Chrome again
+straight after. Your vault unlock stands in for Windows Hello or Touch ID there (`docs/THREAT-MODEL.md`
+SR-93). A request the page made as it loaded is answered by loading the page once more; one it made
+later, or on a page a form sent, cannot be answered without throwing the page away, so that one is
+yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
+`guardrails` at `light` or `full`) it shows you the page at once, and the agent tells you in one line.
 Confirm it in the pop-up (Bitwarden, Windows Hello or Touch ID); the page hides itself again once the site has
-its answer, and the agent goes on. phantab never answers a passkey request itself.
+its answer, and the agent goes on. Only a passkey saved in your vault is ever used for you: Windows
+Hello, your phone or a security key answer only when you confirm them. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
+does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
 
 ## When an agent makes an account for you
 Ask it to, and it fills in the form; phantab makes the password, saves it in your Bitwarden first, then
@@ -378,7 +386,7 @@ Reasons, by status:
 
 | Status | Reason | What it means |
 |---|---|---|
-| `wall` | `passkey` | The site asks for a passkey. Only the owner can give one. |
+| `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). |
 | `wall` | `captcha` | The page shows a human check. |
 | `wall` | `code-not-saved` | The page asks for a one-time code and the saved login holds no authenticator key. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |
