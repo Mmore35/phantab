@@ -236,7 +236,7 @@ Each maps to a numbered requirement.
   the process memory goes away with it, and core dumps are off. The panic hook prints the location,
   not the payload. SR-59.
 - **cargo-deny and cargo-audit.** Advisories, licences, bans and sources are checked by
-  `scripts/check.sh`, run by hand before each merge and each release; `scripts/release.sh` refuses to
+  `scripts/check.sh`, run before each merge (by the `ci` workflow, on both platforms) and each release; `scripts/release.sh` refuses to
   build while either fails. Nothing checks them on a schedule any more. SR-55, SR-56.
 - **unsafe.** Only in `phantab-window`'s OS modules, each block with `// SAFETY:`. SR-58.
 - **Runtime dir permissions.** Windows: a protected DACL for the owner SID and SYSTEM only, and a
@@ -535,7 +535,7 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   moved since it was recorded is refused. *L5: an unrelated Chrome window at the same rect is restored
   and never activated.*
   phantab status: the L5 test (`crates/phantab-window/tests/window_lane.rs`) no longer runs
-  automatically. There is no CI, it is Windows-only (on the Mac it passes without running), and it opens
+  automatically. The `ci` workflow's Windows job runs `scripts/check.sh` without `--chrome`, the lane is Windows-only (on the Mac it passes without running), and it opens
   real Chrome windows, so it is not run on a desktop in use. It runs only by hand, with `scripts/check.sh
   --chrome` on a spare Windows machine or a Windows desktop session where pop-ups are OK. SR-25's L5
   check is in the same lane.
@@ -1606,16 +1606,16 @@ they apply; these are its own.
   `unmaintained = "all"`, `unsound = "all"`; vulnerabilities always fail. Each `ignore` entry carries a
   reason and a review date. Only crates.io; no git dependencies; no wildcards. *L1
   (`scripts/check.sh`; `scripts/release.sh`, which refuses to build).*
-  phantab status: `deny.toml` is set, and `cargo deny check` passes (cargo-deny 0.20.2) with one exception: RUSTSEC-2026-0543 (chrono is unmaintained; not a vulnerability), ignored because rmcp requires chrono (its timestamps, and schemars' `chrono04` schema impls that rmcp's `server` feature turns on), phantab calls none of it, and no rmcp release is without it; review by 2027-02-17. The same id is ignored for cargo-audit in `.cargo/audit.toml` (SR-56). There is no CI, so nothing runs this on a PR by itself, and there is no longer a weekly scheduled advisory re-check: a RUSTSEC entry published after the last change is caught only when someone runs `scripts/check.sh` or `scripts/release.sh`. `release.sh` refuses to build while it fails or cargo-deny is not installed; `check.sh` reports a missing cargo-deny as INCOMPLETE (exit 2), not a pass.
+  phantab status: `deny.toml` is set, and `cargo deny check` passes (cargo-deny 0.20.2) with one exception: RUSTSEC-2026-0543 (chrono is unmaintained; not a vulnerability), ignored because rmcp requires chrono (its timestamps, and schemars' `chrono04` schema impls that rmcp's `server` feature turns on), phantab calls none of it, and no rmcp release is without it; review by 2027-02-17. The same id is ignored for cargo-audit in `.cargo/audit.toml` (SR-56). The `ci` workflow runs it through `scripts/check.sh` on a Windows and a macOS runner at every push to a PR and to main, but there is no longer a weekly scheduled advisory re-check: a RUSTSEC entry published after the last change is caught only at the next push, or when someone runs `scripts/check.sh` or `scripts/release.sh`. `release.sh` refuses to build while it fails or cargo-deny is not installed; `check.sh` reports a missing cargo-deny as INCOMPLETE (exit 2), not a pass.
 - **SR-56** Releases build with `--locked` and the pinned toolchain. `cargo audit --deny warnings`
   runs before the release build as a second source. The extension's packages install with `npm ci
   --ignore-scripts`, so no package's install script runs (none has one). `npm audit
   --audit-level=high`, dev packages included, fails the release: every package is a dev one, and the
-  TypeScript compiler writes the shipped JS. The release workflow names every action it runs by full
+  TypeScript compiler writes the shipped JS. The workflows name every action they run by full
   commit, never by a tag that can be moved (`tests/install.rs`,
   `workflows_name_every_action_by_its_commit`). *L1 (`scripts/release.sh`, which refuses to build; also
   `scripts/check.sh`).*
-  phantab status: `scripts/release.sh` refuses to build while either audit fails or cargo-audit is not installed, and `scripts/check.sh` runs both (a missing cargo-audit is a skip there, reported INCOMPLETE, exit 2). Both are run by hand; nothing runs them by itself. Both pass (cargo-audit 0.22.2), cargo-audit with one exception in `.cargo/audit.toml`: RUSTSEC-2026-0543 (chrono is unmaintained), for the reason SR-55 gives; review by 2027-02-17. `release.sh` also refuses build settings from outside the repo (`RUSTFLAGS`, `CARGO_PROFILE_RELEASE_*`, a `[build]` or `[profile]` in a cargo config) and records `rustc -vV` and the linker's version in its build-info.
+  phantab status: `scripts/release.sh` refuses to build while either audit fails or cargo-audit is not installed, and `scripts/check.sh` runs both (a missing cargo-audit is a skip there, reported INCOMPLETE, exit 2). The `ci` workflow runs both through `scripts/check.sh` on a Windows and a macOS runner at every push to a PR and to main; as for SR-55, there is no weekly scheduled re-check. Both pass (cargo-audit 0.22.2, the version the Windows jobs of `ci.yml` and `release.yml` install by a pinned digest: bump it there and here together), cargo-audit with one exception in `.cargo/audit.toml`: RUSTSEC-2026-0543 (chrono is unmaintained), for the reason SR-55 gives; review by 2027-02-17. `release.sh` also refuses build settings from outside the repo (`RUSTFLAGS`, `CARGO_PROFILE_RELEASE_*`, a `[build]` or `[profile]` in a cargo config) and records `rustc -vV` and the linker's version in its build-info.
 - **SR-57** The shipped extension holds only first-party compiled code and the manifest: no
   third-party runtime package. *L1: `dist/` file list and import check.*
 - **SR-58** `unsafe` appears only in `phantab-window`'s OS modules, each block with `// SAFETY:`;

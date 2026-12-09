@@ -30,6 +30,16 @@ class FakePort {
   disconnect() { this.disconnected = true; this.onDisconnect.fire(this); }
 }
 
+// Chrome ends a service worker before it starts the next. Here an earlier copy of the worker lives on,
+// with its real timers still pending, and its calls reach whichever fake is the global `chrome` by then:
+// a reconnect 1 s after its test ended took a later test's port (`fake.port`), so that test's ops went to
+// the old worker, and failed on a slow runner only. A call from any copy but the newest (its module URL,
+// `?worker=N`, is in the stack) gets no answer, as from a worker Chrome ended.
+const stale = () => {
+  const m = /[?&]worker=(\d+)/.exec(new Error().stack ?? '');
+  return m !== null && Number(m[1]) !== generation;
+};
+
 /** Lets microtasks and promise chains in the worker run to completion. */
 export async function settle(rounds = 5) { for (let i = 0; i < rounds; i++) await tick(); }
 
@@ -69,6 +79,7 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
   const ports = [];
   const overrides = {};
   const call = (name, impl) => async (...args) => {
+    if (stale()) return new Promise(() => {});
     record(name, ...args);
     if (overrides[name]) return overrides[name](...args);
     return impl(...args);
@@ -102,6 +113,7 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
       getManifest: () => ({ version: '0.1.0' }),
       getURL: path => `chrome-extension://${EXTENSION_ID}/${path}`,
       connectNative(host) {
+        if (stale()) return new FakePort(host); // linked to nothing, and not this test's port
         record('runtime.connectNative', host);
         if (state.connectFailures > 0) { state.connectFailures--; throw Error('Specified native messaging host not found.'); }
         const port = new FakePort(host);

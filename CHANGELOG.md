@@ -22,6 +22,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The install record now holds the installed version and which client each config file is, so an
   update can reinstall the same way [49].
 
+### Changed
+- The merge gate runs in the new `ci` workflow at every push to a PR: `scripts/check.sh` on a GitHub
+  Windows runner and `scripts/check.sh --chrome --real-extension` on a GitHub macOS runner, so a merge no
+  longer waits for a maintainer's Windows PC or Mac, and PRs are gated side by side (`docs/TESTING.md` § 3)
+  [69].
+
 ### Fixed
 - A page that focuses a field while it loads, as Shopify's admin sign-in does, could not be opened
   hidden next to a password manager: the manager's menu over the field made Chrome detach the page
