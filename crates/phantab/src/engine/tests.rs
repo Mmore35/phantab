@@ -1711,7 +1711,7 @@ async fn an_open_detached_by_another_extensions_menu_clears_it_and_goes_on() {
 }
 
 #[tokio::test]
-async fn an_open_whose_menu_keeps_coming_back_or_cannot_be_cleared_is_closed() {
+async fn an_open_whose_menu_keeps_coming_back_or_cannot_be_cleared_or_reattached_is_closed() {
     let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
     let e = &f.engine;
     detach_on_open(&ext);
@@ -1746,6 +1746,24 @@ async fn an_open_whose_menu_keeps_coming_back_or_cannot_be_cleared_is_closed() {
     });
     let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
     assert!(message.contains(&format!("{RELOAD} The page was not opened")), "{message}");
+    assert!(ext.closed(11).await);
+    assert!(e.st().creating.is_empty());
+
+    // A re-attach that fails with no detach behind it is not tried again.
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open(&ext);
+    let inner = std::mem::take(&mut *ext.handler.lock().unwrap()).unwrap();
+    let attaches = AtomicU32::new(0);
+    ext.set_handler(move |op, args| {
+        if op == "attach" && attaches.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Some(Err("refused".to_owned()));
+        }
+        inner(op, args)
+    });
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(message.contains("Re-attaching failed: refused The page was not opened"), "{message}");
+    assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 1);
     assert!(ext.closed(11).await);
     assert!(e.st().creating.is_empty());
 }

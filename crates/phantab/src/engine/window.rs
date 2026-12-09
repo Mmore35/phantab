@@ -27,16 +27,16 @@ use tokio::time::Instant;
 
 use super::record::Rec;
 use super::relay::Linked;
-use super::{Creating, Engine, RELOAD};
+use super::{Creating, Engine, PAGE_TEXT_LIMIT, RELOAD, cut};
 use crate::bridge::{Profile, TabId};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::page_js::TITLE_IS;
-use crate::util::uuid_v4;
+use crate::util::{js_string, truthy, uuid_v4};
 
 /// How long an open waits for its page to load.
 const OPEN_WITHIN: Duration = Duration::from_secs(30);
-/// The least an open that re-attached after a detach still waits for its page, whatever is left of
-/// [`OPEN_WITHIN`].
+/// The least an open that re-attaches after a detach still has for its page, whatever is left of
+/// [`OPEN_WITHIN`]; one deadline for all its tries.
 const REATTACH_WITHIN: Duration = Duration::from_secs(10);
 /// The opened page has left the start page, whose title is the token, and parsed: read through the
 /// prototype, as `title_is.js` does (SR-34).
@@ -355,37 +355,42 @@ impl Engine {
         let end = Instant::now() + OPEN_WITHIN;
         let navigated = page.goto(url, OPEN_WITHIN).await;
         if navigated.is_err() {
-            // Chrome fails the navigation's wait a moment before it reports the detach behind it.
-            let seen = Instant::now() + Duration::from_millis(500);
-            while self.creating_detached(key).is_none() && Instant::now() < seen {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
+            self.await_detach_report(key).await;
         }
         let Some(detached) = self.creating_detached(key) else {
             navigated?;
             return Ok(native);
         };
-        let within = end.saturating_duration_since(Instant::now()).max(REATTACH_WITHIN);
-        self.reattach_opening(key, token, &detached, linked, within).await?;
+        let end = end.max(Instant::now() + REATTACH_WITHIN);
+        self.reattach_opening(key, token, &detached, linked, end).await?;
         Ok(native)
+    }
+
+    /// Chrome fails a command a moment before it reports the detach behind it: waits up to 500 ms for
+    /// the creating tab's detach.
+    async fn await_detach_report(&self, key: &(Profile, TabId)) {
+        let seen = Instant::now() + Duration::from_millis(500);
+        while self.creating_detached(key).is_none() && Instant::now() < seen {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
     }
 
     /// The page being opened detached, Chrome's answer to another extension's page in its tab (a
     /// password manager's menu over the field a sign-in page focuses on load, as Shopify's admin does).
     /// The open goes on, as [`Engine::recover`] does for a page already open: the window is a hidden
     /// agent window, so the other extension's frames go and the tab is attached again; then the open
-    /// waits for the page to have left its start page and parsed. A menu put back by the focus that
-    /// `prepare` brings back detaches once more before the guard has emptied it, so it takes up to three
-    /// tries. `tab_ended` closed the detached link; a try's own link is closed by the next one, or by the
-    /// caller when the open fails. A failure is left as the creation's detach, which the caller reports
-    /// with the closed window.
+    /// waits, until `end`, for the page to have left its start page and parsed. A menu put back by the
+    /// focus that `prepare` brings back detaches once more before the guard has emptied it, so a detach
+    /// takes up to three tries; any other failure ends the open. `tab_ended` closed the detached link; a
+    /// try's own link is closed by the next one, or by the caller when the open fails. A failure is
+    /// left as the creation's detach, which the caller reports with the closed window.
     async fn reattach_opening(
         &self,
         key: &(Profile, TabId),
         token: &str,
         detached: &str,
         linked: &mut Option<Linked>,
-        within: Duration,
+        end: Instant,
     ) -> EngineResult<()> {
         let (profile, tab) = (&key.0, key.1);
         let fail = |message: String| {
@@ -394,7 +399,8 @@ impl Engine {
             }
             EngineError(message)
         };
-        let mut last = String::new();
+        let mut again = detached.to_owned();
+        let mut scan: Option<String> = None;
         for i in 0..3 {
             if i > 0 {
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -405,14 +411,23 @@ impl Engine {
             if let Some(p) = linked.take() {
                 self.close_link(&p.link);
             }
-            if let Err(e) = self.bridge().op_in(profile, "clearForeignFrames", json!({ "tabId": tab })).await
-            {
-                let e = e.to_string();
-                return Err(fail(if e.contains("Unknown bridge operation") {
-                    format!("{detached} {RELOAD}")
-                } else {
-                    format!("{detached} Removing the other extension's frames failed: {e}")
-                }));
+            match self.bridge().op_in(profile, "clearForeignFrames", json!({ "tabId": tab })).await {
+                Ok(v) => {
+                    scan = v
+                        .get("errors")
+                        .and_then(|e| e.get(0))
+                        .filter(|e| truthy(e))
+                        // The extension's words for a failure inside the page (SR-32).
+                        .map(|e| cut(&js_string(Some(e)), PAGE_TEXT_LIMIT));
+                }
+                Err(e) => {
+                    let e = e.to_string();
+                    return Err(fail(if e.contains("Unknown bridge operation") {
+                        format!("{detached} {RELOAD}")
+                    } else {
+                        format!("{detached} Removing the other extension's frames failed: {e}")
+                    }));
+                }
             }
             let tried = async {
                 let p = self.page_for(profile, tab, true).await?;
@@ -429,19 +444,25 @@ impl Engine {
                     "The opened page",
                     LEFT_START,
                     &[Value::String(token.to_owned())],
-                    within,
+                    end.saturating_duration_since(Instant::now()),
                     None,
                 )
                 .await
             }
             .await;
-            last = match (tried, self.creating_detached(key)) {
+            if tried.is_err() {
+                self.await_detach_report(key).await;
+            }
+            match (tried, self.creating_detached(key)) {
                 (Ok(()), None) => return Ok(()),
-                (Err(e), None) => format!("{detached} Re-attaching failed: {}", e.0),
-                (_, Some(again)) => format!("{again} It came back after 3 re-attaches."),
-            };
+                (Err(e), None) => {
+                    return Err(fail(format!("{detached} Re-attaching failed: {}", e.0)));
+                }
+                (_, Some(d)) => again = d,
+            }
         }
-        Err(fail(last))
+        let why = scan.map(|s| format!(" Removing it failed in the page: {s}.")).unwrap_or_default();
+        Err(fail(format!("{again} It came back after 3 re-attaches.{why}")))
     }
 
     /// Whether the record's own window is a workspace window this engine hides itself (`OsHook`) and reads
