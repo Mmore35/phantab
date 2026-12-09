@@ -1248,13 +1248,13 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
         page.evaluate_main(&main, native, vec![phantab_cdp::Arg::Value(extra)]).await.unwrap()
     };
     assert_eq!(call(json!({})).await, json!("AbortError"));
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 1, pending: 0, answered: 0 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 1, pending: 0, answered: 0, loading: 0 }));
     // Autofill asks nothing until the owner picks a passkey; a request with no `publicKey` is not one.
     assert_eq!(call(json!({"mediation": "conditional"})).await, json!("AbortError"));
     let plain = "async () => { try { await navigator.credentials.get({ signal: AbortSignal.abort() }); } \
         catch (e) { return e.name; } }";
     assert_eq!(page.evaluate_main(&main, plain, vec![]).await.unwrap(), json!("AbortError"));
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 1, pending: 0, answered: 0 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 1, pending: 0, answered: 0, loading: 0 }));
 
     // A Bitwarden-like override: it binds what is there, assigns its own, and answers later.
     let manager = "() => { const fallback = navigator.credentials.get.bind(navigator.credentials); \
@@ -1263,10 +1263,10 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
         window.got = navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) } }); \
         return typeof navigator.credentials.get; }";
     assert_eq!(page.evaluate_main(&main, manager, vec![]).await.unwrap(), json!("function"));
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 1, answered: 0 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 1, answered: 0, loading: 0 }));
     let released = "async () => { window.release(); return (await window.got).id; }";
     assert_eq!(page.evaluate_main(&main, released, vec![]).await.unwrap(), json!("fake"), "passed through");
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
 
     // A fresh iframe's initial about:blank gets the script too, with its own numbers.
     let framed = "async () => { const f = document.body.appendChild(document.createElement('iframe')); \
@@ -1275,15 +1275,83 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
         return w.__phantabPasskeys.read(); }";
     assert_eq!(
         page.evaluate_main(&main, framed, vec![]).await.unwrap(),
-        json!({"asked": 1, "pending": 0, "answered": 0})
+        json!({"asked": 1, "pending": 0, "answered": 0, "loading": 0})
     );
-    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1 }));
+    assert_eq!(asks().await, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
     page.close().await.unwrap();
 
     // Off by default: nothing is counted, and the read says so.
     let page = browser.new_page().await.unwrap();
     page.goto(&format!("{}/", fx.parent), NAV).await.unwrap();
     assert_eq!(page.passkey_asks(&page.main_frame().unwrap()).await.unwrap(), None);
+    page.close().await.unwrap();
+}
+
+/// THREAT-MODEL SR-93's arm and removal on a real tab. An armed key answers the main frame's request
+/// past a password manager's override that never answers (direct mode), and with the on-load script
+/// also on the tab's next document; once removed, the `WebAuthn` environment is off, direct mode is off
+/// and the next document starts without it. The key is a fresh P-256 key the page's `WebCrypto` makes, for
+/// `localhost` (an IP address cannot be an `rpId`). A safety authenticator is added before anything can
+/// reach Chrome's own `WebAuthn` again (see [`virtual_authenticator`]).
+async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
+    let page =
+        browser.new_page_with(PageOptions { watch_passkeys: true, ..PageOptions::default() }).await.unwrap();
+    let site = format!("{}/", fx.parent.replace("127.0.0.1", "localhost"));
+    page.goto(&site, NAV).await.unwrap();
+    let main = page.main_frame().unwrap();
+    let made = "async () => { const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, \
+        true, ['sign']); const d = new Uint8Array(await crypto.subtle.exportKey('pkcs8', k.privateKey)); \
+        return btoa(String.fromCharCode(...d)); }";
+    let private_key = page.evaluate_main(&main, made, vec![]).await.unwrap().as_str().unwrap().to_owned();
+    // `phantab-key1`: twelve bytes, so its standard and URL-safe base64 are the same.
+    let id = "cGhhbnRhYi1rZXkx";
+    let key = phantab_cdp::VirtualPasskey {
+        credential_id: id,
+        rp_id: "localhost",
+        user_handle: None,
+        private_key: &private_key,
+    };
+    // A password manager's override that never answers, assigned as the page loads, then one request
+    // for the key; what answers within 3 s.
+    let ask = "async (id) => { navigator.credentials.get = () => new Promise(() => {}); \
+        const raw = Uint8Array.from(atob(id), (c) => c.charCodeAt(0)); \
+        const got = navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: 'localhost', \
+          allowCredentials: [{ type: 'public-key', id: raw }], userVerification: 'required', timeout: 3000 } }) \
+          .then((c) => c.id, (e) => e.name); \
+        return Promise.race([got, new Promise((r) => setTimeout(() => r('override'), 3000))]); }";
+    let asked = async || {
+        let main = page.main_frame().unwrap();
+        page.evaluate_main(&main, ask, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap()
+    };
+
+    let armed = page.arm_passkey_on_load(&main, &key).await.unwrap();
+    assert_eq!(asked().await, json!(id), "the armed key answered past the override");
+    page.goto(&site, NAV).await.unwrap();
+    assert_eq!(asked().await, json!(id), "the next document started in direct mode");
+    armed.remove().await;
+
+    let off = page
+        .send(
+            "WebAuthn.addVirtualAuthenticator",
+            json!({"options": {"protocol": "ctap2", "transport": "internal"}}),
+        )
+        .await;
+    assert!(off.is_err(), "the WebAuthn environment is off");
+    virtual_authenticator(&page).await;
+    assert_eq!(asked().await, json!("override"), "direct mode is off");
+    page.goto(&site, NAV).await.unwrap();
+    assert_eq!(asked().await, json!("override"), "the next document starts without direct mode");
+    // The safety authenticator holds no key: past the override, the request finds nothing to sign with.
+    let native = "async (id) => { const raw = Uint8Array.from(atob(id), (c) => c.charCodeAt(0)); \
+        try { await CredentialsContainer.prototype.get.call(navigator.credentials, { publicKey: { \
+          challenge: new Uint8Array(32), rpId: 'localhost', allowCredentials: [{ type: 'public-key', id: raw }], \
+          timeout: 1000 } }); return 'answered'; } catch (e) { return e.name; } }";
+    let main = page.main_frame().unwrap();
+    assert_eq!(
+        page.evaluate_main(&main, native, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap(),
+        json!("NotAllowedError"),
+        "the key is gone"
+    );
     page.close().await.unwrap();
 }
 
@@ -1331,6 +1399,7 @@ async fn real_chrome() {
         scrolled(&page, &fx).await;
         popups(&browser, &fx).await;
         passkeys(&browser, &fx).await;
+        virtual_keys(&browser, &fx).await;
         navigation(&browser, &fx).await;
         closing(&browser).await;
     })

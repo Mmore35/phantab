@@ -10,6 +10,32 @@ pub const PASSWORD: &str = "S3ntinel pw+/=!";
 pub const USERNAME: &str = "fixture-user@example.test";
 /// The one-time code the fake provider returns.
 pub const CODE: &str = "914207";
+/// A P-256 key made for the `sign-in/passkey-site` fixture alone, as PKCS#8 in base64url: the saved
+/// passkey the fake provider releases for `localhost`. No site has it; the page holds its public half.
+pub const PASSKEY_KEY: &str = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg8pD9-N8UQwBdwTVLbofio3HXaECHw_6QGLIu3YqZYyWhRANCAATA74MjSJicD7Hf10A7gArAuc6WLx086WGH7WJxgBXVmZtH75M9fDI1dv9kHwGiEob3R9M8CE_Yqg5I-sc7C8JH";
+/// The fixture passkey's credential id, base64url, as the page expects it.
+pub const PASSKEY_ID: &str = "cGhhbnRhYi1maXh0dXJlLWlk";
+/// The fixture passkey's user handle, base64url, as the page expects it.
+pub const PASSKEY_USER: &str = "dXNlci0x";
+
+/// The fixture passkey's key as it could leak: the provider's base64url, CDP's standard base64, and a
+/// stretch of each from where its private scalar is (past the header every P-256 key starts with).
+pub fn passkey_leak_forms() -> Vec<String> {
+    let url = PASSKEY_KEY.to_owned();
+    let mut standard: String = url
+        .chars()
+        .map(|c| match c {
+            '-' => '+',
+            '_' => '/',
+            c => c,
+        })
+        .collect();
+    while !standard.len().is_multiple_of(4) {
+        standard.push('=');
+    }
+    let (a, b) = (url[52..88].to_owned(), standard[52..88].to_owned());
+    vec![url, standard, a, b]
+}
 
 /// The six forms the sign-in sweep looks for in a frame's URL, `location.href`
 /// and text: raw, `encodeURIComponent`, `encodeURI`,

@@ -3,7 +3,7 @@
 //! answer may be open (Bitwarden's, or the OS's), so a sign-in that meets one hands the tab to him
 //! (`wall` / `passkey`) instead of reading the page as submitted or not taken.
 //!
-//! Only the three numbers are read, never what the page asked for or got. They come from the page's
+//! Only the four numbers are read, never what the page asked for or got. They come from the page's
 //! main world, so a page can forge them; that only gets its tab shown to the owner (THREAT-MODEL
 //! SR-75). A page with no watch script (an owner's tab) reads as nothing asked.
 
@@ -37,6 +37,7 @@ pub(crate) async fn read(page: &Page) -> Option<PasskeyAsks> {
         asked: sum.asked.saturating_add(a.asked),
         pending: sum.pending.saturating_add(a.pending),
         answered: sum.answered.saturating_add(a.answered),
+        loading: sum.loading.saturating_add(a.loading),
     }))
 }
 

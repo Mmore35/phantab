@@ -125,8 +125,10 @@ pub const POPUPS_AS_TABS: &str = "(() => { const open = window.open; \
 /// Counts the frame's passkey requests: `navigator.credentials.get` or `.create` called with a
 /// `publicKey` option, other than `mediation: "conditional"` (autofill, which shows nothing until the
 /// owner picks a passkey from the field's menu). `asked` counts calls, `pending` the ones not settled
-/// yet, `answered` the ones that settled with a credential. It keeps no option, credential or other
-/// data, only the three numbers, read with [`PASSKEY_READ`].
+/// yet, `answered` the ones that settled with a credential, `loading` the pending ones made before
+/// the document finished loading (`readyState` not yet `complete`: the page asked on its own as it
+/// loaded, not after something on it was pressed). It keeps no option, credential or other data, only
+/// the four numbers, read with [`PASSKEY_READ`].
 ///
 /// Both the prototype's methods and the instance are covered, in either order with a password
 /// manager's main-world override (Bitwarden's `fido2-page-script.js` binds whatever
@@ -139,36 +141,51 @@ pub const POPUPS_AS_TABS: &str = "(() => { const open = window.open; \
 /// It runs in the main world, as [`POPUPS_AS_TABS`] does and for the same reason, so the page can
 /// forge the numbers. That only makes the engine hand the tab to the owner, which `browser_show` can
 /// do anyway (THREAT-MODEL SR-75).
+///
+/// `direct(true)` ([`PASSKEY_DIRECT`]) makes `navigator.credentials.get` and `.create` answer the
+/// browser's own methods, still counted, whatever was assigned over them, until `direct(false)` or the
+/// document ends: a sign-in that armed a virtual authenticator ([`Page::arm_passkey`]) sends the site's
+/// request to it, past a password manager's override (Bitwarden's would open its own pop-up). The page
+/// can call it too, which gives it nothing it lacks: `CredentialsContainer.prototype.get.call` reaches
+/// the same method (THREAT-MODEL SR-93).
 pub const PASSKEY_WATCH: &str = "(() => { try { \
     const C = window.CredentialsContainer, creds = window.navigator && navigator.credentials; \
     if (!C || !creds || Object.prototype.hasOwnProperty.call(window, '__phantabPasskeys')) return; \
     const apply = Reflect.apply, then = Promise.prototype.then, own = Object.prototype.hasOwnProperty; \
-    let asked = 0, pending = 0, answered = 0; \
+    let asked = 0, pending = 0, answered = 0, loading = 0, direct = false; const natives = {}; \
     const counted = (args) => { try { const o = args[0]; \
     return !!o && typeof o === 'object' && 'publicKey' in o && o.mediation !== 'conditional'; } \
     catch (e) { return false; } }; \
     const watch = (fn) => typeof fn !== 'function' ? fn : new Proxy(fn, { apply(target, self, args) { \
     const result = apply(target, self, args); \
-    try { if (counted(args)) { asked++; pending++; let done = false; \
-    const settle = (v) => { if (!done) { done = true; pending--; if (v) answered++; } }; \
+    try { if (counted(args)) { const early = document.readyState !== 'complete'; \
+    asked++; pending++; if (early) loading++; let done = false; \
+    const settle = (v) => { if (!done) { done = true; pending--; \
+    if (early) loading--; if (v) answered++; } }; \
     try { apply(then, result, [settle, () => settle(null)]); } catch (e) { settle(null); } } } catch (e) {} \
     return result; } }); \
     for (const name of ['get', 'create']) { \
     const d = Object.getOwnPropertyDescriptor(C.prototype, name); \
     if (!d || typeof d.value !== 'function') continue; \
-    Object.defineProperty(C.prototype, name, { value: watch(d.value), writable: d.writable, \
+    const native = natives[name] = watch(d.value); \
+    Object.defineProperty(C.prototype, name, { value: native, writable: d.writable, \
     enumerable: d.enumerable, configurable: d.configurable }); \
     let assigned = own.call(creds, name) ? watch(creds[name]) : undefined; \
     Object.defineProperty(creds, name, { configurable: true, enumerable: false, \
-    get() { return assigned !== undefined ? assigned : C.prototype[name]; }, \
+    get() { return direct ? native : assigned !== undefined ? assigned : C.prototype[name]; }, \
     set(v) { assigned = watch(v); } }); } \
     Object.defineProperty(window, '__phantabPasskeys', \
-    { value: Object.freeze({ read: () => ({ asked, pending, answered }) }) }); \
+    { value: Object.freeze({ read: () => ({ asked, pending, answered, loading }), \
+    direct: (on) => { direct = on === true; return direct; } }) }); \
     } catch (e) {} })();";
 
-/// Reads [`PASSKEY_WATCH`]'s numbers in the frame's main world: `{asked, pending, answered}`, or
+/// Reads [`PASSKEY_WATCH`]'s numbers in the frame's main world: `{asked, pending, answered, loading}`, or
 /// `null` where the script is not running.
 pub const PASSKEY_READ: &str = "() => { const w = window.__phantabPasskeys; return w && typeof w.read === 'function' ? w.read() : null; }";
+
+/// Turns [`PASSKEY_WATCH`]'s direct mode on or off in the frame's main world; `true` once the mode is
+/// what was asked, `false` where the script is not running.
+pub const PASSKEY_DIRECT: &str = "(on) => { const w = window.__phantabPasskeys; return !!w && typeof w.direct === 'function' && w.direct(on) === on; }";
 
 /// The frame's passkey requests so far, as [`PASSKEY_WATCH`] counts them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -179,6 +196,8 @@ pub struct PasskeyAsks {
     pub pending: u64,
     /// Requests that settled with a credential.
     pub answered: u64,
+    /// Pending requests made before the document finished loading: the page asked as it loaded.
+    pub loading: u64,
 }
 
 /// The isolated world `browser_trace` measures a page in (THREAT-MODEL SR-91): its own, so the page's
@@ -1332,8 +1351,10 @@ impl Page {
     pub async fn passkey_asks(&self, frame: &FrameId) -> Result<Option<PasskeyAsks>, CdpError> {
         let v = self.evaluate_main(frame, PASSKEY_READ, vec![]).await?;
         let n = |k: &str| v.get(k).and_then(Value::as_u64);
-        Ok(match (n("asked"), n("pending"), n("answered")) {
-            (Some(asked), Some(pending), Some(answered)) => Some(PasskeyAsks { asked, pending, answered }),
+        Ok(match (n("asked"), n("pending"), n("answered"), n("loading")) {
+            (Some(asked), Some(pending), Some(answered), Some(loading)) => {
+                Some(PasskeyAsks { asked, pending, answered, loading })
+            }
             _ => None,
         })
     }
@@ -2332,6 +2353,9 @@ fn raced_script(function: &str, limit: Duration) -> (String, String) {
     );
     (wrapped, token)
 }
+
+mod virtual_key;
+pub use virtual_key::{VirtualKey, VirtualPasskey, passkey_direct_on_load};
 
 #[cfg(test)]
 pub(crate) mod tests;
