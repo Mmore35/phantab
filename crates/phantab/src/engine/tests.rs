@@ -2287,10 +2287,10 @@ async fn a_closed_profile_is_started_without_a_window_and_used_once_its_link_is_
     let e = &f.engine;
     let tabs = e.tabs(&json!({ "profile": "Profile 3" })).await.unwrap();
     assert_eq!(tabs, json!([]));
-    let started = started.lock().unwrap().clone();
-    assert_eq!(started.len(), 1);
+    let first = started.lock().unwrap().clone();
+    assert_eq!(first.len(), 1);
     let udd = e.setup.config.user_data_dir.clone().unwrap();
-    let (chrome, args) = &started[0];
+    let (chrome, args) = &first[0];
     assert_eq!(chrome, &udd.join("chrome.exe"));
     let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     assert_eq!(
@@ -2303,6 +2303,15 @@ async fn a_closed_profile_is_started_without_a_window_and_used_once_its_link_is_
     );
     e.tabs(&json!({ "profile": "Profile 3" })).await.unwrap();
     assert_eq!(e.st().checks.len(), 1, "only the profile asked for was checked");
+
+    // #62's fail-at-once after a drop is the usual profile's alone: a started profile that closed is
+    // started again, not answered with "it reconnects by itself".
+    up.lock().unwrap().take().unwrap().hang_up();
+    assert!(
+        until_true(Duration::from_secs(2), || e.st().checks.values().any(|c| c.link_down.is_some())).await
+    );
+    e.tabs(&json!({ "profile": "Profile 3" })).await.unwrap();
+    assert_eq!(started.lock().unwrap().len(), 2, "the closed profile was started again");
 }
 
 /// SR-76: an allowed profile whose Preferences never list the bridge is not started, and under `full` the

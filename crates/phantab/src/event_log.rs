@@ -79,20 +79,33 @@ impl EventLog {
 /// The timeout an error's text reports, as phantab words it, and nothing else of the text, which can
 /// carry what a page said: the bridge's "The phantab bridge did not answer <op> in N s.", a CDP
 /// command's "<Domain.method> timed out.", a navigation's "Navigation timeout of N ms exceeded".
+/// A page's script can throw any of those words, so each part that varies must have the shape phantab
+/// gives it (an op name, a `Domain.method`, a number), or nothing is kept: a page's own sentence that
+/// merely looks like one carries no other text of it into the file.
 fn timeout_said(error: &str) -> Option<String> {
-    let sentence = |from: usize, to: &str| {
-        let rest = &error[from..];
-        rest.find(to).map(|end| rest[..end + to.len()].to_owned())
-    };
+    let number =
+        |s: &str| !s.is_empty() && s.len() <= 12 && s.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+    let op =
+        |s: &str| !s.is_empty() && s.len() <= 40 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if let Some(at) = error.find("The phantab bridge did not answer ") {
-        return sentence(at, " s.");
+        let rest = &error[at + "The phantab bridge did not answer ".len()..];
+        let (name, rest) = rest.split_once(" in ")?;
+        let (secs, _) = rest.split_once(" s.")?;
+        return (op(name) && number(secs))
+            .then(|| format!("The phantab bridge did not answer {name} in {secs} s."));
     }
     if let Some(at) = error.find("Navigation timeout of ") {
-        return sentence(at, " exceeded");
+        let (ms, _) = error[at + "Navigation timeout of ".len()..].split_once(" ms exceeded")?;
+        return number(ms).then(|| format!("Navigation timeout of {ms} ms exceeded"));
     }
     let end = error.find(" timed out.")?;
-    let method = error[..end].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).next()?;
-    (method.contains('.') && !method.starts_with('.')).then(|| format!("{method} timed out."))
+    let method = error[..end].rsplit(' ').next()?;
+    let (domain, name) = method.split_once('.')?;
+    let cdp = domain.starts_with(|c: char| c.is_ascii_uppercase())
+        && op(domain)
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && op(name);
+    cdp.then(|| format!("{method} timed out."))
 }
 
 #[cfg(test)]
@@ -129,6 +142,14 @@ mod tests {
         log.call_ended("open", Duration::from_secs(25), &cdp, limit);
         log.call_ended("evaluate", Duration::from_secs(2), &page_said, limit);
         log.call_ended("open", Duration::from_secs(30), &nav, limit);
+        // A page's script that throws phantab's words with its own inside them leaves no line.
+        for thrown in [
+            "Error: api.shop.example timed out.",
+            "The phantab bridge did not answer your order 4471 in 5 s.",
+            "Navigation timeout of the checkout ms exceeded",
+        ] {
+            log.call_ended("evaluate", Duration::from_secs(5), &Err::<(), _>(thrown.to_owned()), limit);
+        }
         assert_eq!(
             lines(dir.path()),
             [

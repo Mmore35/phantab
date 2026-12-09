@@ -9,7 +9,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The service keeps `phantab.log` in its runtime folder: each bridge link up and down with its reason,
   a new extension worker, and each call that timed out or ran past the client's 90 s, so a drop can be
   traced afterwards. `status` keeps only the last disconnect. The file stays under about 256 KB, with
-  one older copy (#62).
+  one older copy [63].
 - `phantab handover`: the running service passes its pages to the next start, so a restart keeps
   every agent's page (same page IDs, tabs and hidden windows), and exits; the command then starts the
   next service. It is refused, and the service keeps running, while an owner holds a page, a sign-in,
@@ -29,7 +29,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Fixed
 - A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
   if it had never been loaded. It now fails at once and says when and why the link dropped, and that
-  it comes back by itself (#62).
+  it comes back by itself [63].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
