@@ -59,7 +59,22 @@ jobs:
       # SR-55 and SR-56: without them check.sh reports INCOMPLETE, which is not a pass.
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
-          tool: cargo-deny,cargo-audit
+          tool: cargo-deny
+      # cargo-audit ships for Windows as a .zip, which install-action unpacks with unzip, and some Windows
+      # runner images have no unzip (PR #69's run of 2d16b65: "unzip: command not found"). So it comes here,
+      # unpacked by PowerShell, at a set release checked against GitHub's digest for that file.
+      - name: cargo-audit
+        shell: pwsh
+        run: |
+          $version = '0.22.2'
+          $sha256 = '0a7316540862c13d954f648917ceacca593747baed6eec180fafa590be2710ab'
+          $name = "cargo-audit-x86_64-pc-windows-msvc-v$version"
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          Invoke-WebRequest "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$version/$name.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha256) { throw "cargo-audit $version's zip does not match its digest" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+          Copy-Item (Join-Path $env:RUNNER_TEMP "$name\cargo-audit.exe") (Join-Path $env:USERPROFILE '.cargo\bin') -Force
+          cargo audit --version
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: check.sh
         run: scripts/check.sh
