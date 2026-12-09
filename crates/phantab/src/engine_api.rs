@@ -190,18 +190,31 @@ pub fn spawn_call(
     args: Value,
     client: String,
 ) -> tokio::task::JoinHandle<EngineResult> {
-    let Some(turn) = method.turn(&args, &client) else {
-        return tokio::spawn(async move { engine.call(method, args, &client).await });
+    let at = std::time::Instant::now();
+    // A call that waits for nothing first takes its place in the queue now, in the order calls came in.
+    let (ticket, after_ready) = match method.turn(&args, &client) {
+        Some(turn) if !method.ready_first() => (Some(serializer.enter(turn)), None),
+        turn => (None, turn),
     };
-    if method.ready_first() {
-        let serializer = serializer.clone();
-        return tokio::spawn(async move {
-            engine.ready(method, &args).await?;
-            serializer.enter(turn).run(engine.call(method, args, &client)).await
-        });
-    }
-    let ticket = serializer.enter(turn);
-    tokio::spawn(async move { ticket.run(engine.call(method, args, &client)).await })
+    let serializer = serializer.clone();
+    tokio::spawn(async move {
+        let out = async {
+            match (ticket, after_ready) {
+                (Some(ticket), _) => ticket.run(engine.call(method, args, &client)).await,
+                (None, Some(turn)) => {
+                    engine.ready(method, &args).await?;
+                    serializer.enter(turn).run(engine.call(method, args, &client)).await
+                }
+                (None, None) => engine.call(method, args, &client).await,
+            }
+        }
+        .await;
+        // The queue's wait included: that is what the client waited for (#62).
+        if let Some(log) = engine.event_log() {
+            log.call_ended(method.name(), at.elapsed(), &out, crate::runtime::RPC_TIMEOUT);
+        }
+        out
+    })
 }
 
 /// An engine failure. Its text is what the agent reads.
@@ -475,6 +488,11 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
         Vec::new()
     }
     fn status(&self) -> Map<String, Value>;
+    /// Where [`spawn_call`] notes a call that ran out of time (`phantab.log`); none for an engine
+    /// without one.
+    fn event_log(&self) -> Option<&crate::event_log::EventLog> {
+        None
+    }
     fn active_pages(&self) -> usize;
     /// Each record's pageId, oldest first, with whether it is an orphaned hand-off: what `shutdown` names
     /// when it refuses.
