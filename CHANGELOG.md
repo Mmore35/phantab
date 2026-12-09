@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.3 (unreleased)
+## 0.6.3 (2026-12-09)
 
 ### Added
 - `phantab handover`: the running service passes its pages to the next start, so a restart keeps
