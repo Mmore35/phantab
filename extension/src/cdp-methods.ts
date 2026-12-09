@@ -33,6 +33,7 @@ export const CDP_METHODS: ReadonlySet<string> = new Set([
   'Page.navigate',
   'Page.navigateToHistoryEntry',
   'Page.reload',
+  'Page.removeScriptToEvaluateOnNewDocument',
   'Page.setLifecycleEventsEnabled',
   'Runtime.callFunctionOn',
   'Runtime.enable',
@@ -40,6 +41,11 @@ export const CDP_METHODS: ReadonlySet<string> = new Set([
   'Runtime.runIfWaitingForDebugger',
   'Target.detachFromTarget',
   'Target.setAutoAttach',
+  'WebAuthn.addCredential',
+  'WebAuthn.addVirtualAuthenticator',
+  'WebAuthn.disable',
+  'WebAuthn.enable',
+  'WebAuthn.removeVirtualAuthenticator',
 ]);
 
 // THREAT-MODEL SR-90: the developer-tools commands, a second part of the list. They are relayed only on
@@ -59,7 +65,6 @@ export const DEVTOOLS_METHODS: ReadonlySet<string> = new Set([
   'Network.emulateNetworkConditions',
   'Network.enable',
   'Network.getResponseBody',
-  'Page.removeScriptToEvaluateOnNewDocument',
   'Runtime.terminateExecution',
   'Tracing.end',
   'Tracing.start',

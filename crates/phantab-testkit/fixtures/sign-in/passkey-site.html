@@ -1,0 +1,59 @@
+<title>Sign in</title>
+<script>
+// A site that signs in with a passkey alone, on the localhost twin (rpId `localhost`). The key is a
+// fixture key made for this page (phantab_testkit::sign_in::PASSKEY_KEY); the page checks the assertion
+// against its public half: challenge, origin, rpId hash, presence and verification, counter 0, signature.
+const PUBLIC = { kty: 'EC', crv: 'P-256', x: 'wO-DI0iYnA-x39dAO4AKwLnOli8dPOlhh-1icYAV1Zk', y: 'm0fvkz18MjV2_2QfAaIShvdH0zwIT9iqDkj6xzsLwkc' };
+const ID = 'cGhhbnRhYi1maXh0dXJlLWlk', USER = 'dXNlci0x';
+// docs/TESTING.md § 4 rule 9: a stand-in for a password manager's override, which never answers and
+// never reaches the browser's own WebAuthn. Only phantab's direct mode, with its authenticator armed, does.
+navigator.credentials.get = () => new Promise(() => {});
+const b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+// An ECDSA signature in DER as WebCrypto's r || s.
+function raw(der) {
+  const d = new Uint8Array(der);
+  let i = 2;
+  const part = () => {
+    i++;
+    const n = d[i++];
+    let v = d.slice(i, i + n);
+    i += n;
+    while (v.length > 32 && v[0] === 0) v = v.slice(1);
+    const o = new Uint8Array(32);
+    o.set(v, 32 - v.length);
+    return o;
+  };
+  const out = new Uint8Array(64);
+  out.set(part());
+  out.set(part(), 32);
+  return out;
+}
+async function signIn() {
+  const said = document.getElementById('said');
+  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    const c = await navigator.credentials.get({ publicKey: { challenge, rpId: 'localhost', userVerification: 'required', timeout: 10000 } });
+    const r = c.response;
+    const client = JSON.parse(new TextDecoder().decode(r.clientDataJSON));
+    const auth = new Uint8Array(r.authenticatorData);
+    const site = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('localhost')));
+    const fits = client.type === 'webauthn.get' && client.challenge === b64u(challenge) && client.origin === location.origin
+      && site.every((b, i) => auth[i] === b) && (auth[32] & 5) === 5 && new DataView(auth.buffer).getUint32(33) === 0
+      && c.id === ID && r.userHandle && b64u(r.userHandle) === USER;
+    const key = await crypto.subtle.importKey('jwk', PUBLIC, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    const signed = new Uint8Array([...auth, ...new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON))]);
+    if (fits && await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw(r.signature), signed)) {
+      location.href = '/sign-in/landed';
+    } else {
+      said.textContent = 'That passkey did not sign you in';
+    }
+  } catch (e) {
+    said.textContent = 'No passkey answered';
+  }
+}
+// `?onload=1`: asks as the page loads, before anything could be armed.
+if (new URLSearchParams(location.search).get('onload') === '1') addEventListener('DOMContentLoaded', signIn);
+</script>
+<h1>Sign in</h1>
+<button type="button" onclick="signIn()">Sign in with a passkey</button>
+<p id="said"></p>
