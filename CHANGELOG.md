@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.3 (unreleased)
+## 0.6.3 (2026-12-09)
 
 ### Added
 - The service keeps `phantab.log` in its runtime folder: each bridge link up and down with its reason,
