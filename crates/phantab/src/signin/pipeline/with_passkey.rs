@@ -325,7 +325,7 @@ async fn observe(
         sleep(ms(400)).await;
     }
     let Some(next) = next else { return Outcome::of("unknown") };
-    let refused = refusal(&next);
+    let refused = refusal(&next, host.refuses_pay());
     if refused.as_ref().is_some_and(is_passkey_wall) || passkey::waiting(&r.page()).await {
         return passkey_wall();
     }
