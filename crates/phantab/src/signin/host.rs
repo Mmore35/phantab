@@ -122,6 +122,12 @@ pub trait Host: Send + Sync {
     async fn mark_fill(&self, _record: &dyn SignInRecord) -> bool {
         true
     }
+    /// Whether a passkey wall may first be signed in with a saved passkey the provider releases
+    /// (README § When a site wants your passkey; THREAT-MODEL SR-93). Off by default: the wall goes to
+    /// the owner.
+    fn passkeys(&self) -> bool {
+        false
+    }
 }
 
 /// For the engine's other calls on a page: refuses while a sign-in runs, and
