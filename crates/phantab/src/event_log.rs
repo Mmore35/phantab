@@ -101,8 +101,6 @@ fn timeout_said(error: &str) -> Option<String> {
     let end = error.find(" timed out.")?;
     // Split on what is not part of a method name: phantab's own re-attach error wraps the CDP one in
     // parentheses ("re-attaching failed (Page.enable timed out. …").
-    // Split on what is not part of a method name: phantab's own re-attach error wraps the CDP one in
-    // parentheses ("re-attaching failed (Page.enable timed out. …").
     let method = error[..end].rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).next()?;
     let (domain, name) = method.split_once('.')?;
     let cdp = domain.starts_with(|c: char| c.is_ascii_uppercase())
