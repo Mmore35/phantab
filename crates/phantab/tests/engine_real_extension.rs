@@ -136,6 +136,9 @@ impl Drop for Chrome {
 
 fn build_extension(host: &str, out: &Path) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension");
+    // `npm run build:test` in two steps, the path given to node itself: on Windows npm is a batch file,
+    // and a path with a space (the second profile's "Profile 2") reached the build through it as
+    // `^...Profile^ 2...^`, quoted by `cmd /C npm` and by `npm.cmd` alike.
     let mut npm = if cfg!(windows) {
         let mut c = Command::new("cmd");
         c.args(["/C", "npm"]);
@@ -143,15 +146,17 @@ fn build_extension(host: &str, out: &Path) {
     } else {
         Command::new("npm")
     };
-    let ok = npm
-        .args(["run", "build:test", "--", "--host", host, "--out"])
+    let built = npm.args(["run", "build"]).current_dir(&dir).stdout(Stdio::null()).status().unwrap();
+    assert!(built.success(), "npm run build in {}", dir.display());
+    let ok = Command::new("node")
+        .args(["scripts/build-test.mjs", "--host", host, "--out"])
         .arg(out)
         .current_dir(&dir)
         .stdout(Stdio::null())
         .status()
         .unwrap()
         .success();
-    assert!(ok, "npm run build:test in {}", dir.display());
+    assert!(ok, "node scripts/build-test.mjs in {}", dir.display());
 }
 
 async fn rpc(svc: &Service, method: &str, args: Value, client: &str) -> Result<Value, String> {
