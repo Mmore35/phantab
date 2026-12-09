@@ -1726,12 +1726,26 @@ async fn a_failed_window_is_closed_and_its_hide_settled() {
 /// A fake extension whose first navigation to the fixture detaches as a password manager's menu does
 /// (Shopify's admin focuses its sign-in field on load): the detach, then the navigation's failure.
 fn detach_on_open(ext: &Ext) -> Arc<AtomicU32> {
+    detach_on_open_reported_after(ext, Duration::ZERO)
+}
+
+/// [`detach_on_open`] whose detach report reaches the service `late` after the navigation failed, as it
+/// did under load.
+fn detach_on_open_reported_after(ext: &Ext, late: Duration) -> Arc<AtomicU32> {
     let (out, navigations) = (ext.out.clone(), Arc::new(AtomicU32::new(0)));
     let seen = Arc::clone(&navigations);
     ext.set_handler(move |op, args| {
         let opening = op == "send" && args["method"] == "Page.navigate" && args["params"]["url"] == FIXTURE;
         (opening && seen.fetch_add(1, Ordering::SeqCst) == 0).then(|| {
-            let _ = out.send(detach_event(11, true));
+            if late.is_zero() {
+                let _ = out.send(detach_event(11, true));
+            } else {
+                let out = out.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(late);
+                    let _ = out.send(detach_event(11, true));
+                });
+            }
             Err("Target closed".to_owned())
         })
     });
@@ -1755,6 +1769,18 @@ async fn an_open_detached_by_another_extensions_menu_clears_it_and_goes_on() {
     let page = &e.pages("a")[0];
     assert_eq!(page["pageId"], opened["pageId"]);
     assert!(page["detached"].is_null(), "{page}");
+    e.snapshot("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_open_whose_detach_is_reported_late_still_clears_the_menu_and_goes_on() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open_reported_after(&ext, Duration::from_millis(1500));
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 1, "{:?}", ext.ops());
+    assert!(!ext.closed(11).await);
+    assert!(e.pages("a")[0]["detached"].is_null());
     e.snapshot("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
 }
 

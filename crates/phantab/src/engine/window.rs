@@ -362,8 +362,8 @@ impl Engine {
         let wait = super::ops::open_wait();
         let end = Instant::now() + wait;
         let navigated = page.goto(url, wait).await;
-        if navigated.is_err() {
-            self.await_detach_report(key).await;
+        if let Err(e) = &navigated {
+            self.await_detach_report(key, &e.to_string()).await;
         }
         let Some(detached) = self.creating_detached(key) else {
             // A navigation that only ran out of time leaves a page where it got to: kept, as `navigate`
@@ -379,10 +379,13 @@ impl Engine {
         Ok((native, None))
     }
 
-    /// Chrome fails a command a moment before it reports the detach behind it: waits up to 500 ms for
-    /// the creating tab's detach.
-    async fn await_detach_report(&self, key: &(Profile, TabId)) {
-        let seen = Instant::now() + Duration::from_millis(500);
+    /// Chrome fails a command a moment before it reports the detach behind it: waits for the creating
+    /// tab's detach, up to 500 ms after any failure. A failure that says the target closed or detached
+    /// is a detach whose report is on its way, but under load it came later than 500 ms and the open
+    /// then ended without its cause and without re-attaching: such a failure waits up to 3 s.
+    async fn await_detach_report(&self, key: &(Profile, TabId), failure: &str) {
+        let detach = ["Target closed", "Detached while handling command"].iter().any(|m| failure.contains(m));
+        let seen = Instant::now() + Duration::from_millis(if detach { 3000 } else { 500 });
         while self.creating_detached(key).is_none() && Instant::now() < seen {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
@@ -464,8 +467,8 @@ impl Engine {
                 .await
             }
             .await;
-            if tried.is_err() {
-                self.await_detach_report(key).await;
+            if let Err(e) = &tried {
+                self.await_detach_report(key, &e.0).await;
             }
             match (tried, self.creating_detached(key)) {
                 (Ok(()), None) => return Ok(()),
