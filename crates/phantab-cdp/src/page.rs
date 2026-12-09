@@ -260,6 +260,9 @@ pub struct HistoryEntry {
 
 /// Dialogs kept until [`Page::take_dialogs`]; a page that opens more loses the oldest.
 const DIALOG_MEMORY: usize = 10;
+/// How many of a frame's latest document loaders it remembers (`Frame::recent_loaders`): a page that
+/// sends itself on more often than this before a navigation's wait wakes again is waited out.
+const RECENT_LOADERS: usize = 8;
 
 /// [`Page::visual_viewport`]'s fallback: the viewport as the page sees it, in CSS pixels.
 /// The document's scroll size, for [`Page::full_page`] when `Page.getLayoutMetrics` is refused.
@@ -295,6 +298,9 @@ struct Frame {
     parent: Option<FrameId>,
     url: String,
     loader_id: String,
+    /// The loaders of the documents it started most recently, oldest first, the current one last: a
+    /// navigation's document that the page itself sent on before it loaded is still found here (#61).
+    recent_loaders: VecDeque<String>,
     lifecycle: HashSet<String>,
     started_loading: bool,
     /// The session whose events own this frame: the root, or the OOPIF session it moved to.
@@ -322,6 +328,7 @@ impl Frame {
             parent,
             url: String::new(),
             loader_id: String::new(),
+            recent_loaders: VecDeque::new(),
             lifecycle: HashSet::new(),
             started_loading: false,
             session,
@@ -703,6 +710,10 @@ impl State {
                 let loader = params.get("loaderId").and_then(Value::as_str).unwrap_or("").to_owned();
                 let f = self.frame_by_param(params)?;
                 if name == "init" {
+                    if f.recent_loaders.len() == RECENT_LOADERS {
+                        f.recent_loaders.pop_front();
+                    }
+                    f.recent_loaders.push_back(loader.clone());
                     f.loader_id = loader;
                     f.lifecycle.clear();
                 }
@@ -1881,7 +1892,14 @@ impl Page {
                     };
                     if st.lifecycle_complete(&frame) {
                         if let Some(loader) = &new_loader {
-                            if f.swaps != initial_swaps || f.loader_id == *loader {
+                            // Its document, or one the page sent itself on to after its document
+                            // started (an inline `location.replace()`), which then never loads (#61).
+                            // A document started before it, such as the late commit above, does not
+                            // count: its loader is not after this navigation's.
+                            if f.swaps != initial_swaps
+                                || f.loader_id == *loader
+                                || f.recent_loaders.contains(loader)
+                            {
                                 return Ok(());
                             }
                         } else if f.same_document_navigations != initial_same_doc {
