@@ -423,7 +423,9 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   (opt-in, run on a macOS machine).*
 - **SR-20** The extension's `send` op and the service both enforce one CDP method allow-list. It is
   one checked-in list of exact method names, the ones `phantab-cdp` sends, from the `Page`, `Runtime`,
-  `DOM`, `Input`, `Emulation` and `Target` (attach, auto-attach, detach) domains. It never holds
+  `DOM`, `Input`, `Emulation` and `Target` (attach, auto-attach, detach) domains, and `WebAuthn`'s
+  `enable`, `disable`, `addVirtualAuthenticator`, `addCredential` and `removeVirtualAuthenticator` for
+  a sign-in's own key (SR-93; nothing that reads a credential back). It never holds
   `Network.*`, `Storage.*`, `Fetch.*`, `Browser.*`, `Security.*`, `Target.createBrowserContext` or
   `Page.setDownloadBehavior`. An unknown op or method returns an error. `Page.createIsolatedWorld`
   is listed for phantab's own world (SR-34), `DOM.describeNode` for fill's write and the covered
@@ -441,7 +443,7 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   `Runtime.terminateExecution`, and for SR-91 `Emulation.setCPUThrottlingRate`,
   `Network.emulateNetworkConditions`, `Emulation.setGeolocationOverride`,
   `Emulation.clearGeolocationOverride`, `Emulation.setUserAgentOverride`, `Emulation.setEmulatedMedia`,
-  `Tracing.start`, `Tracing.end`, `IO.read`, `IO.close` and `Page.removeScriptToEvaluateOnNewDocument`),
+  `Tracing.start`, `Tracing.end`, `IO.read` and `IO.close`),
   relayed only while `devTools` is on (SR-90): the service refuses them
   otherwise, and the extension refuses them unless the service's welcome on that connection declared
   `devTools`. `Network.enable` starts a tab's network recording and `Log.enable` its console recording;
@@ -537,8 +539,10 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   real Chrome windows, so it is not run on a desktop in use. It runs only by hand, with `scripts/check.sh
   --chrome` on a spare Windows machine or a Windows desktop session where pop-ups are OK. SR-25's L5
   check is in the same lane.
-- **SR-25** The window module touches no window of another user session or desktop, and never calls
-  `SetForegroundWindow` except in `show`. *L5.*
+- **SR-25** The window module touches no window of another user session or desktop, and never takes
+  the keyboard: it calls no `SetForegroundWindow`, and `show` raises the window with `SWP_NOACTIVATE`
+  and shows it with `SW_SHOWNOACTIVATE` or `SW_SHOWNA`, so the app the owner types in keeps their typing.
+  The window lane checks the foreground window is the same after a show. *L5.*
 
 ### Engine: ownership and agent safety
 - **SR-26** The client id comes from `PHANTAB_CLIENT`, the session variables, or a random UUID, and
@@ -1016,10 +1020,12 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   that reveals when a check ended, nothing more. It answers for 17 minutes after its pop-up, then is
   forgotten. It is never written to disk or into `status`. *L1: the token is not the link's, opens no
   viewer on either listener, and an unknown one answers `gone`.*
-- **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request: it counts them in an
-  agent's page and hands the tab to the owner. The counter (`PASSKEY_WATCH`) runs in the page's main
-  world, passes every call through unchanged and keeps three integers, never what was asked or
-  answered; only those three leave the page, checked as non-negative integers. A page can forge or
+- **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request with the owner's own
+  authenticator: it counts them in an agent's page and hands the tab to the owner (or, under parity,
+  answers with a passkey saved in the vault, SR-93). The counter (`PASSKEY_WATCH`) runs in the page's main
+  world, passes every call through unchanged (except in SR-93's direct mode) and keeps four integers
+  (asked, waiting, answered, and waiting since the page loaded), never what was asked or answered;
+  only those four leave the page, checked as non-negative integers. A page can forge or
   hide them: forging only shows its tab to the owner (as `browser_show` does), and hiding leaves the
   sign-in as it was before. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits
   (SR-68) do not hold it back; it keeps the hand-off's other rules (writes on the site refused, SR-69's
@@ -1027,6 +1033,73 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   login's `fido2Credentials` list is empty, and keeps none of it. *L1: the detector's rules and
   lines; L2: `wall` / `passkey` before anything is fetched or filled; L3: the hand-off pops up with no
   grace, refuses writes and Done while the request waits, and ends at its answer with no input sent.*
+- **SR-93** Saved passkeys (README § When a site wants your passkey), under `guardrails: parity` only;
+  `light` and `full` keep SR-75's hand-off. On any passkey wall (a request already waiting, or one
+  passkey control in the main document), phantab asks the built-in Bitwarden source, the only one
+  that declares `passkey-release` (a command provider is never asked, VAULTS.md; only a `test-seams`
+  build lets the fake provider release the fixture key, `testReleasesPasskeys`), for
+  `want: ["passkey"]` and the top page's URL alone, and loads the answer into a CDP virtual
+  authenticator on that tab for one sign-in. Windows Hello, a phone or a hardware key stay the
+  owner's (SR-75).
+  - *The key.* It comes as a password does (SR-38) and is taken only in one shape: a P-256 PKCS#8 key
+    and a counter of 0 (a key that counts is the owner's to give: the vault keeps no count, so a site
+    would see it go back). It lives in `Secret`s from the seal to the
+    command (SR-38), zeroized on drop, and is in no result, log, error or file (SR-39, SR-41). It never
+    enters the page: it reaches Chrome only as `WebAuthn.addCredential`'s parameters. The JSON text of
+    that one command (and the relay's copy of it) is an ordinary string, not zeroized: freed, not wiped.
+  - *Only the matching site.* The key's `rpId` must be the top page's host or a parent of it, checked
+    before anything is armed; a key for another site is never loaded, and the wall goes to the owner.
+    The page must be secure, and Chrome's frame tree on the same document as when the provider was asked, checked again
+    in the queue just before the key loads. Chrome holds the request's origin to the same `rpId` rule.
+    The passkey watch must answer in the main frame before the provider is asked (an owner's tab runs
+    none), and every step before the key is armed that cannot go on hands the wall to the owner.
+  - *The extension bridge.* The key crosses the relay inside that one `send`, as any CDP params do; the
+    extension and the service keep and log no params (SR-41). The five `WebAuthn` commands on the list
+    (SR-20) add, use and remove a key: none reads one back (`getCredential`, `getCredentials` stay off),
+    so a relay client cannot pull a key out of Chrome. One that adds its own authenticator to an agent's
+    tab gains what `Runtime` already gives it there: it can answer that page's passkey requests.
+  - *One tab's WebAuthn replaced.* From arm to removal every passkey request in that tab that reaches
+    Chrome's own WebAuthn goes to the virtual authenticator (`enableUI: false`: no dialog), not to
+    Windows Hello or the owner's key, and it holds one key, for one site. A frame of another site in the
+    tab gets nothing it could use. Direct mode (`PASSKEY_DIRECT`) sends the main frame's
+    `navigator.credentials` calls to the browser's own methods past a password manager's override; a
+    page that turns it on gains nothing, `CredentialsContainer.prototype.get.call` reaches the same.
+    Only the main frame goes direct: an iframe's requests still reach the password manager where it
+    overrides them. The key comes down (direct mode off, `removeVirtualAuthenticator`,
+    `WebAuthn.disable`) as soon as the page's request settles, the page moves on or the observe window
+    ends, whatever the outcome, and from a spawned task when the call is dropped mid-way; a step that
+    fails takes down what was set up and hands the wall over. A request the page makes after that
+    reaches the owner's own authenticators, which answer only with the owner's action.
+  - *A request already waiting.* Chrome does not move a request already made to a new authenticator,
+    so phantab cannot answer it in place. Only a request the main document made as it loaded (the
+    watch counts those apart, per frame) is opened again, and only where a GET shows the same page:
+    the current history entry was not a form's POST, or a redirect brought it (POST, then 302 or 303;
+    a 307 or 308 reads the same and is opened again with a GET too, which may show the step before).
+    A request made after load (the page's own button, a step it took), one a frame made, a page a
+    form's POST showed and a URL with a fragment are the owner's: a reload would throw the page's
+    state away or send nothing it could act on. To open it
+    again the key is armed with a script on the tab's new documents that turns direct mode on in the
+    top frame only (`passkey_direct_on_load`), which does nothing after 2 minutes, and the top page's
+    own URL is loaded again with a GET, outside the tab's queue: a form's post is never sent again. The
+    reload must land on that URL, its query included; one that fails or redirects elsewhere takes the
+    key down and hands the wall over. The script is removed (`Page.removeScriptToEvaluateOnNewDocument`, moved to the base
+    list for this) with the key, first, on every exit.
+  - *Re-authentication.* A single passkey control on a page already signed in (a step-up before a
+    sensitive action) is a passkey wall like any other, and is answered as a password field asked again
+    there is refilled: `parity` means the owner's vault answers where the owner's browser would.
+  - *User verification.* The authenticator asserts the user was verified with no live check: the
+    owner's vault unlock is the verification, possibly long before this sign-in. A site that requires
+    verification gets that yes. This is why `light` and `full` leave passkeys to the owner.
+  - The counts that say whether the request was answered are the page's main world's, so it can forge
+    them; that changes only what its own sign-in reports.
+  *L1: the protocol's shape, Bitwarden's read of `fido2Credentials`, the `rpId` rule, the allow-list's
+  `WebAuthn` commands; L2: on a real tab, an armed key answers past an override that never does, on the
+  next document too, and once removed the environment and direct mode are off, the next document too;
+  L3: a fixture site that checks the assertion against the fixture key signs in, a site it turns down
+  and a counting key hand the wall over, a key for another site never loads, passkeys off asks
+  nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
+  303, while one made after load, one a frame made as it loaded, a page a POST showed and a reload that
+  lands elsewhere hand the wall over.*
 
 ### Sign-in and credentials
 - **SR-38** Credential values live only in `Zeroizing`/`secrecy` types whose `Debug` prints

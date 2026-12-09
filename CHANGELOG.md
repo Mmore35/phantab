@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.3 (unreleased)
+## 0.6.3 (2026-12-09)
 
 ### Added
 - `phantab handover`: the running service passes its pages to the next start, so a restart keeps
@@ -34,6 +34,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   talking during an update [24].
 
 ### Fixed
+- A sign-in that met a passkey request handed it to you even when that passkey was saved in your
+  Bitwarden vault, so a site that asks for a passkey (GitHub's second step, say) waited on you. At
+  `guardrails: parity` phantab now signs in with the vault's passkey through a virtual authenticator
+  on that one tab, for that one site, and takes it out again straight after. A passkey the page asked
+  for as it loaded is answered after one GET reload, never a form's post sent again; one it asked for
+  later stays yours. Windows Hello, a phone or a security key, and `light` and `full`, stay yours too
+  (README § When a site wants your passkey, THREAT-MODEL SR-93) [65].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
@@ -105,6 +112,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   test run; each run now has its own [40].
 - `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
   `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
+- A hand-off's window (`browser_show`, a verification check) could open right behind the app the owner
+  was using, out of sight, while the result read as shown: Windows refuses a background program the
+  foreground, and Chrome's focus with it. The window now comes up above the owner's other windows
+  without taking their keyboard, even from their own Chrome window, and fills the screen without being
+  maximized. When something still covers it, its taskbar button flashes and the result says
+  `onScreen: false`, with a `note` on what to tell the owner [34].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
@@ -113,6 +126,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
+- serde, serde_core and serde_derive 1.0.230: 1.0.229 was yanked, which failed the gate's cargo-deny and
+  cargo-audit steps on main [66].
 - serde_json 1.0.157, past RUSTSEC-2026-0649 (a `RawValue` read from a map skipped JSON validation;
   phantab turns `raw_value` on) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could
   overflow the stack; phantab parses what Chrome and pages send). Both failed the gate's cargo-deny and
