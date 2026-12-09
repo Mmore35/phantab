@@ -62,6 +62,7 @@ Phantab cannot read lets the step through (see § Gaps).
 | Recovering another session's orphaned page waits for `ownerConfirmed` | off | off | on |
 | Snapshots leave out what text fields hold (`value=`); a password's, and any field of a form that holds a new password, a card field, a code field or two password fields, is left out in every mode (THREAT-MODEL R8) | off | on | on |
 | Opening a closed allowed Chrome profile is left to you: Phantab waits 10 s for a window there instead of starting the profile with none (README § Another Chrome profile) | off | off | on |
+| A passkey wall goes to you even when the vault has a passkey for the site (README § When a site wants your passkey, THREAT-MODEL SR-93) | off | on | on |
 
 Removed outright: the tool description's "Honor user authorization for site actions". It was an
 instruction, not a mechanism; the sensitive set replaces it.
