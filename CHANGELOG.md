@@ -29,12 +29,21 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   [69].
 
 ### Fixed
+- A page that focuses a field while it loads, as Shopify's admin sign-in does, could not be opened
+  hidden next to a password manager: the manager's menu over the field made Chrome detach the page
+  during the open, and the open closed its window and answered "The page was not opened and its window
+  was closed; open it again." every time. The open now removes the menu's frames, as a call on an open
+  page does, attaches again and goes on; a menu that comes back three times still ends the open as
+  before [72].
 - A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
   if it had never been loaded. It now fails at once and says when and why the link dropped, and that
   it comes back by itself [63].
 - `scripts/check.sh` now also runs `cargo clippy --workspace --locked -- -D warnings`, test-seams off
   as released. Main failed it once on `ask_provider`, which only test-seams code called (fixed in [40]),
   and no gate step saw it [32].
+- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
+  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
+  It now reads regular files only [60].
 - `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
   as with a script that calls `location.replace()` at once: the wait looked only for the first
   document's load. It now follows the document the page sends itself on to [64].
@@ -46,9 +55,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Two `scripts/gate-heads.sh` runs could go at once from different worktrees, and each failed the
   other's timing-bound tests. It now refuses, with exit 75, while another run in the repository, or
   anything it started, is still going [67].
-- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
-  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
-  It now reads regular files only [60].
+- The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
+  sync; in a loaded full test run the sync found the time spent and was skipped, and
+  `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
 
 ## 0.6.3 (2026-12-09)
 

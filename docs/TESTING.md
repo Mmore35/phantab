@@ -44,6 +44,13 @@ copy since deleted (a testkit test then fails with `NotFound`). Give each copy i
 run `cargo clean -p phantab -p phantab-cdp -p phantab-testkit -p phantab-window` each time you switch
 between the trees, before trusting a result: going back is the same trap the other way.
 
+A `phantab serve` left running from a target dir (an interrupted test, its parent gone) keeps the
+binary it started from locked, and Windows keeps that lock on the `debug/deps/phantab-<hash>.exe`
+behind `debug/phantab.exe` even after cargo re-links `debug/phantab.exe` elsewhere. A later
+`cargo test` that writes that file again then fails to link with `cannot open output file
+...\deps\phantab-<hash>.exe: Permission denied`. List what runs from the dir
+(`Get-CimInstance Win32_Process | ? ExecutablePath -like '*<target dir>*'`) and stop the stray.
+
 ### Commands
 | Want | Command |
 |---|---|
@@ -57,7 +64,7 @@ between the trees, before trusting a result: going back is the same trap the oth
 | Lanes 2 to 5 | `PHANTAB_TEST_CHROME="/c/Program Files/Google/Chrome/Application/chrome.exe" cargo test --workspace` |
 | Window lane only | `PHANTAB_TEST_CHROME=... cargo test -p phantab-window --test window_lane -- --nocapture` |
 | Extension unit tests | `cd extension && npm ci --ignore-scripts && npm run check && npm test` |
-| Lane 4 (real extension, shows a window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- --nocapture` |
+| Lane 4 (real extension, shows a window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- --nocapture`; in a fresh checkout run `cd extension && npm ci --ignore-scripts` first, or it fails at once on `'tsc' is not recognized` (check.sh does it before the lane) |
 | Lane 4 handover only (shows no window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- a_handover_keeps --nocapture` |
 | Test build of the extension | `cd extension && npm run build:test -- --host dev.phantab.bridge_test_<pid> [--out <dir>]` |
 
@@ -104,7 +111,7 @@ there, and a clone kept in /tmp for days can lose files, its .git HEAD included.
 of any folder with a `node_modules` above it too, such as a home folder holding a stray `~/node_modules`:
 `npm run` puts every parent's `node_modules/.bin` ahead of PATH, so a `node` in one of them
 (`~/node_modules/.bin/node`, from an `npm i node@20` there) runs the extension scripts (tsc fails with
-`ERR_UNKNOWN_FILE_EXTENSION` and lane 4 panics in `npm run build:test`) while check.sh's Node check still
+`ERR_UNKNOWN_FILE_EXTENSION` and lane 4 panics in `npm run build`) while check.sh's Node check still
 passes. A folder under `/Users/Shared` avoids both; `chmod 700` it on a Mac with other accounts, which can
 otherwise read it. Removing the stray `~/node_modules` also works.
 After an Xcode update, the owner accepts its license once in Terminal (`sudo xcodebuild -license`):
@@ -142,7 +149,11 @@ nvm's or Homebrew's newer node first for the run.
   both opens' time counts against the grace. On a machine at full CPU it cleared 4.7 to 6.4 s in, in
   runs that passed. `engine_chrome`'s `recording_traffic_is_counted` compares counts of Chrome's events
   within a tolerance. Both failed in a run beside other gates, and both passed alone five times out of
-  five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's.
+  five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's. Others
+  seen failing in a Windows full run at 100% CPU and passing alone at the same head: `verification`'s
+  `done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back`, the lib test
+  `engine::tests::a_failure_acts_on_a_reported_detach_and_wakes_on_one_that_comes_later` (a timing
+  bound), `signin_chrome`'s one case, and three `engine_chrome` cases timing out on `Page.navigate`.
 - The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
   case each time. Four cases have: the two above, `verification`'s
   `a_link_hands_the_check_to_another_device_and_opens_nothing_else`, and `engine_chrome`'s
@@ -495,7 +506,8 @@ not. No real third-party CAPTCHA is ever loaded.
 inserts, in a closed shadow root, an iframe of its own `overlay/menu.html`: the shape of a password
 manager's autofill menu, which makes Chrome detach the debugger. Query switches on the page URL:
 `?sticky` (the frame comes back after removal), `?reinit` (re-inserts on every mutation),
-`?autoclose=<ms>`. Load it next to the bridge with `Extensions.loadUnpacked`.
+`?autoclose=<ms>`. It runs from document start, so `engine/autofocus`, which focuses its field while it
+loads, gets the frame during the navigation. Load it next to the bridge with `Extensions.loadUnpacked`.
 
 ## 6. Writing a test
 - Browser tests: `let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };`
