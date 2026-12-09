@@ -289,7 +289,10 @@ impl Engine {
             },
             Err(e) => {
                 let end = Instant::now() + Duration::from_millis(500);
-                while self.creating_detached(&key).is_none() && Instant::now() < end {
+                while self.creating_detached(&key).is_none()
+                    && !self.creating_gone(&key)
+                    && Instant::now() < end
+                {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
                 if let Some(p) = linked.take() {
@@ -313,6 +316,11 @@ impl Engine {
 
     fn creating_detached(&self, key: &(Profile, TabId)) -> Option<String> {
         self.st().creating.get(key).and_then(|c| c.detached.clone())
+    }
+
+    /// Whether the creating tab ended with no detach to report.
+    fn creating_gone(&self, key: &(Profile, TabId)) -> bool {
+        self.st().creating.get(key).is_some_and(|c| c.gone)
     }
 
     async fn fill_workspace(
@@ -381,12 +389,15 @@ impl Engine {
 
     /// Chrome fails a command a moment before it reports the detach behind it: waits for the creating
     /// tab's detach, up to 500 ms after any failure. A failure that says the target closed or detached
-    /// is a detach whose report is on its way, but under load it came later than 500 ms and the open
-    /// then ended without its cause and without re-attaching: such a failure waits up to 3 s.
+    /// (or a command sent in the moment after, before the report) is a detach whose report is on its
+    /// way, but under load it came later than 500 ms and the open then ended without its cause and
+    /// without re-attaching: such a failure waits up to 3 s, unless the tab ended with nothing to report.
     async fn await_detach_report(&self, key: &(Profile, TabId), failure: &str) {
-        let detach = ["Target closed", "Detached while handling command"].iter().any(|m| failure.contains(m));
+        const DETACHED: [&str; 3] =
+            ["Target closed", "Detached while handling command", "Debugger is not attached to the tab"];
+        let detach = DETACHED.iter().any(|m| failure.contains(m));
         let seen = Instant::now() + Duration::from_millis(if detach { 3000 } else { 500 });
-        while self.creating_detached(key).is_none() && Instant::now() < seen {
+        while self.creating_detached(key).is_none() && !self.creating_gone(key) && Instant::now() < seen {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }

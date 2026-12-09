@@ -104,7 +104,7 @@ there, and a clone kept in /tmp for days can lose files, its .git HEAD included.
 of any folder with a `node_modules` above it too, such as a home folder holding a stray `~/node_modules`:
 `npm run` puts every parent's `node_modules/.bin` ahead of PATH, so a `node` in one of them
 (`~/node_modules/.bin/node`, from an `npm i node@20` there) runs the extension scripts (tsc fails with
-`ERR_UNKNOWN_FILE_EXTENSION` and lane 4 panics in `npm run build:test`) while check.sh's Node check still
+`ERR_UNKNOWN_FILE_EXTENSION` and lane 4 panics in `npm run build`) while check.sh's Node check still
 passes. A folder under `/Users/Shared` avoids both; `chmod 700` it on a Mac with other accounts, which can
 otherwise read it. Removing the stray `~/node_modules` also works.
 After an Xcode update, the owner accepts its license once in Terminal (`sudo xcodebuild -license`):

@@ -1776,12 +1776,32 @@ async fn an_open_detached_by_another_extensions_menu_clears_it_and_goes_on() {
 async fn an_open_whose_detach_is_reported_late_still_clears_the_menu_and_goes_on() {
     let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
     let e = &f.engine;
-    detach_on_open_reported_after(&ext, Duration::from_millis(1500));
+    detach_on_open_reported_after(&ext, Duration::from_millis(1000));
     let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
     assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 1, "{:?}", ext.ops());
     assert!(!ext.closed(11).await);
     assert!(e.pages("a")[0]["detached"].is_null());
     e.snapshot("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_open_whose_tab_is_closed_fails_without_waiting_for_a_detach_report() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let out = ext.out.clone();
+    ext.set_handler(move |op, args| {
+        (op == "send" && args["method"] == "Page.navigate" && args["params"]["url"] == FIXTURE).then(|| {
+            let mut closed = detach_event(11, false);
+            closed["tabOpen"] = json!(false);
+            let _ = out.send(closed);
+            Err("Detached while handling command.".to_owned())
+        })
+    });
+    let started = std::time::Instant::now();
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(started.elapsed() < Duration::from_millis(2500), "{:?}: {message}", started.elapsed());
+    assert!(message.contains("Detached while handling command"), "{message}");
+    assert!(!ext.ops().contains(&"clearForeignFrames".to_owned()), "{:?}", ext.ops());
 }
 
 #[tokio::test]

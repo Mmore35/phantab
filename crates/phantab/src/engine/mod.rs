@@ -63,6 +63,9 @@ pub(crate) const PAGE_TEXT_LIMIT: usize = 300;
 #[derive(Debug, Default)]
 struct Creating {
     detached: Option<String>,
+    /// The tab ended without a detach to report (closed, or the owner pressed Cancel on Chrome's
+    /// debugging bar): nothing more is coming for an open waiting on a detach report.
+    gone: bool,
     /// The relay route of its page once attached (`c.transport`).
     route: Option<u64>,
 }
@@ -377,6 +380,10 @@ impl Engine {
                 (Some(c), Some(m)) => {
                     c.detached = Some(m.clone());
                     c.route
+                }
+                (Some(c), None) => {
+                    c.gone = true;
+                    None
                 }
                 _ => None,
             };
