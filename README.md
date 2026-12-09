@@ -138,6 +138,13 @@ No Rust or Node needed, no admin rights; everything stays in your user folder.
 Step-by-step guides, including what the install says when Windows or macOS blocks an unsigned
 program: `docs/INSTALL-WINDOWS.md` (Windows) and `docs/INSTALL-MAC.md` (macOS).
 
+**Updating.** `phantab update` installs the latest release when it is newer, and the running service
+hands its pages over to it, so no agent loses its page. It needs the GitHub CLI (`gh`), signed in, and
+installs a bundle only after checking GitHub's digest, the `.sha256` and the release workflow's build
+attestation. It prints one line of JSON (`current`, `updated`, `pending`, `skipped` or `error`), so you
+can run it by hand or from any scheduler: `docs/INSTALL-WINDOWS.md` § 5. An install from before
+`phantab update` existed is updated by hand once.
+
 ## Install from source
 ```
 cargo build --release --locked
@@ -450,6 +457,12 @@ Claude Code and Codex; for others, point the client at `phantab mcp` (§ Connect
 **Can I use it for scraping or data extraction?** It reads pages as text an agent can act on, so an
 agent can collect data from pages it can reach in your browser, including ones behind your login. Keep
 to each site's terms. For large crawls of public pages, a headless crawler is a better tool.
+
+**A call failed because the bridge disconnected. What happened?** The extension brings the link back by
+itself, usually within a minute; until then a call fails at once and says when and why the link
+dropped. `phantab.log` in the runtime folder (`%LOCALAPPDATA%\phantab` on Windows) keeps each link up
+and down with its reason, each new extension worker, and each call that ran out of time. It holds no
+page address or content, and it is cut to the last 256 KB or so, with one older file `phantab.log.1`.
 
 **Does it work with Edge, Brave or Firefox?** It is built and tested for Google Chrome 125 or later.
 Other browsers are not supported.

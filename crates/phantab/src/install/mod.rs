@@ -13,7 +13,7 @@ mod claude;
 mod codex;
 pub(crate) mod discover;
 mod drift;
-mod fsops;
+pub(crate) mod fsops;
 mod host;
 mod quiet;
 
@@ -38,8 +38,10 @@ pub const EXTENSION_ID: &str = include_str!("../../../../extension/extension-id.
 
 const RECORD: &str = "registration-v2.json";
 const HOST_RECORD: &str = "native-host";
-/// The installed binary's path and SHA-256, for `doctor` (SR-53). Removed by uninstall.
+/// The installed binary's path and SHA-256, for `doctor` (SR-53), and its version. Removed by uninstall.
 const BINARY_RECORD: &str = "binary";
+/// This build's version: what an install installs, recorded beside the binary for `phantab update`.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const CONFIG: &str = "config.json";
 pub(crate) const QUIET_MARKER: &str = "quiet-debugging.on";
 /// The owner answered no to the quiet-debugging question, so later installs neither ask nor change it.
@@ -263,10 +265,11 @@ fn execute(
             .or_insert_with(|| json!({ "original": registered, "location": location }));
         let entry = entry.as_object_mut().with_context(|| damaged(&record_path))?;
         entry.insert("installed".to_owned(), Value::String(host_value.clone()));
-        // Not an uninstall, so `prepared` is there: hash the bytes `write_runtime` will copy.
+        // Not an uninstall, so `prepared` is there: the hash and version of what `write_runtime` copies.
         if let Some(prepared) = &prepared {
             let sha256 = crate::util::hex(&sha2::Sha256::digest(&prepared.binary));
-            record.insert(BINARY_RECORD.to_owned(), json!({ "path": binary_text, "sha256": sha256 }));
+            let binary = json!({ "path": binary_text, "sha256": sha256, "version": VERSION });
+            record.insert(BINARY_RECORD.to_owned(), binary);
         }
     }
 
@@ -1051,6 +1054,7 @@ fn plan(
                 remember(
                     record,
                     &key,
+                    Kind::Codex,
                     old.map_or(Value::Null, Value::String),
                     codex::desired(command, args),
                     name,
@@ -1072,7 +1076,14 @@ fn plan(
                 Some(saved["original"].clone()).filter(|v| !v.is_null())
             } else {
                 let desired = claude::desired(command, args);
-                remember(record, &key, previous.clone().unwrap_or(Value::Null), desired.clone(), name)?;
+                remember(
+                    record,
+                    &key,
+                    Kind::Claude,
+                    previous.clone().unwrap_or(Value::Null),
+                    desired.clone(),
+                    name,
+                )?;
                 Some(desired)
             };
             let updated = claude::edit(text, &before, name, replacement.as_ref())?;
@@ -1089,10 +1100,12 @@ fn plan(
 }
 
 /// Records `desired` as the entry's `installed` value; the first install's
-/// `original` is kept for good, so reinstalling never forgets what was there before phantab.
+/// `original` is kept for good, so reinstalling never forgets what was there before phantab. `kind` is
+/// which client the file is, so `phantab update` can name it with the right flag when it reinstalls.
 fn remember(
     record: &mut Map<String, Value>,
     key: &str,
+    kind: Kind,
     old: Value,
     desired: Value,
     name: &str,
@@ -1103,6 +1116,11 @@ fn remember(
     let entry = entry.as_object_mut().context("its recovery record entry is damaged")?;
     entry.insert("installed".to_owned(), desired);
     entry.insert("serverName".to_owned(), Value::String(name.to_owned()));
+    let kind = match kind {
+        Kind::Codex => "codex",
+        Kind::Claude => "claude",
+    };
+    entry.insert("kind".to_owned(), Value::String(kind.to_owned()));
     Ok(())
 }
 

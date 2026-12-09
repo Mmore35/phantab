@@ -124,3 +124,16 @@ name = "phantab-fake-bw"
 path = "tests/bin/fake_bw.rs"
 required-features = ["test-seams"]
 test = false
+
+# The fake GitHub CLI and the fake release installer `phantab update`'s tests drive (tests/update.rs).
+[[bin]]
+name = "phantab-fake-gh"
+path = "tests/bin/fake_gh.rs"
+required-features = ["test-seams"]
+test = false
+
+[[bin]]
+name = "phantab-fake-installer"
+path = "tests/bin/fake_installer.rs"
+required-features = ["test-seams"]
+test = false
