@@ -11,7 +11,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   during the open, and the open closed its window and answered "The page was not opened and its window
   was closed; open it again." every time. The open now removes the menu's frames, as a call on an open
   page does, attaches again and goes on; a menu that comes back three times still ends the open as
-  before [PR].
+  before [72].
 
 ## 0.6.3 (2026-12-09)
 
