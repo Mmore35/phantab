@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.4 (unreleased)
+
+### Fixed
+- The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
+  sync; in a loaded full test run the sync found the time spent and was skipped, and
+  `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added
@@ -107,9 +114,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   without taking their keyboard, even from their own Chrome window, and fills the screen without being
   maximized. When something still covers it, its taskbar button flashes and the result says
   `onScreen: false`, with a `note` on what to tell the owner [34].
-- The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
-  sync; in a loaded full test run the sync found the time spent and was skipped, and
-  `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
