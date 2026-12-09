@@ -5,7 +5,21 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## 0.6.4 (unreleased)
 
+### Added
+- The service keeps `phantab.log` in its runtime folder: each bridge link up and down with its reason,
+  a new extension worker, and each call that timed out or ran past the client's 90 s, so a drop can be
+  traced afterwards. `status` keeps only the last disconnect. The file stays under about 256 KB, with
+  one older copy [63].
+
 ### Fixed
+- A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
+  if it had never been loaded. It now fails at once and says when and why the link dropped, and that
+  it comes back by itself [63].
+- `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
+  as with a script that calls `location.replace()` at once: the wait looked only for the first
+  document's load. It now follows the document the page sends itself on to [64].
+- A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
+  the pageId it was kept as, so the page can still be read where it got to or closed [64].
 - The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
   sync; in a loaded full test run the sync found the time spent and was skipped, and
   `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
