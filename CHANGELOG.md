@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.4 (unreleased)
+
+### Fixed
+- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
+  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
+  It now reads regular files only [60].
+
 ## 0.6.3 (2026-12-09)
 
 ### Added
@@ -107,9 +114,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   without taking their keyboard, even from their own Chrome window, and fills the screen without being
   maximized. When something still covers it, its taskbar button flashes and the result says
   `onScreen: false`, with a `note` on what to tell the owner [34].
-- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
-  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
-  It now reads regular files only [60].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
