@@ -110,6 +110,14 @@ maintainer publishes the draft. A PR that touches the release scripts runs the s
 builds. The same steps also run by hand: `release.sh --extension <tag>` and the bundle script on a
 Windows x64 machine and on an Apple silicon Mac, then `release.sh upload <tag>` on each.
 
+The draft job also attests every file it uploads (`actions/attest-build-provenance`; THREAT-MODEL SR-54).
+`phantab update` installs a bundle only when `gh attestation verify` finds it was built by `release.yml`
+from the tag, on a GitHub-hosted runner. A release made by hand has no attestation, so `phantab update`
+refuses it: installs from it stay manual (`docs/INSTALL-WINDOWS.md`, `docs/INSTALL-MAC.md`). The tag
+must be `v` plus the workspace version in `Cargo.toml`: `release.sh` refuses any other, since
+`phantab update` compares the version an install records with the tag. Whoever can push a `v*` tag can
+make an attested release (THREAT-MODEL R24), so keep that to the maintainers.
+
 - Windows bundle (one zip a Windows user installs from with no Rust, Node or repo access,
   `docs/INSTALL-WINDOWS.md`): after `scripts/release.sh [--build-only] --extension <tag>` on Windows,
   `scripts/bundle-windows.sh <tag>`. It writes `dist/<tag>/phantab-windows-x64-bundle.zip` (so `upload`
@@ -152,7 +160,8 @@ Windows x64 machine and on an Apple silicon Mac, then `release.sh upload <tag>` 
 - `--all-targets` builds the `phantab` and `phantab-cdp` libs with `test-seams` on (each one's self
   dev-dependency), so an item only test-seams code uses (an import, a helper) passes it and still
   fails the release build as unused.
-  Also run `cargo clippy --workspace --locked -- -D warnings` (no `--all-targets`) on both targets.
+  Also run `cargo clippy --workspace --locked -- -D warnings` (no `--all-targets`) on both targets;
+  `scripts/check.sh` runs it for the platform it is on.
 - Two worktrees sharing one `CARGO_TARGET_DIR` overwrite each other's crates (Cargo names a workspace
   member's artifacts without its path), and a newer build from the other tree can look fresh: errors
   name items your tree has (`cannot find function`). `touch` your changed `.rs` files and build again,

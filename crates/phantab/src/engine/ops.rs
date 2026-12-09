@@ -21,6 +21,17 @@ use crate::util::{js_string, random_hex, same_secret, truthy};
 
 const UNKNOWN_PAGE: &str = "Unknown page or page belongs to another agent session.";
 pub(super) const NAVIGATE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long `open` waits for its page: the navigation time limit. A test build (`test-seams`, which a
+/// release build cannot turn on) takes a shorter one from `PHANTAB_TEST_OPEN_WAIT_MS`, so a lane test
+/// reaches it without waiting 30 seconds.
+pub(super) fn open_wait() -> Duration {
+    #[cfg(feature = "test-seams")]
+    if let Some(ms) = std::env::var("PHANTAB_TEST_OPEN_WAIT_MS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    NAVIGATE_TIMEOUT
+}
 /// SR-8: viewer actions per token per second.
 pub(crate) const VIEWER_ACTIONS_PER_SECOND: usize = 20;
 /// Pointer moves per second, counted apart from the actions: a drag across a slider sends a stream of
@@ -332,15 +343,23 @@ impl Engine {
                     return Err(e.into());
                 }
             };
-            if let Err(e) = page.goto(&url, NAVIGATE_TIMEOUT).await {
-                let _ = b.close().await;
-                return Err(e.into());
-            }
+            let timed_out = match page.goto(&url, open_wait()).await {
+                Ok(()) => None,
+                Err(e) if e.is_timeout() => Some(EngineError::from(e)),
+                Err(e) => {
+                    let _ = b.close().await;
+                    return Err(e.into());
+                }
+            };
             let r = self.record(page, owner, Fields { mode, isolated: Some(b), ..Fields::default() })?;
+            if let Some(e) = timed_out {
+                return Err(Self::kept_after_timeout(&e, &r.id));
+            }
             return Ok(Value::Object(self.looked(&r, Self::describe(&r)).await));
         }
         let profile = target.profile.clone();
         self.require_browser(&profile).await?;
+        let mut timed_out = None;
         let fields = if mode == "visible" {
             let created = self.bridge().op_in(&profile, "createTab", json!({ "url": url })).await?;
             let tab = created
@@ -365,6 +384,7 @@ impl Engine {
                 Some(w) => w,
                 None => self.create_workspace(&profile, &url).await?,
             };
+            timed_out = w.timed_out;
             (
                 w.linked.page,
                 Fields {
@@ -381,7 +401,20 @@ impl Engine {
             )
         };
         let r = self.record(fields.0, owner, fields.1)?;
+        if let Some(e) = timed_out {
+            return Err(Self::kept_after_timeout(&e, &r.id));
+        }
         Ok(Value::Object(self.looked(&r, Self::describe(&r)).await))
+    }
+
+    /// An `open` whose navigation ran out of time: the page is kept where it got to, as `navigate` keeps
+    /// one, and the error names it so the caller can read where it landed or close it (#61).
+    fn kept_after_timeout(e: &EngineError, id: &str) -> EngineError {
+        let said = e.to_string();
+        EngineError(format!(
+            "{}. The page is kept where it got to, as pageId {id}: read it with snapshot or evaluate, or close it.",
+            said.trim_end_matches('.')
+        ))
     }
 
     fn is_viewer(&self, url: &str) -> bool {

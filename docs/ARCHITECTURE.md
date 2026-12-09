@@ -99,6 +99,7 @@ again.
 | Thing | Value |
 |---|---|
 | Runtime dir | env `PHANTAB_RUNTIME`; else Windows `%LOCALAPPDATA%\phantab`, macOS `~/Library/Application Support/phantab` |
+| Event log | `phantab.log` in the runtime dir: link up (extension version and worker) and down (reason), calls that timed out or ran past the client's 90 s; at 256 KiB it becomes `phantab.log.1` (`event_log.rs`) |
 | Native host name | `dev.phantab.bridge` |
 | Bridge HTTP upgrade | `Upgrade: phantab-bridge` on `/bridge` |
 | Health | `{service:'phantab',version:<crate version>,protocol:1}` |

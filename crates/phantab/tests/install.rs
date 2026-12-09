@@ -808,8 +808,13 @@ fn server_name_replaces_an_existing_entry_in_place() {
         data["mcpServers"]["my-browser"],
         json!({"command": binary, "args": ["mcp", "--server-name", "my-browser"], "type": "stdio"})
     );
-    for entry in world.record().as_object().unwrap().values().filter(|e| e.get("serverName").is_some()) {
+    // Each client entry also names its client, for `phantab update`'s reinstall.
+    for (file, entry) in
+        world.record().as_object().unwrap().iter().filter(|(_, e)| e.get("serverName").is_some())
+    {
         assert_eq!(entry["serverName"], "my-browser");
+        let codex = Path::new(file).extension().is_some_and(|e| e.eq_ignore_ascii_case("toml"));
+        assert_eq!(entry["kind"], if codex { "codex" } else { "claude" }, "{file}");
     }
 
     // A rerun without the flag keeps the recorded name; another name is refused.
@@ -944,6 +949,7 @@ fn drift_names_a_changed_binary_manifest_and_registration() {
     let drift = || phantab::install::drift(&world.runtime).unwrap();
     assert_eq!(drift(), Vec::<String>::new());
     assert_eq!(world.record()["binary"]["path"], json!(world.binary()));
+    assert_eq!(world.record()["binary"]["version"], env!("CARGO_PKG_VERSION"), "for phantab update");
 
     std::fs::write(world.binary(), b"tampered").unwrap();
     let found = drift();

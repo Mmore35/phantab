@@ -49,7 +49,7 @@ between the trees, before trusting a result: going back is the same trap the oth
 |---|---|
 | Format check | `cargo fmt --all --check` |
 | Everything `scripts/check.sh` gates (§ 3) | `scripts/check.sh` (Git Bash or macOS bash) |
-| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, then `cargo clippy --workspace --locked -- -D warnings` (test-seams off, as released) |
 | Lanes 1 and 3 (no Chrome) | `cargo test --workspace` |
 | One crate | `cargo test -p phantab-testkit` (or `-p phantab-cdp`, `-p phantab-window`, `-p phantab`) |
 | One file | `cargo test -p phantab --test bridge` |
@@ -121,6 +121,7 @@ nvm's or Homebrew's newer node first for the run.
 | `PHANTAB_CLIENT` | the CLI; tests clear it and set it per case | CLI client id |
 | `PHANTAB_TEST_*` | test builds only: passed through to a fake sign-in provider (SR-14) | fake provider control |
 | `PHANTAB_TEST_TRACE_RELOAD_MS` | the service, test builds only (`test-seams`) | how long a trace's reload waits, in ms, instead of the 30 s navigation time limit |
+| `PHANTAB_TEST_OPEN_WAIT_MS` | the service, test builds only (`test-seams`) | how long `open` waits for its page, in ms, instead of the 30 s navigation time limit |
 | `CARGO_TARGET_DIR` | cargo | keep parallel sessions apart |
 
 ### Traps
@@ -130,6 +131,12 @@ nvm's or Homebrew's newer node first for the run.
   on every level of the stack before pushing the merges, not only on the top.
 - Building a `git checkout-index` copy in the same CARGO_TARGET_DIR leaves test binaries pointing at
   the copy; after deleting it, `cargo clean -p <workspace crates>` before testing.
+- The provider files (`signin_bitwarden`, `signin_provider`, `signin_chain`, `provider_conformance`) run
+  each call within a deadline of seconds. On a machine busy with other builds, a `scripts/check.sh` run
+  can see their stand-ins outlast it: `busy` where a test wants `ok` or `provider-failed`, a `locked`
+  chain that never reaches its next vault, or "the grandchild never ran". Run each failing file alone
+  (`cargo test -p phantab --locked --test <file>`) before taking that for the change's: all four passed
+  alone after failing that way in a gate run beside three others.
 - `cargo deny` and `cargo audit` fetch the RustSec advisory database on each run, so a tree that passed
   yesterday can fail today with no change of its own (RUSTSEC-2026-0462 failed every branch at once). Run
   `cargo audit` on main first: if main fails too, the fix is a dependency PR to main, not a branch change.
@@ -167,8 +174,12 @@ can take over an hour; on a warm cache one head takes about 7 minutes.
 
 **To run a gate in the background, use `scripts/gate-heads.sh`.** It takes check.sh's flags and
 one or more commits, starts them as one detached job in its own session, and returns at once. Each
-commit gets a log, a line in a status file, and an optional `--notify` command run per head. Two traps
-it closes:
+commit gets a log, a line in a status file, and an optional `--notify` command run per head. It
+refuses (exit 75) while another gate run in the repository is still going, from any worktree, until
+that run's status ends in DONE or nothing it started still runs: two at once load the machine enough to
+fail each other's timing-bound tests. Stop a run with `kill -- -<pid>` (its whole process group); a
+plain kill leaves its check.sh running. Other cargo runs it cannot see, so start a gate on a quiet
+machine. Two traps it closes:
 - A job started from a tool or terminal that ends its child processes when it exits (an automation
   harness, an editor's task runner) dies part way with nothing reported. A detached job outlives it.
 - On Apple silicon, a job whose parent is an x86_64 process (an Intel python, say) runs bash and
@@ -185,6 +196,7 @@ repository's common git dir, so they stay after `git worktree remove`. The table
 |---|---|
 | format | `cargo fmt --all --check` |
 | lints | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| lints, release build | `cargo clippy --workspace --locked -- -D warnings`: test-seams off, so an item only test-seams code uses is caught |
 | SR-58 | every crate root outside `phantab-window` has `#![forbid(unsafe_code)]`; no `unsafe` block, fn, impl, extern or trait, and no `allow(unsafe_code)`, outside `phantab-window` |
 | SR-73 | `cargo tree -p phantab -e normal,build,features --target all` names no `test-seams`: the release build leaves the feature off |
 | SR-55 | `cargo deny check` |
@@ -340,6 +352,7 @@ exists.
 | A page, or a planted program, gets between the owner's passwords and the sign-in form; a site shows the value back on the page; a page holds a password, card number or code in a field a snapshot reads | `signin_provider`, `signin_bitwarden`, `signin_fake_page`, `lib`, `signin_echo` and `engine_chrome` (real Chrome) |
 | An agent saves a screenshot or snapshot to a relative path, a missing folder or a file it would replace | `lib`, `engine_chrome` (real Chrome) |
 | A changed binary, a test build or a moved workflow action reaches an install or a release | `install`, `lib` |
+| `phantab update` is handed a release this repository's workflow did not build (a swapped zip, no attestation, files off their sums, a zip holding more than its folder or a link, a draft), or an install that changed since it was written | `update`, `lib` |
 | An agent reads a request's cookie or authorization header, or reaches the developer tools with `devTools` off | `cdp` (phantab-cdp's unit tests), `lib`, `bridge`, `mcp`, the extension's `ops` and `events` tests, `engine_chrome` (real Chrome) |
 | An agent's script and a password phantab filled share a page, in either order | `lib`, `signin_fake_page`, `engine_chrome` (real Chrome) |
 | An agent, or any shell without the owner at it, restarts the owner's Chrome | `cli_host`, `lib` |
@@ -455,7 +468,7 @@ A dev-dependency of every crate with browser or service tests.
 | anything else | 404 `none` |
 
 <!-- The count below is the fixture .html files under crates/phantab-testkit/fixtures, less one. Merging main into a stack of branches that each add fixtures: git raises no conflict on a level where the branch's count happens to equal its base's new count, and main's additions drop silently from there up. Check each level's count against its files after the merge. -->
-### Fixture pages (210)
+### Fixture pages (211)
 | Group | Keys |
 |---|---|
 | engine | `engine/basic`, `engine/dialogs`, `engine/framed-task` (a task form in a frame, inside open shadow roots), `engine/task-form`, `engine/record` (a filled record beside password, card and code fields), `engine/booking` (an airline's passenger fields beside fields named for secrets), `engine/framed-pay` (`engine/clobber-pay` in a frame), `engine/two-frames` (two `engine/one-frame` frames, one holding its controls only in an open shadow root), `engine/handoff`, `engine/late-data` (a loaded page whose only button comes with a request that answers after 3 s, or `?ms=`), `engine/login`, `engine/moves`, `engine/popup`, `engine/shots` (a page taller than the view, with a box in the document, one in an open shadow root, one in `engine/shot-frame`, a website frame, and one below the tall part), `engine/wait`, `engine/hover` (a menu that opens on CSS `:hover`), `engine/press` (a button that logs each pointer and mouse event of a press, trusted or not, and the click's point), `engine/drag` (a list sorted by mouse events), `engine/drag-covered` (that list under a clear submit button over the whole view, or with `?over=drop` over the drop item alone; with `later=1` the button shows on the first `mousemove`; with `slide=1` that `mousemove` covers the drop item with something clear for 600 ms and lays the button over the start at 300 ms), `engine/drag-html5` (the same list sorted by HTML5 drag and drop), `engine/upload` (a single and a multiple file input beside a text field), `engine/upload-frame` (`engine/upload` in another site's frame), `engine/history` (a page with an in-memory counter and a link on), `engine/resend` (a form that posts), `engine/devtools` (a page that logs an error, throws, fails two requests and is sent an httpOnly cookie, framing `engine/devtools-frame` from the twin site), `engine/measure` (a late picture that is the largest paint, a layout shift 300 ms after load, a fixed amount of computing inline and from a timer, and the `engine/devtools` cookie and header; `?late=<ms>` sets the picture's wait), `changes`, `navigates` |
