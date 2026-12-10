@@ -78,6 +78,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   draws itself under one of those titles, with nothing named for a captcha and with a field to type
   into or more than three controls on the page, is no longer recognised (`docs/ARCHITECTURE.md`)
   [59].
+- `browser_snapshot` failed with "Execution context was destroyed" when the page moved to a new
+  document while it read, as right after a form is sent. It now reads the new document, for up to 5 s;
+  a page still navigating after that fails as before [75].
 
 ## 0.6.4 (unreleased)
 
