@@ -19,7 +19,7 @@ use super::page::{BLANK, BLANK_SIGN_UP, FILL_SIGN_UP, FIND_SIGN_UP, READ_SIGN_UP
 use super::pipeline::{Running, frame_tree_agrees, gone, start_reblank, top_href};
 use super::secret::{OnPage, Scrubbed, Secret};
 use super::source::{self, CreateRequest, Created, CredentialSource, Saved};
-use super::web::{host_of, origin_of, readable, secure};
+use super::web::{excepted, host_of, origin_of, readable, registrable, secure};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::sign_in_guard::{host_stopped, read_guard};
 
@@ -98,13 +98,19 @@ fn choose(s: Scan) -> Result<Found, Outcome> {
     Err(Outcome::with("not-a-sign-up", refused.unwrap_or("no-field")))
 }
 
-/// Whether `action` sends to `page`'s host or a host above or below it (`a.test` and `accounts.a.test`).
-/// Two hosts beside each other, `www.a.test` and `accounts.a.test`, are not. Never a bare top-level name:
-/// `co.uk` is not a site.
+/// Whether `action` sends to `page`'s site: its own host, or a host of the same registrable domain by
+/// the Public Suffix List with its private section ([`registrable`]). So `www.a.test` may send to
+/// `accounts.a.test`, as large sites do, and `a.github.io` never to `b.github.io`, nor `bbc.co.uk` to
+/// another name under `co.uk`. A host with no registrable domain (an IP address, `localhost`, a public
+/// suffix itself, a name without a dot) is only its own site. A host whose pages are other people's
+/// under the site's name (`script.google.com`) is no part of it, as when a saved login is matched
+/// (docs/BITWARDEN.md § Matching).
 fn same_site(action: &str, page: &str) -> bool {
-    let under =
-        |a: &str, b: &str| b.contains('.') && a.strip_suffix(b).is_some_and(|rest| rest.ends_with('.'));
-    action == page || under(action, page) || under(page, action)
+    action == page
+        || matches!(
+            (registrable(action), registrable(page)),
+            (Some(a), Some(p)) if a == p && !excepted(a, action) && !excepted(p, page)
+        )
 }
 
 /// What the call was asked, checked before anything starts.
@@ -529,10 +535,24 @@ mod tests {
     #[test]
     fn sites() {
         assert!(same_site("a.test", "a.test"));
-        assert!(!same_site("accounts.a.test", "www.a.test"));
         assert!(same_site("accounts.a.test", "a.test") && same_site("a.test", "www.a.test"));
+        // Two hosts of one site: `www` sends its sign-up to `accounts`.
+        assert!(same_site("accounts.a.test", "www.a.test"));
+        assert!(same_site("account.bbc.co.uk", "www.bbc.co.uk"));
         assert!(!same_site("b.test", "a.test") && !same_site("evila.test", "a.test"));
         assert!(!same_site("a.co.uk", "co") && !same_site("x.test", "test"));
+        // A shared suffix is not a site: its names are other people's, the list's private section too.
+        assert!(!same_site("evil.co.uk", "bbc.co.uk") && !same_site("bbc.co.uk", "co.uk"));
+        assert!(!same_site("b.github.io", "a.github.io") && !same_site("a.github.io", "github.io"));
+        assert!(same_site("x.a.github.io", "a.github.io"));
+        // Nor is a host with no registrable domain more than itself.
+        assert!(same_site("10.0.0.1", "10.0.0.1") && !same_site("10.0.0.2", "10.0.0.1"));
+        assert!(!same_site("app.localhost", "localhost") && !same_site("[::2]", "[::1]"));
+        assert!(!same_site("a.test.", "a.test"));
+        // Pages under the site's name that are other people's.
+        assert!(same_site("accounts.google.com", "www.google.com"));
+        assert!(!same_site("script.google.com", "www.google.com"));
+        assert!(!same_site("accounts.google.com", "script.google.com"));
     }
 
     #[test]
@@ -554,6 +574,12 @@ mod tests {
         let top = "https://a.test/join";
         let ok = urls_agree(top, &report(top, json!([]), json!(["https://a.test/new"])), false);
         assert_eq!(ok, Ok(("https://a.test".into(), "a.test".into())));
+        // A form on `www` that sends to `accounts` of the same site is that site's own.
+        let www = "https://www.a.test/join";
+        assert_eq!(
+            urls_agree(www, &report(www, json!([]), json!(["https://accounts.a.test/new"])), false),
+            Ok(("https://www.a.test".into(), "www.a.test".into()))
+        );
         let no = |why| Err(Outcome::with("not-a-sign-up", why));
         assert_eq!(
             urls_agree("http://a.test/", &report("http://a.test/", json!([]), json!([])), false),

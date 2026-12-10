@@ -14,6 +14,27 @@ fn parse(url: &str) -> Result<Url, BadUrl> {
     Url::parse(url).map_err(|_| BadUrl)
 }
 
+/// The registrable domain (eTLD+1) of a host as a parsed URL gives it (lower-case ASCII, punycode), by
+/// the Public Suffix List with its private section, or `None` when it has none to share: an IP address,
+/// `localhost` or a name under it, a public suffix itself (`github.io`, `co.uk`), a name without a dot,
+/// or a host ending in a dot (which the list lookup would not read as the same name).
+pub(crate) fn registrable(host: &str) -> Option<&str> {
+    let address = host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok();
+    if address || host == "localhost" || host.ends_with(".localhost") || host.ends_with('.') {
+        return None;
+    }
+    psl::domain_str(host)
+}
+
+/// Hosts a registrable domain does not speak for, since their pages are other people's: Bitwarden's
+/// `Utils.DomainMatchBlacklist`.
+const DOMAIN_EXCEPTIONS: &[(&str, &[&str])] = &[("google.com", &["script.google.com"])];
+
+/// Whether `host` is one of `domain`'s [`DOMAIN_EXCEPTIONS`].
+pub(crate) fn excepted(domain: &str, host: &str) -> bool {
+    DOMAIN_EXCEPTIONS.iter().any(|(d, hosts)| *d == domain && hosts.contains(&host))
+}
+
 /// `new URL(url).hostname.toLowerCase()`.
 pub(crate) fn host_of(url: &str) -> Result<String, BadUrl> {
     Ok(parse(url)?.host_str().unwrap_or_default().to_lowercase())

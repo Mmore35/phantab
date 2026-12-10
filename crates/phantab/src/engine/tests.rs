@@ -1158,7 +1158,7 @@ async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     let delay = Duration::from_millis(150);
     let page = framed_page(delay).await;
     let start = tokio::time::Instant::now();
-    let read = super::read::read_page(&page, false).await.unwrap();
+    let read = super::read::read_page(&page, false, None, &[]).await.unwrap();
     let took = start.elapsed();
     assert_eq!(read["text"], "main\n[frame https://child.invalid]\nchild");
     assert_eq!(
@@ -1224,7 +1224,7 @@ async fn navigating_page(destroyed: u32, reads: Arc<AtomicU32>) -> Page {
 async fn a_snapshot_the_page_navigates_under_reads_the_new_document() {
     let reads = Arc::new(AtomicU32::new(0));
     let page = navigating_page(2, Arc::clone(&reads)).await;
-    let read = super::read::read_page(&page, false).await.unwrap();
+    let read = super::read::read_page(&page, false, None, &[]).await.unwrap();
     assert_eq!((read["title"].clone(), read["text"].clone()), (json!("Sent"), json!("the new page")));
     assert_eq!(reads.load(Ordering::SeqCst), 3);
 }
@@ -1235,7 +1235,7 @@ async fn a_page_that_keeps_navigating_still_fails_the_snapshot() {
     let reads = Arc::new(AtomicU32::new(0));
     let page = navigating_page(u32::MAX, Arc::clone(&reads)).await;
     let start = tokio::time::Instant::now();
-    let failed = super::read::read_page(&page, false).await.unwrap_err();
+    let failed = super::read::read_page(&page, false, None, &[]).await.unwrap_err();
     assert!(failed.is_navigating(), "{failed}");
     let took = start.elapsed();
     assert!(took >= Duration::from_secs(5) && took < Duration::from_secs(6), "{took:?}");

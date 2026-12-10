@@ -514,6 +514,32 @@ fn racing_starts_give_one_listener_and_a_killed_service_is_replaced() {
     assert_ne!(next.endpoint.token, first.token);
 }
 
+/// The test kit's own start: a `serve` whose wait for an endpoint gives up is stopped, not left
+/// running. A stray one outlives the test run and holds `target/debug/phantab.exe` open, so every later
+/// build in that tree fails to link (`docs/TESTING.md` § Traps). The wait is made to give up at once by
+/// an `endpoint.json` with no port, which it reads before the new service has written its own.
+#[test]
+fn a_serve_the_test_gave_up_on_is_stopped() {
+    let rt = Runtime::new();
+    std::fs::write(rt.path().join("endpoint.json"), "{}").unwrap();
+    let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(rt.serve()))).map_err(|_| ());
+    assert_eq!(started, Err(()), "the wait read the planted endpoint and gave up");
+    let ours = std::ffi::OsString::from(format!("PHANTAB_RUNTIME={}", rt.path().display()));
+    let mut sys = sysinfo::System::new().unwrap();
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::Always),
+    );
+    let left: Vec<u32> =
+        sys.processes().values().filter(|p| p.environ().contains(&ours)).map(|p| p.pid().as_u32()).collect();
+    // A failing run must not leave them either.
+    for pid in &left {
+        common::kill(*pid);
+    }
+    assert!(left.is_empty(), "phantab serve still running after the wait gave up: {left:?}");
+}
+
 /// SR-5, L3: the token never reaches an output. The service runs at `RUST_LOG=trace` with its own
 /// output captured, gets good and bad calls, the CLI reports on it at `RUST_LOG=trace`, and it stops;
 /// no byte of any of that holds the token.

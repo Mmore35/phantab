@@ -120,7 +120,7 @@ impl Lane {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            Service { child: Some(child), endpoint: rt.wait_endpoint() }
+            rt.adopt(child)
         });
         let browser = cdp_extension::launch_chrome(chrome).await;
         let auth = format!("Bearer {}", svc.endpoint.token);
@@ -592,6 +592,63 @@ async fn a_page_the_owner_already_holds_stays_with_him() {
     lane.ok("resume", json!({ "pageId": a, "ownerConfirmed": true }), "a").await;
     lane.wait_logged("markShown false", start, Duration::from_secs(2)).await;
     assert_eq!(lane.input_sent(a_tab, start, Instant::now()), Vec::<String>::new());
+    lane.finish().await;
+}
+
+/// "Security check" is in ordinary titles too. A page of the site's own controls under one, as Google's
+/// "Security Checkup" is, is no check: the agent uses it, with no hand-off and no pop-up. Nor is a shop's
+/// "One more step to your order" that carries reCAPTCHA's badge and terms line, which every page of a
+/// site that scores its visitors unseen does, nor a sign-up's small last step with a code to type. The
+/// same words around a captcha that shows are a wall, and so is a bare slider, and so is that shop page
+/// once its reCAPTCHA does ask and shows its picture challenge. The words that ask whether you are human
+/// go the same way inside a longer title: a post named "Are you a robot? Introducing…" is the agent's to
+/// read, pictures of captchas and all (a picture's address counts only in a form that asks for what it
+/// shows), and a news site's "… - Are you a robot?" around a press-and-hold is the owner's. What the
+/// rule gives up is pinned too: that slider inside the site's own links is not recognised.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+
+    let start = Instant::now();
+    let (opened, a, _) = lane.open("a", "/verify/checkup").await;
+    assert!(opened.get("verification").is_none(), "{opened}");
+    let acted = lane.act("a", &a, json!({ "action": "click", "selector": "#review" })).await.unwrap();
+    assert!(acted.get("verification").is_none(), "{acted}");
+    assert!(lane.text("a", &a).await.contains("reviewed"));
+    lane.ok("close", json!({ "pageId": a }), "a").await;
+    for path in ["/verify/badge", "/verify/last-step", "/verify/robot-post"] {
+        let (opened, p, _) = lane.open("a", path).await;
+        assert!(opened.get("verification").is_none(), "{path}: {opened}");
+        let acted = lane.act("a", &p, json!({ "action": "click", "selector": "#go" })).await.unwrap();
+        assert!(acted.get("verification").is_none(), "{path}: {acted}");
+        assert!(lane.text("a", &p).await.contains("continued"), "{path}");
+        lane.ok("close", json!({ "pageId": p }), "a").await;
+    }
+    // Not recognised, and said so in docs/ARCHITECTURE.md: a slider inside the site's own links.
+    let (opened, s, _) = lane.open("a", "/verify/slider-in-page").await;
+    assert!(opened.get("verification").is_none(), "{opened}");
+    lane.ok("close", json!({ "pageId": s }), "a").await;
+    assert!(lane.logged("markShown true", start).is_none(), "no pop-up: {:?}", lane.ext.timeline());
+
+    // The same words around a captcha, around a slider with nothing else on the page, and around
+    // reCAPTCHA's picture challenge once it shows (the shop page above keeps it hidden): the owner's.
+    // So is a longer title that asks whether you are a robot, around a press-and-hold named for a captcha.
+    let walls = [
+        "/verify/word-check",
+        "/verify/picture-check",
+        "/verify/picture-check-formless",
+        "/verify/slider",
+        "/verify/badge-asks",
+        "/verify/robot-check",
+    ];
+    for path in walls {
+        let (walled, w, _) = lane.open("a", path).await;
+        assert_eq!(walled["verification"]["state"], json!("checking"), "{path}: {walled}");
+        assert_eq!(walled["verification"]["kind"], json!("wall"), "{path}: {walled}");
+        lane.ok("close", json!({ "pageId": w }), "a").await;
+    }
     lane.finish().await;
 }
 

@@ -3,6 +3,88 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.5 (unreleased)
+
+### Changed
+- `CONTRIBUTING.md` has a guard rule: a check that refuses, stops or hides something names what it
+  protects, reads only that scope, matches whole words (a list that hides a secret may match inside a
+  name, and then lists the ordinary words it lets through), and ships with a test page shaped like a
+  real site where it must not fire [45].
+
+### Fixed
+- `browser_sign_in` refused a password form that shares its page with a card form (a store checkout's
+  returning-customer sign-in), a payment provider's card frame beside it, or a sign-up widget in
+  another frame, as `card-fields` or `new-password`. It now reads those signs only from the forms it
+  types into or presses and the frame they are in. A form that takes a card itself, in a field of its
+  own or in a provider's frame inside it, or that asks for a new password is still refused, and so is
+  a step without a password field (an email or a code) beside a sign-up form. A code step no longer
+  types the username into a field of another form [46].
+- `browser_sign_in` refused a sign-in form whose button also reads as checking out (a store's "Sign
+  in and check out" for a returning customer) at every `guardrails` setting. At `parity` it now
+  presses it like any other sign-in button; `light` and `full` still answer `pay-button` before
+  anything is filled. A button that names a payment ("Pay now", "Place order", and "Log in and pay
+  now" with them) and a form that takes a card are still refused at every setting [47].
+- `browser_snapshot` hid the value of any field whose name or id held the letters of a secret word:
+  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. Those are now
+  shown. A name with `pwd`, `cvv`, `cvc`, `cardnum` or `card_num` anywhere in it is hidden as
+  before. So is one with `pass`, unless the word of the name it sits in is a whole ordinary word
+  (`passage`, `passed`, `bypass`, `compass`) or holds `passenger` or `passport` (`passengername`,
+  `epassport`): `passAgain`, `passagain`, `passEdit` and `lobbyPass` stay hidden, though their
+  letters spell `passage`, `passed` and `bypass`, and a lower-case `bypassroute` or
+  `compassheading` stays hidden with them. `otp`, `ssn` and `secret` now count as a word of the
+  name (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`), so a lower-case name with one of them
+  run into its middle is shown: `footprint` and `businessname`, and also `myssnhere`. Newly hidden:
+  a card number written with `cc` or with `no` (`cc-number`, `ccnum`, `card_no`), which was shown
+  [48].
+- An action on a control the page was still fetching failed after 1.6 s with "the page had stopped
+  changing", whatever the wait asked for. The quiet time no longer counts until the document first
+  goes idle (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps a request open.
+  As before: a request an idle page starts later (a click that fetches) is not waited for, nor is a
+  tab phantab did not open itself until it navigates, and on an idle page a wrong selector still fails
+  after 1.5 s [50].
+- A snapshot of a page longer than its limits (180 controls, 18,000 characters of text) had no way to
+  the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
+  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change.
+  A password or code the site showed back is redacted before the text is cut, so no part shows a
+  piece of one, and no part starts or ends on half a character [51].
+- Sign-in through Bitwarden on a laptop whose network re-signs HTTPS with a company certificate: phantab
+  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` that runs on Node 22.19 or later
+  (24.6 or later in the 24 line) trusts the certificates the system trusts. That is a `bw.js` run by
+  your own Node today; the standalone `bw` 2026.10.1 carries Node 22.15.1 and does not read it yet.
+  `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still kept out of `bw`'s environment [52].
+- `phantab bitwarden connect` in Git Bash on Windows asked its `yes` and then failed at the password,
+  which Windows cannot read hidden from that window. It now checks before its first question and stops
+  with the command to run in Windows Terminal, PowerShell or cmd [53].
+- `browser_sign_up` refused a form on `www.example.com` that sends to `accounts.example.com`. A form may
+  now send to any host of the page's registrable domain, by the Public Suffix List, as a saved login is
+  matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site, and
+  one case is now refused that was not: a page on a shared suffix's own host (`github.io`, `localhost`)
+  that sends to a name under it [54].
+- `browser_sign_in` and `browser_sign_up` read a form's buttons in English only: a "Siguiente" or
+  「ログイン」 button was no sign-in button, and a "Registrarse" form or a newsletter box was not told
+  apart. They now read Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese
+  and Korean too, the words for a button that pays among them: "Pagar ahora" or 「购买」 on a password
+  form was pressed, and is now `pay-button` as "Pay now" is [55].
+- A page whose title held "security check", "one more step", "attention required" or "just a moment"
+  anywhere was taken for a verification check and handed to the owner: Google's "Security Checkup"
+  or a shop's "One more step to your order". Those words now make a check only beside a sign of one:
+  a check's frame that shows, a shown element named for a captcha (reCAPTCHA's badge is not one; its
+  picture challenge, once it shows, is), a picture addressed as a captcha in a form that asks for its
+  letters (or beside a field when there is no form), or a page with three controls or fewer and no
+  field to type into. So do the words that ask whether you are human inside a longer title, which a
+  post named "Are you a robot?
+  Introducing…" has, pictures of captchas and all. Cloudflare's own two titles and a title that is
+  only those human words ("Verify you are human") are a check as before. Given up: a check a site
+  draws itself under one of those titles, with nothing named for a captcha and with a field to type
+  into or more than three controls on the page, is no longer recognised (`docs/ARCHITECTURE.md`)
+  [59].
+- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
+  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
+  It now reads regular files only [60].
+- Tests: a `phantab serve` a test started was left running when its wait for the endpoint gave up, and
+  held the test build's `phantab` binary open, so every later build in that tree failed to link. The
+  test kit now stops it before the test fails [76].
+
 ## 0.6.4 (2026-12-09)
 
 ### Added

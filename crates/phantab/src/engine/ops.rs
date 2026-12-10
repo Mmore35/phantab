@@ -9,7 +9,7 @@ use phantab_cdp::{BoundingBox, Browser, CdpError, LaunchOptions, Page, PageOptio
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use super::read::{Abort, capture, on_abort, poll_until, read_page};
+use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page};
 use super::record::{Fields, Rec};
 use super::recover::Failed;
 use super::{Engine, PAGE_TEXT_LIMIT, cut};
@@ -534,7 +534,19 @@ impl Engine {
     /// sign-up's new password.
     /// With `path` the snapshot is saved there as JSON, redacted as an answer is (SR-88), and the answer is
     /// the file, not the snapshot.
+    /// With `textFrom` or `elementsFrom` (what an answer's `more` gave) it reads on: only the next part of
+    /// the text or of the elements that the size limits cut, and `more` again while there is more.
     pub(crate) async fn snapshot(&self, owner: &str, args: &Value) -> EngineResult {
+        let from = |key: &str| match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().filter(|n| *n <= MAX_FROM).map(Some).ok_or_else(|| {
+                EngineError(format!(
+                    "snapshot: {key} is a whole number from 0 to {MAX_FROM}: the one a snapshot's more gave."
+                ))
+            }),
+        };
+        let on = ReadOn { text: from("textFrom")?, elements: from("elementsFrom")? };
+        let on = (on != ReadOn::default()).then_some(on);
         let r = self.get(&Self::page_id(args), owner, false)?;
         let target = super::files::Target::of(args)?;
         let held: Arc<dyn SignInRecord> = Arc::clone(&r) as Arc<dyn SignInRecord>;
@@ -543,8 +555,14 @@ impl Engine {
             && !new_password
             && r.on_page().is_none()
             && !self.echo_marked(&r);
+        // The text is redacted here, before it is cut to a part: a value that lies across the cut is
+        // no longer whole in the answer, where every other string is redacted.
+        let echoes = self.echoes();
         let data = self
-            .cdp(&r, None, |page, _| async move { read_page(&page, values).await.map_err(Failed::from) })
+            .cdp(&r, None, |page, _| {
+                let echoes = echoes.clone();
+                async move { read_page(&page, values, on, &echoes).await.map_err(Failed::from) }
+            })
             .await?;
         let mut out = Self::describe_reporting(&r);
         out.extend(data);
