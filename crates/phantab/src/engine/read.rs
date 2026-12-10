@@ -669,7 +669,7 @@ pub(crate) async fn read_page(
     loop {
         match read_document(page, values, on, echoes).await {
             Err(e) if e.is_navigating() && Instant::now() < end => {
-                tokio::time::sleep(NEW_DOCUMENT_PAUSE).await
+                tokio::time::sleep(NEW_DOCUMENT_PAUSE).await;
             }
             read => return read,
         }
