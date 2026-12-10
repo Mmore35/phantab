@@ -946,8 +946,10 @@ fn sign_in_next(answer: &mut Value) {
 
 /// The `next` of a `next-step`.
 const NEXT_STEP: &str = "The sign-in went on to its next step on this page. Call browser_sign_in on this page again to go on: it fills what it can and says what the step needs.";
-/// The `next` of an `ambiguous`. It names no login, only what `account` takes.
-const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username or e-mail address, or its name in the vault.";
+/// The `next` of an `ambiguous`. It names no login, only what `account` takes: the built-in
+/// Bitwarden source matches an item's exact name only (`bitwarden/matching.rs`), and some command
+/// providers also take a username, so the name comes first.
+const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the saved login's exact name in the vault. Some vaults also take its username or e-mail address.";
 
 /// Whether a snapshot's arguments ask to read on (`textFrom`, `elementsFrom`): that answer is a part of
 /// the page, shown as one.
