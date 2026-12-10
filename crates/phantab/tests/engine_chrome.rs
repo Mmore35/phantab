@@ -123,7 +123,7 @@ impl Lane {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            Service { child: Some(child), endpoint: rt.wait_endpoint() }
+            rt.adopt(child)
         });
         let browser = cdp_extension::launch_chrome(chrome).await;
         let auth = format!("Bearer {}", svc.endpoint.token);
