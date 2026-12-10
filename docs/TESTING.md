@@ -179,8 +179,8 @@ nvm's or Homebrew's newer node first for the run.
   `engine/verify.rs`). The open then reports no check where the case expects one (`left: Null`) and
   leaves it to the next call, as designed. (`engine_chrome`'s
   `moving_onto_a_page_a_form_sent_is_asked_about_first` was a fourth until `snapshot` read the new
-  document when the page navigated under it, PR 75; a failure of it now is a real one.) A macOS job that fails only on these cases gets one rerun at the same head
-  (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun that fails on any case is
+  document when the page navigated under it, PR 75; a failure of it now is a real one.) A macOS job
+  that fails only on these cases gets one rerun at the same head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun that fails on any case is
   the job's fail, and so is any other failure. The rerun is not for a PR that changes what these cases
   test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`, `engine/read.rs`,
   `engine/guardrails.rs`, `signin/`, `crates/phantab-cdp`, the extension): its job passes on its
