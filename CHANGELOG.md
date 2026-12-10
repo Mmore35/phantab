@@ -84,6 +84,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Tests: a `phantab serve` a test started was left running when its wait for the endpoint gave up, and
   held the test build's `phantab` binary open, so every later build in that tree failed to link. The
   test kit now stops it before the test fails [76].
+- `browser_sign_in` stopped at passkeys an agent could have gone round, so a plain request ended at
+  the owner. A page that asks for a passkey and offers another way in (Google's "Try another way",
+  GitHub's "Use your authenticator app") was handed to the owner and paused, under the very control
+  the agent needed; it now answers `wall` / `passkey` with `anotherWay: true` and a `next` that says to
+  take that way and call again, and hands the page over only where there is none. A page that offers
+  to set up a passkey or two-step verification with a control to go on without it (Atlassian's
+  security screen) read as a passkey wall; it is now no wall, and a password that lands on it is
+  `submitted`. `next-step` and `ambiguous` now carry a `next` saying what to call [77].
 
 ## 0.6.4 (2026-12-09)
 

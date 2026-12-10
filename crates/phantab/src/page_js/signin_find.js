@@ -54,15 +54,22 @@
   const primary=password||code||username;
   const form=primary?.form||null;
   const inside=(box,el)=>{for(let n=el;n;n=hostAbove(n))if(contains.call(box,n))return true;return false;};
-  const report={passwordCount:mine.length,password:!!password,code:!!code,username:!!username,newPassword:mine.some(fresh),
-    passkey:!primary&&/passkey|security key|use your (fingerprint|face)/i.test(doc('body')?.innerText||''),
-    captchaPage:/just a moment|are you (a )?(human|robot)|captcha/i.test(doc('title'))};
   // A control whose words are elsewhere names them with aria-labelledby, as a screen reader reads it: Amazon's Continue is <input type=submit value="" aria-labelledby=…>.
   const textOf=get(Node.prototype,'textContent'),byId=(r,id)=>(r instanceof Document?Document.prototype:DocumentFragment.prototype).getElementById.call(r,id);
   const labelledBy=el=>{const ids=attr.call(el,'aria-labelledby'),r=rootOf.call(el);if(!ids||!(r instanceof Document||r instanceof ShadowRoot))return '';return ids.split(/\s+/).filter(Boolean).map(id=>{const n=byId(r,id);return n?textOf.call(n):'';}).join(' ').replace(/\s+/g,' ');};
   const label=el=>((tagOf.call(el)==='INPUT'?el.value||attr.call(el,'alt'):inner(el))||labelledBy(el)||attr.call(el,'aria-label')||attr.call(el,'title')||'').trim().toLowerCase().slice(0,80);
+  // phantab: what a page with no field says about passkeys. OFFER and SKIP: a page that offers to set one up (or two-step) and has a control that goes on without it is no wall, but a nag after the sign-in went through (Atlassian's "Security review", 2026-12-10): the agent skips it with browser_act. OTHER: a control that signs in another way than the passkey (Google's "Try another way", GitHub's "Use your authenticator app"), which the agent can take itself (pipeline.rs another_way). English only, as the passkey words are.
+  const OFFER=/\b(create|add|set ?up|enable|turn on|register|save) (a |an |your )?(passkey|security key|two.?step|two.?factor|2fa|mfa)\b/i;
+  const SKIP=/^(skip|not now|maybe later|later|remind me later|ask me later|no,? thanks|dismiss)\b|\b(continue|proceed|go on) without\b|\bskip (this|it|for now)\b|\b(do|set (it|this) up) (it |this )?later\b/;
+  const OTHER=/\b(try|use|choose|pick) (an)?other (way|method|option)\b|\b(sign|log) in (an)?other way\b|\b(other|more) (ways|options|methods) to (sign|log) in\b|^more options$|\buse (your |a |my )?(password|authenticator( app)?|recovery code|backup code|verification code|security code|one.?time code|text message|sms)\b|\benter (your |a )?(password|code)\b|\b(sign|log) in with (a |your )?(password|code)\b|\bauthenticator app\b|\btext me\b/;
+  const said=(doc('body')?.innerText||''),pressable=()=>all('button,input,[role="button"],[role="link"],a').filter(el=>shows(el)&&(tagOf.call(el)!=='INPUT'||['submit','button','image'].includes(type(el))));
+  const offer=!primary&&OFFER.test(said)&&pressable().some(el=>SKIP.test(label(el)));
+  const report={passwordCount:mine.length,password:!!password,code:!!code,username:!!username,newPassword:mine.some(fresh),
+    passkey:!primary&&!offer&&/passkey|security key|use your (fingerprint|face)/i.test(said),
+    captchaPage:/just a moment|are you (a )?(human|robot)|captcha/i.test(doc('title'))};
   const typed=el=>tagOf.call(el)==='INPUT'?['submit','image'].includes(type(el)):tagOf.call(el)==='BUTTON'&&(!attr.call(el,'type')||type(el)==='submit');
   const clickable=el=>tagOf.call(el)==='INPUT'?['submit','image','button'].includes(type(el)):tagOf.call(el)==='BUTTON'?type(el)!=='reset':tagOf.call(el)==='A'?low(el,'role')==='button'||/^(#|javascript:)/.test(low(el,'href')):true;
+  report.otherWay=report.passkey&&pressable().some(el=>OTHER.test(label(el)));
   const reads=el=>GO.test(label(el))&&!AWAY.test(label(el));
   let control=null,submitByForm=false;
   if(primary){

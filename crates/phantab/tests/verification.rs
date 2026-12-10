@@ -1047,6 +1047,26 @@ async fn a_passkey_request_goes_to_the_owner_at_once_and_its_answer_hands_the_pa
     lane.finish().await;
 }
 
+/// A passkey ask on a page that offers another way in is not handed to the owner: the page stays the
+/// agent's, which takes that way itself (Google's "Try another way", false blockers 2026-12-10). The
+/// same sign-in with no other way on the page is the hand-off above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_ask_beside_another_way_stays_the_agents() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_signing(&chrome).await;
+
+    let (_, p, _tab) = lane.open("a", "/sign-in/passkey-other").await;
+    let began = Instant::now();
+    let signed = lane.ok("sign_in", json!({ "pageId": p }), "a").await;
+    assert_eq!((&signed["status"], &signed["reason"]), (&json!("wall"), &json!("passkey")), "{signed}");
+    assert_eq!(signed["anotherWay"], json!(true), "{signed}");
+    assert_eq!(signed["verification"], Value::Null, "no hand-off: {signed}");
+    lane.act("a", &p, json!({ "action": "click", "selector": "button:nth-of-type(2)" })).await.unwrap();
+    assert_eq!(lane.logged("markShown true", began), None, "the page never popped up");
+    lane.finish().await;
+}
+
 /// `browser_show {verification: true}` hands over a page whose passkey request waits (the agent clicked
 /// the site's passkey button itself), the same way a sign-in does; before it, the same
 /// page has no check to show.

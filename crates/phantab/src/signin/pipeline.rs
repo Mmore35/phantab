@@ -1296,6 +1296,18 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         outcome
     };
     let mut out = label(&outcome);
+    // A passkey wall on a page that offers another way in (Google's "Try another way", GitHub's "Use
+    // your authenticator app") is the agent's to go round: it takes that way with browser_act and calls
+    // again, which fills a password or a saved code. Handing the page to the owner would pause it
+    // under the very control the agent needs (false blockers, 2026-12-10). Only the flag and a literal
+    // leave, never the page's words (SR-39).
+    if is_passkey_wall(&outcome) && another_way(r.as_ref()).await {
+        if let Value::Object(m) = &mut out {
+            m.insert("anotherWay".into(), true.into());
+            m.insert("next".into(), ANOTHER_WAY.into());
+        }
+        return Ok(out);
+    }
     // A passkey is the owner's to give: the tab goes to him, as a verification hand-off of kind
     // `passkey`, and the result says what to tell him. Its `verification` field is the
     // hand-off's own report, the same as any call's, never page text.
@@ -1306,6 +1318,15 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         m.insert("verification".into(), v);
     }
     Ok(out)
+}
+
+/// The `next` of a passkey wall whose page offers another way in.
+pub(crate) const ANOTHER_WAY: &str = "The site asks for a passkey phantab cannot give, and the page offers another way to sign in. Take it with browser_act (a control such as \"Try another way\", \"Use your password\" or \"Use your authenticator app\"), then call browser_sign_in on this page again: it fills a password or a saved code. Only if no other way can be done here, hand the page to the owner with browser_show.";
+
+/// Whether a frame of the page beside a passkey wall shows a control that signs in another way
+/// (`otherWay`, `signin_find.js`). A page that cannot be read offers none: the wall stays the owner's.
+async fn another_way(r: &dyn SignInRecord) -> bool {
+    scan(r).await.is_some_and(|s| s.reports.iter().any(|x| flag(&x.report, "otherWay")))
 }
 
 #[cfg(test)]
