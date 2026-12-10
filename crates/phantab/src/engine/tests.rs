@@ -1723,6 +1723,145 @@ async fn a_failed_window_is_closed_and_its_hide_settled() {
     assert!(e.st().creating.is_empty());
 }
 
+/// A fake extension whose first navigation to the fixture detaches as a password manager's menu does
+/// (Shopify's admin focuses its sign-in field on load): the detach, then the navigation's failure.
+fn detach_on_open(ext: &Ext) -> Arc<AtomicU32> {
+    detach_on_open_reported_after(ext, Duration::ZERO)
+}
+
+/// [`detach_on_open`] whose detach report reaches the service `late` after the navigation failed, as it
+/// did under load.
+fn detach_on_open_reported_after(ext: &Ext, late: Duration) -> Arc<AtomicU32> {
+    let (out, navigations) = (ext.out.clone(), Arc::new(AtomicU32::new(0)));
+    let seen = Arc::clone(&navigations);
+    ext.set_handler(move |op, args| {
+        let opening = op == "send" && args["method"] == "Page.navigate" && args["params"]["url"] == FIXTURE;
+        (opening && seen.fetch_add(1, Ordering::SeqCst) == 0).then(|| {
+            if late.is_zero() {
+                let _ = out.send(detach_event(11, true));
+            } else {
+                let out = out.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(late);
+                    let _ = out.send(detach_event(11, true));
+                });
+            }
+            Err("Target closed".to_owned())
+        })
+    });
+    navigations
+}
+
+#[tokio::test]
+async fn an_open_detached_by_another_extensions_menu_clears_it_and_goes_on() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let navigations = detach_on_open(&ext);
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    assert_eq!(navigations.load(Ordering::SeqCst), 1, "the open does not navigate again");
+    let ops = ext.ops();
+    let at = ops.iter().position(|op| op == "clearForeignFrames").expect("the menu's frames are cleared");
+    assert_eq!(ops.iter().filter(|op| *op == "attach").count(), 2, "{ops:?}");
+    assert_eq!(ops[at + 1], "attach", "{ops:?}");
+    assert!(ops[at..].contains(&"keepRendering".to_owned()), "{ops:?}");
+    assert!(!ext.closed(11).await);
+    assert!(e.st().creating.is_empty());
+    let page = &e.pages("a")[0];
+    assert_eq!(page["pageId"], opened["pageId"]);
+    assert!(page["detached"].is_null(), "{page}");
+    e.snapshot("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_open_whose_detach_is_reported_late_still_clears_the_menu_and_goes_on() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open_reported_after(&ext, Duration::from_millis(1000));
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 1, "{:?}", ext.ops());
+    assert!(!ext.closed(11).await);
+    assert!(e.pages("a")[0]["detached"].is_null());
+    e.snapshot("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_open_whose_tab_is_closed_fails_without_waiting_for_a_detach_report() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let out = ext.out.clone();
+    ext.set_handler(move |op, args| {
+        (op == "send" && args["method"] == "Page.navigate" && args["params"]["url"] == FIXTURE).then(|| {
+            let mut closed = detach_event(11, false);
+            closed["tabOpen"] = json!(false);
+            let _ = out.send(closed);
+            Err("Detached while handling command.".to_owned())
+        })
+    });
+    let started = std::time::Instant::now();
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(started.elapsed() < Duration::from_millis(2500), "{:?}: {message}", started.elapsed());
+    assert!(message.contains("Detached while handling command"), "{message}");
+    assert!(!ext.ops().contains(&"clearForeignFrames".to_owned()), "{:?}", ext.ops());
+}
+
+#[tokio::test]
+async fn an_open_whose_menu_keeps_coming_back_or_cannot_be_cleared_or_reattached_is_closed() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open(&ext);
+    let out = ext.out.clone();
+    let inner = std::mem::take(&mut *ext.handler.lock().unwrap()).unwrap();
+    ext.set_handler(move |op, args| {
+        if op == "clearForeignFrames" {
+            let _ = out.send(detach_event(11, true));
+        }
+        inner(op, args)
+    });
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(message.contains("It came back after 3 re-attaches."), "{message}");
+    assert!(
+        message.ends_with("The page was not opened and its window was closed; open it again."),
+        "{message}"
+    );
+    assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 3);
+    assert!(ext.closed(11).await);
+    assert_eq!(e.active_pages(), 0);
+    assert!(e.st().creating.is_empty());
+
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open(&ext);
+    let inner = std::mem::take(&mut *ext.handler.lock().unwrap()).unwrap();
+    ext.set_handler(move |op, args| {
+        if op == "clearForeignFrames" {
+            return Some(Err("Unknown bridge operation: clearForeignFrames".to_owned()));
+        }
+        inner(op, args)
+    });
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(message.contains(&format!("{RELOAD} The page was not opened")), "{message}");
+    assert!(ext.closed(11).await);
+    assert!(e.st().creating.is_empty());
+
+    // A re-attach that fails with no detach behind it is not tried again.
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open(&ext);
+    let inner = std::mem::take(&mut *ext.handler.lock().unwrap()).unwrap();
+    let attaches = AtomicU32::new(0);
+    ext.set_handler(move |op, args| {
+        if op == "attach" && attaches.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Some(Err("refused".to_owned()));
+        }
+        inner(op, args)
+    });
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(message.contains("Re-attaching failed: refused The page was not opened"), "{message}");
+    assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 1);
+    assert!(ext.closed(11).await);
+    assert!(e.st().creating.is_empty());
+}
+
 #[tokio::test]
 async fn urls_and_modes_are_checked_before_anything_opens() {
     let f = fixture(Recording::new());

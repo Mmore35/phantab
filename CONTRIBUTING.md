@@ -168,7 +168,14 @@ make an attested release (THREAT-MODEL R24), so keep that to the maintainers.
 - Two worktrees sharing one `CARGO_TARGET_DIR` overwrite each other's crates (Cargo names a workspace
   member's artifacts without its path), and a newer build from the other tree can look fresh: errors
   name items your tree has (`cannot find function`). `touch` your changed `.rs` files and build again,
-  or give each worktree its own target folder.
+  or give each worktree its own target folder. A test binary built there also keeps the other tree's
+  `env!("CARGO_MANIFEST_DIR")`, so it reads that tree's fixtures; removing that worktree mid-run fails
+  them with "The system cannot find the path specified." `cargo clean -p <member>` and run again.
+- A branch that merged another open PR's branch (to stack on it) can merge cleanly with local git and
+  still read CONFLICTING on GitHub once the other PR lands: the two then have two merge bases, local
+  `git merge` resolves both while GitHub uses one, and `CHANGELOG.md` is where they clash. Check with
+  `git merge-base --all origin/main <head>`; two lines mean GitHub may refuse it. Merge `origin/main`
+  into the branch and push; that is a new head, so both platforms' gates run again.
 - Keep `scripts/windows-bundle/*.ps1` ASCII: Windows PowerShell 5.1 reads a BOM-less script in the
   ANSI code page, so one `§` or curly quote breaks it. Write a JSON file a client reads with
   `Set-Content -Encoding Ascii`; 5.1's `-Encoding UTF8` adds a BOM, which Claude Code's parser refuses.
