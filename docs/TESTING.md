@@ -182,16 +182,16 @@ nvm's or Homebrew's newer node first for the run.
   and the engine ends the link's pages a moment later on its own event task. The case now asks again
   for up to 5 s there, so a failure at that snapshot is a real one.
 - The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
-  case each time. Three cases are listed: the two bounded in time above and the shared-pages case in the
-  item before this one. `verification`'s
-  `a_check_that_clears_by_itself_never_pops_up` fails when the open's look at the page takes longer
-  than the detector's call budget (`CALL_BUDGET`, 300 ms, `engine/verify.rs`): the open then reports no
-  check where the case expects one and leaves it to the next call, as designed. Two more were listed
-  and are fixed, so a failure of either is now a real one: `verification`'s
-  `a_link_hands_the_check_to_another_device_and_opens_nothing_else` failed that same way (`left:
-  Null`) and now takes the next call's report when the open's is empty, and `engine_chrome`'s
-  `moving_onto_a_page_a_form_sent_is_asked_about_first` failed until `snapshot` read the new document
-  when the page navigated under it (PR 75). A macOS job that fails only on the listed cases gets one
+  case each time. Two cases are listed: `engine_chrome`'s `recording_traffic_is_counted`, bounded in
+  time above, and the shared-pages case in the item before this one. Three more were listed and are
+  fixed, so a failure of any of them is now a real one. `verification`'s
+  `a_check_that_clears_by_itself_never_pops_up` and
+  `a_link_hands_the_check_to_another_device_and_opens_nothing_else` failed with `left: Null` when the
+  open's look at the page took longer than the detector's call budget (`CALL_BUDGET`, 300 ms,
+  `engine/verify.rs`): the open then reports no check and leaves it to the next call, as designed. Both
+  now take the next call's report when the open's is empty (the second since PR 75, the first since
+  2026-12-10). `engine_chrome`'s `moving_onto_a_page_a_form_sent_is_asked_about_first` failed until
+  `snapshot` read the new document when the page navigated under it (PR 75). A macOS job that fails only on the listed cases gets one
   rerun at the same head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun
   that fails on any case is the job's fail, and so is any other failure. The rerun is not for a PR that
   changes what these cases test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`,

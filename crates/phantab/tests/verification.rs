@@ -546,6 +546,8 @@ async fn a_check_that_clears_by_itself_never_pops_up() {
 
     let start = Instant::now();
     let (opened, a, a_tab) = lane.open("a", "/verify/autoclear").await;
+    // An open whose look ran past the detector's call budget reports no check; the next call does.
+    let opened = lane.reported(opened, "a", &a).await;
     assert_eq!(opened["verification"]["state"], json!("checking"), "{opened}");
     let (_, unwatched, _) = lane.open("a", "/verify/autoclear").await;
     let waited = lane.ok("wait", json!({ "pageId": a, "verification": true }), "a").await;
