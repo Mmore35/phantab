@@ -805,7 +805,8 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
 
     // A passkey sign-in that only links to setting one up, beside a Cancel, is still the owner's wall: no
     // offer to skip and no other way in (the must-not pages of the two rules below).
-    for (page, reason) in [("passkey", "passkey"), ("passkey-create-link", "passkey"), ("captcha", "captcha")] {
+    for (page, reason) in [("passkey", "passkey"), ("passkey-create-link", "passkey"), ("captcha", "captcha")]
+    {
         case!(format!("/{page} is a wall"), async {
             assert_eq!(cx.once(page).await, status_reason("wall", reason));
             assert_eq!(cx.requests().len(), 0);

@@ -1324,7 +1324,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
 pub(crate) const ANOTHER_WAY: &str = "The site asks for a passkey phantab cannot give, and the page offers another way to sign in. Take it with browser_act (a control such as \"Try another way\", \"Use your password\" or \"Use your authenticator app\"), then call browser_sign_in on this page again: it fills a password or a saved code. Only if no other way can be done here, hand the page to the owner with browser_show.";
 
 /// Whether a frame of the page beside a passkey wall shows a control that signs in another way
-/// (`otherWay`, signin_find.js). A page that cannot be read offers none: the wall stays the owner's.
+/// (`otherWay`, `signin_find.js`). A page that cannot be read offers none: the wall stays the owner's.
 async fn another_way(r: &dyn SignInRecord) -> bool {
     scan(r).await.is_some_and(|s| s.reports.iter().any(|x| flag(&x.report, "otherWay")))
 }

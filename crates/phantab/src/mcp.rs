@@ -921,6 +921,13 @@ fn read_after_sign_in(answer: &Value) -> bool {
     matches!(answer.get("status").and_then(Value::as_str), Some("submitted" | "next-step"))
 }
 
+/// A `sign_in` answer given its `next` ([`sign_in_next`]), and whether the page's snapshot follows it
+/// ([`read_after_sign_in`]).
+fn sign_in_answer(answer: &mut Value) -> bool {
+    sign_in_next(answer);
+    read_after_sign_in(answer)
+}
+
 /// The `next` of a sign-in answer an agent left to guess stopped at (false blockers, 2026-12-10): it
 /// handed the owner a page whose next step it could sign in itself, or gave up on `ambiguous`. Literals
 /// only; an answer that already says what next (a `next` of its own) keeps it.
@@ -1314,10 +1321,7 @@ impl Server {
                     json!({ "type": "text", "text": self.answer(method, value, page, everything) })
                 } else {
                     let opened = value.get("pageId").and_then(Value::as_str).map(str::to_owned);
-                    let landed = method == "sign_in" && read_after_sign_in(&value);
-                    if method == "sign_in" {
-                        sign_in_next(&mut value);
-                    }
+                    let landed = method == "sign_in" && sign_in_answer(&mut value);
                     if opened.is_some() && method != "close" {
                         self.seen().last.clone_from(&opened);
                     }
