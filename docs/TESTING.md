@@ -172,8 +172,18 @@ nvm's or Homebrew's newer node first for the run.
   at a head whose only `phantab-cdp` change was `network_idle`'s limit. The same head passed a Mac's
   full `--chrome --real-extension` run and `cargo test -p phantab-cdp --test chrome` five times out of
   five. A PR that changes `crates/phantab-cdp` gets no ci rerun, so take it to a macOS run by hand.
+- `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
+  failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
+  bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every
+  relay page"). That head changed only what the test kit does when a test's `serve` never starts, which
+  the case does not reach, and the Windows job passed it. It is taken for a time limit on that runner, under
+  the one-rerun rule of the next item. On PR 75's run it failed a step later, at the snapshot after the
+  hang-up ("Target closed" for "Unknown page"): `connected` goes false as the bridge sees the link go,
+  and the engine ends the link's pages a moment later on its own event task. The case now asks again
+  for up to 5 s there, so a failure at that snapshot is a real one.
 - The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
-  case each time. Two cases are listed: the two above. `verification`'s
+  case each time. Three cases are listed: the two bounded in time above and the shared-pages case in the
+  item before this one. `verification`'s
   `a_check_that_clears_by_itself_never_pops_up` fails when the open's look at the page takes longer
   than the detector's call budget (`CALL_BUDGET`, 300 ms, `engine/verify.rs`): the open then reports no
   check where the case expects one and leaves it to the next call, as designed. Two more were listed
