@@ -55,6 +55,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
   sync; in a loaded full test run the sync found the time spent and was skipped, and
   `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
+- `browser_snapshot` failed with "Execution context was destroyed" when the page moved to a new
+  document while it read, as right after a form is sent. It now reads the new document, for up to 5 s;
+  a page still navigating after that fails as before [75].
 
 ## 0.6.3 (2026-12-09)
 

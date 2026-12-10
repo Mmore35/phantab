@@ -17,6 +17,10 @@ use crate::util::js_string;
 
 /// A frame that doesn't answer in this long is left out rather than holding up the page.
 pub const READ_TIMEOUT_FRAME: Duration = Duration::from_secs(3);
+/// How long a snapshot reads again while the page navigates under it ([`read_page`]).
+const NEW_DOCUMENT_WITHIN: Duration = Duration::from_secs(5);
+/// The pause between those reads, so a page between documents is not asked in a tight loop.
+const NEW_DOCUMENT_PAUSE: Duration = Duration::from_millis(50);
 const MAX_FRAMES: usize = 20;
 const MAX_ELEMENTS: usize = 180;
 /// In UTF-16 units, as JavaScript's `slice` counts.
@@ -417,7 +421,24 @@ fn cap(elements: Vec<Value>) -> Vec<Value> {
 /// also says what it holds (`read_frame.js` leaves out every password, and every field of a form that
 /// holds a new password, a card field, a code field or two password fields, THREAT-MODEL R8); the
 /// snapshot asks for that at parity alone.
+///
+/// A read the page navigated under (its document went: "Execution context was destroyed") is read again
+/// from the new document, for up to [`NEW_DOCUMENT_WITHIN`]: the page an agent asked about is the one
+/// it is moving to, and a page still navigating after that fails as before.
 pub(crate) async fn read_page(page: &Page, values: bool) -> Result<Map<String, Value>, CdpError> {
+    let end = Instant::now() + NEW_DOCUMENT_WITHIN;
+    loop {
+        match read_document(page, values).await {
+            Err(e) if e.is_navigating() && Instant::now() < end => {
+                tokio::time::sleep(NEW_DOCUMENT_PAUSE).await;
+            }
+            read => return read,
+        }
+    }
+}
+
+/// [`read_page`] of the document the page holds now, failing if it goes mid-read.
+async fn read_document(page: &Page, values: bool) -> Result<Map<String, Value>, CdpError> {
     let main = page.main_frame()?;
     let all = page.frames();
     let main_origin = all.iter().find(|f| f.id == main).map_or_else(|| "null".to_owned(), |f| origin(&f.url));
