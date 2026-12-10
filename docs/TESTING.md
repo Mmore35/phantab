@@ -158,13 +158,10 @@ nvm's or Homebrew's newer node first for the run.
   `done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back`, the lib test
   `engine::tests::a_failure_acts_on_a_reported_detach_and_wakes_on_one_that_comes_later` (a timing
   bound), `signin_chrome`'s one case, and three `engine_chrome` cases timing out on `Page.navigate`.
-- Two more failed once each in a nine-head run on a machine other work shared, and are not a change's
-  either. `engine_chrome`'s `moving_onto_a_page_a_form_sent_is_asked_about_first` reads the title with
-  a snapshot right after it sends the form, and a snapshot whose main frame navigates under it answers
-  "Execution context was destroyed" instead of waiting; the same case passed in that head's security
-  lane minutes later. `cargo test -p phantab-window --lib` ended with exit code 0xc0000409 and 23 of
-  its 96 tests unfinished (`win32`, `quiet_win32`, `secure_dir`), with no test named as failed; it
-  passed at the next head, which holds the same crate. Run the step again before reading the diff.
+- `cargo test -p phantab-window --lib` failed once in a nine-head run on a machine other work shared,
+  and was not a change's: it ended with exit code 0xc0000409 and 23 of its 96 tests unfinished
+  (`win32`, `quiet_win32`, `secure_dir`), with no test named as failed; it passed at the next head,
+  which holds the same crate. Run the step again before reading the diff.
 - A `target/debug/phantab.exe serve` that a test started can outlive its run and keep the file open.
   Every later head in that worktree then fails to link (`cannot open output file …phantab-<hash>.exe:
   Permission denied`), and the Chrome lanes before it fail by the dozen, docs-only heads too. Before
@@ -179,24 +176,27 @@ nvm's or Homebrew's newer node first for the run.
   failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
   bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every
   relay page"). That head changed only what the test kit does when a test's `serve` never starts, which
-  the case does not reach, and the Windows job passed it. It is taken for a time limit on that runner, under the
-  one-rerun rule of the next item.
+  the case does not reach, and the Windows job passed it. It is taken for a time limit on that runner, under
+  the one-rerun rule of the next item. On PR 75's run it failed a step later, at the snapshot after the
+  hang-up ("Target closed" for "Unknown page"): `connected` goes false as the bridge sees the link go,
+  and the engine ends the link's pages a moment later on its own event task. The case now asks again
+  for up to 5 s there, so a failure at that snapshot is a real one.
 - The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
-  case each time. Four cases have: the two above, `verification`'s
-  `a_link_hands_the_check_to_another_device_and_opens_nothing_else`, and `engine_chrome`'s
-  `moving_onto_a_page_a_form_sent_is_asked_about_first`. The two `verification` ones fail when the open's
-  look at the page takes longer than the detector's call budget (`CALL_BUDGET`, 300 ms,
-  `engine/verify.rs`). The open then reports no check where the case expects one (`left: Null`) and
-  leaves it to the next call, as designed. The `engine_chrome` one is not a time limit but a defect: it
-  reads the title by `snapshot` while the page navigates, and a snapshot that lands mid-navigation fails
-  ("Execution context was destroyed", from `read_page` in `engine/read.rs`) instead of waiting for the
-  new document. It is listed only until `snapshot` waits for the new document (reported 2026-12-09); the
-  fix takes it off this list. A macOS job that fails only on these cases gets one rerun at the same head
-  (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun that fails on any case is
-  the job's fail, and so is any other failure. The rerun is not for a PR that changes what these cases
-  test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`, `engine/read.rs`,
-  `engine/guardrails.rs`, `signin/`, `crates/phantab-cdp`, the extension): its job passes on its
-  first run, or its PR waits for a macOS `--chrome` run by hand that passes.
+  case each time. Three cases are listed: the two bounded in time above and the shared-pages case in the
+  item before this one. `verification`'s
+  `a_check_that_clears_by_itself_never_pops_up` fails when the open's look at the page takes longer
+  than the detector's call budget (`CALL_BUDGET`, 300 ms, `engine/verify.rs`): the open then reports no
+  check where the case expects one and leaves it to the next call, as designed. Two more were listed
+  and are fixed, so a failure of either is now a real one: `verification`'s
+  `a_link_hands_the_check_to_another_device_and_opens_nothing_else` failed that same way (`left:
+  Null`) and now takes the next call's report when the open's is empty, and `engine_chrome`'s
+  `moving_onto_a_page_a_form_sent_is_asked_about_first` failed until `snapshot` read the new document
+  when the page navigated under it (PR 75). A macOS job that fails only on the listed cases gets one
+  rerun at the same head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun
+  that fails on any case is the job's fail, and so is any other failure. The rerun is not for a PR that
+  changes what these cases test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`,
+  `engine/read.rs`, `engine/guardrails.rs`, `signin/`, `crates/phantab-cdp`, the extension): its job
+  passes on its first run, or its PR waits for a macOS `--chrome` run by hand that passes.
 
 ## 3. Checks
 `scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have

@@ -181,6 +181,23 @@ impl Lane {
         self.open_url(client, &self.fixtures.url(path)).await
     }
 
+    /// `opened` when it reports a check; otherwise the first snapshot of `page` that does, within 3 s.
+    /// An open whose look at the page runs past the detector's call budget (`CALL_BUDGET`, 300 ms,
+    /// `engine/verify.rs`) reports no check and leaves it to the next call, as designed; on the `ci`
+    /// workflow's 3-core macOS runner an open's look can take that long.
+    async fn reported(&self, opened: Value, client: &str, page: &str) -> Value {
+        if !opened["verification"].is_null() {
+            return opened;
+        }
+        let mut seen = opened;
+        self.until(Duration::from_secs(3), async || {
+            seen = self.ok("snapshot", json!({ "pageId": page }), client).await;
+            !seen["verification"].is_null()
+        })
+        .await;
+        seen
+    }
+
     async fn act(&self, client: &str, page: &str, mut args: Value) -> Result<Value, String> {
         args["pageId"] = json!(page);
         self.call("act", args, client).await
@@ -759,6 +776,7 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     // A press-and-hold wall. Its link reaches the agent once it pops up.
     let (opened, a, a_tab) = lane.open("a", "/verify/hold").await;
     let began = Instant::now();
+    let opened = lane.reported(opened, "a", &a).await;
     assert_eq!(opened["verification"]["kind"], json!("wall"), "{opened}");
     assert!(opened["verification"].get("link").is_none(), "no link during the grace: {opened}");
     let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");

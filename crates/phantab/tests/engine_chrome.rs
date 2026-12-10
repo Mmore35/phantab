@@ -415,8 +415,16 @@ async fn shared_pages_through_the_service_ownership_site_locks_waits_actions_and
     assert!(
         lane.until(Duration::from_secs(10), async || lane.status().await["connected"] == json!(false)).await
     );
-    let after = lane.err("snapshot", json!({ "pageId": kept }), "h").await;
-    assert!(after.contains("Unknown page"), "{after}");
+    // `connected` goes false as the bridge sees the link go; the engine ends the link's pages a moment
+    // later, on its own event task, and a call in between still finds the page ("Target closed").
+    let mut after = String::new();
+    let ended = lane
+        .until(Duration::from_secs(5), async || {
+            after = lane.err("snapshot", json!({ "pageId": kept }), "h").await;
+            after.contains("Unknown page")
+        })
+        .await;
+    assert!(ended, "{after}");
     let status = lane.status().await;
     assert!(status["lastDisconnect"]["reason"].is_string(), "{status}");
     let _ = tab;
