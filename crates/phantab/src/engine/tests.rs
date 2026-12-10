@@ -1173,6 +1173,75 @@ async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     assert!(took + Duration::from_millis(50) < delay * 3, "{took:?}");
 }
 
+/// A page one frame `F` whose first `destroyed` reads fail as Chrome fails a call the page navigated under
+/// ("Execution context was destroyed"); the reads after that answer. `reads` counts every read.
+async fn navigating_page(destroyed: u32, reads: Arc<AtomicU32>) -> Page {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = RelayTransport::from_fn(move |_session, method: String, _params| {
+        let (tx, reads) = (tx.clone(), Arc::clone(&reads));
+        async move {
+            Ok(match method.as_str() {
+                "Page.getFrameTree" => json!({ "frameTree": { "frame": { "id": "F", "url": FIXTURE } } }),
+                "Runtime.enable" => {
+                    let context =
+                        json!({ "context": { "id": 1, "auxData": { "frameId": "F", "isDefault": true } } });
+                    let _ = tx.send(TransportEvent::Event {
+                        session: None,
+                        method: "Runtime.executionContextCreated".into(),
+                        params: context,
+                    });
+                    json!({})
+                }
+                "Page.createIsolatedWorld" => {
+                    let world = json!({ "context": { "id": 2, "name": "phantab", "uniqueId": "w2", "auxData": { "frameId": "F", "isDefault": false, "type": "isolated" } } });
+                    let _ = tx.send(TransportEvent::Event {
+                        session: None,
+                        method: "Runtime.executionContextCreated".into(),
+                        params: world,
+                    });
+                    json!({ "executionContextId": 2 })
+                }
+                "Runtime.callFunctionOn" => {
+                    if reads.fetch_add(1, Ordering::SeqCst) < destroyed {
+                        return Err(
+                            r#"{"code":-32000,"message":"Execution context was destroyed."}"#.to_owned()
+                        );
+                    }
+                    let value = json!({ "title": "Sent", "text": "the new page", "elements": [], "view": [1280, 900] });
+                    json!({ "result": { "type": "object", "value": value } })
+                }
+                _ => json!({}),
+            })
+        }
+    });
+    Page::attach(Arc::new(transport), None, rx, PageOptions::default()).await.unwrap()
+}
+
+// A snapshot taken while the page moves to a new document reads the new one, as a person looking at the
+// page would; it does not fail on the old document going (engine_chrome's
+// moving_onto_a_page_a_form_sent_is_asked_about_first saw that fail on macOS).
+#[tokio::test]
+async fn a_snapshot_the_page_navigates_under_reads_the_new_document() {
+    let reads = Arc::new(AtomicU32::new(0));
+    let page = navigating_page(2, Arc::clone(&reads)).await;
+    let read = super::read::read_page(&page, false, None, &[]).await.unwrap();
+    assert_eq!((read["title"].clone(), read["text"].clone()), (json!("Sent"), json!("the new page")));
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+// A page that never settles still fails the snapshot, with what happened, once the wait is over.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_keeps_navigating_still_fails_the_snapshot() {
+    let reads = Arc::new(AtomicU32::new(0));
+    let page = navigating_page(u32::MAX, Arc::clone(&reads)).await;
+    let start = tokio::time::Instant::now();
+    let failed = super::read::read_page(&page, false, None, &[]).await.unwrap_err();
+    assert!(failed.is_navigating(), "{failed}");
+    let took = start.elapsed();
+    assert!(took >= Duration::from_secs(5) && took < Duration::from_secs(6), "{took:?}");
+    assert!(reads.load(Ordering::SeqCst) > 1);
+}
+
 /// SR-32's cut of a thrown error shortens a refused selector, not Chrome's words after it, so a long
 /// Playwright selector still gets the client's hint; any other long error is cut at the end, as before.
 #[test]

@@ -78,6 +78,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   draws itself under one of those titles, with nothing named for a captcha and with a field to type
   into or more than three controls on the page, is no longer recognised (`docs/ARCHITECTURE.md`)
   [59].
+- `browser_snapshot` failed with "Execution context was destroyed" when the page moved to a new
+  document while it read, as right after a form is sent. It now reads the new document, for up to 5 s;
+  a page still navigating after that fails as before [75].
 - Tests: a `phantab serve` a test started was left running when its wait for the endpoint gave up, and
   held the test build's `phantab` binary open, so every later build in that tree failed to link. The
   test kit now stops it before the test fails [76].
