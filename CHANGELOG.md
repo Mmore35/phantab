@@ -41,6 +41,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `scripts/check.sh` now also runs `cargo clippy --workspace --locked -- -D warnings`, test-seams off
   as released. Main failed it once on `ask_provider`, which only test-seams code called (fixed in [40]),
   and no gate step saw it [32].
+- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
+  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
+  It now reads regular files only [60].
 - `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
   as with a script that calls `location.replace()` at once: the wait looked only for the first
   document's load. It now follows the document the page sends itself on to [64].
