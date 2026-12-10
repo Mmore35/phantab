@@ -88,9 +88,12 @@ all signin_fake_page a_code_shown_back_in_the_page_is_redacted_and_the_sign_in_g
 all lib signin::secret::tests::an_echo_redacts_each_form_found_by_its_digest_alone
 all lib engine::tests::after_an_echo_every_answer_is_redacted_and_the_tab_refuses_screenshots_until_it_closes
 chrome signin_echo an_echo_is_redacted_from_every_answer_and_the_sign_in_goes_on
+chrome signin_echo a_read_on_that_cuts_the_value_shown_back_shows_no_piece_of_it
+all lib engine::read::tests::a_part_that_cuts_a_value_shown_back_shows_no_piece_of_it
 chrome signin_echo a_fresh_attach_to_an_echoing_tab_is_still_redacted_and_refuses_screenshots
 # A page holds a password, a card number or a code in a field; a snapshot shows none of them (R8).
 chrome engine_chrome framed_forms_are_filled_by_selector_and_show_their_values_at_parity
+chrome engine_chrome a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown
 
 # An agent saves a result to a file: a relative path, a missing folder, a file it would replace; or
 # takes a picture that would move the view of a page the owner holds (SR-88).
@@ -139,6 +142,7 @@ chrome engine_chrome a_drag_onto_a_covered_list_is_refused_before_any_mouse_even
 chrome engine_chrome a_drag_whose_page_covers_an_end_as_the_pointer_arrives_presses_nothing
 chrome engine_chrome a_drag_checks_its_start_last_so_a_page_holding_the_drop_check_open_gets_no_press
 chrome engine_chrome with_guardrails_on_a_drop_on_a_pay_button_and_shift_enter_in_a_card_form_are_asked_about_first
+chrome engine_chrome sign_in_presses_a_sign_in_button_that_also_checks_out_only_at_parity_and_never_one_that_pays
 
 # An agent reads a request's cookie or authorization, or reaches the developer tools left off (SR-90).
 all cdp devtools::tests::the_secret_headers_go_in_any_case

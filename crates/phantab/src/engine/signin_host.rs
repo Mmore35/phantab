@@ -127,6 +127,12 @@ impl Host for Engine {
         self.setup.sign_in_guard.with_file_name("bitwarden")
     }
 
+    /// With `guardrails` `light` or `full`, as a click on that button is asked about first; sign-in has
+    /// no owner's yes to wait for, so it refuses.
+    fn refuses_pay(&self) -> bool {
+        self.guardrails().confirms()
+    }
+
     fn options(&self) -> Options {
         self.options.clone()
     }

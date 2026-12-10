@@ -28,6 +28,28 @@ pub fn read_hidden_line() -> std::io::Result<Zeroizing<String>> {
     }
 }
 
+/// Whether [`read_hidden_line`] can read from standard input, without reading or changing anything. A
+/// caller with questions before the hidden one asks this first, so the owner is not sent to another
+/// window after answering them: Rust's `is_terminal` is true in a mintty window (Git Bash), which is no
+/// Windows console.
+///
+/// # Errors
+/// What [`read_hidden_line`] would answer at once: standard input is not a console (`Unsupported`).
+pub fn hidden_input() -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        crate::secret_win32::console_input().map(|_| ())
+    }
+    #[cfg(unix)]
+    {
+        crate::console_unix::terminal_input().map(|_| ())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no hidden console input on this platform"))
+    }
+}
+
 /// The error [`read_hidden_line`] returns for Ctrl+C.
 #[cfg(any(windows, unix))]
 pub(crate) fn cancelled() -> std::io::Error {

@@ -212,6 +212,10 @@ The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_page
 `browser_screenshot`, `browser_close`, `browser_sign_in` and `browser_sign_up`, and three developer
 tools when you turn them on (below). Each tool describes itself to the agent.
 
+A snapshot holds at most 18,000 characters of text and 180 controls. A page with more says so and
+where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or `elementsFrom` reads
+the next part, so an agent can read a long page to its end.
+
 Results can be files. `browser_screenshot` takes a PNG or JPEG of the view, the full page or one
 element, at a view size of your choosing (390 wide for a phone), and with `path` saves it there and
 answers only the path and size, so an image costs the agent no tokens. `browser_snapshot` with `path`
@@ -398,8 +402,9 @@ Reasons, by status:
 | `wall` | `form-posts-elsewhere` | The form sends to a site the saved login is not for. |
 | `wall` | `form-posts-in-the-clear` | The form would put the login in the address (a GET form). |
 | `wall` | `field-not-editable` | The password field cannot be typed into. |
-| `not-a-sign-in` | `new-password`, `two-passwords`, `sign-up` | The form asks for a new password, or its button reads as signing up, subscribing or resetting a password. The answer adds `next: browser_sign_up`. |
-| `not-a-sign-in` | `card-fields`, `pay-button` | The form takes a card or pays. |
+| `not-a-sign-in` | `new-password`, `two-passwords`, `sign-up` | The form asks for a new password, or its button reads as signing up, subscribing or resetting a password. The answer adds `next: browser_sign_up`. For a form with a password field, a sign-up form elsewhere on the page or in another frame does not count. |
+| `not-a-sign-in` | `card-fields` | The form sign-in would fill takes a card; a payment provider's card frame inside that form is its card field, wherever the card fields sit in that frame's page. A card form elsewhere on the page, or a provider's frame beside the form, does not count: sign-in never types into it. |
+| `not-a-sign-in` | `pay-button` | The form's button names a payment ("Pay now", "Place order", "Log in and pay now"), or checks out and says nothing of signing in ("Checkout"). A sign-in button whose only pay word is "check out" ("Sign in and check out") is refused only with `guardrails` `light` or `full`; at `parity` sign-in presses it, as the agent could. |
 | `not-a-sign-in` | `not-sign-in-step` | A lone text field that does not look like a sign-in's first step. |
 | `not-a-sign-in` | `no-field` | The page has no field to sign in with. |
 | `stopped` | `rejected` | An earlier sign-in with this account ended `still-asking`. The owner lifts it with `phantab sign-in-clear <host>`. |
@@ -410,6 +415,18 @@ Reasons, by status:
 | `failed` | `blank-unconfirmed` | phantab could not confirm that an earlier call's value was cleared from this page. Each call on the page tries the clearing again, and the page is held until it is clear: call again in a moment, or open a new page. |
 | `failed` | `debug-logging` | Debug logging is on, which could print a typed value, so phantab fills nothing. |
 | `failed` | `error` | Anything else. |
+
+phantab reads a form's buttons ("Sign in", "Next", "Sign up", "Continue with …", "Forgot password")
+in English, Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese and
+Korean. In another language a password form with one submit button is still sent; one with several
+buttons ends in `no-clear-submit`, and a username-only first step in `not-sign-in-step`.
+`browser_sign_up` reads the same languages to tell a sign-up form from a sign-in form, and both read
+a button that pays ("Pagar ahora", "Kauf bestätigen", 「购买」) in them. The lists hold each language's
+usual words, not every form of them: a wording they miss is read as a language phantab does not
+know. German "Anmelden" is the word on a sign-in button, on a newsletter's and on a sign-up's: a
+lone e-mail box under it is taken for a sign-in step, as one under "Submit" is, and
+`browser_sign_up` answers `sign-in-form` for a sign-up form with one password box whose button says
+"Jetzt anmelden".
 
 `browser_sign_up` shares `not-ready`, `no-provider`, `ask-first`, `locked`, `provider-failed`,
 `refused`, `ambiguous`, `busy`, `stopped`, `owner-has-page` and `failed`. Three of them differ there:

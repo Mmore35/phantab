@@ -9,6 +9,9 @@
 //!   shared tab is marked by its profile and tab ID, so a fresh attach to it is refused too; an
 //!   isolated page by its record, which ends with it.
 //!
+//! - a snapshot's text is redacted before it is cut to a part ([`reach`], [`spans`]): a value that
+//!   lies across the cut would otherwise come out in two pieces, neither of them the value.
+//!
 //! Nothing here is a guardrail: it holds in every `guardrails` mode.
 
 use std::sync::Arc;
@@ -24,6 +27,20 @@ use crate::signin::Echo;
 
 /// The agent's answer to a screenshot of a marked tab.
 pub(crate) const SCREENSHOT_REFUSED: &str = "Screenshot refused: a sign-in on this tab saw the site show the password or code back on the page, and an image of it cannot be redacted. Use a snapshot, which phantab redacts. Screenshots of this tab work again once it closes.";
+
+/// How far past each end of a part of a text a read has to reach, in UTF-16 units, for [`spans`] to
+/// find a form that lies across the cut: the longest form any echo holds (in bytes, which are never
+/// fewer than its units) and a character more, since a code is found only as a whole token. 0 with
+/// no echo: then a read asks for its part and nothing else.
+pub(super) fn reach(echoes: &[Arc<Echo>]) -> u64 {
+    let longest = echoes.iter().map(|e| e.longest()).max();
+    longest.map_or(0, |n| u64::try_from(n).unwrap_or(u64::MAX).saturating_add(2))
+}
+
+/// Where the echoes' forms are in `text`: byte ranges in order, none touching the next.
+pub(super) fn spans(echoes: &[Arc<Echo>], text: &str) -> Vec<(usize, usize)> {
+    crate::signin::merge_spans(echoes.iter().flat_map(|e| e.spans(text)).collect())
+}
 
 /// `text` with each echo's forms written `[redacted]`, or `None` when none was in it.
 fn redact_str(echoes: &[Arc<Echo>], text: &str) -> Option<String> {
@@ -69,7 +86,7 @@ fn redact_map(echoes: &[Arc<Echo>], map: &mut Map<String, Value>, skip: Option<&
 
 impl Engine {
     /// The echoes so far; empty until a sign-in sees one.
-    fn echoes(&self) -> Vec<Arc<Echo>> {
+    pub(super) fn echoes(&self) -> Vec<Arc<Echo>> {
         self.st().echoes.clone()
     }
 

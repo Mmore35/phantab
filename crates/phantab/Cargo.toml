@@ -49,7 +49,7 @@ subtle = "2"
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "process-group", "creation-flags"] }
 # signin: WHATWG URL parsing, the same hostname and href as Node's `new URL`.
 url = "2"
-# signin/bitwarden (SR-67): base-domain matching needs the registrable domain (eTLD+1). psl compiles the
+# signin (SR-67 base-domain matching, SR-79 where a sign-up form sends): the registrable domain (eTLD+1). psl compiles the
 # Public Suffix List, private section included (as Bitwarden's tldts with allowPrivateDomains), into the
 # binary: no network, no list file. MIT OR Apache-2.0.
 psl = "2"

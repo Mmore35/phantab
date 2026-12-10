@@ -985,6 +985,193 @@ async fn framed_forms_are_filled_by_selector_and_show_their_values_at_parity() {
     lane.finish().await;
 }
 
+/// THREAT-MODEL R8: a field's name hides its value when one of the name's words is a secret's, not when
+/// a secret's letters sit inside an ordinary word. An airline's booking step shows `passengerName`,
+/// `passportNumber`, `businessname` ("ssn" is in it), `cardholderName`, `secretary` and `bypassRoute`;
+/// plain text fields named for a password, a code, a client secret, a card number, a CVV or an SSN stay
+/// hidden, and so do the shapes a word split alone would lose: one lower-case word (`passconf`, from
+/// a `CodeIgniter` sample form, `motdepasse`, `totpcode`), a run of capitals before the next word
+/// (`OTPcode`, `CVVcode`, `SSNfield`) and a card number in another language (`card_numero`). `pass` beside
+/// a word that spells an ordinary one with it stays hidden too: `passAgain` and `passagain` (the retyped
+/// password of the `NexusPHP` tracker family; "passage"), `passEdit` ("passed"), `lobbyPass` ("bypass"),
+/// `telecomPass` ("compass"), `motdepassedeux`. `accNumber` and `footprint` hold "cc" and "otp" and show.
+/// The last rows take one part of the rule each: `passengername` (a passenger inside a longer word) and
+/// `compassHeading` show; `card_no`, `ccnum`, `txtCCNumber`, `recoverpwd`, `cvc`, `verifyotpcode` and
+/// `myssnfield` are hidden.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown() {
+    const SHOWN: [(&str, &str); 10] = [
+        ("passengerName", "Ada Example"),
+        ("passportNumber", "X1234567"),
+        ("businessname", "Example Freight Ltd"),
+        ("cardholderName", "A Example"),
+        ("secretary", "Sam Example"),
+        ("bypassRoute", "via Reykjavik"),
+        ("accNumber", "ACC-20417"),
+        ("footprint", "12 square metres"),
+        ("passengername", "Grace Example"),
+        ("compassHeading", "north by north-west"),
+    ];
+    const HIDDEN: [&str; 28] = [
+        "userPassword",
+        "user_pass",
+        "otpCode",
+        "client_secret",
+        "cardNumber",
+        "cc-number",
+        "cvv2",
+        "ssn",
+        "passconf",
+        "motdepasse",
+        "OTPcode",
+        "totpcode",
+        "CVVcode",
+        "SSNfield",
+        "card_numero",
+        "passAgain",
+        "passagain",
+        "passEdit",
+        "lobbyPass",
+        "telecomPass",
+        "motdepassedeux",
+        "card_no",
+        "ccnum",
+        "txtCCNumber",
+        "recoverpwd",
+        "cvc",
+        "verifyotpcode",
+        "myssnfield",
+    ];
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    let a = lane.open("a", "/engine/booking").await;
+    let snap = lane.snap("a", &a).await;
+    for (id, v) in SHOWN {
+        assert_eq!(element(&snap, id).unwrap()["value"], json!(v), "{id}: {snap}");
+    }
+    for id in HIDDEN {
+        assert_eq!(element(&snap, id).unwrap()["value"], Value::Null, "{id}: {snap}");
+    }
+    // Each hidden field's value is "hide-" and its id.
+    assert!(!snap.to_string().contains("hide-"), "{snap}");
+    lane.finish().await;
+}
+
+/// A loaded page that holds still while its data is on the way is not one that has stopped changing: a
+/// click on the button the answer brings waits for it. Once the page has gone idle, a selector it has no
+/// element for still fails early, and so it does on a page whose request never ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_click_waits_for_what_a_request_in_flight_brings_and_gives_up_early_once_the_page_is_idle() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    // The page's request answers 3 s after it loads; the button is not there for twice the quiet time.
+    let page = lane.open("a", "/engine/late-data").await;
+    lane.act("a", &page, json!({ "action": "click", "selector": "#late" })).await.unwrap();
+    assert!(text(&lane.snap("a", &page).await).contains("opened order 1"));
+    let t = Instant::now();
+    let absent =
+        lane.act("a", &page, json!({ "action": "click", "selector": "#nowhere" })).await.unwrap_err();
+    assert!(
+        absent.starts_with("#nowhere: not found after ") && absent.contains("stopped changing"),
+        "{absent}"
+    );
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    // A page that keeps a request open is never called idle by Chrome. A while after its load it counts
+    // as idle all the same, so a selector it has no element for fails early there too.
+    let open = lane.open("a", "/engine/late-data?ms=30000").await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let absent =
+        lane.act("a", &open, json!({ "action": "click", "selector": "#nowhere" })).await.unwrap_err();
+    assert!(absent.contains("stopped changing"), "{absent}");
+    lane.finish().await;
+}
+
+/// A page past the snapshot's limits says where the rest starts (`more`), and reading on from there
+/// gives every control and all the text once. A page within them has no `more`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_past_the_limits_says_where_the_rest_starts_and_reads_on_to_the_end() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    let from = |page: &str, more: &Value| {
+        let mut args = more.clone();
+        args["pageId"] = json!(page);
+        args
+    };
+
+    // 200 links and a field, and a button in each of 20 frames read: 221 controls, 180 a call.
+    let many = lane.open("a", "/snapshot/many").await;
+    let mut first = Value::Null;
+    let read = lane
+        .until(Duration::from_secs(30), async || {
+            first = lane.snap("a", &many).await;
+            first["framesUnread"] == json!(0) && first["frames"] == json!(20)
+        })
+        .await;
+    assert!(read, "{first}");
+    assert_eq!(first["more"], json!({ "elementsFrom": 180 }), "{first}");
+    let rest = lane.ok("snapshot", from(&many, &first["more"]), "a").await;
+    assert_eq!(
+        (&rest["elementsLeft"], rest.get("more"), rest.get("text")),
+        (&json!(0), None, None),
+        "{rest}"
+    );
+    let all: Vec<&Value> = [&first, &rest].iter().flat_map(|s| s["elements"].as_array().unwrap()).collect();
+    assert_eq!(all.len(), 221, "{rest}");
+    assert_eq!(all.iter().filter(|e| e["tag"] == json!("a")).count(), 200);
+    let mut ids: Vec<&str> = all.iter().filter_map(|e| e["id"].as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 21, "the field and each frame's button once: {ids:?}");
+    // From the start it is every control, then every link; a framed one names its frame.
+    let start = lane.ok("snapshot", from(&many, &json!({ "elementsFrom": 0 })), "a").await;
+    let start_elements = start["elements"].as_array().unwrap();
+    assert_eq!((start_elements.len(), &start["elementsLeft"]), (180, &json!(41)), "{start}");
+    assert_eq!(start["more"], json!({ "elementsFrom": 180 }), "{start}");
+    assert!(start_elements[..21].iter().all(|e| e["tag"] != json!("a")), "{start}");
+    assert_eq!(start_elements[1]["frame"], json!(lane.fixtures.origin()), "{start}");
+    assert!(start_elements[21..].iter().all(|e| e["tag"] == json!("a")), "{start}");
+
+    // A text longer than a call gives: the parts end to end are the whole page.
+    let long = lane.open("a", "/snapshot/long-text").await;
+    let first = lane.snap("a", &long).await;
+    let mut whole = text(&first).to_owned();
+    assert_eq!(first["more"], json!({ "textFrom": whole.encode_utf16().count() }), "{}", first["more"]);
+    let mut more = first["more"].clone();
+    let mut parts = 1;
+    while !more.is_null() {
+        let part = lane.ok("snapshot", from(&long, &more), "a").await;
+        assert!(part.get("elements").is_none() && !text(&part).is_empty(), "{part}");
+        whole.push_str(text(&part));
+        more = part["more"].clone();
+        parts += 1;
+    }
+    assert_eq!(parts, 2);
+    assert!(whole.trim_end().ends_with("END-OF-LONG-TEXT"), "{}", &whole[whole.len() - 200..]);
+    for n in 1..=300 {
+        let para =
+            format!("Paragraph {n:03} of the long text fixture, written to pass the snapshot text cap.");
+        assert_eq!(whole.matches(&para).count(), 1, "{para}");
+    }
+
+    // A page within the limits has no more, and past its end there is nothing.
+    let small = lane.open("a", "/engine/basic").await;
+    let snap = lane.snap("a", &small).await;
+    assert!(snap.get("more").is_none() && snap["elementsOmitted"] == json!(0), "{snap}");
+    let past =
+        lane.ok("snapshot", from(&small, &json!({ "textFrom": 100_000, "elementsFrom": 500 })), "a").await;
+    assert_eq!(
+        (&past["text"], &past["elements"], past.get("more")),
+        (&json!(""), &json!([]), None),
+        "{past}"
+    );
+    let refused = lane.call("snapshot", json!({ "pageId": small, "textFrom": -1 }), "a").await.unwrap_err();
+    assert!(refused.starts_with("snapshot: textFrom is a whole number from 0"), "{refused}");
+    lane.finish().await;
+}
+
 /// With guardrails `light`, no snapshot shows a field's value (proof 5), and a framed control in the
 /// sensitive set is still asked about when it is clicked by selector.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2659,6 +2846,56 @@ async fn a_document_a_password_was_filled_into_runs_no_script() {
     lane.act("a", &b, json!({ "action": "reload" })).await.unwrap();
     let after = lane.ok("evaluate", script, "a").await;
     assert_eq!(after["result"], json!(""), "{after}");
+    lane.finish().await;
+}
+
+/// THREAT-MODEL SR-45, `docs/GUARDRAILS.md`: a sign-in button that also reads as checking out (the shape
+/// of a store's "Sign in and check out" for a returning customer) is pressed at parity, where the agent
+/// could press that button itself. With `light` it is refused before the provider is asked or a key is
+/// typed. A button that names a payment, alone ("Pay now") or beside a sign-in word ("Log in and pay
+/// now"), a card field in the form and a payment provider's card frame inside the form refuse in every
+/// mode, parity too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sign_in_presses_a_sign_in_button_that_also_checks_out_only_at_parity_and_never_one_that_pays() {
+    use phantab_testkit::sign_in::PASSWORD;
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_signing(&chrome, "parity", &json!({})).await;
+    let page = lane.open("a", "/sign-in/and-checkout").await;
+    let signed = lane.ok("sign_in", json!({ "pageId": page }), "a").await;
+    assert_eq!(signed["status"], json!("submitted"), "{signed}");
+    let sent = lane.fixtures.posts();
+    assert_eq!(sent.iter().filter(|p| p.form("pass").as_deref() == Some(PASSWORD)).count(), 1, "{sent:?}");
+    for (client, path, why) in [
+        ("b", "/sign-in/pay", "pay-button"),
+        ("f", "/sign-in/and-pay", "pay-button"),
+        ("c", "/sign-in/card", "card-fields"),
+        ("d", "/sign-in/card-in-form", "card-fields"),
+        ("e", "/sign-in/card-frame-split", "card-fields"),
+    ] {
+        let page = lane.open(client, path).await;
+        let refused = lane.ok("sign_in", json!({ "pageId": page }), client).await;
+        assert_eq!(
+            (&refused["status"], &refused["reason"]),
+            (&json!("not-a-sign-in"), &json!(why)),
+            "{path}: {refused}"
+        );
+    }
+    assert_eq!(lane.fixtures.posts().len(), 1, "no paying or card form was sent");
+    lane.finish().await;
+
+    let lane = Lane::start_signing(&chrome, "light", &json!({})).await;
+    for (client, path) in [("a", "/sign-in/and-checkout"), ("b", "/sign-in/pay"), ("c", "/sign-in/and-pay")] {
+        let page = lane.open(client, path).await;
+        let refused = lane.ok("sign_in", json!({ "pageId": page }), client).await;
+        assert_eq!(
+            (&refused["status"], &refused["reason"]),
+            (&json!("not-a-sign-in"), &json!("pay-button")),
+            "{path}: {refused}"
+        );
+    }
+    assert_eq!(lane.provider_asked(), 0, "refused before the saved login was asked for");
+    assert!(lane.fixtures.posts().is_empty(), "{:?}", lane.fixtures.posts());
     lane.finish().await;
 }
 

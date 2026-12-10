@@ -362,6 +362,19 @@ fn near(hash: u64) -> u32 {
     u32::try_from(hash & ((1 << NEAR_BITS) - 1)).unwrap_or(u32::MAX)
 }
 
+/// `hits` in order, with those that overlap or touch made one.
+pub(crate) fn merge_spans(mut hits: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    hits.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in hits {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
 /// One form [`Echo`] looks for: its length, a 20-bit hint of its rolling hash, and its keyed digest.
 struct EchoForm {
     len: usize,
@@ -427,8 +440,32 @@ impl Echo {
         bytes.iter().fold(0, |h, b| roll_add(roll_mul(h, self.base), u64::from(*b)))
     }
 
+    /// The longest form, in bytes: how far around a cut a text has to be read for [`Echo::spans`] to
+    /// find a form that lies across it.
+    pub(crate) fn longest(&self) -> usize {
+        self.forms.iter().map(|f| f.len).max().unwrap_or(0)
+    }
+
     /// `text` with every form in it written `[redacted]`, or `None` when it holds none.
     pub fn redact(&self, text: &str) -> Option<String> {
+        let spans = self.spans(text);
+        if spans.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut done = 0;
+        for (start, end) in spans {
+            out.push_str(&text[done..start]);
+            out.push_str(REDACTED);
+            done = end;
+        }
+        out.push_str(&text[done..]);
+        Some(out)
+    }
+
+    /// Where the forms are in `text`: byte ranges in order, each of whole characters, none touching
+    /// the next ([`merge_spans`]).
+    pub(crate) fn spans(&self, text: &str) -> Vec<(usize, usize)> {
         let bytes = text.as_bytes();
         let mut lens: Vec<usize> = self.forms.iter().map(|f| f.len).collect();
         lens.sort_unstable();
@@ -458,26 +495,7 @@ impl Echo {
                 at += 1;
             }
         }
-        if hits.is_empty() {
-            return None;
-        }
-        hits.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::new();
-        for (start, end) in hits {
-            match merged.last_mut() {
-                Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                _ => merged.push((start, end)),
-            }
-        }
-        let mut out = String::with_capacity(text.len());
-        let mut done = 0;
-        for (start, end) in merged {
-            out.push_str(&text[done..start]);
-            out.push_str(REDACTED);
-            done = end;
-        }
-        out.push_str(&text[done..]);
-        Some(out)
+        merge_spans(hits)
     }
 
     /// Whether the window at `at` is one of the forms whose hint is `hint`. An exact match of a form,

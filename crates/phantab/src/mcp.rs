@@ -82,8 +82,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "snapshot",
-            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
-            json!({ "pageId": s(), "full": { "type": "boolean" }, "path": s(), "overwrite": { "type": "boolean" } }),
+            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
+            json!({ "pageId": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
             &[],
         ),
         (
@@ -395,6 +395,12 @@ impl Shown {
     /// line as `key=<json>`. The service's own answer, which the CLI prints, stays JSON. `None` when the
     /// answer is not a snapshot.
     fn of(value: &Value) -> Option<Self> {
+        Self::read(value, true)
+    }
+
+    /// [`Self::of`]. Without `legend`, a framed control names its frame's origin (`frame=`) instead of
+    /// an `fN` of a `FRAMES` line.
+    fn read(value: &Value, legend: bool) -> Option<Self> {
         let mut head = value.as_object()?.clone();
         let Some(Value::Array(elements)) = head.remove("elements") else { return None };
         let text = match head.remove("text") {
@@ -428,7 +434,7 @@ impl Shown {
                     ("inShadow", Value::Bool(true)) => line.push_str(" shadow"),
                     ("offscreen", Value::Bool(true)) => line.push_str(" offscreen"),
                     ("checked", Value::Bool(true)) => line.push_str(" checked"),
-                    ("frame", Value::String(s)) => {
+                    ("frame", Value::String(s)) if legend => {
                         let n = frames.iter().position(|f| f == s).unwrap_or_else(|| {
                             frames.push(s.clone());
                             frames.len() - 1
@@ -450,6 +456,34 @@ impl Shown {
             }
         }
         Some(Self { head: Value::Object(head).to_string(), frames: legend, controls, text })
+    }
+
+    /// A read-on (`textFrom`, `elementsFrom`) as the agent reads it: the head, then only the parts the
+    /// answer holds, written as a snapshot's are. A framed control names its frame's origin, since `fN`
+    /// is the numbering of the agent's last whole snapshot of the page, which a part is not and does not
+    /// replace. `None` when the answer holds neither part (one saved to a file).
+    fn part(value: &Value) -> Option<String> {
+        let (controls, text) = (value.get("elements").is_some(), value.get("text").is_some());
+        if !controls && !text {
+            return None;
+        }
+        let mut whole = value.as_object()?.clone();
+        whole.entry("elements").or_insert_with(|| json!([]));
+        let shown = Self::read(&Value::Object(whole), false)?;
+        let mut out = shown.head;
+        out.push('\n');
+        if controls {
+            out.push_str("CONTROLS\n");
+            for c in &shown.controls {
+                out.push_str(c);
+                out.push('\n');
+            }
+        }
+        if text {
+            out.push_str("TEXT:\n");
+            out.push_str(&shown.text);
+        }
+        Some(out)
     }
 
     /// Everything: the head, the frames, `CONTROLS` and a line per control, then `TEXT:` and the text.
@@ -887,6 +921,14 @@ fn read_after_sign_in(answer: &Value) -> bool {
     matches!(answer.get("status").and_then(Value::as_str), Some("submitted" | "next-step"))
 }
 
+/// Whether a snapshot's arguments ask to read on (`textFrom`, `elementsFrom`): that answer is a part of
+/// the page, shown as one.
+fn reads_on(arguments: Option<&serde_json::Map<String, Value>>) -> bool {
+    ["textFrom", "elementsFrom"]
+        .iter()
+        .any(|k| arguments.and_then(|a| a.get(*k)).is_some_and(|v| !v.is_null()))
+}
+
 /// `act`'s and `open`'s own `snapshot`, taken out of their arguments: whether the page's snapshot follows.
 fn snapshot_after(arguments: &mut serde_json::Map<String, Value>) -> Result<bool, String> {
     match arguments.remove("snapshot") {
@@ -979,23 +1021,34 @@ impl Server {
     /// fields as last shown left out, and a snapshot as lines (only what changed on a repeat, unless
     /// `everything`).
     fn answer(&self, method: &str, mut value: Value, page: Option<String>, everything: bool) -> String {
-        {
-            let mut seen = self.seen();
-            if let Value::Object(m) = &mut value
-                && let Some(p) = m.get("pageId").and_then(Value::as_str).map(str::to_owned)
-            {
-                seen.trim(&p, m, everything);
-                if let Some(Value::String(url)) = seen.fields.get(&p).and_then(|f| f.get("url")) {
-                    own_page_links(m, url);
-                }
-            }
-            seen.shorten(&mut value);
-        }
+        self.trim(&mut value, everything);
         if method == "snapshot" {
             Shown::of(&value).map_or_else(|| value.to_string(), |now| self.show(page, now, everything))
         } else {
             value.to_string()
         }
+    }
+
+    /// A snapshot's read-on as the agent reads it ([`Shown::part`]). It is not the agent's last snapshot
+    /// of the page: the next whole one is still told apart from the last whole one.
+    fn read_on(&self, mut value: Value, everything: bool) -> String {
+        self.trim(&mut value, everything);
+        Shown::part(&value).unwrap_or_else(|| value.to_string())
+    }
+
+    /// Page ids short, page fields as last shown left out (unless `everything`), and the page's own
+    /// links as paths.
+    fn trim(&self, value: &mut Value, everything: bool) {
+        let mut seen = self.seen();
+        if let Value::Object(m) = value
+            && let Some(p) = m.get("pageId").and_then(Value::as_str).map(str::to_owned)
+        {
+            seen.trim(&p, m, everything);
+            if let Some(Value::String(url)) = seen.fields.get(&p).and_then(|f| f.get("url")) {
+                own_page_links(m, url);
+            }
+        }
+        seen.shorten(value);
     }
 
     /// `act` with this server's own `then` and `snapshot`, which the service never sees. In step 5's 150 cost
@@ -1178,6 +1231,7 @@ impl Server {
         // `full` is this server's own: the service never sees it.
         let everything = method == "snapshot"
             && arguments.as_mut().and_then(|a| a.remove("full")) == Some(Value::Bool(true));
+        let reads_on = method == "snapshot" && reads_on(arguments.as_ref());
         // So are `act`'s `then` and `snapshot`.
         let plan = match (method, arguments.as_mut()) {
             ("act", Some(a)) => {
@@ -1233,6 +1287,8 @@ impl Server {
                         image.extend(m);
                     }
                     Value::Object(image)
+                } else if reads_on {
+                    json!({ "type": "text", "text": self.read_on(value, everything) })
                 } else if method == "snapshot" {
                     json!({ "type": "text", "text": self.answer(method, value, page, everything) })
                 } else {
@@ -1925,6 +1981,56 @@ mod tests {
             "another page is its own"
         );
         assert_eq!(server.show(None, next.clone(), false), next.full());
+    }
+
+    /// A read-on is the head and only the parts it holds. A framed control names its frame's origin, and
+    /// the part does not take the place of the agent's last snapshot of the page.
+    #[test]
+    fn a_read_on_is_shown_as_its_parts_and_is_not_the_last_snapshot() {
+        let controls = json!({
+            "pageId": "p", "elementsLeft": 3, "more": { "elementsFrom": 182 },
+            "elements": [
+                { "tag": "a", "text": "Next", "href": "/n", "x": 1, "y": 2 },
+                { "tag": "button", "id": "go", "x": 3, "y": 4, "frame": "http://twin:9" },
+            ],
+        });
+        assert_eq!(
+            Shown::part(&controls).unwrap(),
+            "{\"pageId\":\"p\",\"elementsLeft\":3,\"more\":{\"elementsFrom\":182}}\n\
+             CONTROLS\n\
+             1,2 a \"Next\" /n\n\
+             3,4 button#go frame=\"http://twin:9\"\n"
+        );
+        let text = json!({ "pageId": "p", "more": { "textFrom": 36000 }, "text": "Line 9\nLine 10" });
+        assert_eq!(
+            Shown::part(&text).unwrap(),
+            "{\"pageId\":\"p\",\"more\":{\"textFrom\":36000}}\nTEXT:\nLine 9\nLine 10"
+        );
+        let both = json!({ "pageId": "p", "text": "", "elements": [] });
+        assert_eq!(Shown::part(&both).unwrap(), "{\"pageId\":\"p\"}\nCONTROLS\nTEXT:\n");
+        // One saved to a file holds neither part.
+        assert_eq!(Shown::part(&json!({ "pageId": "p", "path": "/tmp/s.json" })), None);
+
+        let server = Server {
+            name: "phantab".into(),
+            client: "t".into(),
+            tools: Arc::new(tools().unwrap()),
+            seen: Arc::default(),
+        };
+        let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
+        let nav: Vec<&str> = nav.iter().map(String::as_str).collect();
+        let last = page(&nav, "Cart: 0");
+        let next = page(&nav, "Cart: 1");
+        server.show(Some("p".into()), last.clone(), false);
+        assert_eq!(
+            server.read_on(json!({ "pageId": "p", "text": "the rest" }), false),
+            "{\"pageId\":\"p\"}\nTEXT:\nthe rest"
+        );
+        assert_eq!(
+            server.show(Some("p".into()), next.clone(), false),
+            next.since(&last).unwrap(),
+            "the next whole snapshot is told apart from the last whole one"
+        );
     }
 
     /// The whole snapshot when the changes are not much shorter, or the frames legend moved.

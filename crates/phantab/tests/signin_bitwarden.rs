@@ -291,6 +291,7 @@ const ALLOWED: &[&str] = &[
     "BITWARDENCLI_APPDATA_DIR",
     "BW_NOINTERACTION",
     "BW_SESSION",
+    "NODE_USE_SYSTEM_CA",
 ];
 
 #[tokio::test]
@@ -299,6 +300,9 @@ async fn the_child_gets_a_small_environment() {
     f.control(&json!({}));
     assert_eq!(f.ask(vec!["password"]).await, json!({"status": "ok"}));
     for run in f.runs() {
+        // phantab's own: the one that has `bw` trust the system's certificate store.
+        let names = run["env"].as_array().unwrap();
+        assert!(names.iter().any(|n| n == "NODE_USE_SYSTEM_CA"), "{names:?}");
         for name in run["env"].as_array().unwrap() {
             let name = name.as_str().unwrap();
             // Windows may add its own per-process variables (`=C:` and the like) to every child.
@@ -924,6 +928,46 @@ fn connect_refuses_to_run_without_a_terminal() {
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("terminal window"), "{err}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(f.commands(), Vec::<String>::new(), "no bw ran");
+}
+
+/// A Git Bash (mintty) window is a terminal to Rust and no console to Windows, which cannot read a hidden
+/// line from it. `connect` says so before its first question, with the command to run, and runs no `bw`:
+/// it used to take the owner's `yes` and fail at the password.
+#[cfg(windows)]
+#[tokio::test]
+async fn connect_in_a_window_that_is_no_console_stops_before_its_first_question() {
+    use tokio::io::AsyncWriteExt as _;
+    let f = Fake::new();
+    f.control(&json!({"status": "locked"}));
+    std::fs::write(
+        f.dir.path().join("config.json"),
+        json!({"signInProvider": provider(&json!({}))}).to_string(),
+    )
+    .unwrap();
+    // What mintty gives a program as standard input: a pipe with the name of an msys pseudo-terminal,
+    // which is how Rust's `is_terminal` knows one.
+    let name = format!(r"\\.\pipe\msys-{:016x}-pty0-from-master", std::process::id());
+    let mut ours = tokio::net::windows::named_pipe::ServerOptions::new().create(&name).unwrap();
+    let theirs = std::fs::File::open(&name).unwrap();
+    ours.connect().await.unwrap();
+    // The answer to the question it must not get to.
+    ours.write_all(b"yes\r\n").await.unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_phantab"))
+        .args(["bitwarden", "connect"])
+        .env("PHANTAB_RUNTIME", f.dir.path())
+        .stdin(theirs)
+        .output()
+        .unwrap();
+    drop(ours);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("Type yes"), "asked before it knew it could read the password: {err}");
+    assert!(err.contains("not a Windows console"), "{err}");
+    // On any line: a path that needs quotes gets a line for each shell.
+    let command = |line: &str| line.contains("phantab") && line.contains("bitwarden connect");
+    assert!(err.lines().any(command), "{err}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
     assert_eq!(f.commands(), Vec::<String>::new(), "no bw ran");
 }

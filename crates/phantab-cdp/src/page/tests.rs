@@ -836,6 +836,46 @@ async fn goto_same_document() {
 }
 
 #[tokio::test]
+async fn network_idle_is_false_from_a_documents_init_until_chrome_says_it_and_true_when_unknown() {
+    let rig = Rig::new(handler(|_, _, _| None)).await;
+    let life = |name: &str| {
+        rig.event(None, "Page.lifecycleEvent", json!({"frameId": "MAIN", "loaderId": "L1", "name": name}));
+    };
+    // A document that was there before the attach: nothing says whether it is idle, so it counts as idle.
+    assert!(rig.page.network_idle());
+    life("DOMContentLoaded");
+    life("load");
+    rig.settle().await;
+    assert!(rig.page.network_idle());
+    // One watched from its start is not idle on load alone.
+    for name in ["init", "DOMContentLoaded", "load", "networkAlmostIdle"] {
+        life(name);
+    }
+    rig.settle().await;
+    assert!(!rig.page.network_idle());
+    // A page that keeps a request open is never called idle: it counts as idle a while after its load.
+    let later = |s: u64| std::time::Instant::now() + Duration::from_secs(s);
+    assert!(!rig.page.network_idle_at(later(4)));
+    assert!(rig.page.network_idle_at(later(6)));
+    life("networkIdle");
+    rig.settle().await;
+    assert!(rig.page.network_idle());
+    // The next document starts over, and one restored from the back-forward cache was loaded already.
+    life("init");
+    rig.settle().await;
+    assert!(!rig.page.network_idle());
+    // One that has not loaded is still loading, however long it takes.
+    assert!(!rig.page.network_idle_at(later(3600)));
+    rig.event(
+        None,
+        "Page.frameNavigated",
+        json!({"frame": {"id": "MAIN", "url": "https://a/", "loaderId": "L0"}, "type": "BackForwardCacheRestore"}),
+    );
+    rig.settle().await;
+    assert!(rig.page.network_idle());
+}
+
+#[tokio::test]
 async fn goto_waits_for_loading_children() {
     let rig = Rig::new(handler(|_, m, _| {
         (m == "Page.navigate").then(|| Reply::Ok(json!({"frameId": "MAIN", "loaderId": "L1"})))
