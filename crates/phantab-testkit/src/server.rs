@@ -139,7 +139,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// POST answers: `/post/ok` gives [`LANDED`]; `/post/userstep`
 /// gives `sign-in/passstep`; `/post/tocode` gives `sign-in/code`; `/post/tokey` (phantab's own)
-/// gives `sign-in/securitykey`; `/post/topasskey` gives `sign-in/passkey-site`; `/post/wrong` gives
+/// gives `sign-in/securitykey`; `/post/topasskey` gives `sign-in/passkey-site`;
+/// `/post/tooffer` gives `sign-in/passkey-offer`; `/post/wrong` gives
 /// `sign-in/wrong`; `/post/echo` gives `You typed <pass>` (escaped);
 /// `/post/thendetach` gives [`LANDED`] plus a script that POSTs
 /// `/hook/detach-me` after 500 ms; any other POST gives [`LANDED`].
@@ -495,6 +496,7 @@ async fn route(ctx: &Ctx<'_>, method: &str, path: &str, body: &str) -> Response 
                 "tocode" => page("sign-in/code"),
                 "tokey" => page("sign-in/securitykey"),
                 "topasskey" => page("sign-in/passkey-site"),
+                "tooffer" => page("sign-in/passkey-offer"),
                 "wrong" => page("sign-in/wrong"),
                 "echo" => format!("<title>Oops</title><p>You typed {}</p>", typed()),
                 // The value and an emoji (two UTF-16 units) past a snapshot's first 18,000 units of

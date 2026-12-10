@@ -78,17 +78,25 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   draws itself under one of those titles, with nothing named for a captcha and with a field to type
   into or more than three controls on the page, is no longer recognised (`docs/ARCHITECTURE.md`)
   [59].
-- `browser_snapshot` failed with "Execution context was destroyed" when the page moved to a new
-  document while it read, as right after a form is sent. It now reads the new document, for up to 5 s;
-  a page still navigating after that fails as before [75].
+- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
+  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
+  It now reads regular files only [60].
 - Tests: a `phantab serve` a test started was left running when its wait for the endpoint gave up, and
   held the test build's `phantab` binary open, so every later build in that tree failed to link. The
   test kit now stops it before the test fails [76].
+- `browser_sign_in` stopped at passkeys an agent could have gone round, so a plain request ended at
+  the owner. A page that asks for a passkey and offers another way in (Google's "Try another way",
+  GitHub's "Use your authenticator app") was handed to the owner and paused, under the very control
+  the agent needed; it now answers `wall` / `passkey` with `anotherWay: true` and a `next` that says to
+  take that way and call again, and hands the page over only where there is none. A page that offers
+  to set up a passkey or two-step verification with a control to go on without it (Atlassian's
+  security screen) read as a passkey wall; it is now no wall, and a password that lands on it is
+  `submitted`. `next-step` and `ambiguous` now carry a `next` saying what to call [77].
 - Tests: `verification`'s `a_check_that_clears_by_itself_never_pops_up` failed on the macOS runner
   when the open's look ran past the detector's 300 ms budget, so the open reported no check. It now
   takes the next call's report, as the link case does [78].
 
-## 0.6.4 (unreleased)
+## 0.6.4 (2026-12-09)
 
 ### Added
 - The service keeps `phantab.log` in its runtime folder: each bridge link up and down with its reason,
@@ -126,9 +134,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `scripts/check.sh` now also runs `cargo clippy --workspace --locked -- -D warnings`, test-seams off
   as released. Main failed it once on `ask_provider`, which only test-seams code called (fixed in [40]),
   and no gate step saw it [32].
-- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
-  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
-  It now reads regular files only [60].
 - `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
   as with a script that calls `location.replace()` at once: the wait looked only for the first
   document's load. It now follows the document the page sends itself on to [64].
@@ -143,6 +148,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
   sync; in a loaded full test run the sync found the time spent and was skipped, and
   `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
+- `browser_snapshot` failed with "Execution context was destroyed" when the page moved to a new
+  document while it read, as right after a form is sent. It now reads the new document, for up to 5 s;
+  a page still navigating after that fails as before [75].
 
 ## 0.6.3 (2026-12-09)
 

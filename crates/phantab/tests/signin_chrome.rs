@@ -803,12 +803,40 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         });
     }
 
-    for (page, reason) in [("passkey", "passkey"), ("captcha", "captcha")] {
+    // A passkey sign-in that only links to setting one up, beside a Cancel, is still the owner's wall: no
+    // offer to skip and no other way in (the must-not pages of the two rules below).
+    for (page, reason) in [("passkey", "passkey"), ("passkey-create-link", "passkey"), ("captcha", "captcha")]
+    {
         case!(format!("/{page} is a wall"), async {
             assert_eq!(cx.once(page).await, status_reason("wall", reason));
             assert_eq!(cx.requests().len(), 0);
         });
     }
+
+    // A passkey ask on a page that offers another way in (Google's "Try another way", GitHub's links to
+    // the authenticator app): the agent can take it, so the answer says so and what to call after it.
+    for page in ["passkey-other", "passkey-2fa-links"] {
+        case!(format!("/{page}, a passkey ask beside another way in, says so"), async {
+            let out = cx.once(page).await;
+            let got = (&out["status"], &out["reason"], &out["anotherWay"]);
+            assert_eq!(got, (&json!("wall"), &json!("passkey"), &json!(true)), "{out}");
+            let next = out["next"].as_str().unwrap_or_default();
+            assert!(next.contains("browser_act") && next.contains("browser_sign_in"), "{out}");
+            assert_eq!(cx.requests().len(), 0);
+        });
+    }
+
+    // An offer to set up a passkey or two-step, with a control that goes on without it (Atlassian's
+    // security screen after the password), is no wall: there is nothing to sign in on, and after a
+    // password it is where the submit went.
+    case!("/passkey-offer, an offer to set up a passkey that can be skipped, is no wall", async {
+        assert_eq!(cx.once("passkey-offer").await, status_reason("not-a-sign-in", "no-field"));
+        assert_eq!(cx.requests().len(), 0);
+    });
+    case!("a password that lands on an offer to set up a passkey is submitted", async {
+        assert_eq!(cx.once("passthenoffer").await, status("submitted"));
+        assert!(cx.posted(0, "pass", PASSWORD), "the value was not posted");
+    });
 
     case!("/captcha-frame, a captcha a person can see, is a wall", async {
         assert_eq!(cx.once("captcha-frame").await, status_reason("wall", "captcha"));
