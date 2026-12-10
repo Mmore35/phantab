@@ -84,6 +84,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Tests: a `phantab serve` a test started was left running when its wait for the endpoint gave up, and
   held the test build's `phantab` binary open, so every later build in that tree failed to link. The
   test kit now stops it before the test fails [76].
+- Tests: `verification`'s `a_check_that_clears_by_itself_never_pops_up` failed on the macOS runner
+  when the open's look ran past the detector's 300 ms budget, so the open reported no check. It now
+  takes the next call's report, as the link case does [78].
 
 ## 0.6.4 (unreleased)
 
