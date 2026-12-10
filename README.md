@@ -311,7 +311,12 @@ yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone o
 `guardrails` at `light` or `full`) it shows you the page at once, and the agent tells you in one line.
 Confirm it in the pop-up (Bitwarden, Windows Hello or Touch ID); the page hides itself again once the site has
 its answer, and the agent goes on. Only a passkey saved in your vault is ever used for you: Windows
-Hello, your phone or a security key answer only when you confirm them. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
+Hello, your phone or a security key answer only when you confirm them. A page that asks for a passkey
+and also offers another way in ("Try another way", "Use your password", "Use your authenticator app")
+is not shown to you: the answer says `anotherWay: true`, and the agent takes that way and calls sign-in
+again, which fills the password or a saved code. A page that only offers to set up a passkey or
+two-step verification, with a control that goes on without it, is no passkey ask at all: the agent
+skips it. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
 does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
 
 ## When an agent makes an account for you
@@ -367,14 +372,14 @@ words from the lists below: nothing a page or a password manager wrote reaches t
 | Status | What it means | What the agent does next |
 |---|---|---|
 | `submitted` | The login was typed and sent, and what the page shows next is not a sign-in step phantab can go on with. It may be the signed-in page, or a human check. | Read the page to see where it landed; the answer ends with its snapshot. phantab never claims "signed in". |
-| `next-step` | It was sent, and the page now asks for the next part: a password after the email, or a code. | Call `browser_sign_in` again. The answer ends with the page's snapshot. |
+| `next-step` | It was sent, and the page now asks for the next part: a password after the email, or a code. | Call `browser_sign_in` again, whatever the next step asks (its `next` says so). The answer ends with the page's snapshot. |
 | `still-asking` | The password was sent and the page asks for it again. The site most likely rejected it. | Stop and tell the owner. Do not retry. |
 | `unknown` | It was sent, and phantab could not tell what the page did. | Read the page before anything else. |
-| `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | Show the owner the page (`browser_show`), or tell them. |
+| `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | With `anotherWay: true` (a passkey ask on a page that offers another way in), take that way with `browser_act` and call again, as its `next` says. Otherwise show the owner the page (`browser_show`), or tell them. |
 | `not-a-sign-in` | The page is not a sign-in form. The reason says why. | With `next: browser_sign_up`, call that. Otherwise carry on by hand or tell the owner. |
 | `not-ready` | The page was still loading or moved during the call. Nothing was sent. | Wait for the page, then call again. |
 | `none` | No saved login matches this site, or none of them has the name given in `account`. | Tell the owner. Never guess a password. |
-| `ambiguous` | More than one saved login matches; `count` says how many. | Ask the owner which, then call again with `account` set to its exact name. |
+| `ambiguous` | More than one saved login matches; `count` says how many. | Call again with `account`: the login's username or e-mail address, or its name in the vault (its `next` says so). Ask the owner only when nothing in the task tells which. |
 | `refused` | The page or the login failed a safety check: a page not on HTTPS, a form phantab cannot trace, a login the password manager asks its own password for, a login other than the one this page already used, or a script (`browser_evaluate`) that ran on the page after the provider was asked. | Tell the owner. |
 | `ask-first` | The owner listed this site as one to be asked about first. | Ask the owner. |
 | `locked` | The password manager is locked. | Ask the owner to unlock it, then call again. |
@@ -393,7 +398,7 @@ Reasons, by status:
 
 | Status | Reason | What it means |
 |---|---|---|
-| `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). |
+| `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. |
 | `wall` | `code-not-saved` | The page asks for a one-time code and the saved login holds no authenticator key. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |

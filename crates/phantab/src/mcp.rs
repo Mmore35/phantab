@@ -921,6 +921,27 @@ fn read_after_sign_in(answer: &Value) -> bool {
     matches!(answer.get("status").and_then(Value::as_str), Some("submitted" | "next-step"))
 }
 
+/// The `next` of a sign-in answer an agent left to guess stopped at (false blockers, 2026-12-10): it
+/// handed the owner a page whose next step it could sign in itself, or gave up on `ambiguous`. Literals
+/// only; an answer that already says what next (a `next` of its own) keeps it.
+fn sign_in_next(answer: &mut Value) {
+    let next = match answer.get("status").and_then(Value::as_str) {
+        Some("next-step") => NEXT_STEP,
+        Some("ambiguous") => AMBIGUOUS,
+        _ => return,
+    };
+    if let Value::Object(m) = answer
+        && !m.contains_key("next")
+    {
+        m.insert("next".into(), next.into());
+    }
+}
+
+/// The `next` of a `next-step`.
+const NEXT_STEP: &str = "The sign-in went on to its next step on this page. Call browser_sign_in on this page again to go on: it fills what it can and says what the step needs.";
+/// The `next` of an `ambiguous`. It names no login, only what `account` takes.
+const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username or e-mail address, or its name in the vault.";
+
 /// Whether a snapshot's arguments ask to read on (`textFrom`, `elementsFrom`): that answer is a part of
 /// the page, shown as one.
 fn reads_on(arguments: Option<&serde_json::Map<String, Value>>) -> bool {
@@ -1294,6 +1315,9 @@ impl Server {
                 } else {
                     let opened = value.get("pageId").and_then(Value::as_str).map(str::to_owned);
                     let landed = method == "sign_in" && read_after_sign_in(&value);
+                    if method == "sign_in" {
+                        sign_in_next(&mut value);
+                    }
                     if opened.is_some() && method != "close" {
                         self.seen().last.clone_from(&opened);
                     }
@@ -1596,6 +1620,27 @@ mod tests {
         }
         assert!(!read_after_sign_in(&json!({})));
         assert!(!read_after_sign_in(&json!({ "status": 1 })));
+    }
+
+    /// `next-step` and `ambiguous` say what to do next; another answer, or one with a `next` of its own,
+    /// is left as it is.
+    #[test]
+    fn a_sign_in_that_stops_short_says_what_next() {
+        let next = |v: Value| {
+            let mut v = v;
+            sign_in_next(&mut v);
+            v
+        };
+        let step = next(json!({ "status": "next-step" }));
+        assert!(step["next"].as_str().is_some_and(|n| n.contains("browser_sign_in")), "{step}");
+        let many = next(json!({ "status": "ambiguous", "count": 2 }));
+        assert_eq!(many["count"], json!(2));
+        assert!(many["next"].as_str().is_some_and(|n| n.contains("account")), "{many}");
+        let own = json!({ "status": "not-a-sign-in", "reason": "sign-up", "next": "browser_sign_up" });
+        assert_eq!(next(own.clone()), own);
+        for status in ["submitted", "wall", "none", "still-asking"] {
+            assert_eq!(next(json!({ "status": status })), json!({ "status": status }), "{status}");
+        }
     }
 
     /// A link to a place on the page itself is its `#part`; any other link, and one in a frame, stays.

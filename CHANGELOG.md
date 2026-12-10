@@ -12,6 +12,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   real site where it must not fire [45].
 
 ### Fixed
+- `browser_sign_in` stopped at passkeys an agent could have gone round, so a plain request ended at
+  the owner. A page that asks for a passkey and offers another way in (Google's "Try another way",
+  GitHub's "Use your authenticator app") was handed to the owner and paused, under the very control
+  the agent needed; it now answers `wall` / `passkey` with `anotherWay: true` and a `next` that says to
+  take that way and call again, and hands the page over only where there is none. A page that offers
+  to set up a passkey or two-step verification with a control to go on without it (Atlassian's
+  security screen) read as a passkey wall; it is now no wall, and a password that lands on it is
+  `submitted`. `next-step` and `ambiguous` now carry a `next` saying what to call.
 - `browser_sign_in` refused a password form that shares its page with a card form (a store checkout's
   returning-customer sign-in), a payment provider's card frame beside it, or a sign-up widget in
   another frame, as `card-fields` or `new-password`. It now reads those signs only from the forms it
