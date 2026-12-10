@@ -175,6 +175,12 @@ nvm's or Homebrew's newer node first for the run.
   at a head whose only `phantab-cdp` change was `network_idle`'s limit. The same head passed a Mac's
   full `--chrome --real-extension` run and `cargo test -p phantab-cdp --test chrome` five times out of
   five. A PR that changes `crates/phantab-cdp` gets no ci rerun, so take it to a macOS run by hand.
+- `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
+  failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
+  bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every
+  relay page"). That head changed only what the test kit does when a test's `serve` never starts, which
+  the case does not reach, and the Windows job passed it. It is taken for a time limit on that runner, under the
+  one-rerun rule of the next item.
 - The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
   case each time. Four cases have: the two above, `verification`'s
   `a_link_hands_the_check_to_another_device_and_opens_nothing_else`, and `engine_chrome`'s
