@@ -175,7 +175,7 @@ transport.
   strings keep puppeteer's wording where the engine shows them: "… timed out", "Navigation timeout of
   30000 ms exceeded". The engine follows a command's "… timed out." with why it most often happens (a
   hidden window's renderer runs at idle priority) and what to do. An attach's set-up commands and each
-  document's `Page.createIsolatedWorld` get `attach_timeout` (25 s in the engine), not the 15 s
+  document's `Page.createIsolatedWorld` get `attach_timeout` (25 s on relay pages), not the 15 s
   `protocol_timeout`, because that renderer answers them itself.
 - `Browser::launch(LaunchOptions{executable, headless, user_data_dir, args})` uses
   `--remote-debugging-pipe`, so no port is open (THREAT-MODEL R13). On Windows Chrome inherits two pipe
