@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.5 (unreleased)
+## 0.6.5 (2026-12-11)
 
 ### Changed
 - `CONTRIBUTING.md` has a guard rule: a check that refuses, stops or hides something names what it
