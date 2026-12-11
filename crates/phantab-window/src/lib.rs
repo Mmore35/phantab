@@ -259,8 +259,11 @@ pub trait WindowControl: Send + Sync + std::fmt::Debug {
     /// Hides the window. It must still be a chrome window.
     async fn hide(&self, handle: NativeHandle) -> Result<()>;
 
-    /// Shows the window maximized or restored, and brings it to the front. It must still be a chrome window.
-    async fn show(&self, handle: NativeHandle, maximize: bool) -> Result<()>;
+    /// Shows the window filling the screen (`maximize`) or at its own size, above the owner's other windows,
+    /// without taking the keyboard from the app the owner works in. It must still be a chrome window. True
+    /// when it ended up in front, nothing the owner works in covering it; false when something still does,
+    /// and then its taskbar button flashes until the owner brings it up.
+    async fn show(&self, handle: NativeHandle, maximize: bool) -> Result<bool>;
 
     /// While `on`, keeps the window hidden: anything that shows it again is undone at once, and a destroyed
     /// window is forgotten. Chrome shows a browser window whenever a page in it opens a popup or a tab

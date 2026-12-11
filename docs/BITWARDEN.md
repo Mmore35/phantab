@@ -92,7 +92,12 @@ deadline: the provider budget (45 s) or what is left of the fill budget, whichev
    An item with any URI on an ask-first site is `ask-first`.
 9. Only the wanted fields of the chosen item are moved into `Secret`s; a missing one is `none`. A
    missing password on a login with a saved passkey (`login.fido2Credentials` not empty; only its
-   emptiness is read) is `wall`/`passkey` instead (README § When a site wants your passkey).
+   emptiness is read) is `wall`/`passkey` instead (README § When a site wants your passkey; THREAT-MODEL SR-93). `want: ["passkey"]` (asked alone,
+   under `guardrails: parity`) takes the login's one saved passkey instead: none is `none`; more than
+   one, a key that is not `public-key` / `ECDSA` / `P-256`, a `counter` other than `"0"`, or a
+   `credentialId` or `keyValue` that does not read is `wall`/`passkey`. `credentialId` is a GUID (its
+   16 bytes in order) or `b64.` and base64url, as Bitwarden writes it; `keyValue` is the PKCS#8 key.
+   The strings are moved out of the parsed item into `Secret`s, and no `bw get` runs.
 10. A code only when the page wants one: no authenticator key saved is `wall`/`code-not-saved`, else
     `bw get totp <id>`. A failure is `code-not-saved`; the code must be 4 to 10 letters or digits.
 11. The account key is `sha256("phantab-sign-in:" + id)`, hex, first 32 characters, so guard-file
@@ -247,7 +252,10 @@ and the CLI's environment).
 `phantab bitwarden connect | status | disconnect` (`crates/phantab/src/bitwarden.rs`). They read
 `config.json` and need no service.
 
-- `connect` is the owner's step, in a terminal window (stdin must be a terminal).
+- `connect` is the owner's step, in a terminal window (stdin must be a terminal). It checks before its
+  first question that it can read a hidden line there. In Git Bash's mintty, which Rust counts as a
+  terminal and Windows does not count as a console, it stops at once with the command to run in Windows
+  Terminal, PowerShell or cmd, and asks and changes nothing.
   - CLI logged out: `bw config server <server>` if set, then `bw login --raw` interactively, with
     `bw`'s own prompts (email, master password, two-step) on the owner's terminal.
   - CLI locked: phantab asks `Bitwarden master password (typing is hidden):` with echo off (Windows
@@ -325,6 +333,19 @@ device. Pointing `dataDir` at an existing CLI folder reuses that login instead.
   Never `NODE_OPTIONS` (loads code into `bw`), `NODE_EXTRA_CA_CERTS` (trusts another certificate
   authority) or `NODE_TLS_REJECT_UNAUTHORIZED` (turns certificate checks off), no `APPDATA`, nothing
   of phantab's own;
+- `NODE_USE_SYSTEM_CA=1`, set by phantab on every `bw` and never taken from the service's environment:
+  Node then trusts the operating system's certificate store beside its own list, as Chrome and
+  Bitwarden's own apps do. That is what a network with TLS inspection or a private certificate authority
+  needs (a work laptop), and it adds no authority the machine does not already trust. Node reads the
+  variable from 22.19 on in its 22 line and from 24.6 on; 23 and 24.0 to 24.5 do not. Which Node runs
+  depends on the pinned shape (below):
+  - `node` and `bw.js` (npm, Homebrew) run on the Node you installed, so the setting works today when
+    that Node reads it;
+  - **the standalone `bw` 2026.10.1 carries Node 22.15.1, which ignores it** (and, as a packaged
+    binary, `NODE_OPTIONS` too). On such a network that `bw` still fails with a certificate error: a
+    failed `sync` is passed over and the local copy answers, and a command that needs the server is
+    `provider-failed`. The setting starts to work with the first standalone `bw` built on a Node that
+    reads it, with no change to phantab's environment rules;
 - stdin and stderr null, no window; a Windows job object or a unix process group, killed with the call
   (timeout, drop); `phantab_cdp::spawn_guard` held over the spawn (R13);
 - stdout capped at 4 MiB, read into a zeroized buffer;
@@ -445,7 +466,7 @@ What the pin buys:
 whether the session and password matched; never a value. The tests never run a real `bw` and never read
 a real Bitwarden folder.
 
-Covered: one exact login and its account key; the environment a child sees (proxies in, `NODE_*` out);
+Covered: one exact login and its account key; the environment a child sees (proxies in, `NODE_*` out but phantab's own `NODE_USE_SYSTEM_CA`);
 each entry by its own setting (a base-domain parent fits a subdomain, a host entry for a sibling, `http`,
 pattern and never entries do not; two base-domain fits are ambiguous; another site and a lookalike suffix
 are none); ambiguity, the account pick by name or username, and held keys; a form that posts elsewhere; codes only when
@@ -457,7 +478,8 @@ with a hidden password (the password only in `unlock`'s child, never in argv, lo
 stores nothing), `connect` on a logged-out CLI (the password prompt never reached), `connect` showing the
 resolved program and its SHA-256 and stopping, with no `bw` run and nothing stored, unless the owner
 confirms, `phantab bitwarden connect` run as a binary with stdin not a terminal refusing before any `bw`
-runs, `status`, `disconnect`; `phantab bitwarden status` run as a binary under a raised core limit, with
+runs, and on Windows with stdin a mintty pseudo-terminal (Git Bash) refusing before its first question
+with the command to run, `status`, `disconnect`; `phantab bitwarden status` run as a binary under a raised core limit, with
 the fake reporting the 0 it inherited; a link on the configured path (a junction on Windows, a symbolic
 link on macOS) repointed to an identical copy while the owner types and the file it led to rewritten
 (which fails on Windows while held), with `status` started from the file held before the prompt and
@@ -554,7 +576,7 @@ changed phantab's environment (§ Running bw).
 | `get totp <id>` prints the code; it can fail (no key, premium required) | `commands/get.command.ts` | a failure is `code-not-saved`; the code must be 4 to 10 letters or digits |
 | `lock` destroys the session keys | `auth/commands/lock.command.ts` | `disconnect` runs it after removing the stored key |
 | `BITWARDENCLI_APPDATA_DIR` sets the data folder, else `APPDATA`/`XDG_CONFIG_HOME` | `service-container/service-container.ts` | always set to phantab's `dataDir`; `APPDATA` and `XDG_CONFIG_HOME` never passed |
-| Proxy: `http_proxy`, else `https_proxy` (lower case; any case on Windows), through `https-proxy-agent`; `NO_PROXY` and `ALL_PROXY` are not read | `platform/services/node-api.service.ts` | all eight proxy names pass; `NODE_*` never |
+| Proxy: `http_proxy`, else `https_proxy` (lower case; any case on Windows), through `https-proxy-agent`; `NO_PROXY` and `ALL_PROXY` are not read | `platform/services/node-api.service.ts` | all eight proxy names pass; `NODE_*` never (phantab sets `NODE_USE_SYSTEM_CA=1` itself) |
 
 ## Design decisions (2026-11-05)
 
@@ -578,6 +600,9 @@ phantab's security.
    Bitwarden's CLI.
 7. Proxies: the config's `proxy`, else the standard proxy variables from the service's environment,
    so from whichever client started the service (§ Running bw); `NODE_EXTRA_CA_CERTS`,
-   `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` never do.
+   `NODE_TLS_REJECT_UNAUTHORIZED` and `NODE_OPTIONS` never do. The system's certificate store is
+   trusted through `NODE_USE_SYSTEM_CA=1`, which phantab sets; the standalone `bw` 2026.10.1 carries a
+   Node that does not read it yet, and a `bw.js` run by your own Node does when that Node reads it:
+   22.19 or later in the 22 line, 24.6 or later after it (§ Running bw).
 8. PIN unlock: deferred. The CLI has none (`cli-v2026.10.1`), so it would need phase 2 or a desktop-app
    bridge; desktop biometrics through the CLI is the same follow-up.

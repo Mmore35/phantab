@@ -127,6 +127,12 @@ impl Host for Engine {
         self.setup.sign_in_guard.with_file_name("bitwarden")
     }
 
+    /// With `guardrails` `light` or `full`, as a click on that button is asked about first; sign-in has
+    /// no owner's yes to wait for, so it refuses.
+    fn refuses_pay(&self) -> bool {
+        self.guardrails().confirms()
+    }
+
     fn options(&self) -> Options {
         self.options.clone()
     }
@@ -176,5 +182,11 @@ impl Host for Engine {
         let Some(document) = super::marks::document_of(&record.page()).await else { return false };
         self.mark_document_filled(&r, document);
         true
+    }
+
+    /// A Phantab guardrail (`docs/GUARDRAILS.md`): on at `parity`, where the agent has the owner's
+    /// access; under `light` and `full` a passkey stays the owner's to give, by the hand-off.
+    fn passkeys(&self) -> bool {
+        !self.guardrails().confirms()
     }
 }

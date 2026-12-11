@@ -51,6 +51,21 @@ impl Ext {
     /// [`Ext::connect`] for the copy of the bridge in Chrome profile `profile` (SR-76), the usual one when
     /// `None`.
     async fn connect_as(bridge: &Arc<Bridge>, profile: Option<&str>) -> Self {
+        Self::connect_version(bridge, profile, "1.0.0").await
+    }
+
+    /// [`Ext::connect_as`] for an extension of `version`.
+    async fn connect_version(bridge: &Arc<Bridge>, profile: Option<&str>, version: &str) -> Self {
+        Self::connect_worker(bridge, profile, version, "test").await
+    }
+
+    /// [`Ext::connect_version`] from the extension worker `instance`: a new one is a restarted worker.
+    async fn connect_worker(
+        bridge: &Arc<Bridge>,
+        profile: Option<&str>,
+        version: &str,
+        instance: &str,
+    ) -> Self {
         let (ours, theirs) = tokio::io::duplex(4 * 1024 * 1024);
         bridge.accept(ours);
         let (mut rd, mut wr) = tokio::io::split(theirs);
@@ -99,7 +114,7 @@ impl Ext {
             })
         };
         let ext = Self { calls, handler, out, tasks: vec![writer, reader] };
-        let mut hello = json!({ "version": "1.0.0", "protocol": 1, "instance": "test" });
+        let mut hello = json!({ "version": version, "protocol": 1, "instance": instance });
         if let Some(p) = profile {
             hello["profile"] = json!(p);
         }
@@ -555,6 +570,44 @@ async fn a_tab_end_releases_its_record_a_disconnect_records_why_and_status_needs
     assert_eq!(status["connected"], false);
     assert!(last_disconnect(e).contains("closed the connection"));
     assert!(status["connectionPolicy"].as_str().unwrap().contains("never prompts"));
+}
+
+/// #62: a call made after the link dropped fails at once and says it dropped, when and why, not that
+/// the extension was never loaded; and `phantab.log` beside the runtime keeps each link up and down
+/// with its reason, and a new extension worker.
+#[tokio::test]
+async fn a_dropped_link_fails_a_call_at_once_and_the_log_keeps_each_up_and_down() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    ext.hang_up();
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let at = std::time::Instant::now();
+    let said = err(e.require_browser(&usual()).await);
+    assert!(at.elapsed() < Duration::from_secs(2), "it waited {:?} for the link", at.elapsed());
+    assert!(said.starts_with("The phantab bridge disconnected at "), "{said}");
+    assert!(said.contains("closed the connection") && !said.contains("Load unpacked"), "{said}");
+
+    let same = Ext::connect(e.bridge()).await;
+    e.require_browser(&usual()).await.unwrap();
+    drop(same);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let _new = Ext::connect_worker(e.bridge(), None, "1.0.0", "worker-2").await;
+    e.require_browser(&usual()).await.unwrap();
+
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    let lines: Vec<&str> = log.lines().map(|l| l.split_once(' ').unwrap().1).collect();
+    let down = "link down: the extension or its native host closed the connection";
+    assert_eq!(
+        lines,
+        [
+            "link up: extension 1.0.0, worker test",
+            down,
+            "link up: extension 1.0.0, worker test",
+            down,
+            "link up: extension 1.0.0, worker worker-2, a new extension worker (was test)",
+        ],
+        "{log}"
+    );
 }
 
 #[tokio::test]
@@ -1118,7 +1171,7 @@ async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     let delay = Duration::from_millis(150);
     let page = framed_page(delay).await;
     let start = tokio::time::Instant::now();
-    let read = super::read::read_page(&page, false).await.unwrap();
+    let read = super::read::read_page(&page, false, None, &[]).await.unwrap();
     let took = start.elapsed();
     assert_eq!(read["text"], "main\n[frame https://child.invalid]\nchild");
     assert_eq!(
@@ -1131,6 +1184,75 @@ async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     assert_eq!((read["frames"].clone(), read["framesUnread"].clone()), (json!(1), json!(0)));
     // The frame takes two reads (its box, then its contents); in turn with the main read that is three.
     assert!(took + Duration::from_millis(50) < delay * 3, "{took:?}");
+}
+
+/// A page one frame `F` whose first `destroyed` reads fail as Chrome fails a call the page navigated under
+/// ("Execution context was destroyed"); the reads after that answer. `reads` counts every read.
+async fn navigating_page(destroyed: u32, reads: Arc<AtomicU32>) -> Page {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = RelayTransport::from_fn(move |_session, method: String, _params| {
+        let (tx, reads) = (tx.clone(), Arc::clone(&reads));
+        async move {
+            Ok(match method.as_str() {
+                "Page.getFrameTree" => json!({ "frameTree": { "frame": { "id": "F", "url": FIXTURE } } }),
+                "Runtime.enable" => {
+                    let context =
+                        json!({ "context": { "id": 1, "auxData": { "frameId": "F", "isDefault": true } } });
+                    let _ = tx.send(TransportEvent::Event {
+                        session: None,
+                        method: "Runtime.executionContextCreated".into(),
+                        params: context,
+                    });
+                    json!({})
+                }
+                "Page.createIsolatedWorld" => {
+                    let world = json!({ "context": { "id": 2, "name": "phantab", "uniqueId": "w2", "auxData": { "frameId": "F", "isDefault": false, "type": "isolated" } } });
+                    let _ = tx.send(TransportEvent::Event {
+                        session: None,
+                        method: "Runtime.executionContextCreated".into(),
+                        params: world,
+                    });
+                    json!({ "executionContextId": 2 })
+                }
+                "Runtime.callFunctionOn" => {
+                    if reads.fetch_add(1, Ordering::SeqCst) < destroyed {
+                        return Err(
+                            r#"{"code":-32000,"message":"Execution context was destroyed."}"#.to_owned()
+                        );
+                    }
+                    let value = json!({ "title": "Sent", "text": "the new page", "elements": [], "view": [1280, 900] });
+                    json!({ "result": { "type": "object", "value": value } })
+                }
+                _ => json!({}),
+            })
+        }
+    });
+    Page::attach(Arc::new(transport), None, rx, PageOptions::default()).await.unwrap()
+}
+
+// A snapshot taken while the page moves to a new document reads the new one, as a person looking at the
+// page would; it does not fail on the old document going (engine_chrome's
+// moving_onto_a_page_a_form_sent_is_asked_about_first saw that fail on macOS).
+#[tokio::test]
+async fn a_snapshot_the_page_navigates_under_reads_the_new_document() {
+    let reads = Arc::new(AtomicU32::new(0));
+    let page = navigating_page(2, Arc::clone(&reads)).await;
+    let read = super::read::read_page(&page, false, None, &[]).await.unwrap();
+    assert_eq!((read["title"].clone(), read["text"].clone()), (json!("Sent"), json!("the new page")));
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
+}
+
+// A page that never settles still fails the snapshot, with what happened, once the wait is over.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_keeps_navigating_still_fails_the_snapshot() {
+    let reads = Arc::new(AtomicU32::new(0));
+    let page = navigating_page(u32::MAX, Arc::clone(&reads)).await;
+    let start = tokio::time::Instant::now();
+    let failed = super::read::read_page(&page, false, None, &[]).await.unwrap_err();
+    assert!(failed.is_navigating(), "{failed}");
+    let took = start.elapsed();
+    assert!(took >= Duration::from_secs(5) && took < Duration::from_secs(6), "{took:?}");
+    assert!(reads.load(Ordering::SeqCst) > 1);
 }
 
 /// SR-32's cut of a thrown error shortens a refused selector, not Chrome's words after it, so a long
@@ -1377,7 +1499,12 @@ async fn os_hook_arms_the_hide_before_the_window_exists_and_shows_after_marking_
     let id = json!({ "pageId": r.id });
     let shown = e.show("a", &id).await.unwrap();
     assert_eq!((shown["handoff"].clone(), shown["exactPage"].clone()), (json!("actual-tab"), json!(true)));
+    assert_eq!(shown["onScreen"], true);
+    assert!(shown.get("note").is_none(), "{shown}");
     assert!(shown_first.load(Ordering::SeqCst), "markShown(true) goes before the reveal");
+    // The OS hook already raised the window; Chrome focusing it would take the owner's typing.
+    let focus = window_ops(&ext).into_iter().find(|(op, _)| op == "focus").unwrap().1;
+    assert_eq!(focus["window"], false, "{focus}");
     e.resume("a", &json!({ "pageId": r.id, "ownerConfirmed": true })).await.unwrap();
     let calls = f.windows.calls();
     assert!(matches!(calls[0], Call::Arm(_)));
@@ -1583,6 +1710,51 @@ async fn extension_minimize_creates_the_window_minimized_and_shows_and_rehides_t
         ]
     );
     assert_eq!(ops[3].1["windowId"], 3);
+    // A minimized window needs Chrome's focus to come up, and the OS hook reported nothing.
+    assert!(ops[4].1.get("window").is_none(), "{:?}", ops[4]);
+}
+
+/// A window the OS hook showed but that something the owner works in still covers: the agent hears so, and
+/// what to tell the owner, rather than a hand-off that looks done.
+#[tokio::test]
+async fn a_shown_window_still_behind_another_says_so_and_what_to_tell_the_owner() {
+    let (f, _ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    f.windows.show_behind(true);
+    let shown = e.show("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+    assert_eq!(shown["handoff"], "actual-tab");
+    assert_eq!(shown["onScreen"], false);
+    let note = shown["note"].as_str().unwrap();
+    assert!(note.contains("flashing"), "{note}");
+}
+
+/// An extension from before 0.6.3 would ignore `window: false` and focus the window, taking the owner's
+/// typing from their own Chrome window; it is not asked to focus at all.
+#[tokio::test]
+async fn an_older_extension_is_not_asked_to_focus_a_window_the_os_hook_showed() {
+    let f = fixture(Recording::new().with_arm_answer(Some(NativeHandle(7))));
+    let ext = Ext::connect_version(f.engine.bridge(), None, "0.6.2").await;
+    f.engine.require_browser(&usual()).await.unwrap();
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    let shown = e.show("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+    assert_eq!(shown["onScreen"], true);
+    assert!(window_ops(&ext).iter().all(|(op, _)| op != "focus"), "{:?}", window_ops(&ext));
+}
+
+/// A page given to the owner for good still says whether its window came up in front.
+#[tokio::test]
+async fn a_released_window_still_behind_another_says_so() {
+    let (f, _ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    f.windows.show_behind(true);
+    let id = json!({ "pageId": opened["pageId"], "release": true, "ownerConfirmed": true });
+    let released = e.show("a", &id).await.unwrap();
+    assert_eq!(released["handoff"], "released");
+    assert_eq!(released["onScreen"], false);
+    assert!(released["note"].as_str().unwrap().contains("flashing"), "{released}");
 }
 
 #[tokio::test]
@@ -1630,6 +1802,145 @@ async fn a_failed_window_is_closed_and_its_hide_settled() {
     assert_eq!(message, "Cannot access a chrome:// URL");
     assert!(ext.closed(11).await);
     assert_eq!(e.active_pages(), 0);
+    assert!(e.st().creating.is_empty());
+}
+
+/// A fake extension whose first navigation to the fixture detaches as a password manager's menu does
+/// (Shopify's admin focuses its sign-in field on load): the detach, then the navigation's failure.
+fn detach_on_open(ext: &Ext) -> Arc<AtomicU32> {
+    detach_on_open_reported_after(ext, Duration::ZERO)
+}
+
+/// [`detach_on_open`] whose detach report reaches the service `late` after the navigation failed, as it
+/// did under load.
+fn detach_on_open_reported_after(ext: &Ext, late: Duration) -> Arc<AtomicU32> {
+    let (out, navigations) = (ext.out.clone(), Arc::new(AtomicU32::new(0)));
+    let seen = Arc::clone(&navigations);
+    ext.set_handler(move |op, args| {
+        let opening = op == "send" && args["method"] == "Page.navigate" && args["params"]["url"] == FIXTURE;
+        (opening && seen.fetch_add(1, Ordering::SeqCst) == 0).then(|| {
+            if late.is_zero() {
+                let _ = out.send(detach_event(11, true));
+            } else {
+                let out = out.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(late);
+                    let _ = out.send(detach_event(11, true));
+                });
+            }
+            Err("Target closed".to_owned())
+        })
+    });
+    navigations
+}
+
+#[tokio::test]
+async fn an_open_detached_by_another_extensions_menu_clears_it_and_goes_on() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let navigations = detach_on_open(&ext);
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    assert_eq!(navigations.load(Ordering::SeqCst), 1, "the open does not navigate again");
+    let ops = ext.ops();
+    let at = ops.iter().position(|op| op == "clearForeignFrames").expect("the menu's frames are cleared");
+    assert_eq!(ops.iter().filter(|op| *op == "attach").count(), 2, "{ops:?}");
+    assert_eq!(ops[at + 1], "attach", "{ops:?}");
+    assert!(ops[at..].contains(&"keepRendering".to_owned()), "{ops:?}");
+    assert!(!ext.closed(11).await);
+    assert!(e.st().creating.is_empty());
+    let page = &e.pages("a")[0];
+    assert_eq!(page["pageId"], opened["pageId"]);
+    assert!(page["detached"].is_null(), "{page}");
+    e.snapshot("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_open_whose_detach_is_reported_late_still_clears_the_menu_and_goes_on() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open_reported_after(&ext, Duration::from_millis(1000));
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 1, "{:?}", ext.ops());
+    assert!(!ext.closed(11).await);
+    assert!(e.pages("a")[0]["detached"].is_null());
+    e.snapshot("a", &json!({ "pageId": opened["pageId"] })).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_open_whose_tab_is_closed_fails_without_waiting_for_a_detach_report() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let out = ext.out.clone();
+    ext.set_handler(move |op, args| {
+        (op == "send" && args["method"] == "Page.navigate" && args["params"]["url"] == FIXTURE).then(|| {
+            let mut closed = detach_event(11, false);
+            closed["tabOpen"] = json!(false);
+            let _ = out.send(closed);
+            Err("Detached while handling command.".to_owned())
+        })
+    });
+    let started = std::time::Instant::now();
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(started.elapsed() < Duration::from_millis(2500), "{:?}: {message}", started.elapsed());
+    assert!(message.contains("Detached while handling command"), "{message}");
+    assert!(!ext.ops().contains(&"clearForeignFrames".to_owned()), "{:?}", ext.ops());
+}
+
+#[tokio::test]
+async fn an_open_whose_menu_keeps_coming_back_or_cannot_be_cleared_or_reattached_is_closed() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open(&ext);
+    let out = ext.out.clone();
+    let inner = std::mem::take(&mut *ext.handler.lock().unwrap()).unwrap();
+    ext.set_handler(move |op, args| {
+        if op == "clearForeignFrames" {
+            let _ = out.send(detach_event(11, true));
+        }
+        inner(op, args)
+    });
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(message.contains("It came back after 3 re-attaches."), "{message}");
+    assert!(
+        message.ends_with("The page was not opened and its window was closed; open it again."),
+        "{message}"
+    );
+    assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 3);
+    assert!(ext.closed(11).await);
+    assert_eq!(e.active_pages(), 0);
+    assert!(e.st().creating.is_empty());
+
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open(&ext);
+    let inner = std::mem::take(&mut *ext.handler.lock().unwrap()).unwrap();
+    ext.set_handler(move |op, args| {
+        if op == "clearForeignFrames" {
+            return Some(Err("Unknown bridge operation: clearForeignFrames".to_owned()));
+        }
+        inner(op, args)
+    });
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(message.contains(&format!("{RELOAD} The page was not opened")), "{message}");
+    assert!(ext.closed(11).await);
+    assert!(e.st().creating.is_empty());
+
+    // A re-attach that fails with no detach behind it is not tried again.
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    detach_on_open(&ext);
+    let inner = std::mem::take(&mut *ext.handler.lock().unwrap()).unwrap();
+    let attaches = AtomicU32::new(0);
+    ext.set_handler(move |op, args| {
+        if op == "attach" && attaches.fetch_add(1, Ordering::SeqCst) > 0 {
+            return Some(Err("refused".to_owned()));
+        }
+        inner(op, args)
+    });
+    let message = err(e.open("a", &json!({ "url": FIXTURE })).await);
+    assert!(message.contains("Re-attaching failed: refused The page was not opened"), "{message}");
+    assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), 1);
+    assert!(ext.closed(11).await);
     assert!(e.st().creating.is_empty());
 }
 
@@ -1737,6 +2048,7 @@ fn check_on(r: &Rec, origin: &str) {
         state: tokio::sync::watch::channel(super::record::CheckState::Checking).0,
         prior_paused: false,
         shown: false,
+        on_screen: None,
         origin: origin.into(),
         link_token: None,
         watch_token: None,
@@ -1860,6 +2172,23 @@ async fn a_wake_token_answers_the_checks_end_and_nothing_else() {
     assert!(ended.get("wake").is_none() && ended.get("link").is_none(), "{ended}");
     assert!(r.lock().verification.is_none(), "the report took the ended check");
     assert_eq!(e.wait_watch(watch).await, json!({ "state": "cleared", "pageId": r.id }));
+}
+
+/// A check's pop-up whose window came up behind another says so in the check's report while it is live,
+/// with what to tell the owner.
+#[tokio::test]
+async fn a_verification_window_still_behind_another_says_so() {
+    let (f, _ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    check_on(&r, "https://fixture.invalid");
+    f.windows.show_behind(true);
+    e.pop_up(&r, 1).await;
+    let report = e.verification_field(&r).unwrap();
+    assert_eq!(report["state"], json!("with-owner"), "{report}");
+    assert_eq!(report["onScreen"], false, "{report}");
+    assert!(report["note"].as_str().unwrap().contains("flashing"), "{report}");
 }
 
 /// Without `remoteViewer` there is no link to post and so no wake.
@@ -2179,10 +2508,10 @@ async fn a_closed_profile_is_started_without_a_window_and_used_once_its_link_is_
     let e = &f.engine;
     let tabs = e.tabs(&json!({ "profile": "Profile 3" })).await.unwrap();
     assert_eq!(tabs, json!([]));
-    let started = started.lock().unwrap().clone();
-    assert_eq!(started.len(), 1);
+    let first = started.lock().unwrap().clone();
+    assert_eq!(first.len(), 1);
     let udd = e.setup.config.user_data_dir.clone().unwrap();
-    let (chrome, args) = &started[0];
+    let (chrome, args) = &first[0];
     assert_eq!(chrome, &udd.join("chrome.exe"));
     let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     assert_eq!(
@@ -2195,6 +2524,15 @@ async fn a_closed_profile_is_started_without_a_window_and_used_once_its_link_is_
     );
     e.tabs(&json!({ "profile": "Profile 3" })).await.unwrap();
     assert_eq!(e.st().checks.len(), 1, "only the profile asked for was checked");
+
+    // #62's fail-at-once after a drop is the usual profile's alone: a started profile that closed is
+    // started again, not answered with "it reconnects by itself".
+    up.lock().unwrap().take().unwrap().hang_up();
+    assert!(
+        until_true(Duration::from_secs(2), || e.st().checks.values().any(|c| c.link_down.is_some())).await
+    );
+    e.tabs(&json!({ "profile": "Profile 3" })).await.unwrap();
+    assert_eq!(started.lock().unwrap().len(), 2, "the closed profile was started again");
 }
 
 /// SR-76: an allowed profile whose Preferences never list the bridge is not started, and under `full` the

@@ -40,6 +40,7 @@ use sha2::{Digest as _, Sha256};
 use url::{Host, Url};
 
 use crate::signin::Outcome;
+use crate::signin::web::{excepted, registrable};
 
 /// An `https` origin: lower-case host and port (443 when absent).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,31 +105,19 @@ fn rule(kind: Option<i64>) -> Rule {
     }
 }
 
-/// Base-domain logins that do not fit these hosts: Bitwarden's `Utils.DomainMatchBlacklist`.
-const BASE_DOMAIN_EXCEPTIONS: &[(&str, &[&str])] = &[("google.com", &["script.google.com"])];
-
-/// The registrable domain (eTLD+1) of a URL's host, or `None` when it has none to share: an IP address,
-/// `localhost` or a name under it, a public suffix itself (`github.io`, `co.uk`), a name without a dot,
-/// or a host ending in a dot (which the list lookup would not read as the same name). `url` has already made the host
-/// lower-case ASCII (punycode), the form the list is matched in.
+/// The registrable domain (eTLD+1) of a URL's host, or `None` when it has none to share
+/// ([`registrable`]). `url` has already made the host lower-case ASCII (punycode), the form the list is
+/// matched in.
 fn base_domain(url: &Url) -> Option<&str> {
     let Some(Host::Domain(host)) = url.host() else { return None };
-    if host == "localhost" || host.ends_with(".localhost") || host.ends_with('.') {
-        return None;
-    }
-    psl::domain_str(host)
+    registrable(host)
 }
 
 /// Base domain: the same registrable domain, else (no registrable domain on either side) the same host
 /// and port.
 fn same_site(entry: &Url, url: &Url) -> bool {
     match (base_domain(entry), base_domain(url)) {
-        (Some(saved), Some(here)) => {
-            saved == here
-                && !BASE_DOMAIN_EXCEPTIONS
-                    .iter()
-                    .any(|(d, hosts)| *d == saved && url.host_str().is_some_and(|h| hosts.contains(&h)))
-        }
+        (Some(saved), Some(here)) => saved == here && !url.host_str().is_some_and(|h| excepted(saved, h)),
         _ => origin_of(entry) == origin_of(url),
     }
 }

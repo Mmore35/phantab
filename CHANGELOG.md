@@ -3,7 +3,166 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.3 (unreleased)
+## 0.6.5 (unreleased)
+
+### Changed
+- `CONTRIBUTING.md` has a guard rule: a check that refuses, stops or hides something names what it
+  protects, reads only that scope, matches whole words (a list that hides a secret may match inside a
+  name, and then lists the ordinary words it lets through), and ships with a test page shaped like a
+  real site where it must not fire [45].
+
+### Fixed
+- `browser_sign_in` refused a password form that shares its page with a card form (a store checkout's
+  returning-customer sign-in), a payment provider's card frame beside it, or a sign-up widget in
+  another frame, as `card-fields` or `new-password`. It now reads those signs only from the forms it
+  types into or presses and the frame they are in. A form that takes a card itself, in a field of its
+  own or in a provider's frame inside it, or that asks for a new password is still refused, and so is
+  a step without a password field (an email or a code) beside a sign-up form. A code step no longer
+  types the username into a field of another form [46].
+- `browser_sign_in` refused a sign-in form whose button also reads as checking out (a store's "Sign
+  in and check out" for a returning customer) at every `guardrails` setting. At `parity` it now
+  presses it like any other sign-in button; `light` and `full` still answer `pay-button` before
+  anything is filled. A button that names a payment ("Pay now", "Place order", and "Log in and pay
+  now" with them) and a form that takes a card are still refused at every setting [47].
+- `browser_snapshot` hid the value of any field whose name or id held the letters of a secret word:
+  `passengerName`, `passportNumber`, `bypassRoute`, `businessname`, `secretary`. Those are now
+  shown. A name with `pwd`, `cvv`, `cvc`, `cardnum` or `card_num` anywhere in it is hidden as
+  before. So is one with `pass`, unless the word of the name it sits in is a whole ordinary word
+  (`passage`, `passed`, `bypass`, `compass`) or holds `passenger` or `passport` (`passengername`,
+  `epassport`): `passAgain`, `passagain`, `passEdit` and `lobbyPass` stay hidden, though their
+  letters spell `passage`, `passed` and `bypass`, and a lower-case `bypassroute` or
+  `compassheading` stays hidden with them. `otp`, `ssn` and `secret` now count as a word of the
+  name (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`), so a lower-case name with one of them
+  run into its middle is shown: `footprint` and `businessname`, and also `myssnhere`. Newly hidden:
+  a card number written with `cc` or with `no` (`cc-number`, `ccnum`, `card_no`), which was shown
+  [48].
+- An action on a control the page was still fetching failed after 1.6 s with "the page had stopped
+  changing", whatever the wait asked for. The quiet time no longer counts until the document first
+  goes idle (Chrome's `networkIdle`), or for 5 s after its load on a page that keeps a request open.
+  As before: a request an idle page starts later (a click that fetches) is not waited for, nor is a
+  tab phantab did not open itself until it navigates, and on an idle page a wrong selector still fails
+  after 1.5 s [50].
+- A snapshot of a page longer than its limits (180 controls, 18,000 characters of text) had no way to
+  the rest. It now says where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or
+  `elementsFrom` reads on from there, part by part, to the end of the page. The limits do not change.
+  A password or code the site showed back is redacted before the text is cut, so no part shows a
+  piece of one, and no part starts or ends on half a character [51].
+- Sign-in through Bitwarden on a laptop whose network re-signs HTTPS with a company certificate: phantab
+  now sets `NODE_USE_SYSTEM_CA=1` for every `bw` it starts, so a `bw` that runs on Node 22.19 or later
+  (24.6 or later in the 24 line) trusts the certificates the system trusts. That is a `bw.js` run by
+  your own Node today; the standalone `bw` 2026.10.1 carries Node 22.15.1 and does not read it yet.
+  `NODE_EXTRA_CA_CERTS` and every other `NODE_*` variable are still kept out of `bw`'s environment [52].
+- `phantab bitwarden connect` in Git Bash on Windows asked its `yes` and then failed at the password,
+  which Windows cannot read hidden from that window. It now checks before its first question and stops
+  with the command to run in Windows Terminal, PowerShell or cmd [53].
+- `browser_sign_up` refused a form on `www.example.com` that sends to `accounts.example.com`. A form may
+  now send to any host of the page's registrable domain, by the Public Suffix List, as a saved login is
+  matched. Another name on a shared suffix (`b.github.io` from `a.github.io`) is still another site, and
+  one case is now refused that was not: a page on a shared suffix's own host (`github.io`, `localhost`)
+  that sends to a name under it [54].
+- `browser_sign_in` and `browser_sign_up` read a form's buttons in English only: a "Siguiente" or
+  「ログイン」 button was no sign-in button, and a "Registrarse" form or a newsletter box was not told
+  apart. They now read Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese
+  and Korean too, the words for a button that pays among them: "Pagar ahora" or 「购买」 on a password
+  form was pressed, and is now `pay-button` as "Pay now" is [55].
+- `browser_sign_in` answered `busy` again and again with the built-in Bitwarden source on a slow
+  machine. A `bw sync` that did not finish left the local copy old, so every call started another one,
+  which used the time the login list after it needed. A sync that does not finish is not started again
+  for that vault until `syncAfterSeconds` has passed, so the next call has its whole time for the
+  list [57].
+- An `ambiguous` sign-in could not be settled: `account` had to be the item's exact name in Bitwarden,
+  which the agent is never shown and the owner rarely knows. `account` now also matches a login's
+  username, the email the owner signs in with, with case ignored. The answer still carries only the
+  count [57].
+- Reads on a heavy page in a hidden window failed again and again with "Page.createIsolatedWorld timed
+  out." when every core was busy (the idle-priority renderer of [43], after each navigation). That
+  command now gets the attach's 25 s, and a command that times out says why and that a reload does not
+  help [57].
+- A page whose title held "security check", "one more step", "attention required" or "just a moment"
+  anywhere was taken for a verification check and handed to the owner: Google's "Security Checkup"
+  or a shop's "One more step to your order". Those words now make a check only beside a sign of one:
+  a check's frame that shows, a shown element named for a captcha (reCAPTCHA's badge is not one; its
+  picture challenge, once it shows, is), a picture addressed as a captcha in a form that asks for its
+  letters (or beside a field when there is no form), or a page with three controls or fewer and no
+  field to type into. So do the words that ask whether you are human inside a longer title, which a
+  post named "Are you a robot?
+  Introducing…" has, pictures of captchas and all. Cloudflare's own two titles and a title that is
+  only those human words ("Verify you are human") are a check as before. Given up: a check a site
+  draws itself under one of those titles, with nothing named for a captcha and with a field to type
+  into or more than three controls on the page, is no longer recognised (`docs/ARCHITECTURE.md`)
+  [59].
+- A conformance test that reads what Phantab may have left in the temp folder read a FIFO another
+  program had left there, and waited for a writer forever: on the macOS gate it hung the whole job.
+  It now reads regular files only [60].
+- Tests: a `phantab serve` a test started was left running when its wait for the endpoint gave up, and
+  held the test build's `phantab` binary open, so every later build in that tree failed to link. The
+  test kit now stops it before the test fails [76].
+- `browser_sign_in` stopped at passkeys an agent could have gone round, so a plain request ended at
+  the owner. A page that asks for a passkey and offers another way in (Google's "Try another way",
+  GitHub's "Use your authenticator app") was handed to the owner and paused, under the very control
+  the agent needed; it now answers `wall` / `passkey` with `anotherWay: true` and a `next` that says to
+  take that way and call again, and hands the page over only where there is none. A page that offers
+  to set up a passkey or two-step verification with a control to go on without it (Atlassian's
+  security screen) read as a passkey wall; it is now no wall, and a password that lands on it is
+  `submitted`. `next-step` and `ambiguous` now carry a `next` saying what to call [77].
+
+## 0.6.4 (2026-12-09)
+
+### Added
+- The service keeps `phantab.log` in its runtime folder: each bridge link up and down with its reason,
+  a new extension worker, and each call that timed out or ran past the client's 90 s, so a drop can be
+  traced afterwards. `status` keeps only the last disconnect. The file stays under about 256 KB, with
+  one older copy [63].
+- `phantab update`: installs the latest published release of the repository it follows when it is
+  newer, after checking GitHub's digest of the bundle, its `.sha256`, its build attestation
+  (`gh attestation verify`) and every file against `SHA256SUMS.txt`, then asks the running service to
+  hand over, so no page is lost. It prints one line of JSON (`current`, `updated`, `pending`,
+  `skipped`, `error`) for a person or any scheduler. A failed install is put back at once, an
+  interrupted one at the next run, and a release that fails three times is skipped. `--health` waits
+  for the running service to be the installed build. Needs the GitHub CLI; `updateRepository` in
+  `config.json` names another repository (`docs/INSTALL-WINDOWS.md` § 5) [49].
+- Each release's files now carry a build provenance attestation from the release workflow [49].
+- The install record now holds the installed version and which client each config file is, so an
+  update can reinstall the same way [49].
+
+### Changed
+- The merge gate runs in the new `ci` workflow at every push to a PR: `scripts/check.sh` on a GitHub
+  Windows runner and `scripts/check.sh --chrome --real-extension` on a GitHub macOS runner, so a merge no
+  longer waits for a maintainer's Windows PC or Mac, and PRs are gated side by side (`docs/TESTING.md` § 3)
+  [69].
+
+### Fixed
+- A page that focuses a field while it loads, as Shopify's admin sign-in does, could not be opened
+  hidden next to a password manager: the manager's menu over the field made Chrome detach the page
+  during the open, and the open closed its window and answered "The page was not opened and its window
+  was closed; open it again." every time. The open now removes the menu's frames, as a call on an open
+  page does, attaches again and goes on; a menu that comes back three times still ends the open as
+  before [72].
+- A call made after the bridge link dropped waited 10 s, then told the owner to load the extension, as
+  if it had never been loaded. It now fails at once and says when and why the link dropped, and that
+  it comes back by itself [63].
+- `scripts/check.sh` now also runs `cargo clippy --workspace --locked -- -D warnings`, test-seams off
+  as released. Main failed it once on `ask_provider`, which only test-seams code called (fixed in [40]),
+  and no gate step saw it [32].
+- `browser_open` waited out its 30 s and failed on a page that sends itself on before it first loads,
+  as with a script that calls `location.replace()` at once: the wait looked only for the first
+  document's load. It now follows the document the page sends itself on to [64].
+- A Bitwarden CLI test wrote over its copy of the fake `bw` in place and then started it again; on
+  macOS arm64, where the fake is a signed program, that start failed once. The copy is now replaced by
+  rename [58].
+- A `browser_open` whose page does not load in its 30 s no longer closes the page. The error names
+  the pageId it was kept as, so the page can still be read where it got to or closed [64].
+- Two `scripts/gate-heads.sh` runs could go at once from different worktrees, and each failed the
+  other's timing-bound tests. It now refuses, with exit 75, while another run in the repository, or
+  anything it started, is still going [67].
+- The Bitwarden sign-up tests gave a write 20 s for status, list, create or edit, get and the closing
+  sync; in a loaded full test run the sync found the time spent and was skipped, and
+  `regenerate_edits_the_saved_login` failed. A write now has 45 s in these tests [44].
+- `browser_snapshot` failed with "Execution context was destroyed" when the page moved to a new
+  document while it read, as right after a form is sent. It now reads the new document, for up to 5 s;
+  a page still navigating after that fails as before [75].
+
+## 0.6.3 (2026-12-09)
 
 ### Added
 - `phantab handover`: the running service passes its pages to the next start, so a restart keeps
@@ -23,19 +182,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   talking during an update [24].
 
 ### Fixed
-- `browser_sign_in` answered `busy` again and again with the built-in Bitwarden source on a slow
-  machine. A `bw sync` that did not finish left the local copy old, so every call started another one,
-  which used the time the login list after it needed. A sync that does not finish is not started again
-  for that vault until `syncAfterSeconds` has passed, so the next call has its whole time for the
-  list [57].
-- An `ambiguous` sign-in could not be settled: `account` had to be the item's exact name in Bitwarden,
-  which the agent is never shown and the owner rarely knows. `account` now also matches a login's
-  username, the email the owner signs in with, with case ignored. The answer still carries only the
-  count [57].
-- Reads on a heavy page in a hidden window failed again and again with "Page.createIsolatedWorld timed
-  out." when every core was busy (the idle-priority renderer of [43], after each navigation). That
-  command now gets the attach's 25 s, and a command that times out says why and that a reload does not
-  help [57].
+- A sign-in that met a passkey request handed it to you even when that passkey was saved in your
+  Bitwarden vault, so a site that asks for a passkey (GitHub's second step, say) waited on you. At
+  `guardrails: parity` phantab now signs in with the vault's passkey through a virtual authenticator
+  on that one tab, for that one site, and takes it out again straight after. A passkey the page asked
+  for as it loaded is answered after one GET reload, never a form's post sent again; one it asked for
+  later stays yours. Windows Hello, a phone or a security key, and `light` and `full`, stay yours too
+  (README § When a site wants your passkey, THREAT-MODEL SR-93) [65].
 - `browser_open` (and `browser_sign_in` with `url`) sometimes failed with a bare "Page.enable timed
   out." when every core was busy. Chrome runs a hidden window's renderer at idle priority, and the new
   agent window answered its first commands after the 15 s per-command limit. An attach's set-up commands
@@ -107,6 +260,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   test run; each run now has its own [40].
 - `scripts/dev-env.sh`, which is sourced, overwrote its caller's `d` with WinLibs' bin folder: a
   `for d in ...` loop that sourced it then ran in that folder. Its loop variable is now its own [42].
+- A hand-off's window (`browser_show`, a verification check) could open right behind the app the owner
+  was using, out of sight, while the result read as shown: Windows refuses a background program the
+  foreground, and Chrome's focus with it. The window now comes up above the owner's other windows
+  without taking their keyboard, even from their own Chrome window, and fills the screen without being
+  maximized. When something still covers it, its taskbar button flashes and the result says
+  `onScreen: false`, with a `note` on what to tell the owner [34].
 
 ### Changed
 - `docs/ARCHITECTURE.md` "What a site can tell": what Phantab does so a site sees an ordinary tab, and
@@ -115,6 +274,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Security
 - pin-project-lite 0.2.19: 0.2.17 was yanked, which failed the gate's cargo-deny and cargo-audit steps [30].
+- serde, serde_core and serde_derive 1.0.230: 1.0.229 was yanked, which failed the gate's cargo-deny and
+  cargo-audit steps on main [66].
 - serde_json 1.0.157, past RUSTSEC-2026-0649 (a `RawValue` read from a map skipped JSON validation;
   phantab turns `raw_value` on) and RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could
   overflow the stack; phantab parses what Chrome and pages send). Both failed the gate's cargo-deny and

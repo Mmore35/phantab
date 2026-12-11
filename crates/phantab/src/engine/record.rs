@@ -172,6 +172,9 @@ pub(crate) struct Verification {
     pub prior_paused: bool,
     /// The pop-up has happened: the end has a window to hide.
     pub shown: bool,
+    /// Whether the pop-up's window ended up in front of the owner's others; `None` before it, or where the
+    /// OS hook does not show windows.
+    pub on_screen: Option<bool>,
     /// The site, for the refusal message and the per-site rate limit.
     pub origin: String,
     /// The remote viewer token, minted at the pop-up (`None` without `remoteViewer`).

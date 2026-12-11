@@ -4,6 +4,8 @@
 
 use std::fmt;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hmac::{KeyInit as _, Mac as _};
 use phantab_cdp::FrameId;
 use serde_json::Value;
@@ -38,12 +40,100 @@ impl fmt::Debug for Secret {
     }
 }
 
-/// The values the provider released for one call, in fill order.
+/// The values the provider released for one call, in fill order, or the one passkey.
 #[derive(Default)]
 pub struct Values {
     pub(crate) username: Option<Secret>,
     pub(crate) password: Option<Secret>,
     pub(crate) code: Option<Secret>,
+    pub(crate) passkey: Option<Passkey>,
+}
+
+/// A saved passkey the provider released for one call (THREAT-MODEL SR-93): its binary fields as
+/// standard base64, as CDP takes them, each in a [`Secret`]. Only a P-256 key (ES256) whose counter is
+/// 0, as a synced passkey's is: a credential that counts would need its count kept, which the vault
+/// does not do.
+pub struct Passkey {
+    pub(crate) credential_id: Secret,
+    /// The site the key is for: a host name, not a secret, and never written anywhere.
+    pub(crate) rp_id: String,
+    pub(crate) user_handle: Option<Secret>,
+    pub(crate) private_key: Secret,
+}
+
+impl fmt::Debug for Passkey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Passkey([redacted])")
+    }
+}
+
+/// Why a provider's `values.passkey` is not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotTaken {
+    /// Not the one shape a passkey is taken in (THREAT-MODEL SR-93): the provider failed.
+    Shape,
+    /// A counter other than 0: the key is the owner's to give (`wall` / `passkey`).
+    Counts,
+}
+
+/// The DER of the two object identifiers a P-256 PKCS#8 key holds: `id-ecPublicKey` and `prime256v1`.
+const EC_PUBLIC_KEY: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+const PRIME256V1: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+
+/// A base64url field (padded or not) as standard base64, in a [`Secret`]; `None` unless it decodes to
+/// 1 to `max` bytes. The decoded bytes are zeroized.
+fn rebase(text: &str, max: usize) -> Option<(Secret, Zeroizing<Vec<u8>>)> {
+    let bytes = Zeroizing::new(URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()?);
+    if bytes.is_empty() || bytes.len() > max {
+        return None;
+    }
+    Some((Secret::new(STANDARD.encode(&*bytes)), bytes))
+}
+
+fn holds(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|w| w == part)
+}
+
+/// A host name as an `rpId` may be: lowercase letters, digits, `-` and inner dots.
+fn host_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 253
+        && !text.starts_with('.')
+        && !text.ends_with('.')
+        && !text.contains("..")
+        && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+}
+
+impl Passkey {
+    /// `values.passkey` as the protocol gives it (`credentialId`, `rpId`, `userHandle`, `privateKey`
+    /// in base64url, `counter` a number). The strings stay in `value`, which the caller scrubs.
+    pub(crate) fn take(value: &Value) -> Result<Passkey, NotTaken> {
+        let Value::Object(m) = value else { return Err(NotTaken::Shape) };
+        let text = |name: &str| m.get(name).and_then(Value::as_str);
+        match m.get("counter").and_then(Value::as_f64) {
+            None => return Err(NotTaken::Shape),
+            Some(n) if n != 0.0 => return Err(NotTaken::Counts),
+            Some(_) => {}
+        }
+        let rp_id = text("rpId").filter(|r| host_name(r)).ok_or(NotTaken::Shape)?.to_owned();
+        let (credential_id, _) = text("credentialId").and_then(|t| rebase(t, 1023)).ok_or(NotTaken::Shape)?;
+        let user_handle = match m.get("userHandle") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(t)) => Some(rebase(t, 64).ok_or(NotTaken::Shape)?.0),
+            Some(_) => return Err(NotTaken::Shape),
+        };
+        let (private_key, der) = text("privateKey").and_then(|t| rebase(t, 512)).ok_or(NotTaken::Shape)?;
+        if !holds(&der, EC_PUBLIC_KEY) || !holds(&der, PRIME256V1) {
+            return Err(NotTaken::Shape);
+        }
+        Ok(Passkey { credential_id, rp_id, user_handle, private_key })
+    }
+
+    /// Whether the key is for `host`: its own `rpId`, or a site under it. A key for a site the page is
+    /// not on never loads (SR-93); Chrome holds the request to the same rule.
+    pub(crate) fn fits(&self, host: &str) -> bool {
+        host == self.rp_id || host.strip_suffix(self.rp_id.as_str()).is_some_and(|sub| sub.ends_with('.'))
+    }
 }
 
 impl fmt::Debug for Values {
@@ -272,6 +362,19 @@ fn near(hash: u64) -> u32 {
     u32::try_from(hash & ((1 << NEAR_BITS) - 1)).unwrap_or(u32::MAX)
 }
 
+/// `hits` in order, with those that overlap or touch made one.
+pub(crate) fn merge_spans(mut hits: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    hits.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in hits {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
 /// One form [`Echo`] looks for: its length, a 20-bit hint of its rolling hash, and its keyed digest.
 struct EchoForm {
     len: usize,
@@ -337,8 +440,32 @@ impl Echo {
         bytes.iter().fold(0, |h, b| roll_add(roll_mul(h, self.base), u64::from(*b)))
     }
 
+    /// The longest form, in bytes: how far around a cut a text has to be read for [`Echo::spans`] to
+    /// find a form that lies across it.
+    pub(crate) fn longest(&self) -> usize {
+        self.forms.iter().map(|f| f.len).max().unwrap_or(0)
+    }
+
     /// `text` with every form in it written `[redacted]`, or `None` when it holds none.
     pub fn redact(&self, text: &str) -> Option<String> {
+        let spans = self.spans(text);
+        if spans.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut done = 0;
+        for (start, end) in spans {
+            out.push_str(&text[done..start]);
+            out.push_str(REDACTED);
+            done = end;
+        }
+        out.push_str(&text[done..]);
+        Some(out)
+    }
+
+    /// Where the forms are in `text`: byte ranges in order, each of whole characters, none touching
+    /// the next ([`merge_spans`]).
+    pub(crate) fn spans(&self, text: &str) -> Vec<(usize, usize)> {
         let bytes = text.as_bytes();
         let mut lens: Vec<usize> = self.forms.iter().map(|f| f.len).collect();
         lens.sort_unstable();
@@ -368,26 +495,7 @@ impl Echo {
                 at += 1;
             }
         }
-        if hits.is_empty() {
-            return None;
-        }
-        hits.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::new();
-        for (start, end) in hits {
-            match merged.last_mut() {
-                Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                _ => merged.push((start, end)),
-            }
-        }
-        let mut out = String::with_capacity(text.len());
-        let mut done = 0;
-        for (start, end) in merged {
-            out.push_str(&text[done..start]);
-            out.push_str(REDACTED);
-            done = end;
-        }
-        out.push_str(&text[done..]);
-        Some(out)
+        merge_spans(hits)
     }
 
     /// Whether the window at `at` is one of the forms whose hint is `hint`. An exact match of a form,
@@ -443,7 +551,8 @@ mod tests {
         let s = Secret::new(PW.to_owned());
         assert_eq!(format!("{s:?}"), "[redacted]");
         assert_eq!(format!("{s:#?}"), "[redacted]");
-        let v = Values { username: Some(Secret::new("u".into())), password: Some(s), code: None };
+        let v =
+            Values { username: Some(Secret::new("u".into())), password: Some(s), code: None, passkey: None };
         let text = format!("{v:?} {v:#?}");
         assert!(!text.contains(PW) && !text.contains("S3ntinel"), "{text}");
         let sc = Scrubbed(serde_json::json!({ "p": PW }));
@@ -456,6 +565,7 @@ mod tests {
             username: Some(Secret::new("u".into())),
             password: Some(Secret::new(PW.into())),
             code: Some(Secret::new(String::new())),
+            passkey: None,
         };
         assert!(v.password.as_ref().is_some_and(|p| p.matches(PW)));
         assert!(!v.password.as_ref().is_some_and(|p| p.matches("S3ntinel")));
@@ -532,6 +642,44 @@ mod tests {
         assert!(j.holds(pw.expose()) && j.holds(other.expose()));
         assert!(j.found_in("x second pw with spaces y") && j.found_in("Xy7!kq-Lm2@wPz9_aB3%"));
         assert_eq!(j.frames(), [FrameId("F".into()), FrameId("G".into())]);
+    }
+
+    #[test]
+    fn passkeys_take_only_the_protocol_shape() {
+        // A fixture-shaped key: the two OIDs inside a few other bytes, no key a site would take.
+        let der = [&[0x30, 0x13][..], EC_PUBLIC_KEY, PRIME256V1].concat();
+        let key = URL_SAFE_NO_PAD.encode(&der);
+        let good = serde_json::json!({ "credentialId": "AQID-_8", "rpId": "a.test", "userHandle": "BAU",
+            "privateKey": key, "counter": 0 });
+        let k = Passkey::take(&good).unwrap();
+        assert_eq!(format!("{k:?}"), "Passkey([redacted])");
+        assert_eq!(
+            (k.credential_id.expose(), k.user_handle.as_ref().unwrap().expose()),
+            ("AQID+/8=", "BAU=")
+        );
+        assert_eq!(k.private_key.expose(), STANDARD.encode(&der));
+        assert!(k.fits("a.test") && k.fits("login.a.test") && !k.fits("aa.test") && !k.fits("a.test.evil"));
+        let with = |name: &str, v: Value| {
+            let mut x = good.clone();
+            x[name] = v;
+            Passkey::take(&x).map(|_| ())
+        };
+        assert_eq!(with("counter", serde_json::json!(3)), Err(NotTaken::Counts));
+        assert_eq!(with("userHandle", Value::Null), Ok(()));
+        for (name, v) in [
+            ("counter", serde_json::json!("0")),
+            ("rpId", serde_json::json!("A.test")),
+            ("rpId", serde_json::json!("a.test/x")),
+            ("rpId", serde_json::json!(".test")),
+            ("credentialId", serde_json::json!("")),
+            ("credentialId", serde_json::json!("no spaces")),
+            ("userHandle", serde_json::json!(7)),
+            ("userHandle", serde_json::json!("")),
+            ("privateKey", serde_json::json!(URL_SAFE_NO_PAD.encode([1, 2, 3]))),
+        ] {
+            assert_eq!(with(name, v.clone()), Err(NotTaken::Shape), "{name}: {v}");
+        }
+        assert_eq!(Passkey::take(&serde_json::json!("key")).map(|_| ()), Err(NotTaken::Shape));
     }
 
     #[test]

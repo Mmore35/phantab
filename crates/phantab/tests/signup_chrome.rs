@@ -325,6 +325,108 @@ async fn browser_sign_up_against_a_real_chrome_and_a_memory_source() {
         });
     }
 
+    case!("a form says it signs up, or signs in, in ten more languages", async {
+        // One password field with no autocomplete says nothing of itself: the words around it do. Each
+        // form is put on a plain page whose path says neither, under a title.
+        const FIND: &str = include_str!("../src/page_js/signup_find.js");
+        let form = |button: &str| {
+            format!(
+                "<form action=/new method=post><input type=email name=email><input type=password name=p><button>{button}</button></form>"
+            )
+        };
+        let mut rows: Vec<(&str, String, &str)> = Vec::new();
+        // The button makes an account: a sign-up form. It was refused as a sign-in form.
+        for join in [
+            "Crear cuenta",
+            "S’inscrire",
+            "Konto erstellen",
+            "Cadastre-se",
+            "Iscriviti",
+            "Account aanmaken",
+            "Зарегистрироваться",
+            "新規登録",
+            "注册",
+            "회원가입",
+        ] {
+            rows.push(("Plain", form(join), "ok"));
+        }
+        // A page titled as a sign-up whose form signs in: refused, so no made password goes into it.
+        // "regist" in four of these titles used to let the form through.
+        for (title, signin) in [
+            ("Registro", "Iniciar sesión"),
+            ("Inscription", "Se connecter"),
+            ("Registrierung", "Anmelden"),
+            ("Cadastro", "Entrar"),
+            ("Registrazione", "Accedi"),
+            ("Registreren", "Inloggen"),
+            ("Регистрация", "Войти"),
+            ("新規登録", "ログイン"),
+            ("注册", "登录"),
+            ("회원가입", "로그인"),
+        ] {
+            rows.push((title, form(signin), "sign-in-form"));
+        }
+        // A sign-in form that also offers to make an account, its sign-in button in the first person or
+        // the polite form: refused. It was taken for a sign-up form.
+        for (signin, join) in [
+            ("Me connecter", "Créer mon compte"),
+            ("Connectez-vous", "Créer un compte"),
+            ("M’identifier", "Créer mon compte"),
+            ("Inicie sesión", "Crear cuenta"),
+            ("Авторизоваться", "Создать аккаунт"),
+            // More ways a sign-in button says it.
+            ("Je me connecte", "Créer mon compte"),
+            ("Je m’identifie", "Créer mon compte"),
+            ("Identifícate", "Crear cuenta"),
+            ("Iniciá sesión", "Crear cuenta"),
+            ("Acesse", "Criar conta"),
+            ("Effettua l’accesso", "Crea account"),
+            ("Войдите", "Создать аккаунт"),
+            ("ログオン", "アカウント作成"),
+            ("登 录", "创建账号"),
+        ] {
+            rows.push((
+                "Plain",
+                format!(
+                    "<form action=/new method=post><input type=email name=email><input type=password name=p><button>{signin}</button><button>{join}</button></form>"
+                ),
+                "sign-in-form",
+            ));
+        }
+        // A button that makes an account and pays is refused in each of them, as "Create account and pay"
+        // is.
+        for pay in [
+            "Crear cuenta y pagar",
+            "Créer un compte et payer",
+            "Konto erstellen und bezahlen",
+            "Criar conta e pagar",
+            "Registrati e paga",
+            "Account aanmaken en betalen",
+            "Зарегистрироваться и оплатить",
+            "登録して購入",
+            "注册并支付",
+            "가입 후 결제",
+            "Konto erstellen und weiter zur Zahlungsart",
+            "Account aanmaken en aankoop bevestigen",
+            "Account aanmaken en naar betaalmethode",
+            "Account aanmaken en naar betalingsgegevens",
+            "Konto erstellen und weiter zur Kaufabwicklung",
+        ] {
+            rows.push(("Plain", form(pay), "pay-button"));
+        }
+        let forms: Vec<Value> = rows.iter().map(|(title, form, _)| json!([title, form])).collect();
+        let js = format!(
+            "()=>{{const find={FIND};return {}.map(([t,h])=>{{document.title=t;document.body.innerHTML=h;return find().report.refuse||'ok';}});}}",
+            json!(forms)
+        );
+        let r = cx.lane.open("a", &cx.fx.url("blank")).await;
+        let got = r.eval_main(&js).await;
+        let wrong: Vec<_> =
+            rows.iter().zip(got.as_array().unwrap()).filter(|((_, _, want), got)| got != want).collect();
+        assert!(wrong.is_empty(), "{} of {} forms: {wrong:#?}", wrong.len(), rows.len());
+        cx.lane.close(&r).await;
+    });
+
     for (page, reason) in [
         ("crossframe", "third-party-frame"),
         ("elsewhere", "form-posts-elsewhere"),

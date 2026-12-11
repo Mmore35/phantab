@@ -9,7 +9,7 @@ use phantab_cdp::{BoundingBox, Browser, CdpError, LaunchOptions, Page, PageOptio
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use super::read::{Abort, capture, on_abort, poll_until, read_page};
+use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page};
 use super::record::{Fields, Rec};
 use super::recover::Failed;
 use super::{Engine, PAGE_TEXT_LIMIT, cut};
@@ -21,6 +21,17 @@ use crate::util::{js_string, random_hex, same_secret, truthy};
 
 const UNKNOWN_PAGE: &str = "Unknown page or page belongs to another agent session.";
 pub(super) const NAVIGATE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long `open` waits for its page: the navigation time limit. A test build (`test-seams`, which a
+/// release build cannot turn on) takes a shorter one from `PHANTAB_TEST_OPEN_WAIT_MS`, so a lane test
+/// reaches it without waiting 30 seconds.
+pub(super) fn open_wait() -> Duration {
+    #[cfg(feature = "test-seams")]
+    if let Some(ms) = std::env::var("PHANTAB_TEST_OPEN_WAIT_MS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    NAVIGATE_TIMEOUT
+}
 /// SR-8: viewer actions per token per second.
 pub(crate) const VIEWER_ACTIONS_PER_SECOND: usize = 20;
 /// Pointer moves per second, counted apart from the actions: a drag across a slider sends a stream of
@@ -42,6 +53,17 @@ const ZOOM_PAD: f64 = 40.0;
 const ZOOM_MAX: f64 = 3.0;
 /// The width a zoomed view aims for: a phone held upright.
 const ZOOM_WIDTH: f64 = 480.0;
+/// Adds whether a window the OS hook showed ended up in front (`onScreen`) to a result, with what to tell
+/// the owner when it did not.
+pub(super) fn on_screen_fields(m: &mut Map<String, Value>, front: bool) {
+    m.insert("onScreen".into(), Value::Bool(front));
+    if !front {
+        m.insert("note".into(), Value::String(BEHIND_NOTE.to_owned()));
+    }
+}
+
+/// What the agent tells the owner when a shown window is still behind another (`onScreen: false`).
+const BEHIND_NOTE: &str = "The page's window opened behind the app the owner is using, and its Chrome button on the taskbar is flashing. Tell the owner to click that flashing button to bring the page up.";
 
 /// Spends one of `limit` a second from `times`, or refuses. "Too many …" is the wording the service
 /// maps to 429 (SR-8).
@@ -321,15 +343,23 @@ impl Engine {
                     return Err(e.into());
                 }
             };
-            if let Err(e) = page.goto(&url, NAVIGATE_TIMEOUT).await {
-                let _ = b.close().await;
-                return Err(e.into());
-            }
+            let timed_out = match page.goto(&url, open_wait()).await {
+                Ok(()) => None,
+                Err(e) if e.is_timeout() => Some(EngineError::from(e)),
+                Err(e) => {
+                    let _ = b.close().await;
+                    return Err(e.into());
+                }
+            };
             let r = self.record(page, owner, Fields { mode, isolated: Some(b), ..Fields::default() })?;
+            if let Some(e) = timed_out {
+                return Err(Self::kept_after_timeout(&e, &r.id));
+            }
             return Ok(Value::Object(self.looked(&r, Self::describe(&r)).await));
         }
         let profile = target.profile.clone();
         self.require_browser(&profile).await?;
+        let mut timed_out = None;
         let fields = if mode == "visible" {
             let created = self.bridge().op_in(&profile, "createTab", json!({ "url": url })).await?;
             let tab = created
@@ -354,6 +384,7 @@ impl Engine {
                 Some(w) => w,
                 None => self.create_workspace(&profile, &url).await?,
             };
+            timed_out = w.timed_out;
             (
                 w.linked.page,
                 Fields {
@@ -370,7 +401,20 @@ impl Engine {
             )
         };
         let r = self.record(fields.0, owner, fields.1)?;
+        if let Some(e) = timed_out {
+            return Err(Self::kept_after_timeout(&e, &r.id));
+        }
         Ok(Value::Object(self.looked(&r, Self::describe(&r)).await))
+    }
+
+    /// An `open` whose navigation ran out of time: the page is kept where it got to, as `navigate` keeps
+    /// one, and the error names it so the caller can read where it landed or close it (#61).
+    fn kept_after_timeout(e: &EngineError, id: &str) -> EngineError {
+        let said = e.to_string();
+        EngineError(format!(
+            "{}. The page is kept where it got to, as pageId {id}: read it with snapshot or evaluate, or close it.",
+            said.trim_end_matches('.')
+        ))
     }
 
     fn is_viewer(&self, url: &str) -> bool {
@@ -490,7 +534,19 @@ impl Engine {
     /// sign-up's new password.
     /// With `path` the snapshot is saved there as JSON, redacted as an answer is (SR-88), and the answer is
     /// the file, not the snapshot.
+    /// With `textFrom` or `elementsFrom` (what an answer's `more` gave) it reads on: only the next part of
+    /// the text or of the elements that the size limits cut, and `more` again while there is more.
     pub(crate) async fn snapshot(&self, owner: &str, args: &Value) -> EngineResult {
+        let from = |key: &str| match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => v.as_u64().filter(|n| *n <= MAX_FROM).map(Some).ok_or_else(|| {
+                EngineError(format!(
+                    "snapshot: {key} is a whole number from 0 to {MAX_FROM}: the one a snapshot's more gave."
+                ))
+            }),
+        };
+        let on = ReadOn { text: from("textFrom")?, elements: from("elementsFrom")? };
+        let on = (on != ReadOn::default()).then_some(on);
         let r = self.get(&Self::page_id(args), owner, false)?;
         let target = super::files::Target::of(args)?;
         let held: Arc<dyn SignInRecord> = Arc::clone(&r) as Arc<dyn SignInRecord>;
@@ -499,8 +555,14 @@ impl Engine {
             && !new_password
             && r.on_page().is_none()
             && !self.echo_marked(&r);
+        // The text is redacted here, before it is cut to a part: a value that lies across the cut is
+        // no longer whole in the answer, where every other string is redacted.
+        let echoes = self.echoes();
         let data = self
-            .cdp(&r, None, |page, _| async move { read_page(&page, values).await.map_err(Failed::from) })
+            .cdp(&r, None, |page, _| {
+                let echoes = echoes.clone();
+                async move { read_page(&page, values, on, &echoes).await.map_err(Failed::from) }
+            })
             .await?;
         let mut out = Self::describe_reporting(&r);
         out.extend(data);
@@ -738,7 +800,15 @@ impl Engine {
             (s.workspace, handback)
         };
         match self.show_inner(&r, workspace).await {
-            Ok(_) if release => Ok(self.let_go(&r)),
+            Ok(shown) if release => {
+                let mut out = self.let_go(&r);
+                if let (Value::Object(m), Some(front)) =
+                    (&mut out, shown.get("onScreen").and_then(Value::as_bool))
+                {
+                    on_screen_fields(m, front);
+                }
+                Ok(out)
+            }
             Ok(v) => {
                 // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
                 self.hand_to_owner(&r).await;
@@ -832,12 +902,30 @@ impl Engine {
                 }
             });
             let fitted = matches!(futures_util::poll!(fit.as_mut()), Poll::Ready(()));
-            self.visibility(r, true).await?;
-            self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;
+            let on_screen = self.visibility(r, true).await?;
+            // A window the OS hook showed is already above the owner's others. Chrome focusing it too would
+            // take the owner's typing when they work in another Chrome window, Chrome's thread being the
+            // foreground one then; so only its tab is made the active one. An extension from before 0.6.3
+            // ignores `window` and would focus it, so it is not asked at all: the page's tab is the one its
+            // agent window was made with.
+            let focus = match on_screen {
+                None => Some(json!({ "tabId": tab })),
+                Some(_) if self.bridge().extension_at_least(&r.profile, &[0, 6, 3]) => {
+                    Some(json!({ "tabId": tab, "window": false }))
+                }
+                Some(_) => None,
+            };
+            if let Some(focus) = focus {
+                self.bridge().op_in(&r.profile, "focus", focus).await?;
+            }
             if !fitted {
                 fit.await;
             }
-            return Ok(Self::handoff(r, "actual-tab", true));
+            let mut out = Self::handoff(r, "actual-tab", true);
+            if let (Value::Object(m), Some(front)) = (&mut out, on_screen) {
+                on_screen_fields(m, front);
+            }
+            return Ok(out);
         }
         if mode == "existing-tab" || mode == "visible" {
             self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;

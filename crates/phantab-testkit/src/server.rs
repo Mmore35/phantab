@@ -139,7 +139,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// POST answers: `/post/ok` gives [`LANDED`]; `/post/userstep`
 /// gives `sign-in/passstep`; `/post/tocode` gives `sign-in/code`; `/post/tokey` (phantab's own)
-/// gives `sign-in/securitykey`; `/post/wrong` gives
+/// gives `sign-in/securitykey`; `/post/topasskey` gives `sign-in/passkey-site`;
+/// `/post/tooffer` gives `sign-in/passkey-offer`; `/post/wrong` gives
 /// `sign-in/wrong`; `/post/echo` gives `You typed <pass>` (escaped);
 /// `/post/thendetach` gives [`LANDED`] plus a script that POSTs
 /// `/hook/detach-me` after 500 ms; any other POST gives [`LANDED`].
@@ -484,20 +485,28 @@ async fn route(ctx: &Ctx<'_>, method: &str, path: &str, body: &str) -> Response 
             return Response::html(200, LANDED);
         }
         let page = |key| ctx.page(key).unwrap_or_else(|| LANDED.to_owned());
+        let typed = || {
+            let pass = http::form_pairs(body).into_iter().find(|(n, _)| n == "pass");
+            http::html_escape(&pass.map(|(_, v)| v).unwrap_or_default())
+        };
         return Response::html(
             200,
             match rest {
                 "userstep" => page("sign-in/passstep"),
                 "tocode" => page("sign-in/code"),
                 "tokey" => page("sign-in/securitykey"),
+                "topasskey" => page("sign-in/passkey-site"),
+                "tooffer" => page("sign-in/passkey-offer"),
                 "wrong" => page("sign-in/wrong"),
-                "echo" => {
-                    let typed = http::form_pairs(body)
-                        .into_iter()
-                        .find(|(n, _)| n == "pass")
-                        .map(|(_, v)| v)
-                        .unwrap_or_default();
-                    format!("<title>Oops</title><p>You typed {}</p>", http::html_escape(&typed))
+                "echo" => format!("<title>Oops</title><p>You typed {}</p>", typed()),
+                // The value and an emoji (two UTF-16 units) past a snapshot's first 18,000 units of
+                // text, with as much again after them: a read-on can start or end anywhere in either.
+                "echo-long" => {
+                    let filler = "<p>A line of the filler around the value.</p>".repeat(600);
+                    format!(
+                        "<title>Oops</title>{filler}<p>you typed {} and then &#128512; came after.</p>{filler}",
+                        typed()
+                    )
                 }
                 "thendetach" => format!(
                     "{LANDED}<script>setTimeout(()=>fetch('/hook/detach-me',{{method:'POST'}}),500);</script>"

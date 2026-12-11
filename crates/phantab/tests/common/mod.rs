@@ -113,8 +113,22 @@ impl Runtime {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let endpoint = self.wait_endpoint();
-        Service { child: Some(child), endpoint }
+        self.adopt(child)
+    }
+
+    /// Waits for the healthy endpoint of `child`, a `phantab serve` this test spawned, and gives it to a
+    /// [`Service`], which stops it. A wait that gives up stops it as well: a dropped `Child` keeps
+    /// running, and a stray `serve` holds the test build's `phantab` binary open, so the next build in
+    /// that tree cannot link it.
+    pub fn adopt(&self, mut child: Child) -> Service {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.wait_endpoint())) {
+            Ok(endpoint) => Service { child: Some(child), endpoint },
+            Err(gave_up) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                std::panic::resume_unwind(gave_up)
+            }
+        }
     }
 }
 

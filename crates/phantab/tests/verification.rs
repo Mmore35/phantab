@@ -120,7 +120,7 @@ impl Lane {
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
-            Service { child: Some(child), endpoint: rt.wait_endpoint() }
+            rt.adopt(child)
         });
         let browser = cdp_extension::launch_chrome(chrome).await;
         let auth = format!("Bearer {}", svc.endpoint.token);
@@ -179,6 +179,23 @@ impl Lane {
 
     async fn open(&self, client: &str, path: &str) -> (Value, String, i64) {
         self.open_url(client, &self.fixtures.url(path)).await
+    }
+
+    /// `opened` when it reports a check; otherwise the first snapshot of `page` that does, within 3 s.
+    /// An open whose look at the page runs past the detector's call budget (`CALL_BUDGET`, 300 ms,
+    /// `engine/verify.rs`) reports no check and leaves it to the next call, as designed; on the `ci`
+    /// workflow's 3-core macOS runner an open's look can take that long.
+    async fn reported(&self, opened: Value, client: &str, page: &str) -> Value {
+        if !opened["verification"].is_null() {
+            return opened;
+        }
+        let mut seen = opened;
+        self.until(Duration::from_secs(3), async || {
+            seen = self.ok("snapshot", json!({ "pageId": page }), client).await;
+            !seen["verification"].is_null()
+        })
+        .await;
+        seen
     }
 
     async fn act(&self, client: &str, page: &str, mut args: Value) -> Result<Value, String> {
@@ -578,6 +595,63 @@ async fn a_page_the_owner_already_holds_stays_with_him() {
     lane.finish().await;
 }
 
+/// "Security check" is in ordinary titles too. A page of the site's own controls under one, as Google's
+/// "Security Checkup" is, is no check: the agent uses it, with no hand-off and no pop-up. Nor is a shop's
+/// "One more step to your order" that carries reCAPTCHA's badge and terms line, which every page of a
+/// site that scores its visitors unseen does, nor a sign-up's small last step with a code to type. The
+/// same words around a captcha that shows are a wall, and so is a bare slider, and so is that shop page
+/// once its reCAPTCHA does ask and shows its picture challenge. The words that ask whether you are human
+/// go the same way inside a longer title: a post named "Are you a robot? Introducing…" is the agent's to
+/// read, pictures of captchas and all (a picture's address counts only in a form that asks for what it
+/// shows), and a news site's "… - Are you a robot?" around a press-and-hold is the owner's. What the
+/// rule gives up is pinned too: that slider inside the site's own links is not recognised.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_loose_title_is_a_check_only_beside_a_sign_of_one() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+
+    let start = Instant::now();
+    let (opened, a, _) = lane.open("a", "/verify/checkup").await;
+    assert!(opened.get("verification").is_none(), "{opened}");
+    let acted = lane.act("a", &a, json!({ "action": "click", "selector": "#review" })).await.unwrap();
+    assert!(acted.get("verification").is_none(), "{acted}");
+    assert!(lane.text("a", &a).await.contains("reviewed"));
+    lane.ok("close", json!({ "pageId": a }), "a").await;
+    for path in ["/verify/badge", "/verify/last-step", "/verify/robot-post"] {
+        let (opened, p, _) = lane.open("a", path).await;
+        assert!(opened.get("verification").is_none(), "{path}: {opened}");
+        let acted = lane.act("a", &p, json!({ "action": "click", "selector": "#go" })).await.unwrap();
+        assert!(acted.get("verification").is_none(), "{path}: {acted}");
+        assert!(lane.text("a", &p).await.contains("continued"), "{path}");
+        lane.ok("close", json!({ "pageId": p }), "a").await;
+    }
+    // Not recognised, and said so in docs/ARCHITECTURE.md: a slider inside the site's own links.
+    let (opened, s, _) = lane.open("a", "/verify/slider-in-page").await;
+    assert!(opened.get("verification").is_none(), "{opened}");
+    lane.ok("close", json!({ "pageId": s }), "a").await;
+    assert!(lane.logged("markShown true", start).is_none(), "no pop-up: {:?}", lane.ext.timeline());
+
+    // The same words around a captcha, around a slider with nothing else on the page, and around
+    // reCAPTCHA's picture challenge once it shows (the shop page above keeps it hidden): the owner's.
+    // So is a longer title that asks whether you are a robot, around a press-and-hold named for a captcha.
+    let walls = [
+        "/verify/word-check",
+        "/verify/picture-check",
+        "/verify/picture-check-formless",
+        "/verify/slider",
+        "/verify/badge-asks",
+        "/verify/robot-check",
+    ];
+    for path in walls {
+        let (walled, w, _) = lane.open("a", path).await;
+        assert_eq!(walled["verification"]["state"], json!("checking"), "{path}: {walled}");
+        assert_eq!(walled["verification"]["kind"], json!("wall"), "{path}: {walled}");
+        lane.ok("close", json!({ "pageId": w }), "a").await;
+    }
+    lane.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_widget_waits_for_the_agent_to_ask_and_a_closed_page_ends_its_check() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -702,6 +776,7 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     // A press-and-hold wall. Its link reaches the agent once it pops up.
     let (opened, a, a_tab) = lane.open("a", "/verify/hold").await;
     let began = Instant::now();
+    let opened = lane.reported(opened, "a", &a).await;
     assert_eq!(opened["verification"]["kind"], json!("wall"), "{opened}");
     assert!(opened["verification"].get("link").is_none(), "no link during the grace: {opened}");
     let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
@@ -969,6 +1044,26 @@ async fn a_passkey_request_goes_to_the_owner_at_once_and_its_answer_hands_the_pa
     let hidden = lane.wait_logged("markShown false", answered, Duration::from_secs(5)).await;
     assert_eq!(lane.input_sent(tab, shown, hidden), Vec::<String>::new(), "the owner's alone");
     assert!(lane.text("a", &p).await.contains("Welcome back"), "{}", lane.text("a", &p).await);
+    lane.finish().await;
+}
+
+/// A passkey ask on a page that offers another way in is not handed to the owner: the page stays the
+/// agent's, which takes that way itself (Google's "Try another way", false blockers 2026-12-10). The
+/// same sign-in with no other way on the page is the hand-off above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_ask_beside_another_way_stays_the_agents() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_signing(&chrome).await;
+
+    let (_, p, _tab) = lane.open("a", "/sign-in/passkey-other").await;
+    let began = Instant::now();
+    let signed = lane.ok("sign_in", json!({ "pageId": p }), "a").await;
+    assert_eq!((&signed["status"], &signed["reason"]), (&json!("wall"), &json!("passkey")), "{signed}");
+    assert_eq!(signed["anotherWay"], json!(true), "{signed}");
+    assert_eq!(signed["verification"], Value::Null, "no hand-off: {signed}");
+    lane.act("a", &p, json!({ "action": "click", "selector": "button:nth-of-type(2)" })).await.unwrap();
+    assert_eq!(lane.logged("markShown true", began), None, "the page never popped up");
     lane.finish().await;
 }
 

@@ -44,12 +44,19 @@ copy since deleted (a testkit test then fails with `NotFound`). Give each copy i
 run `cargo clean -p phantab -p phantab-cdp -p phantab-testkit -p phantab-window` each time you switch
 between the trees, before trusting a result: going back is the same trap the other way.
 
+A `phantab serve` left running from a target dir (an interrupted test, its parent gone) keeps the
+binary it started from locked, and Windows keeps that lock on the `debug/deps/phantab-<hash>.exe`
+behind `debug/phantab.exe` even after cargo re-links `debug/phantab.exe` elsewhere. A later
+`cargo test` that writes that file again then fails to link with `cannot open output file
+...\deps\phantab-<hash>.exe: Permission denied`. List what runs from the dir
+(`Get-CimInstance Win32_Process | ? ExecutablePath -like '*<target dir>*'`) and stop the stray.
+
 ### Commands
 | Want | Command |
 |---|---|
 | Format check | `cargo fmt --all --check` |
 | Everything `scripts/check.sh` gates (§ 3) | `scripts/check.sh` (Git Bash or macOS bash) |
-| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, then `cargo clippy --workspace --locked -- -D warnings` (test-seams off, as released) |
 | Lanes 1 and 3 (no Chrome) | `cargo test --workspace` |
 | One crate | `cargo test -p phantab-testkit` (or `-p phantab-cdp`, `-p phantab-window`, `-p phantab`) |
 | One file | `cargo test -p phantab --test bridge` |
@@ -57,7 +64,7 @@ between the trees, before trusting a result: going back is the same trap the oth
 | Lanes 2 to 5 | `PHANTAB_TEST_CHROME="/c/Program Files/Google/Chrome/Application/chrome.exe" cargo test --workspace` |
 | Window lane only | `PHANTAB_TEST_CHROME=... cargo test -p phantab-window --test window_lane -- --nocapture` |
 | Extension unit tests | `cd extension && npm ci --ignore-scripts && npm run check && npm test` |
-| Lane 4 (real extension, shows a window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- --nocapture` |
+| Lane 4 (real extension, shows a window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- --nocapture`; in a fresh checkout run `cd extension && npm ci --ignore-scripts` first, or it fails at once on `'tsc' is not recognized` (check.sh does it before the lane) |
 | Lane 4 handover only (shows no window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- a_handover_keeps --nocapture` |
 | Test build of the extension | `cd extension && npm run build:test -- --host dev.phantab.bridge_test_<pid> [--out <dir>]` |
 
@@ -104,7 +111,7 @@ there, and a clone kept in /tmp for days can lose files, its .git HEAD included.
 of any folder with a `node_modules` above it too, such as a home folder holding a stray `~/node_modules`:
 `npm run` puts every parent's `node_modules/.bin` ahead of PATH, so a `node` in one of them
 (`~/node_modules/.bin/node`, from an `npm i node@20` there) runs the extension scripts (tsc fails with
-`ERR_UNKNOWN_FILE_EXTENSION` and lane 4 panics in `npm run build:test`) while check.sh's Node check still
+`ERR_UNKNOWN_FILE_EXTENSION` and lane 4 panics in `npm run build`) while check.sh's Node check still
 passes. A folder under `/Users/Shared` avoids both; `chmod 700` it on a Mac with other accounts, which can
 otherwise read it. Removing the stray `~/node_modules` also works.
 After an Xcode update, the owner accepts its license once in Terminal (`sudo xcodebuild -license`):
@@ -121,11 +128,22 @@ nvm's or Homebrew's newer node first for the run.
 | `PHANTAB_CLIENT` | the CLI; tests clear it and set it per case | CLI client id |
 | `PHANTAB_TEST_*` | test builds only: passed through to a fake sign-in provider (SR-14) | fake provider control |
 | `PHANTAB_TEST_TRACE_RELOAD_MS` | the service, test builds only (`test-seams`) | how long a trace's reload waits, in ms, instead of the 30 s navigation time limit |
+| `PHANTAB_TEST_OPEN_WAIT_MS` | the service, test builds only (`test-seams`) | how long `open` waits for its page, in ms, instead of the 30 s navigation time limit |
 | `CARGO_TARGET_DIR` | cargo | keep parallel sessions apart |
 
 ### Traps
+- Merging main into a stack of branches can merge cleanly and still not compile: main moved a call
+  into a new file while a branch changed the function's arguments, so the moved copy keeps the old
+  call (the passkey path's `refusal` in PR 47's merge). Run `cargo clippy --workspace --all-targets`
+  on every level of the stack before pushing the merges, not only on the top.
 - Building a `git checkout-index` copy in the same CARGO_TARGET_DIR leaves test binaries pointing at
   the copy; after deleting it, `cargo clean -p <workspace crates>` before testing.
+- The provider files (`signin_bitwarden`, `signin_provider`, `signin_chain`, `provider_conformance`) run
+  each call within a deadline of seconds. On a machine busy with other builds, a `scripts/check.sh` run
+  can see their stand-ins outlast it: `busy` where a test wants `ok` or `provider-failed`, a `locked`
+  chain that never reaches its next vault, or "the grandchild never ran". Run each failing file alone
+  (`cargo test -p phantab --locked --test <file>`) before taking that for the change's: all four passed
+  alone after failing that way in a gate run beside three others.
 - `cargo deny` and `cargo audit` fetch the RustSec advisory database on each run, so a tree that passed
   yesterday can fail today with no change of its own (RUSTSEC-2026-0462 failed every branch at once). Run
   `cargo audit` on main first: if main fails too, the fix is a dependency PR to main, not a branch change.
@@ -135,11 +153,58 @@ nvm's or Homebrew's newer node first for the run.
   both opens' time counts against the grace. On a machine at full CPU it cleared 4.7 to 6.4 s in, in
   runs that passed. `engine_chrome`'s `recording_traffic_is_counted` compares counts of Chrome's events
   within a tolerance. Both failed in a run beside other gates, and both passed alone five times out of
-  five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's.
+  five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's. Others
+  seen failing in a Windows full run at 100% CPU and passing alone at the same head: `verification`'s
+  `done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back`, the lib test
+  `engine::tests::a_failure_acts_on_a_reported_detach_and_wakes_on_one_that_comes_later` (a timing
+  bound), `signin_chrome`'s one case, and three `engine_chrome` cases timing out on `Page.navigate`.
+- `cargo test -p phantab-window --lib` failed once in a nine-head run on a machine other work shared,
+  and was not a change's: it ended with exit code 0xc0000409 and 23 of its 96 tests unfinished
+  (`win32`, `quiet_win32`, `secure_dir`), with no test named as failed; it passed at the next head,
+  which holds the same crate. Run the step again before reading the diff.
+- A `target/debug/phantab.exe serve` that a test started can outlive its run and keep the file open.
+  Every later head in that worktree then fails to link (`cannot open output file …phantab-<hash>.exe:
+  Permission denied`), and the Chrome lanes before it fail by the dozen, docs-only heads too. Before
+  rerunning, stop any process whose path is the worktree's `target\debug\phantab.exe` (not the
+  installed one under `%LOCALAPPDATA%\phantab`).
+- `cdp::real_chrome` failed once on the `ci` macOS runner with `Other("'left' is already pressed.")`
+  from `page.mouse_click` in its out-of-process-frame click retry (`crates/phantab-cdp/tests/chrome.rs`),
+  at a head whose only `phantab-cdp` change was `network_idle`'s limit. The same head passed a Mac's
+  full `--chrome --real-extension` run and `cargo test -p phantab-cdp --test chrome` five times out of
+  five. A PR that changes `crates/phantab-cdp` gets no ci rerun, so take it to a macOS run by hand.
+- `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
+  failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
+  bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every
+  relay page"). That head changed only what the test kit does when a test's `serve` never starts, which
+  the case does not reach, and the Windows job passed it. It is taken for a time limit on that runner, under
+  the one-rerun rule of the next item. On PR 75's run it failed a step later, at the snapshot after the
+  hang-up ("Target closed" for "Unknown page"): `connected` goes false as the bridge sees the link go,
+  and the engine ends the link's pages a moment later on its own event task. The case now asks again
+  for up to 5 s there, so a failure at that snapshot is a real one.
+- The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
+  case each time. Three cases are listed: the two bounded in time above and the shared-pages case in the
+  item before this one. `verification`'s
+  `a_check_that_clears_by_itself_never_pops_up` fails when the open's look at the page takes longer
+  than the detector's call budget (`CALL_BUDGET`, 300 ms, `engine/verify.rs`): the open then reports no
+  check where the case expects one and leaves it to the next call, as designed. Two more were listed
+  and are fixed, so a failure of either is now a real one: `verification`'s
+  `a_link_hands_the_check_to_another_device_and_opens_nothing_else` failed that same way (`left:
+  Null`) and now takes the next call's report when the open's is empty, and `engine_chrome`'s
+  `moving_onto_a_page_a_form_sent_is_asked_about_first` failed until `snapshot` read the new document
+  when the page navigated under it (PR 75). A macOS job that fails only on the listed cases gets one
+  rerun at the same head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun
+  that fails on any case is the job's fail, and so is any other failure. The rerun is not for a PR that
+  changes what these cases test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`,
+  `engine/read.rs`, `engine/guardrails.rs`, `signin/`, `crates/phantab-cdp`, the extension): its job
+  passes on its first run, or its PR waits for a macOS `--chrome` run by hand that passes.
 
 ## 3. Checks
-No CI runs the checks on a push or a PR: `scripts/check.sh` runs them by hand, once on Windows and once
-on macOS, and a PR merges when both have passed at its head. Releases have a workflow,
+`scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have
+passed at its head. Both run in the `ci` workflow (`.github/workflows/ci.yml`) at every push to a PR and
+to main: `scripts/check.sh` on a GitHub Windows x64 runner (the GNU toolchain, as a Windows PC builds), and
+`scripts/check.sh --chrome --real-extension` on a GitHub macOS runner (Apple silicon). So a merge waits for
+no one's machine, and PRs are gated side by side. A run by hand on that platform (below) still counts for a
+job the workflow cannot run. Releases have a workflow,
 `.github/workflows/release.yml`, that runs the same release scripts on GitHub's runners and leaves a
 draft release; the scripts also run by hand.
 
@@ -151,8 +216,12 @@ can take over an hour; on a warm cache one head takes about 7 minutes.
 
 **To run a gate in the background, use `scripts/gate-heads.sh`.** It takes check.sh's flags and
 one or more commits, starts them as one detached job in its own session, and returns at once. Each
-commit gets a log, a line in a status file, and an optional `--notify` command run per head. Two traps
-it closes:
+commit gets a log, a line in a status file, and an optional `--notify` command run per head. It
+refuses (exit 75) while another gate run in the repository is still going, from any worktree, until
+that run's status ends in DONE or nothing it started still runs: two at once load the machine enough to
+fail each other's timing-bound tests. Stop a run with `kill -- -<pid>` (its whole process group); a
+plain kill leaves its check.sh running. Other cargo runs it cannot see, so start a gate on a quiet
+machine. Two traps it closes:
 - A job started from a tool or terminal that ends its child processes when it exits (an automation
   harness, an editor's task runner) dies part way with nothing reported. A detached job outlives it.
 - On Apple silicon, a job whose parent is an x86_64 process (an Intel python, say) runs bash and
@@ -169,6 +238,7 @@ repository's common git dir, so they stay after `git worktree remove`. The table
 |---|---|
 | format | `cargo fmt --all --check` |
 | lints | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
+| lints, release build | `cargo clippy --workspace --locked -- -D warnings`: test-seams off, so an item only test-seams code uses is caught |
 | SR-58 | every crate root outside `phantab-window` has `#![forbid(unsafe_code)]`; no `unsafe` block, fn, impl, extern or trait, and no `allow(unsafe_code)`, outside `phantab-window` |
 | SR-73 | `cargo tree -p phantab -e normal,build,features --target all` names no `test-seams`: the release build leaves the feature off |
 | SR-55 | `cargo deny check` |
@@ -208,10 +278,11 @@ What that means:
   one runs, a Windows-only regression that only those lanes see (Win32 window control, the HKCU native
   host in lane 4) can merge unseen.
 - Nothing runs on a schedule. The advisory checks (SR-55, SR-56) run when someone runs
-  `scripts/check.sh`. Run it on both platforms before each release, so a RUSTSEC entry published since
+  `scripts/check.sh`, in the `ci` workflow too. Run it on both platforms before each release, so a RUSTSEC entry published since
   the last change is caught.
 - Before merging, `scripts/check.sh` on Windows and `scripts/check.sh --chrome --real-extension` on
-  macOS must both end `RESULT: PASSED` at the PR's head. A Mac that goes to sleep stalls the run until
+  macOS must both end `RESULT: PASSED` at the PR's head; the `ci` workflow's two green jobs at the head
+  are those runs. When a Mac runs it by hand instead: a Mac that goes to sleep stalls the run until
   it wakes; gate-heads.sh runs the job under `caffeinate`, which keeps a Mac awake only on AC power. A
   MacBook on battery with its lid closed still sleeps, waking for about 30 s every 15 to 18 minutes, and a
   gate run then crawls: plug it in before starting one.
@@ -324,6 +395,7 @@ exists.
 | A page, or a planted program, gets between the owner's passwords and the sign-in form; a site shows the value back on the page; a page holds a password, card number or code in a field a snapshot reads | `signin_provider`, `signin_bitwarden`, `signin_fake_page`, `lib`, `signin_echo` and `engine_chrome` (real Chrome) |
 | An agent saves a screenshot or snapshot to a relative path, a missing folder or a file it would replace | `lib`, `engine_chrome` (real Chrome) |
 | A changed binary, a test build or a moved workflow action reaches an install or a release | `install`, `lib` |
+| `phantab update` is handed a release this repository's workflow did not build (a swapped zip, no attestation, files off their sums, a zip holding more than its folder or a link, a draft), or an install that changed since it was written | `update`, `lib` |
 | An agent reads a request's cookie or authorization header, or reaches the developer tools with `devTools` off | `cdp` (phantab-cdp's unit tests), `lib`, `bridge`, `mcp`, the extension's `ops` and `events` tests, `engine_chrome` (real Chrome) |
 | An agent's script and a password phantab filled share a page, in either order | `lib`, `signin_fake_page`, `engine_chrome` (real Chrome) |
 | An agent, or any shell without the owner at it, restarts the owner's Chrome | `cli_host`, `lib` |
@@ -373,7 +445,10 @@ Every test, in every lane:
    never printed; a test that needs them reads them from the temp `endpoint.json`.
 7. **Loopback only.** The fixture server binds `127.0.0.1` (and `[::1]` for the twin). Nothing goes to
    the network. `allowLoopback` (plain-HTTP sign-in on `127.0.0.1` and `localhost`) exists only in
-   test builds (SR-45).
+   test builds (SR-45). So is `testReleasesPasskeys` on a one-command provider config: the fake
+   provider stands in for the Bitwarden source and releases the fixture passkey
+   (`Lane::releasing_passkeys`); a shipped build ignores the key, and no command provider is asked for a
+   passkey there (THREAT-MODEL SR-93).
 8. **No OS passkey dialog.** A request that reaches Chrome's own `WebAuthn` with no authenticator of
    its own goes to the OS: Windows draws its passkey dialog on the owner's screen, even for a headless
    Chrome. A test page that asks for a passkey replaces `navigator.credentials.get` (or `.create`)
@@ -381,7 +456,9 @@ Every test, in every lane:
    only with an
    aborted signal and a CDP virtual authenticator (`WebAuthn.enable`, `addVirtualAuthenticator`) set
    on the page's own session before it loads. Never send `WebAuthn.disable` while the page can still
-   call it.
+   call it. `sign-in/passkey-site` keeps a stand-in that never answers, so only the sign-in's own
+   armed key (direct mode, after its authenticator is up) reaches the real one; its key is the fixture
+   key `phantab_testkit::sign_in::PASSKEY_KEY`, made for it alone.
 
 ## 5. Test kit: `crates/phantab-testkit`
 A dev-dependency of every crate with browser or service tests.
@@ -428,22 +505,23 @@ A dev-dependency of every crate with browser or service tests.
 | `GET /cookie/set` | `set`, with an httpOnly cookie no page shows (`DEVTOOLS_COOKIE`) |
 | `GET /cookie/check` | whether that cookie and the `Authorization` value `engine/devtools` builds came along; never their values |
 | any `/hook/<name>` | `ok`, held while a gate of that name is closed |
-| `POST /post/<name>` | recorded as a post; `userstep` answers the password step, `tocode` the code step, `tokey` the security-key step, `wrong` the wrong-password page, `echo` `<title>Oops</title><p>You typed <escaped pass></p>`, `thendetach` the landed page plus a script that fetches `/hook/detach-me` after 500 ms; anything else `<title>Landed</title><p>Welcome back</p>` |
+| `POST /post/<name>` | recorded as a post; `userstep` answers the password step, `tocode` the code step, `tokey` the security-key step, `topasskey` `sign-in/passkey-site` (its query kept, so `?onload=1` asks as it loads), `wrong` the wrong-password page, `echo` `<title>Oops</title><p>You typed <escaped pass></p>`, `echo-long` that line and an emoji with 600 lines of text before and after, `thendetach` the landed page plus a script that fetches `/hook/detach-me` after 500 ms; anything else `<title>Landed</title><p>Welcome back</p>` |
 | `GET /post/<name>` | a GET form's submit: recorded as a post, landed page |
 | `/captcha-frame/*[?fixture=<key>]` | a stub page for captcha frame URLs, or the fixture page `<key>` there, so a stand-in check can sit at a provider-looking URL |
 | anything else | 404 `none` |
 
-### Fixture pages (182)
+<!-- The count below is the fixture .html files under crates/phantab-testkit/fixtures, less one. Merging main into a stack of branches that each add fixtures: git raises no conflict on a level where the branch's count happens to equal its base's new count, and main's additions drop silently from there up. Check each level's count against its files after the merge. -->
+### Fixture pages (212)
 | Group | Keys |
 |---|---|
-| engine | `engine/basic`, `engine/dialogs`, `engine/framed-task` (a task form in a frame, inside open shadow roots), `engine/task-form`, `engine/record` (a filled record beside password, card and code fields), `engine/framed-pay` (`engine/clobber-pay` in a frame), `engine/two-frames` (two `engine/one-frame` frames, one holding its controls only in an open shadow root), `engine/handoff`, `engine/login`, `engine/moves`, `engine/popup`, `engine/shots` (a page taller than the view, with a box in the document, one in an open shadow root, one in `engine/shot-frame`, a website frame, and one below the tall part), `engine/wait`, `engine/hover` (a menu that opens on CSS `:hover`), `engine/press` (a button that logs each pointer and mouse event of a press, trusted or not, and the click's point), `engine/drag` (a list sorted by mouse events), `engine/drag-covered` (that list under a clear submit button over the whole view, or with `?over=drop` over the drop item alone; with `later=1` the button shows on the first `mousemove`; with `slide=1` that `mousemove` covers the drop item with something clear for 600 ms and lays the button over the start at 300 ms), `engine/drag-html5` (the same list sorted by HTML5 drag and drop), `engine/upload` (a single and a multiple file input beside a text field), `engine/upload-frame` (`engine/upload` in another site's frame), `engine/history` (a page with an in-memory counter and a link on), `engine/resend` (a form that posts), `engine/devtools` (a page that logs an error, throws, fails two requests and is sent an httpOnly cookie, framing `engine/devtools-frame` from the twin site), `engine/measure` (a late picture that is the largest paint, a layout shift 300 ms after load, a fixed amount of computing inline and from a timer, and the `engine/devtools` cookie and header; `?late=<ms>` sets the picture's wait), `changes`, `navigates` |
+| engine | `engine/basic`, `engine/dialogs`, `engine/framed-task` (a task form in a frame, inside open shadow roots), `engine/task-form`, `engine/record` (a filled record beside password, card and code fields), `engine/booking` (an airline's passenger fields beside fields named for secrets), `engine/framed-pay` (`engine/clobber-pay` in a frame), `engine/two-frames` (two `engine/one-frame` frames, one holding its controls only in an open shadow root), `engine/handoff`, `engine/late-data` (a loaded page whose only button comes with a request that answers after 3 s, or `?ms=`), `engine/login`, `engine/moves`, `engine/popup`, `engine/shots` (a page taller than the view, with a box in the document, one in an open shadow root, one in `engine/shot-frame`, a website frame, and one below the tall part), `engine/wait`, `engine/hover` (a menu that opens on CSS `:hover`), `engine/press` (a button that logs each pointer and mouse event of a press, trusted or not, and the click's point), `engine/drag` (a list sorted by mouse events), `engine/drag-covered` (that list under a clear submit button over the whole view, or with `?over=drop` over the drop item alone; with `later=1` the button shows on the first `mousemove`; with `slide=1` that `mousemove` covers the drop item with something clear for 600 ms and lays the button over the start at 300 ms), `engine/drag-html5` (the same list sorted by HTML5 drag and drop), `engine/upload` (a single and a multiple file input beside a text field), `engine/upload-frame` (`engine/upload` in another site's frame), `engine/history` (a page with an in-memory counter and a link on), `engine/resend` (a form that posts), `engine/devtools` (a page that logs an error, throws, fails two requests and is sent an httpOnly cookie, framing `engine/devtools-frame` from the twin site), `engine/measure` (a late picture that is the largest paint, a layout shift 300 ms after load, a fixed amount of computing inline and from a timer, and the `engine/devtools` cookie and header; `?late=<ms>` sets the picture's wait), `changes`, `navigates` |
 | snapshot | `snapshot/busy`, `snapshot/deep`, `snapshot/inner`, `snapshot/long-text`, `snapshot/many`, `shadow/nested`, `frames/cross-site`, `forms/controls` |
-| sign-in, one step | `sign-in/one`, `framed`, `nested`, `crossframe`, `shadow`, `noform`, `outside`, `deep`, `react`, `jsaction`, `actionfield`, `landed`, `beside-signup` (beside a separate sign-up form, as Hacker News's login page), `signup-first` (below one), `linkbutton` (a sign-in submit beside one with its own `formaction`, as Craigslist's login) |
-| sign-in, steps | `userstep`, `passstep`, `passthencode`, `code`, `passthenkey`, `securitykey`, `codebeside`, `opensframe`, `inertpass`, `aca`, `aca-c`, `labelledby` (a Continue named only by `aria-labelledby`, as Amazon's email step) |
-| sign-in, refusals | `newpass`, `twopass`, `card`, `cardframe`, `cardonly`, `pay`, `subscribe`, `forgot-password`, `signup`, `blank`, `change`, `noform-signup`, `beside-loose`, `form-attr`, `framed-signup`, `beside-unmarked` (a new or second password that is not another sign-up form's) |
-| sign-in, walls | `passkey`, `passkey-ask`, `passkey-onload`, `captcha`, `captcha-frame`, `captcha-invisible`, `captcha-zero`, `captcha-hidden`, `captcha-offscreen`, `captcha-solved`, `captcha-unsolved`, `captcha-framed-solved`, `captcha-framed-unsolved`, `captcha-other-kind`, `captcha-shadow-solved`, `captcha-scrolled`, `captcha-shadow-scrolled`, `captcha-slotted-scrolled`, `captcha-rtl`, `captcha-inner-rtl`, `captcha-column-reverse`, `captcha-parked-long`, `captcha-parked-fixed`, `code-boxes`, `readonly`, `twobuttons`, `twosubmits`, `nobutton`, `otherform`, `ignores`, `aimframe`, `closedframe`, `overframe` |
-| verification | `verify/box`, `verify/shop`, `verify/wall`, `verify/autoclear`, `verify/never`, `verify/widget`, `verify/challenge-only`, `verify/captcha-word-title`, `verify/hold`, `verify/slider`, `verify/offscreen`, `verify/nested` (a check inside another frame), `verify/nested-widget`, `verify/checkpoint` (a site's own "I am human" box on a page of its links, as Amazon's), `verify/own-box` (that box in a contact form beside a newsletter box), `verify/remember` (a "Keep me signed in" box, not a check) |
-| sign-in, hazards | `leaves`, `plainhttp`, `getform`, `getshadow`, `echo`, `wrong`, `hides`, `moves`, `detaching`, `landsthendetaches`, `leak-dom`, `leak-hash`, `leak-url`, `clobber-base`, `clobber-id`, `clobber-get`, `clobber-doc`, `tamper`, `leak-clobber`, `unresolved`, `form-button`, `rerender` |
+| sign-in, one step | `sign-in/one`, `framed`, `nested`, `crossframe`, `shadow`, `noform`, `outside`, `deep`, `react`, `jsaction`, `actionfield`, `landed`, `beside-signup` (beside a separate sign-up form, as Hacker News's login page), `signup-first` (below one), `linkbutton` (a sign-in submit beside one with its own `formaction`, as Craigslist's login), `sparkasse` (a button that names a bank whose name ends in the German word for the checkout), `and-checkout` (a sign-in whose button reads "Sign in and check out"), `checkout` (a returning-customer sign-in beside a checkout's card form), `cardframe` (a sign-in beside a card frame), `framed-signup` and `signup-over-framed` (a sign-in form and a sign-up form in different frames) |
+| sign-in, steps | `userstep`, `passstep`, `passthencode`, `code`, `passthenkey`, `securitykey`, `codebeside`, `opensframe`, `inertpass`, `aca`, `aca-c`, `labelledby` (a Continue named only by `aria-labelledby`, as Amazon's email step), `registry-step` (a registry's username step in Japanese: "registry" and "registrant" in its path and names, "the address you registered" in its placeholder), `code-beside-card` (a code step beside a checkout's card form) |
+| sign-in, refusals | `newpass`, `twopass`, `card`, `noform-card`, `card-in-form` (a card frame inside the sign-in's form), `card-frame-split` (the same, where the frame's page keeps a form of its own beside its card fields), `card-by-button` (a card field in no form beside the button a form is pressed by), `cardonly`, `cardsplit`, `only-framed-signup`, `pay`, `and-pay` (a sign-in whose button reads "Log in and pay now"), `pay-confirm` (a password typed to confirm a purchase, in German and in no form), `subscribe`, `forgot-password`, `signup`, `blank`, `change`, `noform-signup`, `beside-loose`, `form-attr`, `beside-unmarked` (a new or second password that is not another sign-up form's) |
+| sign-in, walls | `passkey`, `passkey-ask`, `passkey-onload`, `passkey-site` (a site that checks a passkey assertion against its fixture key; `?onload=1` asks as it loads), `captcha`, `captcha-frame`, `captcha-invisible`, `captcha-zero`, `captcha-hidden`, `captcha-offscreen`, `captcha-solved`, `captcha-unsolved`, `captcha-framed-solved`, `captcha-framed-unsolved`, `captcha-other-kind`, `captcha-shadow-solved`, `captcha-scrolled`, `captcha-shadow-scrolled`, `captcha-slotted-scrolled`, `captcha-rtl`, `captcha-inner-rtl`, `captcha-column-reverse`, `captcha-parked-long`, `captcha-parked-fixed`, `code-boxes`, `readonly`, `twobuttons`, `twosubmits`, `nobutton`, `otherform`, `ignores`, `aimframe`, `closedframe`, `overframe` |
+| verification | `verify/box`, `verify/shop`, `verify/wall`, `verify/autoclear`, `verify/never`, `verify/widget`, `verify/challenge-only`, `verify/captcha-word-title`, `verify/hold`, `verify/slider`, `verify/offscreen`, `verify/nested` (a check inside another frame), `verify/nested-widget`, `verify/checkpoint` (a site's own "I am human" box on a page of its links, as Amazon's), `verify/own-box` (that box in a contact form beside a newsletter box), `verify/remember` (a "Keep me signed in" box, not a check), `verify/checkup` (an ordinary page titled "Security Checkup", not a check), `verify/word-check` (a page of links titled "Security Check" around a text captcha), `verify/badge` (a shop's "One more step to your order" with reCAPTCHA's badge, terms line and hidden challenge frame, not a check), `verify/badge-asks` (the same once reCAPTCHA shows its picture challenge: a check), `verify/picture-check` (the same around a picture whose address says captcha, in the form that asks for its letters), `verify/picture-check-formless` (the same with no form, its answer sent by script: a check), `verify/robot-post` (a blog post titled "Are you a robot? Introducing…" that shows pictures of captchas, named for them: not a check), `verify/robot-check` (a page of links titled "Example News - Are you a robot?" around a press-and-hold named for a captcha: a check), `verify/last-step` (a sign-up's "One more step": a code, Continue, Resend; not a check), `verify/slider-in-page` (a slider a site draws inside its own links under "Security check": the check the title rule does not recognise) |
+| sign-in, hazards | `leaves`, `plainhttp`, `getform`, `getshadow`, `echo`, `echo-long`, `wrong`, `hides`, `moves`, `detaching`, `landsthendetaches`, `leak-dom`, `leak-hash`, `leak-url`, `clobber-base`, `clobber-id`, `clobber-get`, `clobber-doc`, `tamper`, `leak-clobber`, `unresolved`, `form-button`, `rerender` |
 | parity benchmark | `parity/signin`, `parity/signin2`, `parity/join` (`docs/PARITY.md`) |
 | sign-up | `signup/basic`, `confirm`, `signin`, `change`, `card`, `pay`, `getform`, `elsewhere`, `crossframe`, `framed`, `shadow`, `maxlength`, `shortmax`, `rules`, `copy`, `copytext`, `reveal` |
 
@@ -456,7 +534,8 @@ not. No real third-party CAPTCHA is ever loaded.
 inserts, in a closed shadow root, an iframe of its own `overlay/menu.html`: the shape of a password
 manager's autofill menu, which makes Chrome detach the debugger. Query switches on the page URL:
 `?sticky` (the frame comes back after removal), `?reinit` (re-inserts on every mutation),
-`?autoclose=<ms>`. Load it next to the bridge with `Extensions.loadUnpacked`.
+`?autoclose=<ms>`. It runs from document start, so `engine/autofocus`, which focuses its field while it
+loads, gets the frame during the navigation. Load it next to the bridge with `Extensions.loadUnpacked`.
 
 ## 6. Writing a test
 - Browser tests: `let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };`
@@ -577,7 +656,8 @@ Test files, by the short names used above:
 - Lane 3, echoed values through `phantab serve` (real Chrome): `signin_echo`, on the echo, leak-url,
   leak-dom, leak-hash and leak-clobber pages. The sign-in goes on, every answer is redacted, screenshots
   of the tab are refused, the account is not stopped, and a fresh attach to a tab of your own is still
-  redacted.
+  redacted. On the echo-long page, a snapshot read-on that starts or ends at any unit of the value
+  shows no piece of it, and one that would cut a character in two starts after it or stops before it.
 - Lane 5: `window::window_lane` (hide at first show, find, show, hide; quiet on a scratch Run key; the
   Restart Manager quit of its own browser, which must exit by itself, and nothing then runs on its dir). On
   a kept window, through the `test-seams` view of the keeper and a show log of its own Chrome's

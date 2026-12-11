@@ -126,8 +126,10 @@ pub const POPUPS_AS_TABS: &str = "(() => { const open = window.open; \
 /// Counts the frame's passkey requests: `navigator.credentials.get` or `.create` called with a
 /// `publicKey` option, other than `mediation: "conditional"` (autofill, which shows nothing until the
 /// owner picks a passkey from the field's menu). `asked` counts calls, `pending` the ones not settled
-/// yet, `answered` the ones that settled with a credential. It keeps no option, credential or other
-/// data, only the three numbers, read with [`PASSKEY_READ`].
+/// yet, `answered` the ones that settled with a credential, `loading` the pending ones made before
+/// the document finished loading (`readyState` not yet `complete`: the page asked on its own as it
+/// loaded, not after something on it was pressed). It keeps no option, credential or other data, only
+/// the four numbers, read with [`PASSKEY_READ`].
 ///
 /// Both the prototype's methods and the instance are covered, in either order with a password
 /// manager's main-world override (Bitwarden's `fido2-page-script.js` binds whatever
@@ -140,36 +142,51 @@ pub const POPUPS_AS_TABS: &str = "(() => { const open = window.open; \
 /// It runs in the main world, as [`POPUPS_AS_TABS`] does and for the same reason, so the page can
 /// forge the numbers. That only makes the engine hand the tab to the owner, which `browser_show` can
 /// do anyway (THREAT-MODEL SR-75).
+///
+/// `direct(true)` ([`PASSKEY_DIRECT`]) makes `navigator.credentials.get` and `.create` answer the
+/// browser's own methods, still counted, whatever was assigned over them, until `direct(false)` or the
+/// document ends: a sign-in that armed a virtual authenticator ([`Page::arm_passkey`]) sends the site's
+/// request to it, past a password manager's override (Bitwarden's would open its own pop-up). The page
+/// can call it too, which gives it nothing it lacks: `CredentialsContainer.prototype.get.call` reaches
+/// the same method (THREAT-MODEL SR-93).
 pub const PASSKEY_WATCH: &str = "(() => { try { \
     const C = window.CredentialsContainer, creds = window.navigator && navigator.credentials; \
     if (!C || !creds || Object.prototype.hasOwnProperty.call(window, '__phantabPasskeys')) return; \
     const apply = Reflect.apply, then = Promise.prototype.then, own = Object.prototype.hasOwnProperty; \
-    let asked = 0, pending = 0, answered = 0; \
+    let asked = 0, pending = 0, answered = 0, loading = 0, direct = false; const natives = {}; \
     const counted = (args) => { try { const o = args[0]; \
     return !!o && typeof o === 'object' && 'publicKey' in o && o.mediation !== 'conditional'; } \
     catch (e) { return false; } }; \
     const watch = (fn) => typeof fn !== 'function' ? fn : new Proxy(fn, { apply(target, self, args) { \
     const result = apply(target, self, args); \
-    try { if (counted(args)) { asked++; pending++; let done = false; \
-    const settle = (v) => { if (!done) { done = true; pending--; if (v) answered++; } }; \
+    try { if (counted(args)) { const early = document.readyState !== 'complete'; \
+    asked++; pending++; if (early) loading++; let done = false; \
+    const settle = (v) => { if (!done) { done = true; pending--; \
+    if (early) loading--; if (v) answered++; } }; \
     try { apply(then, result, [settle, () => settle(null)]); } catch (e) { settle(null); } } } catch (e) {} \
     return result; } }); \
     for (const name of ['get', 'create']) { \
     const d = Object.getOwnPropertyDescriptor(C.prototype, name); \
     if (!d || typeof d.value !== 'function') continue; \
-    Object.defineProperty(C.prototype, name, { value: watch(d.value), writable: d.writable, \
+    const native = natives[name] = watch(d.value); \
+    Object.defineProperty(C.prototype, name, { value: native, writable: d.writable, \
     enumerable: d.enumerable, configurable: d.configurable }); \
     let assigned = own.call(creds, name) ? watch(creds[name]) : undefined; \
     Object.defineProperty(creds, name, { configurable: true, enumerable: false, \
-    get() { return assigned !== undefined ? assigned : C.prototype[name]; }, \
+    get() { return direct ? native : assigned !== undefined ? assigned : C.prototype[name]; }, \
     set(v) { assigned = watch(v); } }); } \
     Object.defineProperty(window, '__phantabPasskeys', \
-    { value: Object.freeze({ read: () => ({ asked, pending, answered }) }) }); \
+    { value: Object.freeze({ read: () => ({ asked, pending, answered, loading }), \
+    direct: (on) => { direct = on === true; return direct; } }) }); \
     } catch (e) {} })();";
 
-/// Reads [`PASSKEY_WATCH`]'s numbers in the frame's main world: `{asked, pending, answered}`, or
+/// Reads [`PASSKEY_WATCH`]'s numbers in the frame's main world: `{asked, pending, answered, loading}`, or
 /// `null` where the script is not running.
 pub const PASSKEY_READ: &str = "() => { const w = window.__phantabPasskeys; return w && typeof w.read === 'function' ? w.read() : null; }";
+
+/// Turns [`PASSKEY_WATCH`]'s direct mode on or off in the frame's main world; `true` once the mode is
+/// what was asked, `false` where the script is not running.
+pub const PASSKEY_DIRECT: &str = "(on) => { const w = window.__phantabPasskeys; return !!w && typeof w.direct === 'function' && w.direct(on) === on; }";
 
 /// The frame's passkey requests so far, as [`PASSKEY_WATCH`] counts them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -180,6 +197,8 @@ pub struct PasskeyAsks {
     pub pending: u64,
     /// Requests that settled with a credential.
     pub answered: u64,
+    /// Pending requests made before the document finished loading: the page asked as it loaded.
+    pub loading: u64,
 }
 
 /// The isolated world `browser_trace` measures a page in (THREAT-MODEL SR-91): its own, so the page's
@@ -242,6 +261,9 @@ pub struct HistoryEntry {
 
 /// Dialogs kept until [`Page::take_dialogs`]; a page that opens more loses the oldest.
 const DIALOG_MEMORY: usize = 10;
+/// How many of a frame's latest document loaders it remembers (`Frame::recent_loaders`): a page that
+/// sends itself on more often than this before a navigation's wait wakes again is waited out.
+const RECENT_LOADERS: usize = 8;
 
 /// [`Page::visual_viewport`]'s fallback: the viewport as the page sees it, in CSS pixels.
 /// The document's scroll size, for [`Page::full_page`] when `Page.getLayoutMetrics` is refused.
@@ -272,12 +294,22 @@ pub(crate) struct ContextRef {
     pub unique: Option<String>,
 }
 
+/// How long after a document's `load` [`Page::network_idle`] still waits for Chrome to call it idle.
+/// A page's first data mostly answers within it; a request still open after it is taken for one that
+/// stays open.
+const NETWORK_IDLE_LIMIT: Duration = Duration::from_secs(5);
+
 #[derive(Debug, Clone)]
 struct Frame {
     parent: Option<FrameId>,
     url: String,
     loader_id: String,
+    /// The loaders of the documents it started most recently, oldest first, the current one last: a
+    /// navigation's document that the page itself sent on before it loaded is still found here (#61).
+    recent_loaders: VecDeque<String>,
     lifecycle: HashSet<String>,
+    /// When this document's `load` came, for [`Page::network_idle`]'s limit.
+    loaded: Option<std::time::Instant>,
     started_loading: bool,
     /// The session whose events own this frame: the root, or the OOPIF session it moved to.
     session: Option<SessionId>,
@@ -304,7 +336,9 @@ impl Frame {
             parent,
             url: String::new(),
             loader_id: String::new(),
+            recent_loaders: VecDeque::new(),
             lifecycle: HashSet::new(),
+            loaded: None,
             started_loading: false,
             session,
             context: None,
@@ -493,6 +527,9 @@ impl State {
         frame.url = format!("{url}{fragment}");
         if navigation_type == "BackForwardCacheRestore" {
             frame.swaps += 1;
+            // A restored document sends no lifecycle events of its own, and the set may be the one it
+            // replaced's: it was loaded when it was stored.
+            frame.lifecycle.insert("networkIdle".into());
         }
     }
 
@@ -679,14 +716,23 @@ impl State {
                 let f = self.frame_by_param(params)?;
                 f.lifecycle.insert("DOMContentLoaded".into());
                 f.lifecycle.insert("load".into());
+                f.loaded.get_or_insert_with(std::time::Instant::now);
             }
             "Page.lifecycleEvent" => {
                 let name = params.get("name").and_then(Value::as_str)?.to_owned();
                 let loader = params.get("loaderId").and_then(Value::as_str).unwrap_or("").to_owned();
                 let f = self.frame_by_param(params)?;
                 if name == "init" {
+                    if f.recent_loaders.len() == RECENT_LOADERS {
+                        f.recent_loaders.pop_front();
+                    }
+                    f.recent_loaders.push_back(loader.clone());
                     f.loader_id = loader;
                     f.lifecycle.clear();
+                    f.loaded = None;
+                }
+                if name == "load" {
+                    f.loaded.get_or_insert_with(std::time::Instant::now);
                 }
                 f.lifecycle.insert(name);
             }
@@ -1255,6 +1301,29 @@ impl Page {
         self.inner.main_frame()
     }
 
+    /// Whether the main frame's document has no request of its own still in flight, as far as Chrome
+    /// says: its `networkIdle` lifecycle event, sent once for a document when half a second has passed
+    /// with none since it was parsed. False from a document's `init` until then, or until
+    /// [`NETWORK_IDLE_LIMIT`] after its `load`: Chrome never sends the event to a page that keeps a
+    /// request open (a stream, a long poll, an answer whose body nobody reads), and such a page is not
+    /// still loading. True for a document
+    /// whose `init` was never seen (one that was there before the attach, whose replayed events can
+    /// arrive before its frame is known), so a caller that waits for this never waits on what it cannot
+    /// know. A request the page starts after the event is not seen, nor is one in a child frame.
+    pub fn network_idle(&self) -> bool {
+        self.network_idle_at(std::time::Instant::now())
+    }
+
+    /// [`Self::network_idle`] as it answers at `now`.
+    fn network_idle_at(&self, now: std::time::Instant) -> bool {
+        let st = self.inner.state.lock();
+        st.main.as_ref().and_then(|m| st.frames.get(m)).is_none_or(|f| {
+            !f.lifecycle.contains("init")
+                || f.lifecycle.contains("networkIdle")
+                || f.loaded.is_some_and(|at| now.saturating_duration_since(at) >= NETWORK_IDLE_LIMIT)
+        })
+    }
+
     /// Attached frames in the main frame's tree: the main frame first, then the rest in the order they
     /// were added, as puppeteer's `page.frames()` lists them (frame ids are random, so never by id). The
     /// snapshot reads the first 20 website frames of this list.
@@ -1329,8 +1398,10 @@ impl Page {
     pub async fn passkey_asks(&self, frame: &FrameId) -> Result<Option<PasskeyAsks>, CdpError> {
         let v = self.evaluate_main(frame, PASSKEY_READ, vec![]).await?;
         let n = |k: &str| v.get(k).and_then(Value::as_u64);
-        Ok(match (n("asked"), n("pending"), n("answered")) {
-            (Some(asked), Some(pending), Some(answered)) => Some(PasskeyAsks { asked, pending, answered }),
+        Ok(match (n("asked"), n("pending"), n("answered"), n("loading")) {
+            (Some(asked), Some(pending), Some(answered), Some(loading)) => {
+                Some(PasskeyAsks { asked, pending, answered, loading })
+            }
             _ => None,
         })
     }
@@ -1868,7 +1939,14 @@ impl Page {
                     };
                     if st.lifecycle_complete(&frame) {
                         if let Some(loader) = &new_loader {
-                            if f.swaps != initial_swaps || f.loader_id == *loader {
+                            // Its document, or one the page sent itself on to after its document
+                            // started (an inline `location.replace()`), which then never loads (#61).
+                            // A document started before it, such as the late commit above, does not
+                            // count: its loader is not after this navigation's.
+                            if f.swaps != initial_swaps
+                                || f.loader_id == *loader
+                                || f.recent_loaders.contains(loader)
+                            {
                                 return Ok(());
                             }
                         } else if f.same_document_navigations != initial_same_doc {
@@ -2322,6 +2400,9 @@ fn raced_script(function: &str, limit: Duration) -> (String, String) {
     );
     (wrapped, token)
 }
+
+mod virtual_key;
+pub use virtual_key::{VirtualKey, VirtualPasskey, passkey_direct_on_load};
 
 #[cfg(test)]
 pub(crate) mod tests;

@@ -7,7 +7,8 @@
 //! `bw` it was made with ([`pin`]; else `locked`) → `bw status` →
 //! `bw sync` when the local copy is old → one `bw list items --url <page>` → one login by each entry's
 //! match setting, as Bitwarden's clients ([`matching`]) → its username and password → `bw get totp <id>`
-//! only when the page asks for a code.
+//! only when the page asks for a code. A call that wants `passkey`, alone, gets the login's one saved
+//! passkey instead ([`passkey_of`]; THREAT-MODEL SR-93).
 
 pub(crate) mod cli;
 pub(crate) mod config;
@@ -22,7 +23,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use self::cli::{Call, Ran};
@@ -31,7 +32,7 @@ use self::vault::{SessionKey, SessionVault};
 use super::Outcome;
 use super::provider::Answer;
 use super::seal::Request;
-use super::secret::{Scrubbed, Secret, Values};
+use super::secret::{NotTaken, Passkey, Scrubbed, Secret, Values};
 use super::source::{CreateRequest, Created, CredentialSource};
 
 /// The least time left in which a call still runs `bw sync` before it lists, and the time the sync leaves
@@ -108,10 +109,12 @@ pub(crate) struct BitwardenSource {
 }
 
 impl BitwardenSource {
-    /// Lookup, one-time codes and sign-up saves. Passkey release is not answered until passkey sign-in is
-    /// built (docs/VAULTS.md § Capabilities).
-    pub(crate) const CAPS: super::caps::Caps =
-        super::caps::Caps::LOOKUP.with(super::caps::Caps::TOTP).with(super::caps::Caps::CREATE);
+    /// Lookup, one-time codes, sign-up saves, and a login's saved passkey for phantab's own
+    /// authenticator (docs/VAULTS.md § Capabilities; THREAT-MODEL SR-93).
+    pub(crate) const CAPS: super::caps::Caps = super::caps::Caps::LOOKUP
+        .with(super::caps::Caps::TOTP)
+        .with(super::caps::Caps::CREATE)
+        .with(super::caps::Caps::PASSKEY_RELEASE);
 
     pub(crate) fn new(config: Config, vault: Box<dyn SessionVault>) -> Self {
         BitwardenSource { config, vault: Arc::from(vault) }
@@ -166,8 +169,9 @@ impl BitwardenSource {
         }
         let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let has_totp = item.pointer("/login/totp").and_then(Value::as_str).is_some_and(|t| !t.is_empty());
-        // A login saved with a passkey and no password: the owner signs in with the passkey, which only
-        // he can give. Only whether the list is empty is read, never what is in it.
+        // A login saved with a passkey and no password: a password call is the passkey's wall
+        // (README § When a site wants your passkey), and only whether the list is empty is read for it.
+        // Only a `passkey` call reads more.
         let has_passkey =
             item.pointer("/login/fido2Credentials").and_then(Value::as_array).is_some_and(|c| !c.is_empty());
         let mut values = Values::default();
@@ -181,6 +185,7 @@ impl BitwardenSource {
                         if has_passkey { Outcome::with("wall", "passkey") } else { Outcome::of("none") };
                     values.password = Some(take(item, "/login/password").ok_or(none)?);
                 }
+                "passkey" => values.passkey = Some(passkey_of(item)?),
                 _ => {}
             }
         }
@@ -258,6 +263,76 @@ fn no_reprompt(value: Option<&Value>) -> bool {
     }
 }
 
+/// The login's one saved passkey, as [`super::secret::Passkey`] holds it, then
+/// checked as a command provider's is ([`Passkey::take`]). None saved is `none`. Two, a key that is not
+/// ES256 on P-256, a counter that is not `"0"` or a field Bitwarden wrote another way is `wall` /
+/// `passkey`: the owner can still give it. The strings move out of the item into a scrubbed object.
+fn passkey_of(item: &mut Value) -> Result<Passkey, Outcome> {
+    let wall = Outcome::with("wall", "passkey");
+    let Some(Value::Array(saved)) = item.pointer_mut("/login/fido2Credentials") else {
+        return Err(Outcome::of("none"));
+    };
+    let one = match saved.as_mut_slice() {
+        [] => return Err(Outcome::of("none")),
+        [one] => one,
+        _ => return Err(wall),
+    };
+    let is = |name: &str, want: &str| {
+        one.get(name).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case(want))
+    };
+    if !is("keyType", "public-key") || !is("keyAlgorithm", "ECDSA") || !is("keyCurve", "P-256") {
+        return Err(wall);
+    }
+    let counter = match one.get("counter") {
+        Some(Value::String(c)) if c == "0" => 0,
+        _ => return Err(wall),
+    };
+    let rp_id = one.get("rpId").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut moved = |name: &str| match one.get_mut(name) {
+        Some(Value::String(s)) if !s.is_empty() => Some(std::mem::take(s)),
+        _ => None,
+    };
+    let id = Secret::new(moved("credentialId").ok_or(wall)?);
+    let credential_id = Secret::new(raw_id(id.expose()).ok_or(wall)?);
+    let key = Scrubbed(json!({
+        "credentialId": credential_id.expose(), "rpId": rp_id, "userHandle": moved("userHandle"),
+        "privateKey": moved("keyValue"), "counter": counter,
+    }));
+    Passkey::take(&key.0).map_err(|e| match e {
+        NotTaken::Shape | NotTaken::Counts => wall,
+    })
+}
+
+/// Bitwarden's credential id as the protocol's base64url: a GUID is its sixteen bytes in the order
+/// written (its `guidToRawFormat`), and `b64.` marks any other id's bytes in base64url.
+fn raw_id(id: &str) -> Option<String> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    if let Some(b64) = id.strip_prefix("b64.") {
+        let normal: String = b64
+            .trim_end_matches('=')
+            .chars()
+            .map(|c| match c {
+                '+' => '-',
+                '/' => '_',
+                c => c,
+            })
+            .collect();
+        return URL_SAFE_NO_PAD.decode(&normal).ok().filter(|b| !b.is_empty()).map(|_| normal);
+    }
+    let hex: Vec<u8> = id.bytes().filter(|b| *b != b'-').collect();
+    let dashes = id.bytes().filter(|b| *b == b'-').count();
+    if hex.len() != 32 || !(dashes == 0 || dashes == 4) || !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let bytes: Vec<u8> = hex
+        .chunks(2)
+        .map(|p| u8::from_str_radix(std::str::from_utf8(p).unwrap_or("zz"), 16))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    Some(URL_SAFE_NO_PAD.encode(bytes))
+}
+
 /// Moves one non-empty string out of the item into a [`Secret`], leaving an empty string behind.
 fn take(item: &mut Value, pointer: &str) -> Option<Secret> {
     match item.pointer_mut(pointer) {
@@ -288,7 +363,18 @@ impl CredentialSource for BitwardenSource {
 mod tests {
     use serde_json::json;
 
-    use super::no_reprompt;
+    use super::{no_reprompt, raw_id};
+
+    #[test]
+    fn credential_ids_are_read_as_bitwarden_writes_them() {
+        assert_eq!(raw_id("00010203-0405-0607-0809-0a0b0c0d0e0f").as_deref(), Some("AAECAwQFBgcICQoLDA0ODw"));
+        assert_eq!(raw_id("000102030405060708090A0B0C0D0E0F").as_deref(), Some("AAECAwQFBgcICQoLDA0ODw"));
+        assert_eq!(raw_id("b64.AQID-_8").as_deref(), Some("AQID-_8"));
+        assert_eq!(raw_id("b64.AQID+/8=").as_deref(), Some("AQID-_8"));
+        for bad in ["", "b64.", "b64.!!", "0001-0203", "00010203-0405-0607-0809-0a0b0c0d0e0g", "c"] {
+            assert_eq!(raw_id(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn only_a_missing_null_or_integer_zero_reprompt_passes() {

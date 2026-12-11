@@ -49,7 +49,7 @@ subtle = "2"
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "process-group", "creation-flags"] }
 # signin: WHATWG URL parsing, the same hostname and href as Node's `new URL`.
 url = "2"
-# signin/bitwarden (SR-67): base-domain matching needs the registrable domain (eTLD+1). psl compiles the
+# signin (SR-67 base-domain matching, SR-79 where a sign-up form sends): the registrable domain (eTLD+1). psl compiles the
 # Public Suffix List, private section included (as Bitwarden's tldts with allowPrivateDomains), into the
 # binary: no network, no list file. MIT OR Apache-2.0.
 psl = "2"
@@ -122,5 +122,18 @@ test = false
 [[bin]]
 name = "phantab-fake-bw"
 path = "tests/bin/fake_bw.rs"
+required-features = ["test-seams"]
+test = false
+
+# The fake GitHub CLI and the fake release installer `phantab update`'s tests drive (tests/update.rs).
+[[bin]]
+name = "phantab-fake-gh"
+path = "tests/bin/fake_gh.rs"
+required-features = ["test-seams"]
+test = false
+
+[[bin]]
+name = "phantab-fake-installer"
+path = "tests/bin/fake_installer.rs"
 required-features = ["test-seams"]
 test = false

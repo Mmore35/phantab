@@ -22,6 +22,35 @@ issue: `SECURITY.md`.
   extension built from `package-lock.json`.
 - Comments say why, not what. Record a trap where the next person would fall into it.
 
+## A new check meets the guard rule
+A guard is any check that refuses, stops, walls or hides something the owner could do or see in their
+own browser. phantab's default is parity (`docs/GUARDRAILS.md`): the agent gets what the owner has. So a
+guard that fires on an ordinary page is a bug of the same weight as one that misses. Before this rule,
+sign-in refused Hacker News, Amazon and Craigslist for reasons that protected nothing.
+
+- **It names what it protects**: a `docs/THREAT-MODEL.md` id, or a row in `docs/GUARDRAILS.md`. A check
+  that can name neither is not added.
+- **It reads only the scope that property is about**: the form sign-in fills, the frame it fills, the
+  control being pressed. Never the whole page for a property of one form.
+- **It refuses only when going on would break the property.** A page that is merely unclear gets a
+  tiebreak, a fallback or a warning in the result, not a refusal.
+- **Its words are anchored or whole.** A word list matches whole words or whole name tokens. A list that
+  hides a secret has one exception, since a miss there shows a password: a short word for a secret
+  (`pass`, `cvv`) counts wherever it sits in a name, and the ordinary words that hold its letters are
+  listed beside it and let through (`passenger`, `compass`). A title is matched whole, and a phrase
+  that ordinary titles also hold counts only beside another sign of what the check looks for: `pass`
+  must not hide `passengerName`, and "one more step" must not turn "One more step to finish signing up"
+  into a human check.
+- **A limit is a budget, not a guard.** A time or a count follows what the caller asked for, or the
+  result says what was left out and how to get it.
+- **It ships with both tests**: one page where it must fire, and one shaped like a real site where it
+  must NOT. The test's name says which site's shape it is, and the page goes in
+  `crates/phantab-testkit/fixtures/` (`sign-in/labelledby` is Amazon's Continue, `sign-in/linkbutton`
+  Craigslist's two submits, `sign-in/beside-signup` Hacker News's login beside its sign-up).
+
+A reviewer checks a new or widened guard against these six. None of them loosens what phantab keeps
+in every mode: `docs/GUARDRAILS.md` § Kept in every mode.
+
 ## Building
 You need the Rust toolchain named in `rust-toolchain.toml` (rustup installs it) and Node.js 22 or later
 for the extension.
@@ -55,8 +84,11 @@ add `cargo install cargo-deny cargo-audit --locked` once.
 - In the background, or for several commits at once: `scripts/gate-heads.sh` with the same flags
   (`docs/TESTING.md` § 3).
 
-There is no CI on pushes or PRs. You run the gate on your platform; a maintainer runs the other
-platform's gate at the PR's head before merging.
+The `ci` workflow (`.github/workflows/ci.yml`) runs both at every push to a PR, on GitHub's runners:
+`scripts/check.sh` on Windows x64 and `scripts/check.sh --chrome --real-extension` on macOS. A PR merges
+when both of its jobs are green at the PR's head. A macOS job that fails only on a Chrome-lane case
+named in `docs/TESTING.md` § Traps gets one rerun, unless the PR changes what that case tests. A run
+by hand on that platform at the same head still counts for a job the workflow cannot run.
 
 ## What a PR should include
 - One change, described: what it fixes or adds, and why.
@@ -81,6 +113,14 @@ maintainer publishes the draft. A PR that touches the release scripts runs the s
 builds. The same steps also run by hand: `release.sh --extension <tag>` and the bundle script on a
 Windows x64 machine and on an Apple silicon Mac, then `release.sh upload <tag>` on each.
 
+The draft job also attests every file it uploads (`actions/attest-build-provenance`; THREAT-MODEL SR-54).
+`phantab update` installs a bundle only when `gh attestation verify` finds it was built by `release.yml`
+from the tag, on a GitHub-hosted runner. A release made by hand has no attestation, so `phantab update`
+refuses it: installs from it stay manual (`docs/INSTALL-WINDOWS.md`, `docs/INSTALL-MAC.md`). The tag
+must be `v` plus the workspace version in `Cargo.toml`: `release.sh` refuses any other, since
+`phantab update` compares the version an install records with the tag. Whoever can push a `v*` tag can
+make an attested release (THREAT-MODEL R24), so keep that to the maintainers.
+
 - Windows bundle (one zip a Windows user installs from with no Rust, Node or repo access,
   `docs/INSTALL-WINDOWS.md`): after `scripts/release.sh [--build-only] --extension <tag>` on Windows,
   `scripts/bundle-windows.sh <tag>`. It writes `dist/<tag>/phantab-windows-x64-bundle.zip` (so `upload`
@@ -98,6 +138,10 @@ Windows x64 machine and on an Apple silicon Mac, then `release.sh upload <tag>` 
   the list changes.
 - A new MCP tool argument or description change must also go into the golden tool list in the tests
   (`crates/phantab/tests/`), which pins what `tools/list` answers.
+- Every page script (`crates/phantab/src/page_js/*.js`) is pinned by its SHA-256 in a unit test:
+  `GOLDEN` in `page_js/mod.rs`, or in `signin/page.rs` for the `signin_*` and `signup_*` files. After
+  editing one, run `cargo test -p phantab --lib page` and copy the hash the failure prints. The
+  real-Chrome tests do not run that check.
 - `env!("CARGO_MANIFEST_DIR")` outside tests puts the checkout's absolute path in a release binary;
   `--remap-path-prefix` does not reach it, and `scripts/release.sh`'s path gate refuses the build. Keep
   it under `#[cfg(test)]` or `#[cfg(debug_assertions)]`.
@@ -119,11 +163,19 @@ Windows x64 machine and on an Apple silicon Mac, then `release.sh upload <tag>` 
 - `--all-targets` builds the `phantab` and `phantab-cdp` libs with `test-seams` on (each one's self
   dev-dependency), so an item only test-seams code uses (an import, a helper) passes it and still
   fails the release build as unused.
-  Also run `cargo clippy --workspace --locked -- -D warnings` (no `--all-targets`) on both targets.
+  Also run `cargo clippy --workspace --locked -- -D warnings` (no `--all-targets`) on both targets;
+  `scripts/check.sh` runs it for the platform it is on.
 - Two worktrees sharing one `CARGO_TARGET_DIR` overwrite each other's crates (Cargo names a workspace
   member's artifacts without its path), and a newer build from the other tree can look fresh: errors
   name items your tree has (`cannot find function`). `touch` your changed `.rs` files and build again,
-  or give each worktree its own target folder.
+  or give each worktree its own target folder. A test binary built there also keeps the other tree's
+  `env!("CARGO_MANIFEST_DIR")`, so it reads that tree's fixtures; removing that worktree mid-run fails
+  them with "The system cannot find the path specified." `cargo clean -p <member>` and run again.
+- A branch that merged another open PR's branch (to stack on it) can merge cleanly with local git and
+  still read CONFLICTING on GitHub once the other PR lands: the two then have two merge bases, local
+  `git merge` resolves both while GitHub uses one, and `CHANGELOG.md` is where they clash. Check with
+  `git merge-base --all origin/main <head>`; two lines mean GitHub may refuse it. Merge `origin/main`
+  into the branch and push; that is a new head, so both platforms' gates run again.
 - Keep `scripts/windows-bundle/*.ps1` ASCII: Windows PowerShell 5.1 reads a BOM-less script in the
   ANSI code page, so one `§` or curly quote breaks it. Write a JSON file a client reads with
   `Set-Content -Encoding Ascii`; 5.1's `-Encoding UTF8` adds a BOM, which Claude Code's parser refuses.

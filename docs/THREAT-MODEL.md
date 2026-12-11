@@ -148,7 +148,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T46 | A provider's answer is replayed or rewritten. | SR-43 | L1, L6 |
 | T47 | The provider inherits secrets from the service's environment, or hangs, or floods. | SR-44 | L3 |
 | T48 | Any process asks the provider for a credential. | SR-11 (keep `pid`), SR-44 | L3 |
-| T49 | A *saved* credential is sent over HTTP, through a GET form, or into a pay or sign-up form. | SR-45; `browser_sign_in` still refuses sign-up forms, and a sign-up's new password comes only from `browser_sign_up` (T90) | L3, L4 |
+| T49 | A *saved* credential is sent over HTTP, through a GET form, or into a pay or sign-up form. | SR-45; a sign-in button whose only pay word is "check out" ("Sign in and check out") is pressed at `parity` (the agent can press that button itself) and refused under `guardrails` `light` and `full`, and one that names a payment ("Log in and pay now") is refused at every setting; `browser_sign_in` still refuses sign-up forms, and a sign-up's new password comes only from `browser_sign_up` (T90) | L3, L4 |
 | T50 | The page moves between lookup and fill, and the value lands on another site. | SR-45 | L3 |
 | T51 | Repeated sends lock the account or brute-force it. | SR-46 | L3 |
 | T52 | The site echoes the value into the URL or page text. | SR-45 | L3 |
@@ -171,13 +171,14 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 
 | # | Threat | Requirement | Lane |
 |---|---|---|---|
-| T60 | An old service runs new tool text, or a new client talks to an old service. | SR-54 | L3 |
-| T61 | Replacing a running binary corrupts it, or a half-written binary runs. | SR-54 | L1 |
+| T60 | An old service runs new tool text, or a new client talks to an old service. | SR-54: clients refuse another protocol; `phantab update` asks the old service to hand over once the new build is in | L1 (`tests/update.rs`), L3 |
+| T61 | Replacing a running binary corrupts it, or a half-written binary runs; an update that breaks halfway, or stops (a crash, a power cut), leaves a broken install. | SR-54: write beside, verify, rename; the update's rollback copy and journal | L1 (`tests/install.rs`, `tests/update.rs`) |
 | T62 | A vulnerable or malicious crate ships. | SR-55, SR-56 | L1 (`scripts/check.sh`, `scripts/release.sh`) |
 | T63 | The shipped extension carries third-party runtime code. | SR-57 | L1 |
 | T84 | A `cargo test` build of phantab, with the `test-seams` overrides compiled in, is installed or released as the real one. | SR-73 | L1 (`tests/install.rs`, `scripts/check.sh`, `scripts/release.sh`) |
 | T85 | An npm package runs an install script on a build machine, or a compromised dev package (the TypeScript compiler, which writes the shipped JS) is never audited. | SR-56 | L1 (`scripts/check.sh`, `scripts/release.sh`) |
 | T89 | An action the release workflow runs is changed under its tag (`@v4` moved to other code), and the changed code builds or uploads the release. | SR-56 | L1 (`tests/install.rs`) |
+| T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, another repository named in its place, or a release built from a tag whose `release.yml` was changed. | SR-54: the latest published release of the configured repository only; GitHub's digest, the `.sha256`, the build attestation (the signer's identity matched exactly) and `SHA256SUMS.txt` checked before anything installs. A changed `release.yml` at a pushed tag still attests: R24 | L1 (`tests/update.rs`, `update::release::tests`) |
 
 ### Window control (part of A7)
 
@@ -235,18 +236,23 @@ Each maps to a numbered requirement.
   the process memory goes away with it, and core dumps are off. The panic hook prints the location,
   not the payload. SR-59.
 - **cargo-deny and cargo-audit.** Advisories, licences, bans and sources are checked by
-  `scripts/check.sh`, run by hand before each merge and each release; `scripts/release.sh` refuses to
+  `scripts/check.sh`, run before each merge (by the `ci` workflow, on both platforms) and each release; `scripts/release.sh` refuses to
   build while either fails. Nothing checks them on a schedule any more. SR-55, SR-56.
 - **unsafe.** Only in `phantab-window`'s OS modules, each block with `// SAFETY:`. SR-58.
 - **Runtime dir permissions.** Windows: a protected DACL for the owner SID and SYSTEM only, and a
   Medium no-read/write/execute-up label. macOS: `0700`, owned by the user. Set and checked at every
   service start. SR-10.
-- **Binary replacement on update.** Write beside, verify, rename the running exe aside (Windows), rename
-  the new one in, restart only at zero agent pages. SR-54.
+- **Binary replacement on update.** Only `phantab update`, run by the owner or a scheduler of theirs,
+  downloads code: the latest published release, its build attestation checked. Its install writes
+  beside, verifies, renames the running exe aside (Windows) and renames the new one in; the old service
+  then hands its pages over, or keeps running until a later run. SR-54.
 
 ## Requirements
 
 Each requirement is a release blocker, and each is tested in the lanes named.
+A requirement that makes phantab refuse, stop or hide something the owner could do or see in their own
+browser is a guard, and a new or widened one also meets the guard rule in `CONTRIBUTING.md`: its scope,
+its anchored words and a test where it must not fire.
 
 ### Service port and HTTP
 - **SR-1** The service binds only `127.0.0.1` on an OS-chosen port (port 0). Never `0.0.0.0`, `::`,
@@ -420,7 +426,9 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   (opt-in, run on a macOS machine).*
 - **SR-20** The extension's `send` op and the service both enforce one CDP method allow-list. It is
   one checked-in list of exact method names, the ones `phantab-cdp` sends, from the `Page`, `Runtime`,
-  `DOM`, `Input`, `Emulation` and `Target` (attach, auto-attach, detach) domains. It never holds
+  `DOM`, `Input`, `Emulation` and `Target` (attach, auto-attach, detach) domains, and `WebAuthn`'s
+  `enable`, `disable`, `addVirtualAuthenticator`, `addCredential` and `removeVirtualAuthenticator` for
+  a sign-in's own key (SR-93; nothing that reads a credential back). It never holds
   `Network.*`, `Storage.*`, `Fetch.*`, `Browser.*`, `Security.*`, `Target.createBrowserContext` or
   `Page.setDownloadBehavior`. An unknown op or method returns an error. `Page.createIsolatedWorld`
   is listed for phantab's own world (SR-34), `DOM.describeNode` for fill's write and the covered
@@ -438,7 +446,7 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   `Runtime.terminateExecution`, and for SR-91 `Emulation.setCPUThrottlingRate`,
   `Network.emulateNetworkConditions`, `Emulation.setGeolocationOverride`,
   `Emulation.clearGeolocationOverride`, `Emulation.setUserAgentOverride`, `Emulation.setEmulatedMedia`,
-  `Tracing.start`, `Tracing.end`, `IO.read`, `IO.close` and `Page.removeScriptToEvaluateOnNewDocument`),
+  `Tracing.start`, `Tracing.end`, `IO.read` and `IO.close`),
   relayed only while `devTools` is on (SR-90): the service refuses them
   otherwise, and the extension refuses them unless the service's welcome on that connection declared
   `devTools`. `Network.enable` starts a tab's network recording and `Log.enable` its console recording;
@@ -530,12 +538,14 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   moved since it was recorded is refused. *L5: an unrelated Chrome window at the same rect is restored
   and never activated.*
   phantab status: the L5 test (`crates/phantab-window/tests/window_lane.rs`) no longer runs
-  automatically. There is no CI, it is Windows-only (on the Mac it passes without running), and it opens
+  automatically. The `ci` workflow's Windows job runs `scripts/check.sh` without `--chrome`, the lane is Windows-only (on the Mac it passes without running), and it opens
   real Chrome windows, so it is not run on a desktop in use. It runs only by hand, with `scripts/check.sh
   --chrome` on a spare Windows machine or a Windows desktop session where pop-ups are OK. SR-25's L5
   check is in the same lane.
-- **SR-25** The window module touches no window of another user session or desktop, and never calls
-  `SetForegroundWindow` except in `show`. *L5.*
+- **SR-25** The window module touches no window of another user session or desktop, and never takes
+  the keyboard: it calls no `SetForegroundWindow`, and `show` raises the window with `SWP_NOACTIVATE`
+  and shows it with `SW_SHOWNOACTIVATE` or `SW_SHOWNA`, so the app the owner types in keeps their typing.
+  The window lane checks the foreground window is the same after a show. *L5.*
 
 ### Engine: ownership and agent safety
 - **SR-26** The client id comes from `PHANTAB_CLIENT`, the session variables, or a random UUID, and
@@ -574,7 +584,11 @@ Each requirement is a release blocker, and each is tested in the lanes named.
 - **SR-34** The page scripts read no `value` of an input
   or select, no textarea text, no frame that is not http(s), and keep the caps: 18000 text characters,
   180 elements, 500 shadow roots, 3 s per frame, reported through `framesUnread`, `framesSkipped` and
-  `elementsOmitted`. While a password is filled, reads and screenshots are blocked. The sign-in's scripts of
+  `elementsOmitted`. The caps are per call: a snapshot whose text or controls they cut says where the
+  rest starts (`more`; a frame past the first 20 and a shadow root past 500 are not read on), and
+  a call with its `textFrom` or `elementsFrom` reads the next part under the same caps and the same
+  rules for what is read. A value SR-45 redacts is taken out of the text before the text is cut to a
+  part, so no part starts or ends inside one and shows a piece of it. While a password is filled, reads and screenshots are blocked. The sign-in's scripts of
   phantab's own are `CONTROL`, which hands the locator click the control, and `WATCH_INPUT`,
   `INPUT_SEEN` and `STOP_WATCH`. They take no argument and read no field
   value: the last three listen for a trusted pointer move in the control's document;
@@ -1013,17 +1027,89 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   that reveals when a check ended, nothing more. It answers for 17 minutes after its pop-up, then is
   forgotten. It is never written to disk or into `status`. *L1: the token is not the link's, opens no
   viewer on either listener, and an unknown one answers `gone`.*
-- **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request: it counts them in an
-  agent's page and hands the tab to the owner. The counter (`PASSKEY_WATCH`) runs in the page's main
-  world, passes every call through unchanged and keeps three integers, never what was asked or
-  answered; only those three leave the page, checked as non-negative integers. A page can forge or
+- **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request with the owner's own
+  authenticator: it counts them in an agent's page and hands the tab to the owner (or, under parity,
+  answers with a passkey saved in the vault, SR-93). The counter (`PASSKEY_WATCH`) runs in the page's main
+  world, passes every call through unchanged (except in SR-93's direct mode) and keeps four integers
+  (asked, waiting, answered, and waiting since the page loaded), never what was asked or answered;
+  only those four leave the page, checked as non-negative integers. A page can forge or
   hide them: forging only shows its tab to the owner (as `browser_show` does), and hiding leaves the
-  sign-in as it was before. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits
+  sign-in as it was before. A passkey wall on a page that shows a control signing in another way
+  (`otherWay`, signin_find.js) is not handed over: the answer adds `anotherWay: true` and a literal
+  `next`, never the page's words (SR-39). A page can forge that control too; it only keeps its own tab
+  from the owner, as a page that never asked for a passkey does. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits
   (SR-68) do not hold it back; it keeps the hand-off's other rules (writes on the site refused, SR-69's
   hand-back, SR-71's link). An owner's tab gets no counter. The Bitwarden source reads only whether a
   login's `fido2Credentials` list is empty, and keeps none of it. *L1: the detector's rules and
   lines; L2: `wall` / `passkey` before anything is fetched or filled; L3: the hand-off pops up with no
   grace, refuses writes and Done while the request waits, and ends at its answer with no input sent.*
+- **SR-93** Saved passkeys (README § When a site wants your passkey), under `guardrails: parity` only;
+  `light` and `full` keep SR-75's hand-off. On any passkey wall (a request already waiting, or one
+  passkey control in the main document), phantab asks the built-in Bitwarden source, the only one
+  that declares `passkey-release` (a command provider is never asked, VAULTS.md; only a `test-seams`
+  build lets the fake provider release the fixture key, `testReleasesPasskeys`), for
+  `want: ["passkey"]` and the top page's URL alone, and loads the answer into a CDP virtual
+  authenticator on that tab for one sign-in. Windows Hello, a phone or a hardware key stay the
+  owner's (SR-75).
+  - *The key.* It comes as a password does (SR-38) and is taken only in one shape: a P-256 PKCS#8 key
+    and a counter of 0 (a key that counts is the owner's to give: the vault keeps no count, so a site
+    would see it go back). It lives in `Secret`s from the seal to the
+    command (SR-38), zeroized on drop, and is in no result, log, error or file (SR-39, SR-41). It never
+    enters the page: it reaches Chrome only as `WebAuthn.addCredential`'s parameters. The JSON text of
+    that one command (and the relay's copy of it) is an ordinary string, not zeroized: freed, not wiped.
+  - *Only the matching site.* The key's `rpId` must be the top page's host or a parent of it, checked
+    before anything is armed; a key for another site is never loaded, and the wall goes to the owner.
+    The page must be secure, and Chrome's frame tree on the same document as when the provider was asked, checked again
+    in the queue just before the key loads. Chrome holds the request's origin to the same `rpId` rule.
+    The passkey watch must answer in the main frame before the provider is asked (an owner's tab runs
+    none), and every step before the key is armed that cannot go on hands the wall to the owner.
+  - *The extension bridge.* The key crosses the relay inside that one `send`, as any CDP params do; the
+    extension and the service keep and log no params (SR-41). The five `WebAuthn` commands on the list
+    (SR-20) add, use and remove a key: none reads one back (`getCredential`, `getCredentials` stay off),
+    so a relay client cannot pull a key out of Chrome. One that adds its own authenticator to an agent's
+    tab gains what `Runtime` already gives it there: it can answer that page's passkey requests.
+  - *One tab's WebAuthn replaced.* From arm to removal every passkey request in that tab that reaches
+    Chrome's own WebAuthn goes to the virtual authenticator (`enableUI: false`: no dialog), not to
+    Windows Hello or the owner's key, and it holds one key, for one site. A frame of another site in the
+    tab gets nothing it could use. Direct mode (`PASSKEY_DIRECT`) sends the main frame's
+    `navigator.credentials` calls to the browser's own methods past a password manager's override; a
+    page that turns it on gains nothing, `CredentialsContainer.prototype.get.call` reaches the same.
+    Only the main frame goes direct: an iframe's requests still reach the password manager where it
+    overrides them. The key comes down (direct mode off, `removeVirtualAuthenticator`,
+    `WebAuthn.disable`) as soon as the page's request settles, the page moves on or the observe window
+    ends, whatever the outcome, and from a spawned task when the call is dropped mid-way; a step that
+    fails takes down what was set up and hands the wall over. A request the page makes after that
+    reaches the owner's own authenticators, which answer only with the owner's action.
+  - *A request already waiting.* Chrome does not move a request already made to a new authenticator,
+    so phantab cannot answer it in place. Only a request the main document made as it loaded (the
+    watch counts those apart, per frame) is opened again, and only where a GET shows the same page:
+    the current history entry was not a form's POST, or a redirect brought it (POST, then 302 or 303;
+    a 307 or 308 reads the same and is opened again with a GET too, which may show the step before).
+    A request made after load (the page's own button, a step it took), one a frame made, a page a
+    form's POST showed and a URL with a fragment are the owner's: a reload would throw the page's
+    state away or send nothing it could act on. To open it
+    again the key is armed with a script on the tab's new documents that turns direct mode on in the
+    top frame only (`passkey_direct_on_load`), which does nothing after 2 minutes, and the top page's
+    own URL is loaded again with a GET, outside the tab's queue: a form's post is never sent again. The
+    reload must land on that URL, its query included; one that fails or redirects elsewhere takes the
+    key down and hands the wall over. The script is removed (`Page.removeScriptToEvaluateOnNewDocument`, moved to the base
+    list for this) with the key, first, on every exit.
+  - *Re-authentication.* A single passkey control on a page already signed in (a step-up before a
+    sensitive action) is a passkey wall like any other, and is answered as a password field asked again
+    there is refilled: `parity` means the owner's vault answers where the owner's browser would.
+  - *User verification.* The authenticator asserts the user was verified with no live check: the
+    owner's vault unlock is the verification, possibly long before this sign-in. A site that requires
+    verification gets that yes. This is why `light` and `full` leave passkeys to the owner.
+  - The counts that say whether the request was answered are the page's main world's, so it can forge
+    them; that changes only what its own sign-in reports.
+  *L1: the protocol's shape, Bitwarden's read of `fido2Credentials`, the `rpId` rule, the allow-list's
+  `WebAuthn` commands; L2: on a real tab, an armed key answers past an override that never does, on the
+  next document too, and once removed the environment and direct mode are off, the next document too;
+  L3: a fixture site that checks the assertion against the fixture key signs in, a site it turns down
+  and a counting key hand the wall over, a key for another site never loads, passkeys off asks
+  nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
+  303, while one made after load, one a frame made as it loaded, a page a POST showed and a reload that
+  lands elsewhere hand the wall over.*
 
 ### Sign-in and credentials
 - **SR-38** Credential values live only in `Zeroizing`/`secrecy` types whose `Debug` prints
@@ -1060,7 +1146,15 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   tree is killed (Windows job object with kill-on-close; macOS process group). *L3: fake provider
   reports its env; a grandchild is gone after timeout.*
 - **SR-45** Sign-in keeps these page guards: HTTPS at every level, GET-with-password blocked,
-  pay, sign-up and new-password refused, `moved` re-check, owner-has-page re-check, the echo sweep,
+  pay, sign-up and new-password refused (a button's words are read in English and ten more languages,
+  the words that pay among them; each read from the forms sign-in types into or presses and
+  the frame they are in, a card frame inside such a form included (a card field anywhere in that
+  frame's document; while the frame's place cannot be read the answer is `not-ready`), never from a
+  form or frame it does not touch; a sign-in button whose only pay word is "check out" is pressed at
+  `parity` alone and refused under `guardrails` `light` and `full` before the provider is asked, and
+  one that names a payment is refused in every mode: *L3:
+  `sign_in_presses_a_sign_in_button_that_also_checks_out_only_at_parity_and_never_one_that_pays`*),
+  `moved` re-check, owner-has-page re-check, the echo sweep,
   and stopped hosts checked before the provider is asked (the stops only under `guardrails: full`, as
   SR-46 says). phantab adds: the report's frame URL and ancestor origins must match Chrome's frame
   tree; the sweep looks for the code too; and a page left unconfirmed stays refused until every frame
@@ -1072,10 +1166,14 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   life, phantab redacts every form of the value (`[redacted]`) from every answer and error the agent
   gets (snapshots, text, URLs, tab titles, act, wait and status results), holding only keyed digests
   of them, never a value (SR-38). A screenshot of that tab is refused until the tab closes, a fresh
-  attach to it included. With no key to redact by, the page is held as unconfirmed instead. Not
-  covered: the owner's live view, a value cut by the `tabs` length limits or split across DOM nodes,
-  screenshots of another tab the site opens, and a service restart.
-  *L3: scripted sign-in pages, and `signin_echo` (each echo fixture through `phantab serve`); L4.*
+  attach to it included. With no key to redact by, the page is held as unconfirmed instead. A
+  snapshot's text is redacted before it is cut to a part (SR-34), wherever a read-on starts. Not
+  covered: the owner's live view, a value cut by another length limit (a control's name at 160
+  characters, the `tabs` limits) or split across DOM nodes, screenshots of another tab the site
+  opens, and a service restart.
+  *L1: `engine::read` (a part that starts or ends at each unit of a value); L3: scripted sign-in
+  pages, and `signin_echo` (each echo fixture through `phantab serve`, and read-ons that cut the value
+  on a long page); L4.*
 - **SR-46** Under `guardrails: full` (`docs/GUARDRAILS.md`): at most 2 password sends per account an
   hour and 6 a day. In `parity`, the default, and in `light` the owner has the limits and the stops
   off: phantab neither reads nor writes the guard file, and nothing in phantab slows repeated
@@ -1163,13 +1261,16 @@ Each requirement is a release blocker, and each is tested in the lanes named.
   `https_proxy`, as it does when the owner runs it; the service has them only if the client that
   started it did, SR-14, and a `proxy` in the Bitwarden config replaces them all) and never
   `NODE_OPTIONS`, `NODE_EXTRA_CA_CERTS` or `NODE_TLS_REJECT_UNAUTHORIZED`, which would load code into
-  `bw` or weaken its certificate checks; `--nointeraction` (except `connect`'s `login`); stdin null
+  `bw` or weaken its certificate checks. phantab itself sets `NODE_USE_SYSTEM_CA=1`, so `bw` trusts the
+  operating system's certificate store as the owner's Chrome does (a network with TLS inspection or a
+  private authority); no value of it passes from the environment; `--nointeraction` (except `connect`'s `login`); stdin null
   (a sign-up's `create` and `edit` read the encoded login from a pipe, written whole and closed,
   SR-83) and stderr null; no window; a job object or process group killed with the call; stdout capped at 4 MiB
   in a zeroized buffer; the call's deadline, then `busy`. The list output is parsed at once and its
   bytes wiped, the parsed list is wiped when the call ends, and only the chosen item's wanted fields
   become `Secret`s. No `bw` text reaches a label or an error. *L1: the allow-list holds the proxies
-  and no `NODE_*` name; secrets are kept out of the copied environment. L3: the fake's logged
+  and no `NODE_*` name, and the one `NODE_*` variable a child has is phantab's; secrets are kept out of
+  the copied environment. L3: the fake's logged
   environment names; huge, malformed, failed and slow output.*
 - **SR-66** Ask-first: a page host on an ask-first site, or a chosen login with a URI naming one, gives
   `ask-first`; the page check runs before any `bw`. An approval opens only under the rules in
@@ -1205,7 +1306,10 @@ they apply; these are its own.
   create, edit, read-back, failures and ask-first.*
 - **SR-79** It fills only the page's origin: every URL above the form and every place it sends to is
   `https`, every ancestor frame is the form's origin, and every action goes to the page's host or a
-  host above or below it, never a sibling, another site or a bare top-level name. A saved password is
+  host of the same registrable domain (the Public Suffix List with its private section, as a saved
+  login is matched, SR-67: `www` may send to `accounts`), never another site, another name on a shared
+  suffix (`b.github.io` from `a.github.io`), a name under a shared suffix from the suffix's own host
+  (`a.github.io` from `github.io`) or, from an IP address or `localhost`, any other host. A saved password is
   reused only from the login saved for this exact origin and this exact username; a login for the
   parent domain or another username is not reused, more than one is `ambiguous`, and a
   master-password-reprompt login is `refused`. *L1: the URL and site checks; L3: reuse, ambiguity and
@@ -1484,27 +1588,64 @@ they apply; these are its own.
   reports it until install runs again, and a same-folder reinstall then trusts the folder as it is.
 
 ### Update and supply chain
-- **SR-54** Update writes the new binary beside the old, verifies its size and SHA-256, renames the
-  running binary aside on Windows (`phantab.exe.old`, removed at next start), renames the new one in,
-  and restarts the service only at zero agent pages. A client whose protocol differs from the
-  service's refuses with the drain-and-restart message. Nothing downloads code at runtime. *L1:
-  replace logic on temp dirs, Windows rename-aside; L3: old service plus new client.*
-  phantab status: there is no update command; `install` is the update. It verifies size and SHA-256 and renames a busy binary aside (removed at the next install, not the next start), and clients refuse another protocol, but nothing restarts the service at zero agent pages and no L3 old-service lane exists.
+- **SR-54** Only `phantab update` downloads code, and only when the owner, or a scheduler of theirs,
+  runs it; the service, the MCP server and the native host never do. It takes only the latest
+  published release (never a draft or a pre-release) of the configured repository (`updateRepository`
+  in `config.json`, `owner/name`; the project's by default), and installs its platform bundle only when
+  the zip matches both GitHub's digest of the asset and the `.sha256` beside it, `gh attestation verify`
+  finds a build provenance attestation made by that repository's `release.yml` from the release's tag on
+  a GitHub-hosted runner, and every unzipped file matches the bundle's `SHA256SUMS.txt`, with nothing
+  extra and no link. It installs with the bundle's own `phantab install` and the flags the last install
+  recorded (the runtime and each client file still there), which writes the new binary beside the old,
+  verifies its size and SHA-256, renames a busy one aside on Windows (`phantab.exe.old-<pid>-<nanos>`)
+  and renames the new one in. The attestation's signer is matched exactly, as the certificate identity
+  `https://github.com/<repo>/.github/workflows/release.yml@refs/tags/<tag>` (before gh 2.102,
+  `--signer-workflow` matched only a prefix; the identity is compared with its case). Before installing it keeps a rollback copy of the installed binary and
+  extension, refusing to when either is not what install wrote (the binary's recorded hash, the
+  extension's record of files, SR-53, SR-74): the rollback installs from that copy, where install's own
+  check of the installed folder never looks. It writes a journal: a failed install is put back at once
+  with the same flags, one interrupted is put back at the next run, and so is a release whose build
+  installs another version than its tag (`release.sh` also refuses to build a tag that is not
+  `v<Cargo.toml's version>`). A release that fails three times here is skipped until a newer one is
+  published; only the release's checks and its install count (a digest, the sums, the bundle's shape, an
+  install that fails for whatever reason), never `gh`, the attestation lookup, the record or the rollback copy, which may be the
+  machine's or the network's and change nothing. When the rollback fails too, the journal stays and
+  every later run stops at it, naming the way out (a reinstall by hand, then deleting the journal); a
+  journal with no install flags is refused. Only then is the running service asked to hand over
+  (ARCHITECTURE, Handover): it passes its pages to the next service, which starts from the new file, or
+  refuses while anything lives only in its memory, and the update reports `pending` until a later run
+  completes it. One update runs at a time (a file lock; a second reports `skipped`). A client whose
+  protocol differs from the service's refuses with the drain-and-restart message. *L1: `tests/update.rs`
+  (a fake `gh` and release installer: current, newer and the exact attestation flags, a bad digest, a
+  missing attestation, a bundle off its sums, a zip holding more than its folder, a draft or
+  pre-release, a changed install not kept, a build that is not its tag, a failed install rolled back, a
+  failed rollback, an interrupted one recovered, a journal with no flags, quarantine, the lock, no `gh`,
+  a real service's handover), `update::release::tests` (the sums, a link in the bundle, the digests),
+  `update::tests` (a refused handover is pending; a service this build cannot talk to is refused, not
+  absent); `tests/install.rs` (replace on temp dirs, Windows rename-aside); L3: old service plus new
+  client.*
+  phantab status: as above. A refused handover is tested only against a stand-in service, not a real
+  one holding a page, and no L3 old-service lane exists. The update tests' installer is a stand-in that
+  writes no binary, so replacing the running updater during an update and its rollback is covered only
+  by `tests/install.rs`'s rename-aside. Only releases built by `release.yml` after the attestation step
+  was added are attested: an earlier release, or one uploaded by hand, is refused, and installs from it
+  stay manual. The busy binary renamed aside is removed at the next install, not the next start. Who can
+  push a tag can make an attested release: R24.
 - **SR-55** `cargo deny check` (advisories, licences, bans, sources) runs before every merge and before
   every release, in `scripts/check.sh`. Advisories: `yanked = "deny"`,
   `unmaintained = "all"`, `unsound = "all"`; vulnerabilities always fail. Each `ignore` entry carries a
   reason and a review date. Only crates.io; no git dependencies; no wildcards. *L1
   (`scripts/check.sh`; `scripts/release.sh`, which refuses to build).*
-  phantab status: `deny.toml` is set, and `cargo deny check` passes (cargo-deny 0.20.2) with one exception: RUSTSEC-2026-0543 (chrono is unmaintained; not a vulnerability), ignored because rmcp requires chrono (its timestamps, and schemars' `chrono04` schema impls that rmcp's `server` feature turns on), phantab calls none of it, and no rmcp release is without it; review by 2027-02-17. The same id is ignored for cargo-audit in `.cargo/audit.toml` (SR-56). There is no CI, so nothing runs this on a PR by itself, and there is no longer a weekly scheduled advisory re-check: a RUSTSEC entry published after the last change is caught only when someone runs `scripts/check.sh` or `scripts/release.sh`. `release.sh` refuses to build while it fails or cargo-deny is not installed; `check.sh` reports a missing cargo-deny as INCOMPLETE (exit 2), not a pass.
+  phantab status: `deny.toml` is set, and `cargo deny check` passes (cargo-deny 0.20.2) with one exception: RUSTSEC-2026-0543 (chrono is unmaintained; not a vulnerability), ignored because rmcp requires chrono (its timestamps, and schemars' `chrono04` schema impls that rmcp's `server` feature turns on), phantab calls none of it, and no rmcp release is without it; review by 2027-02-17. The same id is ignored for cargo-audit in `.cargo/audit.toml` (SR-56). The `ci` workflow runs it through `scripts/check.sh` on a Windows and a macOS runner at every push to a PR and to main, but there is no longer a weekly scheduled advisory re-check: a RUSTSEC entry published after the last change is caught only at the next push, or when someone runs `scripts/check.sh` or `scripts/release.sh`. `release.sh` refuses to build while it fails or cargo-deny is not installed; `check.sh` reports a missing cargo-deny as INCOMPLETE (exit 2), not a pass.
 - **SR-56** Releases build with `--locked` and the pinned toolchain. `cargo audit --deny warnings`
   runs before the release build as a second source. The extension's packages install with `npm ci
   --ignore-scripts`, so no package's install script runs (none has one). `npm audit
   --audit-level=high`, dev packages included, fails the release: every package is a dev one, and the
-  TypeScript compiler writes the shipped JS. The release workflow names every action it runs by full
+  TypeScript compiler writes the shipped JS. The workflows name every action they run by full
   commit, never by a tag that can be moved (`tests/install.rs`,
   `workflows_name_every_action_by_its_commit`). *L1 (`scripts/release.sh`, which refuses to build; also
   `scripts/check.sh`).*
-  phantab status: `scripts/release.sh` refuses to build while either audit fails or cargo-audit is not installed, and `scripts/check.sh` runs both (a missing cargo-audit is a skip there, reported INCOMPLETE, exit 2). Both are run by hand; nothing runs them by itself. Both pass (cargo-audit 0.22.2), cargo-audit with one exception in `.cargo/audit.toml`: RUSTSEC-2026-0543 (chrono is unmaintained), for the reason SR-55 gives; review by 2027-02-17. `release.sh` also refuses build settings from outside the repo (`RUSTFLAGS`, `CARGO_PROFILE_RELEASE_*`, a `[build]` or `[profile]` in a cargo config) and records `rustc -vV` and the linker's version in its build-info.
+  phantab status: `scripts/release.sh` refuses to build while either audit fails or cargo-audit is not installed, and `scripts/check.sh` runs both (a missing cargo-audit is a skip there, reported INCOMPLETE, exit 2). The `ci` workflow runs both through `scripts/check.sh` on a Windows and a macOS runner at every push to a PR and to main; as for SR-55, there is no weekly scheduled re-check. Both pass (cargo-audit 0.22.2, the version the Windows jobs of `ci.yml` and `release.yml` install by a pinned digest: bump it there and here together), cargo-audit with one exception in `.cargo/audit.toml`: RUSTSEC-2026-0543 (chrono is unmaintained), for the reason SR-55 gives; review by 2027-02-17. `release.sh` also refuses build settings from outside the repo (`RUSTFLAGS`, `CARGO_PROFILE_RELEASE_*`, a `[build]` or `[profile]` in a cargo config) and records `rustc -vV` and the linker's version in its build-info.
 - **SR-57** The shipped extension holds only first-party compiled code and the manifest: no
   third-party runtime package. *L1: `dist/` file list and import check.*
 - **SR-58** `unsafe` appears only in `phantab-window`'s OS modules, each block with `// SAFETY:`;
@@ -1619,7 +1760,7 @@ These remain after every requirement holds. The README must say them in plain wo
 - **R7 Other extensions.** An extension with debugger or all-sites access can do anything phantab can
   in the profile. Quiet debugging hides its debugger use too (SR-49). An extension drawing into an
   open shadow root is read as page content.
-- **R8 Third-party frames and field values are read.** Snapshots read website frames, a payment frame included, and so do selector actions, which find their element in the main document first, then in each website frame. Displayed text is read, and so is whether a box or radio is ticked and which option a select shows. With `guardrails: parity` (the default), a snapshot also shows what each text field and editable area holds (`value=`, cut at 200 characters), so whatever a page or the owner typed there reaches the agent. It never shows a password field's value, nor any field whose name, id or `autocomplete` reads as a password, card number or one-time code, nor any field of a form that holds a new password, a card field, a code field or two password fields, in any mode. No value is shown while a sign-in's echo is marked (SR-45), while a sign-up's new password is on the page (SR-82), nor while a sign-in is under way on it. With `guardrails: light` or `full`, no value is read. *L1: `page_written_fields_are_cut`; L3: `framed_forms_are_filled_by_selector_and_show_their_values_at_parity`, `with_guardrails_on_no_value_is_shown_and_framed_controls_are_checked`.*
+- **R8 Third-party frames and field values are read.** Snapshots read website frames, a payment frame included, and so do selector actions, which find their element in the main document first, then in each website frame. Displayed text is read, and so is whether a box or radio is ticked and which option a select shows. With `guardrails: parity` (the default), a snapshot also shows what each text field and editable area holds (`value=`, cut at 200 characters), so whatever a page or the owner typed there reaches the agent. It never shows a password field's value, nor any field whose `autocomplete` marks it as a password, card or one-time code, nor one whose name or id marks it as a secret: `pwd`, `cvv`, `cvc` or a card number's spelling anywhere in it, or `pass` anywhere in it unless the word of the name it sits in is a whole ordinary word, or holds `passenger` or `passport` (`passengerName`, `passportNumber`, `bypassRoute` and a lower-case `passengername` are shown; `passAgain`, `passagain`, `passEdit` and `lobbyPass` are hidden, though their letters spell `passage`, `passed` and `bypass`), or `otp`, `ssn`, `secret` or `cc` with a number as a word of it (`otpCode`, `OTPcode`, `user_ssn`, `client_secret`; `footprint`, `businessName` and `secretary` are shown, and so is a lower-case name with `otp` or `ssn` run into its middle, `myssnhere`), nor any field of a form that holds a new password, a card field, a code field or two password fields, in any mode. No value is shown while a sign-in's echo is marked (SR-45), while a sign-up's new password is on the page (SR-82), nor while a sign-in is under way on it. With `guardrails: light` or `full`, no value is read. *L1: `page_written_fields_are_cut`; L3: `framed_forms_are_filled_by_selector_and_show_their_values_at_parity`, `a_field_named_like_a_secret_is_hidden_and_one_that_only_holds_its_letters_is_shown`, `with_guardrails_on_no_value_is_shown_and_framed_controls_are_checked`.*
 - **R9 Viewer fragment.** The viewer token sits in the `/view` URL fragment until the page strips it. An extension with access to that tab can read it first.
 - **R10 Provider parent check.** A provider that checks its parent process must expect
   `phantab serve`; one written for another parent fails closed, and sign-in answers `refused`.
@@ -1732,6 +1873,15 @@ These remain after every requirement holds. The README must say them in plain wo
   description of the machine. A URL can carry a token a site puts in it; SR-45's redaction catches the
   patterns it knows, not every one. The file is written where the agent asks (SR-88), so it is as
   private as that folder. No header, cookie or screenshot is in it (SR-91).
+- **R24 A release from anyone who can push a tag.** The build attestation names the workflow file's
+  path at the release's tag, not what that file says. Anyone with push access to the repository, or a
+  stolen token allowed to write contents and workflows, can push a `v*` tag whose `release.yml` was
+  changed, get a valid attestation from it, and publish the draft. With `phantab update` on a schedule,
+  such a release reaches every install that follows the repository within a day, not at the next manual
+  update. What narrows it is on GitHub, not in phantab: few people with push access, a ruleset that lets
+  only the owner create `v*` tags, and publishing a draft only after reading what built it (SR-54, T101).
+  The project's repository has such a ruleset since 2026-12-08: only its admins can create, move or
+  delete a `v*` tag. A stolen admin token still passes it, and a fork's own repository has none of it.
 
 ## Out of scope
 

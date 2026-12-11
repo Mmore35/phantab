@@ -15,7 +15,10 @@ use std::time::{Duration, Instant};
 use futures_util::FutureExt as _;
 use phantab::sign_in_guard::{clear_guard, iso, now_millis};
 use phantab::signin::{Phase, SignInRecord as _, check_call};
-use phantab_testkit::sign_in::{CODE, PASSWORD, USERNAME, find_leak, fixture_leak_forms};
+use phantab_testkit::sign_in::{
+    CODE, PASSKEY_ID, PASSKEY_KEY, PASSKEY_USER, PASSWORD, USERNAME, find_leak, fixture_leak_forms,
+    passkey_leak_forms,
+};
 use phantab_testkit::{RecordedRequest, skip_unless_chrome};
 use serde_json::{Value, json};
 use signin_support::{ALL_STATUSES, Fixture, Lane, Rec, Seen};
@@ -39,7 +42,8 @@ impl Cx {
     async fn sign_on(&self, lane: &Lane, r: &Rec, args: Value) -> Value {
         let result = lane.sign("a", &r.id, &args).await.unwrap();
         self.seen.note(&result);
-        assert!(find_leak(&result.to_string(), &fixture_leak_forms()).is_none(), "a value is in the result");
+        let forms = [fixture_leak_forms(), passkey_leak_forms()].concat();
+        assert!(find_leak(&result.to_string(), &forms).is_none(), "a value is in the result");
         if self.lane.has(&r.id) && r.phase() != Some(Phase::Unblanked) {
             let left = r.input_values().await;
             let status = &result["status"];
@@ -202,6 +206,25 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    // Must not fire: a registry's username step, in Japanese. "registry" in the path and the form's id and
+    // "registrant" in the field's name are not signing up, and the placeholder says "the address you
+    // registered", which holds the word for registering.
+    case!("a registry's username step in Japanese is a sign-in step", async {
+        cx.fx.reset();
+        let r = cx.open("registry-step").await;
+        assert_eq!(cx.sign(&r).await, status("next-step"));
+        assert_eq!(cx.sign(&r).await, status("submitted"));
+        assert_eq!(cx.post_field(0, "registrant_email").as_deref(), Some(USERNAME));
+        assert!(cx.posted(1, "pass", PASSWORD), "the value was not posted");
+        cx.lane.close(&r).await;
+    });
+
+    // Must not fire: "Sparkasse" is a bank's name that ends in "Kasse", the German checkout.
+    case!("a button that names a savings bank does not read as paying", async {
+        assert_eq!(cx.once("sparkasse").await, status("submitted"));
+        assert_eq!(cx.posts().len(), 1);
+    });
+
     case!("password then code, and another account answering a held page is refused", async {
         cx.fx.reset();
         let r = cx.open("passthencode").await;
@@ -318,12 +341,51 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
     });
 
+    case!(
+        "a sign-in form with a sign-up widget in another frame signs in: the widget is not typed into",
+        async {
+            assert_eq!(cx.once("framed-signup").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
+        }
+    );
+
+    case!(
+        "a sign-up form on the page and the sign-in form in a frame: the frame's form is signed in",
+        async {
+            assert_eq!(cx.once("signup-over-framed").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert_eq!(cx.post_field(0, "user").as_deref(), Some(USERNAME));
+            assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
+        }
+    );
+
+    case!(
+        "a returning-customer sign-in beside a checkout's card form (WooCommerce's checkout) signs in",
+        async {
+            assert_eq!(cx.once("checkout").await, status("submitted"));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/ok");
+            assert_eq!(cx.post_field(0, "username").as_deref(), Some(USERNAME));
+            assert!(cx.posted(0, "password", PASSWORD), "the password was not posted");
+            assert_eq!(cx.post_field(0, "cardnumber"), None, "the card form's fields were sent");
+        }
+    );
+
+    case!("a sign-in form beside a payment provider's card frame signs in", async {
+        assert_eq!(cx.once("cardframe").await, status("submitted"));
+        assert_eq!(cx.posts().len(), 1);
+        assert!(cx.posted(0, "pass", PASSWORD), "the password was not posted");
+    });
+
     for (page, reason) in [
         ("change", "new-password"),
         ("noform-signup", "new-password"),
         ("beside-loose", "new-password"),
         ("form-attr", "new-password"),
-        ("framed-signup", "new-password"),
+        ("only-framed-signup", "new-password"),
         ("beside-unmarked", "two-passwords"),
     ] {
         case!(
@@ -339,6 +401,335 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             }
         );
     }
+
+    case!(
+        "the words to go on, to sign up and to sign in another way are read in ten more languages",
+        async {
+            // What the finder makes of each form, put on a plain page: why it refuses or stops, else the label
+            // of the control it would press.
+            const FIND: &str = include_str!("../src/page_js/signin_find.js");
+            let user = "<input type=email name=email autocomplete=username>";
+            let pass = "<input type=password name=p autocomplete=current-password>";
+            let mut rows: Vec<(String, &str)> = Vec::new();
+            // A username step whose only button says "next": pressed. It was no sign-in step.
+            for go in [
+                "Siguiente",
+                "Suivant",
+                "Weiter",
+                "Avançar",
+                "Avanti",
+                "Volgende",
+                "Далее",
+                "次へ",
+                "下一步",
+                "다음",
+            ] {
+                rows.push((format!("<form action=/s>{user}<button>{go}</button></form>"), go));
+            }
+            // The same step under "sign me in", or the polite form: pressed.
+            for go in ["Me connecter", "Connectez-vous", "M’identifier", "Inicie sesión", "Авторизоваться"]
+            {
+                rows.push((format!("<form action=/s>{user}<button>{go}</button></form>"), go));
+            }
+            // A password form with a button to sign in and one to sign up: the first. It was a wall.
+            for (go, up) in [
+                ("Iniciar sesión", "Registrarse"),
+                ("Se connecter", "S’inscrire"),
+                ("Anmelden", "Registrieren"),
+                ("Entrar", "Cadastre-se"),
+                ("Accedi", "Registrati"),
+                ("Inloggen", "Account aanmaken"),
+                ("Войти", "Зарегистрироваться"),
+                ("ログイン", "新規登録"),
+                ("登录", "注册"),
+                ("로그인", "회원가입"),
+            ] {
+                rows.push((
+                    format!("<form action=/s>{user}{pass}<button>{go}</button><button>{up}</button></form>"),
+                    go,
+                ));
+            }
+            // A password form whose only button makes an account: refused. It was pressed.
+            for up in [
+                "Crear cuenta",
+                "Créer un compte",
+                "Konto erstellen",
+                "Criar conta",
+                "Iscriviti",
+                "Registreren",
+                "Создать аккаунт",
+                "アカウントを作成",
+                "创建账号",
+                "계정 만들기",
+            ] {
+                rows.push((format!("<form action=/s>{user}{pass}<button>{up}</button></form>"), "sign-up"));
+            }
+            // No form, and beside "continue" a "continue with …": the plain one. It was a wall.
+            for (go, with) in [
+                ("Continuar", "Continuar con e-mail"),
+                ("Continuer", "Continuer avec un e-mail"),
+                ("Weiter", "Weiter mit E-Mail"),
+                ("Prosseguir", "Prosseguir com e-mail"),
+                ("Continua", "Continua con e-mail"),
+                ("Doorgaan", "Doorgaan met e-mail"),
+                ("Продолжить", "Продолжить через почту"),
+                ("次へ", "メールでログイン"),
+                ("下一步", "使用邮箱登录"),
+                ("계속", "이메일로 로그인"),
+            ] {
+                rows.push((
+                format!("<div>{user}<button type=button>{go}</button><button type=button>{with}</button></div>"),
+                go,
+            ));
+            }
+            // Japanese, Chinese and Korean match inside a label, so "send the verification code" holds the
+            // word for "verify": it is left for the button that signs in.
+            for (code, go) in
+                [("認証コードを送信", "ログイン"), ("获取验证码", "登录"), ("인증번호 받기", "로그인")]
+            {
+                rows.push((
+                format!(
+                    "<form action=/s>{user}{pass}<button type=button>{code}</button><button type=button>{go}</button></form>"
+                ),
+                go,
+            ));
+            }
+            // The check that keeps a newsletter box out reads those languages too, now that "next" is read.
+            for (news, go) in [
+                ("Suscríbete al boletín", "Siguiente"),
+                ("Abonnez-vous à l’infolettre", "Valider"),
+                ("Rundbrief abonnieren", "Weiter"),
+                ("Assine o boletim", "Avançar"),
+                ("Iscriviti", "Avanti"),
+                ("Nieuwsbrief", "Verder"),
+                ("Подписаться на рассылку", "Далее"),
+                ("メルマガ登録", "次へ"),
+                ("订阅", "下一步"),
+                ("뉴스레터 구독", "다음"),
+                // Beside "the address you registered" below: these ask for an address to sign up with.
+                ("Inscrivez-vous avec votre e-mail", "Suivant"),
+                ("E-mail para cadastro", "Avançar"),
+                ("Введите email для регистрации", "Далее"),
+                ("Correo para registrarse", "Siguiente"),
+                ("가입 시작하기", "다음"),
+                ("登録してください", "次へ"),
+                ("Faça seu cadastro", "Avançar"),
+            ] {
+                rows.push((
+                format!(
+                    "<form action=/s><input type=email name=email placeholder=\"{news}\"><button>{go}</button></form>"
+                ),
+                "not-sign-in-step",
+            ));
+            }
+            // A whole word only: "Weiterleitung" (a redirect) is not "weiter", nor is ".com" Portuguese "with".
+            rows.push((
+                format!("<form action=/s>{user}<button>Weiterleitung</button></form>"),
+                "not-sign-in-step",
+            ));
+            rows.push((
+            format!("<form action=/s>{user}{pass}<button>Log in to example.com</button><button>Hilfe</button></form>"),
+            "Log in to example.com",
+        ));
+            // A button that pays is no sign-in button in any of them. "Confirm" and "continue" are read now,
+            // so a username step under one would be pressed.
+            for pay in [
+                "Continuar al pago",
+                "Valider et payer",
+                "Weiter zur Kasse",
+                "Confirmar compra",
+                "Conferma e paga",
+                "Doorgaan naar betalen",
+                "Подтвердить и оплатить",
+                "注文を確定する",
+                "确认支付",
+                "결제 계속하기",
+                // A noun for the purchase and the pay words German builds into longer ones.
+                "Aankoop bevestigen",
+                "Weiter zur Zahlungsart",
+                "Weiter zum Bezahlvorgang",
+                "Continuer vers la caisse",
+                "Valider et régler",
+                // Dutch builds them too, and an order is "completed" in German and Russian.
+                "Betaalopdracht bevestigen",
+                "Verder naar betaalmethode",
+                "Doorgaan naar betaalwijze",
+                "Weiter zum Bestellabschluss",
+                "Продолжить оформление заказа",
+                // "betaling" and "Kauf" build them as well.
+                "Verder naar betalingsgegevens",
+                "Betalingsopdracht bevestigen",
+                "Weiter zur Kaufabwicklung",
+                "Kaufvorgang fortsetzen",
+            ] {
+                rows.push((format!("<form action=/s>{user}<button>{pay}</button></form>"), "pay-button"));
+            }
+            // Must not fire: a bank's name is no checkout, and "Zahlen" before more letters is "numbers".
+            for go in [
+                "Continuer vers la Caisse d’Epargne",
+                "Accedi a Cassa di Risparmio",
+                "Weiter zum Zahlenrätsel",
+                "Weiter zu Kaufland",
+            ] {
+                rows.push((format!("<form action=/s>{user}<button>{go}</button></form>"), go));
+            }
+            // The same for a password typed to confirm a purchase, in no form; for a form with two submits;
+            // and for one with a single button, which was pressed in every language but English.
+            for (pay, other) in [
+                ("Kauf bestätigen", "Abbrechen"),
+                ("Aankoop bevestigen", "Annuleren"),
+                ("确认支付", "取消"),
+                ("Betalingsopdracht bevestigen", "Annuleren"),
+                ("Kaufabschluss bestätigen", "Abbrechen"),
+            ] {
+                rows.push((
+                    format!(
+                        "<div>{pass}<button type=button>{pay}</button><button type=button>{other}</button></div>"
+                    ),
+                    "pay-button",
+                ));
+            }
+            // "Kostenpflichtig anmelden" registers for something that costs, and "acceder al pago" goes to
+            // the payment: neither word says the button signs in.
+            for (pay, other) in [
+                ("Confirmar y pagar", "Editar pedido"),
+                ("Pagar ahora", ""),
+                ("Kostenpflichtig anmelden", ""),
+                ("Acceder al pago", ""),
+            ] {
+                let other =
+                    if other.is_empty() { String::new() } else { format!("<button>{other}</button>") };
+                rows.push((
+                    format!("<form action=/s>{user}{pass}<button>{pay}</button>{other}</form>"),
+                    "pay-button",
+                ));
+            }
+            // A button that signs in and checks out is marked and still read as a sign-in, as "Sign in and
+            // check out" is: whether it is pressed is the guardrails setting's to say. One that signs in and
+            // names a payment is no sign-in, as "Log in and pay now" is none.
+            for (both, want) in [
+                ("Einloggen und zur Kasse", "pays Einloggen und zur Kasse"),
+                ("Inloggen en afrekenen", "pays Inloggen en afrekenen"),
+                ("ログインしてレジへ進む", "pays ログインしてレジへ進む"),
+                ("登录并结算", "pays 登录并结算"),
+                ("Iniciar sesión y pagar", "pay-button"),
+                ("Se connecter et payer", "pay-button"),
+                ("Einloggen und zur Kasse, jetzt kaufen", "pay-button"),
+                ("ログインして購入", "pay-button"),
+                ("登录并支付", "pay-button"),
+                ("로그인 후 결제", "pay-button"),
+            ] {
+                rows.push((format!("<form action=/s>{user}{pass}<button>{both}</button></form>"), want));
+            }
+            // Whole words only: "PagBank" is no "pago" and a "página" no "paga", and 支付宝 (Alipay) is a
+            // way to sign in.
+            rows.push((
+                format!("<form action=/s>{user}{pass}<button>Entrar no PagBank</button></form>"),
+                "Entrar no PagBank",
+            ));
+            rows.push((
+                format!("<form action=/s>{user}<button>Siguiente página</button></form>"),
+                "Siguiente página",
+            ));
+            rows.push((
+                format!(
+                    "<form action=/s>{user}{pass}<button>登录</button><button type=button>支付宝登录</button></form>"
+                ),
+                "登录",
+            ));
+            // "registry", "registrar" and "registrant" in a form's action or a field's name are not signing
+            // up, nor is "the address you registered" in a placeholder.
+            for action in ["/registry/session", "/registrar/session"] {
+                rows.push((format!("<form action={action}>{user}<button>Next</button></form>"), "Next"));
+            }
+            rows.push((
+                "<form action=/s><input type=email name=registrant_email><button>Next</button></form>"
+                    .to_owned(),
+                "Next",
+            ));
+            for (says, go) in [
+                ("ご登録のメールアドレス", "Next"),
+                ("ご登録のメールアドレス", "次へ"),
+                ("请输入注册邮箱", "下一步"),
+                ("가입한 이메일", "다음"),
+                ("登録時のメールアドレス", "次へ"),
+                ("가입 시 입력한 이메일", "다음"),
+                ("E-mail cadastrado", "Next"),
+                ("E-mail de cadastro", "Avançar"),
+                ("Email, указанный при регистрации", "Next"),
+                ("Votre e-mail d’inscription", "Next"),
+                ("Email di registrazione", "Avanti"),
+                ("Correo electrónico de registro", "Next"),
+                ("E-Mail-Adresse der Registrierung", "Weiter"),
+                // The forms beside those: "of the", "your", and the word for the address set after it.
+                ("E-mail do cadastro", "Avançar"),
+                ("E-mail usado no cadastro", "Avançar"),
+                ("Correo del registro", "Siguiente"),
+                ("E-Mail-Adresse Ihrer Registrierung", "Weiter"),
+                ("Email della registrazione", "Avanti"),
+                ("E-mailadres bij registratie", "Volgende"),
+                ("Зарегистрированный e-mail", "Далее"),
+                ("登録しているメールアドレス", "次へ"),
+                ("登録電話番号", "次へ"),
+                ("註冊信箱", "下一步"),
+                ("가입 이메일", "다음"),
+                ("가입 시에 입력한 이메일", "다음"),
+            ] {
+                rows.push((
+                    format!(
+                        "<form action=/s><input type=email name=email placeholder=\"{says}\"><button>{go}</button></form>"
+                    ),
+                    go,
+                ));
+            }
+            // A noun that only holds a German stem is no way off the form: "Hersteller" (maker) holds
+            // "erstell", "Kleinanzeigen" (classifieds) "anzeigen", "Beihilfe" (an allowance) "hilfe". A
+            // clinic's front desk, "регистратура", is no registration. Each was a wall.
+            for go in [
+                "Hersteller-Login",
+                "Bei Kleinanzeigen einloggen",
+                "Im Beihilfe-Portal anmelden",
+                "Войти в регистратуру",
+            ] {
+                rows.push((format!("<form action=/s>{user}{pass}<button>{go}</button></form>"), go));
+            }
+            // The words themselves still lead off it: the button beside them is the one pressed.
+            for (go, other) in [
+                ("Anmelden", "Passwort anzeigen"),
+                ("Einloggen", "Login merken"),
+                ("Anmelden", "Konto erstellen"),
+            ] {
+                rows.push((
+                    format!(
+                        "<form action=/s>{user}{pass}<button>{go}</button><button>{other}</button></form>"
+                    ),
+                    go,
+                ));
+            }
+            // On a button, "Registrar" is Spanish for signing up, and "Registrar-se" Portuguese with its
+            // pronoun. "Entra ID" beside "Sign in" is another way in, not Italian for "sign in".
+            for up in ["Registrar", "Registrar-se", "Registrar-me"] {
+                rows.push((format!("<form action=/s>{user}{pass}<button>{up}</button></form>"), "sign-up"));
+            }
+            rows.push((
+                format!(
+                    "<form action=/s>{user}{pass}<button>Sign in</button><button>Entra ID</button></form>"
+                ),
+                "Sign in",
+            ));
+            let forms: Vec<&str> = rows.iter().map(|(form, _)| form.as_str()).collect();
+            let js = format!(
+                "()=>{{const find={FIND};return {}.map(h=>{{document.body.innerHTML=h;const o=find(),c=o.control;return o.report.refuse||o.report.wall||(o.report.pays?'pays ':'')+(c?c.innerText:'none');}});}}",
+                json!(forms)
+            );
+            let r = cx.open("blank").await;
+            let got = r.eval_main(&js).await;
+            let wrong: Vec<_> =
+                rows.iter().zip(got.as_array().unwrap()).filter(|((_, want), got)| got != want).collect();
+            assert!(wrong.is_empty(), "{} of {} forms: {wrong:#?}", wrong.len(), rows.len());
+            cx.lane.close(&r).await;
+        }
+    );
 
     case!("no form and no button: a wall, with no fetch", async {
         assert_eq!(cx.once("nobutton").await, status_reason("wall", "no-clear-submit"));
@@ -373,12 +764,28 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         assert_eq!(cx.once("codebeside").await, status("next-step"));
     });
 
+    case!("a code step beside a checkout's card form types the code alone", async {
+        assert_eq!(cx.once("code-beside-card").await, status("submitted"));
+        assert_eq!(cx.requests()[0]["want"], json!(["code"]), "the card form's email field was asked for");
+        assert_eq!(cx.posts().len(), 1);
+        assert_eq!(cx.posts()[0].path, "/post/ok");
+        assert_eq!(cx.post_field(0, "billing_email"), None);
+    });
+
     for (page, reason) in [
         ("newpass", "new-password"),
         ("twopass", "two-passwords"),
         ("card", "card-fields"),
-        ("cardframe", "card-fields"),
+        ("noform-card", "card-fields"),
+        // A payment provider's card frame inside the form sign-in would fill.
+        ("card-in-form", "card-fields"),
+        // The same frame, whose document keeps a receipt-email form of its own beside its card fields.
+        ("card-frame-split", "card-fields"),
+        // A form without a button, pressed by one beside a card field in no form.
+        ("card-by-button", "card-fields"),
         ("pay", "pay-button"),
+        // A password typed to confirm a purchase, in German and in no form.
+        ("pay-confirm", "pay-button"),
         ("subscribe", "not-sign-in-step"),
         ("forgot-password", "not-sign-in-step"),
         ("signup", "sign-up"),
@@ -396,12 +803,40 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         });
     }
 
-    for (page, reason) in [("passkey", "passkey"), ("captcha", "captcha")] {
+    // A passkey sign-in that only links to setting one up, beside a Cancel, is still the owner's wall: no
+    // offer to skip and no other way in (the must-not pages of the two rules below).
+    for (page, reason) in [("passkey", "passkey"), ("passkey-create-link", "passkey"), ("captcha", "captcha")]
+    {
         case!(format!("/{page} is a wall"), async {
             assert_eq!(cx.once(page).await, status_reason("wall", reason));
             assert_eq!(cx.requests().len(), 0);
         });
     }
+
+    // A passkey ask on a page that offers another way in (Google's "Try another way", GitHub's links to
+    // the authenticator app): the agent can take it, so the answer says so and what to call after it.
+    for page in ["passkey-other", "passkey-2fa-links"] {
+        case!(format!("/{page}, a passkey ask beside another way in, says so"), async {
+            let out = cx.once(page).await;
+            let got = (&out["status"], &out["reason"], &out["anotherWay"]);
+            assert_eq!(got, (&json!("wall"), &json!("passkey"), &json!(true)), "{out}");
+            let next = out["next"].as_str().unwrap_or_default();
+            assert!(next.contains("browser_act") && next.contains("browser_sign_in"), "{out}");
+            assert_eq!(cx.requests().len(), 0);
+        });
+    }
+
+    // An offer to set up a passkey or two-step, with a control that goes on without it (Atlassian's
+    // security screen after the password), is no wall: there is nothing to sign in on, and after a
+    // password it is where the submit went.
+    case!("/passkey-offer, an offer to set up a passkey that can be skipped, is no wall", async {
+        assert_eq!(cx.once("passkey-offer").await, status_reason("not-a-sign-in", "no-field"));
+        assert_eq!(cx.requests().len(), 0);
+    });
+    case!("a password that lands on an offer to set up a passkey is submitted", async {
+        assert_eq!(cx.once("passthenoffer").await, status("submitted"));
+        assert!(cx.posted(0, "pass", PASSWORD), "the value was not posted");
+    });
 
     case!("/captcha-frame, a captcha a person can see, is a wall", async {
         assert_eq!(cx.once("captcha-frame").await, status_reason("wall", "captcha"));
@@ -521,6 +956,219 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         assert!(cx.posted(0, "pass", PASSWORD), "the value was not posted");
         cx.lane.close(&r).await;
     });
+
+    // A saved passkey signs in where the host allows it (README § When a site wants your passkey,
+    // THREAT-MODEL SR-93): the fixture key for `localhost`, on `sign-in/passkey-site` on the localhost
+    // twin. The page's own stand-in never answers; only the sign-in's armed key does, and the page checks
+    // its assertion. The fake provider releases it only on `keyed`, as the vault's Bitwarden source does.
+    let saved = |user: &str, counter: u32| {
+        json!({"values": {"passkey": {"credentialId": PASSKEY_ID, "rpId": "localhost", "userHandle": user,
+            "privateKey": PASSKEY_KEY, "counter": counter}}})
+    };
+    let key_site = cx.fx.server.twin_url("/sign-in/passkey-site");
+    let said = "()=>[location.pathname, document.getElementById('said')?.textContent ?? null]";
+    let keyed = cx.lane.releasing_passkeys();
+    case!("a saved passkey signs in on its own site, asked for alone", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!((&asked[0]["want"], &asked[0]["urls"]), (&json!(["passkey"]), &json!([key_site])));
+        assert_eq!(cx.posts().len(), 0);
+        let forms = passkey_leak_forms();
+        for entry in walk(cx.fx.runtime.path()) {
+            if entry.file_name().is_some_and(|n| n == "provider.json") {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&std::fs::read(&entry).unwrap_or_default()).into_owned();
+            assert!(find_leak(&text, &forms).is_none(), "{} holds the key", entry.display());
+        }
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey the site turns down is the owner's wall again", async {
+        cx.fx.reset();
+        cx.control(&saved("b3RoZXI", 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        let [path, text] = r.eval_main(said).await.as_array().cloned().unwrap().try_into().unwrap();
+        assert_eq!((path, text), (json!("/sign-in/passkey-site"), json!("That passkey did not sign you in")));
+        cx.lane.close(&r).await;
+    });
+
+    case!("a saved passkey for another site never loads", async {
+        // 127.0.0.1 is not under `localhost`: the wall goes to the owner before anything is armed or
+        // pressed.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &cx.fx.url("passkey-site")).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 1);
+        assert_eq!(
+            r.eval_main(said).await,
+            json!(["/sign-in/passkey-site", ""]),
+            "the page was never pressed"
+        );
+        cx.lane.close(&r).await;
+    });
+
+    case!("a saved passkey that counts is the owner's to give", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 3));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(
+            r.eval_main(said).await,
+            json!(["/sign-in/passkey-site", ""]),
+            "the page was never pressed"
+        );
+        cx.lane.close(&r).await;
+    });
+
+    case!("a saved passkey answers a request the page made as it loaded, after one GET reload", async {
+        // The page asked before any key was armed; Chrome does not move a waiting request, so the
+        // sign-in arms first and opens the page's own URL again.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let onload = format!("{key_site}?onload=1");
+        let r = cx.lane.open_counted("a", &onload).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(
+            (&asked[0]["want"], &asked[0]["urls"]),
+            (&json!(["passkey"]), &json!([key_site])),
+            "the URL without its query"
+        );
+        assert_eq!(cx.posts().len(), 0, "nothing posted, the reload included");
+        cx.lane.close(&r).await;
+    });
+
+    // Opened again only where a GET shows the same page and the request is the page's own, made as it
+    // loaded: otherwise the reload would throw the page's state or request away.
+    let post_to = "(to)=>{ const f = document.createElement('form'); f.method = 'post'; f.action = to; \
+        document.body.append(f); f.submit(); return true; }";
+    let submit = |to: &str| format!("()=>({post_to})({})", json!(to));
+    case!(
+        "a passkey request the page made after it loaded is the owner's: no reload, nothing asked",
+        async {
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let r = cx.lane.open_counted("a", &key_site).await;
+            r.wait_loaded("/sign-in/passkey-site").await;
+            // The page's own button, pressed as the agent would: its request waits on the stand-in.
+            r.eval_main("()=>{ window.kept = 1; document.querySelector('button').click(); return true; }")
+                .await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.requests().len(), 0);
+            assert_eq!(
+                r.eval_main("()=>window.kept ?? null").await,
+                json!(1),
+                "the page was not opened again"
+            );
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
+        "a passkey request a frame made as it loaded is the owner's: the page is not opened again",
+        async {
+            // Only the main frame goes direct, and a frame's own load may follow a step taken in it.
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let r = cx.lane.open_counted("a", &key_site).await;
+            r.wait_loaded("/sign-in/passkey-site").await;
+            r.eval_main(
+                "()=>{ window.kept = 1; const f = document.createElement('iframe'); \
+             f.src = '/sign-in/passkey-site?onload=1'; document.body.append(f); return true; }",
+            )
+            .await;
+            let framed = "()=>{ try { return document.querySelector('iframe').contentWindow.__phantabPasskeys.read(); } \
+            catch (e) { return null; } }";
+            for _ in 0..50 {
+                if r.eval_main(framed).await["pending"] == json!(1) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(r.eval_main(framed).await["loading"], json!(1), "the frame asked as it loaded");
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.requests().len(), 0);
+            assert_eq!(
+                r.eval_main("()=>window.kept ?? null").await,
+                json!(1),
+                "the page was not opened again"
+            );
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!("a passkey page a form's POST showed is not opened again, even when it asks as it loads", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main(&submit("/post/topasskey?onload=1")).await;
+        r.wait_loaded("/post/topasskey").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(cx.posts().len(), 1, "the form was sent once, and its page never loaded again");
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey page a redirect brought after a form's POST is opened again and signs in", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main(&submit("/redirect?status=303&to=%2Fsign-in%2Fpasskey-site%3Fonload%3D1")).await;
+        r.wait_loaded("/sign-in/passkey-site").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        assert_eq!(cx.requests().len(), 1);
+        assert_eq!(cx.posts().len(), 1, "the form was sent once");
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey reload that lands elsewhere is the owner's wall", async {
+        // The address the page shows now redirects (a step that expired): nothing is observed there.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?onload=1")).await;
+        r.eval_main(
+            "()=>{ history.replaceState(null, '', '/redirect?to=%2Fsign-in%2Flanded'); return true; }",
+        )
+        .await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 1);
+        cx.lane.close(&r).await;
+    });
+
+    case!("a command provider that does not release passkeys is never asked for one", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        assert_eq!(cx.sign(&r).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/passkey-site", ""]));
+        cx.lane.close(&r).await;
+    });
+
+    case!(
+        "with saved passkeys off (guardrails light or full) the wall is handed over, nothing asked",
+        async {
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let off = keyed.without_passkeys();
+            let r = cx.lane.open_counted("a", &key_site).await;
+            assert_eq!(cx.sign_on(&off, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.requests().len(), 0);
+            assert_eq!(r.eval_main(said).await, json!(["/sign-in/passkey-site", ""]));
+            cx.lane.close(&r).await;
+        }
+    );
 
     case!("A->C->A framing names C to the provider", async {
         cx.fx.reset();
@@ -992,7 +1640,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             let signed = cx.sign(&r).await;
             cx.echoed(&r, &signed).await;
             cx.lane.close(&r).await;
-            let forms = fixture_leak_forms();
+            let forms = [fixture_leak_forms(), passkey_leak_forms()].concat();
             let results = cx.seen.results.lock().unwrap().join("\n");
             assert!(find_leak(&results, &forms).is_none(), "tool results hold a value");
             let mut searched = 0;

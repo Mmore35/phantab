@@ -17,8 +17,8 @@ use super::host::{Host, Phase, SignInRecord};
 use super::label::{Echoed, Outcome, label, reason};
 use super::options::{debug_logging_on, ms};
 use super::page::{
-    AIM_AT, BLANK, BLANK_INPUTS, CONTROL, FILL_FIELDS, FIND_SIGN_IN, HREF, INPUT_SEEN, LANDED, READ_INPUTS,
-    REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
+    AIM_AT, BLANK, BLANK_INPUTS, CONTROL, FILL_FIELDS, FIND_SIGN_IN, HOLDS, HREF, INPUT_SEEN, LANDED,
+    READ_INPUTS, REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
 };
 use super::passkey;
 use super::provider::Answer;
@@ -35,6 +35,8 @@ use crate::sign_in_guard::{
     GuardError, account_stopped, host_stopped, now_millis, over_limit, read_guard, record_send, stop_account,
 };
 use crate::util::truthy;
+
+mod with_passkey;
 
 /// What fails inside `run` without a label of its own (a URL the URL parser rejects, a guard entry of
 /// the wrong shape). `signIn` answers it `failed` / `error`.
@@ -85,6 +87,17 @@ struct Scan {
     unread: usize,
     main_read: bool,
     captcha: bool,
+    /// A frame with a card field sits where the chosen frame's sign-in types ([`card_frame_inside`]).
+    /// `None` where that could not be read.
+    card_frame: Option<bool>,
+}
+
+impl Scan {
+    /// Every frame answered, and so did the question about a card frame. A scan that is not whole
+    /// says nothing either way: the call answers `not-ready`, never a refusal.
+    fn whole(&self) -> bool {
+        self.unread == 0 && self.card_frame.is_some()
+    }
 }
 
 /// Whether a frame is detached now (a frame the page no longer knows is).
@@ -189,8 +202,49 @@ async fn captcha_walls(page: &Page, frame: &FrameInfo, main: &FrameId) -> bool {
     shows && !solved
 }
 
+/// Whether a frame with a card field sits where `chosen`'s sign-in types or presses. A payment
+/// provider keeps its card field in an `<iframe>` inside the checkout's `<form>`, and the form's own
+/// document then shows no card field at all. The frame is asked for a card field anywhere in its
+/// document (`cardAny`), not for one in the forms a sign-in there would touch (`cards`): seen from the
+/// form above, the whole frame is its card field, and a provider that keeps a receipt-email form
+/// beside the card fields reports `cards` false. The chosen frame's sign-in object answers for the
+/// frame's element in its document ([`HOLDS`]; for a frame further down, the frame above it there). A
+/// frame beside the form, or anywhere outside the chosen frame, does not count: sign-in types nothing
+/// there (the guard rule, CONTRIBUTING.md). `None` where a frame's place could not be read
+/// ([`holds_answer`]): neither inside nor clear.
+async fn card_frame_inside(page: &Page, reports: &[Arc<Found>], chosen: &Found) -> Option<bool> {
+    let mut answered = true;
+    for x in reports.iter().filter(|x| x.frame != chosen.frame && flag(&x.report, "cardAny")) {
+        let mut child = Some(x.frame.clone());
+        for _ in 0..32 {
+            let up = child.as_ref().and_then(|f| page.frame_info(f)).and_then(|i| i.parent);
+            if up.is_none() || up.as_ref() == Some(&chosen.frame) {
+                child = child.filter(|_| up.is_some());
+                break;
+            }
+            child = up;
+        }
+        let Some(child) = child else { continue };
+        let args = vec![Arg::Handle(&chosen.handle)];
+        match holds_answer(page.frame_element_evaluate_with(&child, HOLDS, args).await) {
+            Some(true) => return Some(true),
+            Some(false) => {}
+            None => answered = false,
+        }
+    }
+    answered.then_some(false)
+}
+
+/// What one [`HOLDS`] ask said: inside the form or not. `None` for a failed ask, a frame element that
+/// is gone, or an answer that is no yes or no. That is a page still moving, so the call answers
+/// `not-ready`; counting it as inside would refuse a plain sign-in as `card-fields` on a slow machine.
+fn holds_answer(said: Result<Option<Value>, CdpError>) -> Option<bool> {
+    said.ok().flatten().as_ref().and_then(Value::as_bool)
+}
+
 /// `scan(r,engine)`. `None` where the scan cannot be read.
 async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
+    let began = Instant::now();
     if r.detached() {
         let _ = r.recover().await;
     }
@@ -216,13 +270,30 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
     let captcha = walls.into_iter().any(|wall| wall);
     let reports: Vec<Arc<Found>> = results.iter().flatten().flatten().cloned().collect();
     let pick = |name: &str| reports.iter().find(|x| flag(&x.report, name)).cloned();
-    let chosen = pick("password").or_else(|| pick("code")).or_else(|| pick("username")).or_else(|| {
-        reports
-            .iter()
-            .find(|x| x.report.get("wall").and_then(Value::as_str) == Some("field-not-editable"))
-            .cloned()
-    });
+    // A sign-up widget in one frame and the sign-in form in another: the frame whose form is a
+    // sign-in comes first, wherever it sits. With none, the first password frame says why not.
+    let signs_in = |x: &&Arc<Found>| flag(&x.report, "password") && not_a_sign_in(&x.report).is_none();
+    let chosen = reports.iter().find(signs_in).cloned();
+    let chosen =
+        chosen.or_else(|| pick("password")).or_else(|| pick("code")).or_else(|| pick("username")).or_else(
+            || {
+                reports
+                    .iter()
+                    .find(|x| x.report.get("wall").and_then(Value::as_str) == Some("field-not-editable"))
+                    .cloned()
+            },
+        );
+    // After the reads, since it asks about the chosen frame: nothing at all unless another frame has a
+    // card field, and then what is left of 3.7 s since the scan began (its callers allow 4 s), 700 ms
+    // at least. Unanswered is `None`, which the callers answer `not-ready`: a limit is a budget, and
+    // an ask that ran out of time has not found a card field.
+    let left = (began + ms(3700)).saturating_duration_since(Instant::now()).max(ms(700));
+    let card_frame = match &chosen {
+        Some(c) => timeout(left, card_frame_inside(&page, &reports, c)).await.unwrap_or(None),
+        None => Some(false),
+    };
     Some(Scan {
+        card_frame,
         unread: results.iter().filter(|x| x.is_none()).count(),
         main_read: results.first().is_some_and(|x| x.as_ref().is_some_and(Option::is_some)),
         reports,
@@ -232,22 +303,38 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
     })
 }
 
-/// `refusal(s)`: why this is not a page to sign in on, checked in a fixed order.
-fn refusal(s: &Scan) -> Option<Outcome> {
+/// What one frame's own fields say against a sign-in there: a card field, a new password, or two
+/// password fields. Read from the frame sign-in fills and no other (the guard rule, CONTRIBUTING.md):
+/// sign-in types into one frame, so a sign-up widget or a payment provider's card frame beside it
+/// receives nothing. A card frame inside the form it fills is [`card_frame_inside`]'s.
+fn not_a_sign_in(report: &Value) -> Option<&'static str> {
+    if flag(report, "cards") {
+        return Some("card-fields");
+    }
+    if flag(report, "newPassword") {
+        return Some("new-password");
+    }
+    let count = report.get("passwordCount").and_then(Value::as_f64);
+    count.is_some_and(|n| n >= 2.0).then_some("two-passwords")
+}
+
+/// `refusal(s)`: why this is not a page to sign in on, checked in a fixed order. Other frames count
+/// only for what stops the whole page: a human check, or a passkey ask when no frame has a field.
+/// `refuses_pay` is [`Host::refuses_pay`]: with it, a form whose sign-in button also reads as checking
+/// out is no sign-in. One whose button names a payment carries `refuse` in its report and is none at
+/// any setting.
+fn refusal(s: &Scan, refuses_pay: bool) -> Option<Outcome> {
     let any = |name: &str| s.reports.iter().any(|x| flag(&x.report, name));
-    if any("cards") {
+    let chosen = s.chosen.as_ref().map(|c| &c.report);
+    if let Some(why) = chosen.and_then(not_a_sign_in) {
+        return Some(Outcome::with("not-a-sign-in", why));
+    }
+    if s.card_frame == Some(true) {
         return Some(Outcome::with("not-a-sign-in", "card-fields"));
     }
-    if any("newPassword") {
-        return Some(Outcome::with("not-a-sign-in", "new-password"));
+    if refuses_pay && chosen.is_some_and(|c| flag(c, "pays")) {
+        return Some(Outcome::with("not-a-sign-in", "pay-button"));
     }
-    // `reduce((n,x)=>n+x.report.passwordCount,0)>=2`; a missing count makes the sum NaN, never >= 2.
-    let count: Option<f64> =
-        s.reports.iter().map(|x| x.report.get("passwordCount").and_then(Value::as_f64)).sum();
-    if count.is_some_and(|n| n >= 2.0) {
-        return Some(Outcome::with("not-a-sign-in", "two-passwords"));
-    }
-    let chosen = s.chosen.as_ref().map(|c| &c.report);
     if let Some(why) = chosen.and_then(|c| word(c, "refuse")) {
         return Some(Outcome { reason: why, ..Outcome::of("not-a-sign-in") });
     }
@@ -598,7 +685,7 @@ async fn observe(
     let early = replaced && !recovered && r.page().main_frame().is_ok_and(|main| main == found.frame);
     let next = settle(r, stop, recovered, early, t.quiet_ms).await;
     let Some(next) = next else { return Outcome::of("unknown") };
-    let refused = refusal(&next);
+    let refused = refusal(&next, host.refuses_pay());
     // What the page asks for next is a passkey: by its words, or by a request waiting for an answer.
     // Neither is a submit to report as done.
     if refused.as_ref().is_some_and(is_passkey_wall) || passkey::waiting(&r.page()).await {
@@ -705,9 +792,9 @@ pub(super) async fn top_href(r: &dyn SignInRecord) -> Option<Value> {
 }
 
 /// `reread`: the handles die with a re-attach and nothing has gone out yet, so read again.
-async fn reread(r: &dyn SignInRecord, found: &mut Arc<Found>, read_at: &mut u64) -> bool {
+async fn reread(host: &dyn Host, r: &dyn SignInRecord, found: &mut Arc<Found>, read_at: &mut u64) -> bool {
     let Some(again) = timeout(ms(4000), scan(r)).await.ok().flatten() else { return false };
-    if !again.main_read || refusal(&again).is_some() {
+    if !again.main_read || again.card_frame.is_none() || refusal(&again, host.refuses_pay()).is_some() {
         return false;
     }
     let Some(chosen) = again.chosen.clone() else { return false };
@@ -775,7 +862,7 @@ async fn fill_and_click(
     }
     let report = asked.report;
     let asking = json!({ "href": report.get("href"), "ancestors": report.get("ancestors"), "action": report.get("action") });
-    if (r.detached() || r.detaches() != *read_at) && !reread(r, found, read_at).await {
+    if (r.detached() || r.detaches() != *read_at) && !reread(host, r, found, read_at).await {
         return Some(Outcome::of("not-ready"));
     }
     if top_href(r).await.as_ref() != Some(asked.top) {
@@ -796,7 +883,7 @@ async fn fill_and_click(
         while r.detaches() == *read_at && Instant::now() < end {
             sleep(ms(25)).await;
         }
-        if r.detaches() != *read_at && reread(r, found, read_at).await && host.mark_fill(r).await {
+        if r.detaches() != *read_at && reread(host, r, found, read_at).await && host.mark_fill(r).await {
             filled = fill(found, &asking, values).await;
         }
     }
@@ -969,17 +1056,17 @@ async fn hover_first(page: &Page, found: &Found, x: f64, y: f64) {
 async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant) -> Result<Outcome, Thrown> {
     let options = host.options();
     let (t, allow_loopback) = (options.times(), options.allow_loopback());
-    let guard_file = host.guard_file();
+    let (guard_file, refuses_pay) = (host.guard_file(), host.refuses_pay());
     let mut s = timeout(ms(8000), scan(r)).await.ok().flatten();
-    if s.as_ref().is_some_and(|s| s.unread > 0) {
+    if s.as_ref().is_some_and(|s| !s.whole()) {
         sleep(ms(1000)).await;
         s = timeout(ms(8000), scan(r)).await.ok().flatten();
     }
-    let Some(mut s) = s.filter(|s| s.main_read && s.unread == 0) else { return Ok(Outcome::of("not-ready")) };
+    let Some(mut s) = s.filter(|s| s.main_read && s.whole()) else { return Ok(Outcome::of("not-ready")) };
     // A form drawn by script, or in a frame still loading, arrives after the page says it has loaded.
     let stop = start + ms(t.find_ms);
     while s.chosen.is_none()
-        && !refusal(&s).is_some_and(|x| x.status.starts_with("wall"))
+        && !refusal(&s, refuses_pay).is_some_and(|x| x.status.starts_with("wall"))
         && Instant::now() < stop
     {
         sleep(ms(300)).await;
@@ -987,7 +1074,11 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
             s = again;
         }
     }
-    let refused = refusal(&s);
+    // The form arrived in a later read, and that read could not place a card frame.
+    if s.card_frame.is_none() {
+        return Ok(Outcome::of("not-ready"));
+    }
+    let refused = refusal(&s, refuses_pay);
     // A passkey request already waiting (the page asked on load, or the agent clicked "Sign in with a
     // passkey"): filling the form under the owner's pop-up would only race him.
     let fillable =
@@ -1192,7 +1283,31 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         Ok(()) => Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED),
         Err(_) => Outcome::FAILED,
     };
+    // Any passkey wall (a login saved with a passkey alone, a page that asks for one on load, a second
+    // step after the password): first the saved passkey, where the host allows it (THREAT-MODEL SR-93),
+    // as the owner's password manager would answer it. `None` leaves the wall the owner's.
+    let outcome = if is_passkey_wall(&outcome) {
+        match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start)).await {
+            Ok(Some(o)) => o,
+            Ok(None) => outcome,
+            Err(Thrown) => Outcome::FAILED,
+        }
+    } else {
+        outcome
+    };
     let mut out = label(&outcome);
+    // A passkey wall on a page that offers another way in (Google's "Try another way", GitHub's "Use
+    // your authenticator app") is the agent's to go round: it takes that way with browser_act and calls
+    // again, which fills a password or a saved code. Handing the page to the owner would pause it
+    // under the very control the agent needs (false blockers, 2026-12-10). Only the flag and a literal
+    // leave, never the page's words (SR-39).
+    if is_passkey_wall(&outcome) && another_way(r.as_ref()).await {
+        if let Value::Object(m) = &mut out {
+            m.insert("anotherWay".into(), true.into());
+            m.insert("next".into(), ANOTHER_WAY.into());
+        }
+        return Ok(out);
+    }
     // A passkey is the owner's to give: the tab goes to him, as a verification hand-off of kind
     // `passkey`, and the result says what to tell him. Its `verification` field is the
     // hand-off's own report, the same as any call's, never page text.
@@ -1203,6 +1318,15 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         m.insert("verification".into(), v);
     }
     Ok(out)
+}
+
+/// The `next` of a passkey wall whose page offers another way in.
+pub(crate) const ANOTHER_WAY: &str = "The site asks for a passkey phantab cannot give, and the page offers another way to sign in. Take it with browser_act (a control such as \"Try another way\", \"Use your password\" or \"Use your authenticator app\"), then call browser_sign_in on this page again: it fills a password or a saved code. Only if no other way can be done here, hand the page to the owner with browser_show.";
+
+/// Whether a frame of the page beside a passkey wall shows a control that signs in another way
+/// (`otherWay`, `signin_find.js`). A page that cannot be read offers none: the wall stays the owner's.
+async fn another_way(r: &dyn SignInRecord) -> bool {
+    scan(r).await.is_some_and(|s| s.reports.iter().any(|x| flag(&x.report, "otherWay")))
 }
 
 #[cfg(test)]
@@ -1237,6 +1361,35 @@ mod tests {
             let out = unpressed(&e);
             assert_eq!((out.status, out.reason), ("not-ready", None), "{e}");
         }
+    }
+
+    #[test]
+    fn an_unanswered_card_frame_ask_is_not_ready_never_a_card_field() {
+        assert_eq!(holds_answer(Ok(Some(json!(true)))), Some(true));
+        assert_eq!(holds_answer(Ok(Some(json!(false)))), Some(false));
+        for said in [
+            Ok(None),
+            Ok(Some(json!(null))),
+            Ok(Some(json!("true"))),
+            Err(CdpError::Timeout { method: "Runtime.callFunctionOn".into() }),
+            Err(CdpError::ContextDestroyed),
+        ] {
+            assert_eq!(holds_answer(said), None);
+        }
+        let scan = |card_frame| Scan {
+            reports: Vec::new(),
+            chosen: None,
+            at: 0,
+            unread: 0,
+            main_read: true,
+            captcha: false,
+            card_frame,
+        };
+        assert!(scan(Some(false)).whole() && scan(Some(true)).whole());
+        assert!(!scan(None).whole(), "an unanswered ask left the scan whole");
+        let reason = |s: &Scan| refusal(s, true).and_then(|o| o.reason);
+        assert_eq!(reason(&scan(Some(true))), Some("card-fields"));
+        assert_eq!(reason(&scan(None)), Some("no-field"), "an unanswered ask read as a card field");
     }
 
     #[test]

@@ -25,13 +25,19 @@ impl Drop for Restore {
 /// Longest line read, in bytes: far past any master password, short of an unbounded paste.
 const MAX_LINE: usize = 4096;
 
-pub(crate) fn read_hidden_line() -> std::io::Result<Zeroizing<String>> {
+/// Standard input's terminal settings, or `Unsupported` when it is not a terminal. It changes nothing.
+pub(crate) fn terminal_input() -> std::io::Result<libc::termios> {
     // SAFETY: termios is plain old data; an all-zero value is a valid out-parameter for tcgetattr.
     let mut saved: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: fd 0 and a live out-parameter; a non-terminal makes the call fail.
     if unsafe { libc::tcgetattr(0, &raw mut saved) } != 0 {
         return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "standard input is not a terminal"));
     }
+    Ok(saved)
+}
+
+pub(crate) fn read_hidden_line() -> std::io::Result<Zeroizing<String>> {
+    let saved = terminal_input()?;
     let restore = Restore(saved);
     let mut hidden = saved;
     hidden.c_lflag &= !(libc::ECHO | libc::ECHONL | libc::ICANON | libc::ISIG | libc::IEXTEN);

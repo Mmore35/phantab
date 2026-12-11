@@ -78,6 +78,14 @@ pub trait Host: Send + Sync {
     fn bitwarden_dir(&self) -> PathBuf {
         self.guard_file().with_file_name("bitwarden")
     }
+    /// Whether sign-in refuses a form whose sign-in button also reads as checking out (a store's "Sign
+    /// in and check out"), before anything is filled: the `guardrails` setting's `light` and `full`
+    /// (`docs/GUARDRAILS.md`). At parity it presses the button, as the agent could with a click. A
+    /// button that names a payment ("Pay now", "Log in and pay now") is refused whatever this answers.
+    /// A host with no setting (a test's) keeps the default and refuses.
+    fn refuses_pay(&self) -> bool {
+        true
+    }
     /// `engine.options` as sign-in reads them.
     fn options(&self) -> Options;
     /// The service's queue (`engine.serialize`).
@@ -113,6 +121,12 @@ pub trait Host: Send + Sync {
     /// tools (a test's) keeps the default.
     async fn mark_fill(&self, _record: &dyn SignInRecord) -> bool {
         true
+    }
+    /// Whether a passkey wall may first be signed in with a saved passkey the provider releases
+    /// (README § When a site wants your passkey; THREAT-MODEL SR-93). Off by default: the wall goes to
+    /// the owner.
+    fn passkeys(&self) -> bool {
+        false
     }
 }
 

@@ -65,9 +65,9 @@ has the test and the recorded runs, so you can run it yourself.
   unchanged fields left out. phantab never turns on Chrome's audit event stream, and turns on its
   network and console streams, most of a heavy page's protocol traffic, only for a page whose agent
   asks for them with the developer tools (below).
-- **It knows when to stop.** Human checks and passkeys are never answered for you: phantab shows you
-  the page and waits. Optional guardrails ask for your confirmation before payments, password changes
-  and deletions.
+- **It knows when to stop.** Human checks are never answered for you, nor passkeys outside your vault:
+  phantab shows you the page and waits. Optional guardrails ask for your confirmation before payments,
+  password changes and deletions.
 - **Passwords stay out of the conversation.** `browser_sign_in` fills a saved login from Bitwarden or
   your own provider command, and the agent never sees the password. `browser_sign_up` makes a new
   account's password, saves it in Bitwarden and types it in, unseen too.
@@ -138,6 +138,13 @@ No Rust or Node needed, no admin rights; everything stays in your user folder.
 Step-by-step guides, including what the install says when Windows or macOS blocks an unsigned
 program: `docs/INSTALL-WINDOWS.md` (Windows) and `docs/INSTALL-MAC.md` (macOS).
 
+**Updating.** `phantab update` installs the latest release when it is newer, and the running service
+hands its pages over to it, so no agent loses its page. It needs the GitHub CLI (`gh`), signed in, and
+installs a bundle only after checking GitHub's digest, the `.sha256` and the release workflow's build
+attestation. It prints one line of JSON (`current`, `updated`, `pending`, `skipped` or `error`), so you
+can run it by hand or from any scheduler: `docs/INSTALL-WINDOWS.md` § 5. An install from before
+`phantab update` existed is updated by hand once.
+
 ## Install from source
 ```
 cargo build --release --locked
@@ -205,6 +212,10 @@ The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_page
 `browser_screenshot`, `browser_close`, `browser_sign_in` and `browser_sign_up`, and three developer
 tools when you turn them on (below). Each tool describes itself to the agent.
 
+A snapshot holds at most 18,000 characters of text and 180 controls. A page with more says so and
+where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or `elementsFrom` reads
+the next part, so an agent can read a long page to its end.
+
 Results can be files. `browser_screenshot` takes a PNG or JPEG of the view, the full page or one
 element, at a view size of your choosing (390 wide for a phone), and with `path` saves it there and
 answers only the path and size, so an image costs the agent no tokens. `browser_snapshot` with `path`
@@ -264,9 +275,9 @@ a page it reads, it can do as you, on every site you are signed in to. Read this
   content scripts and nothing a web page can message. It is loaded unpacked, so Chrome does not review
   or update it; you install each version yourself.
 - **What it protects.** The service listens only on 127.0.0.1, behind a random token; saved logins are
-  filled without the agent ever seeing a password; human checks and passkeys are left to you. The full
-  model, its open risks included, is `docs/THREAT-MODEL.md`; a security audit and its open findings are
-  in `docs/SECURITY-AUDIT-2026-11.md`. Report a vulnerability privately: `SECURITY.md`.
+  filled without the agent ever seeing a password; human checks, and passkeys not saved in your vault,
+  are left to you. The full model, its open risks included, is `docs/THREAT-MODEL.md`; a security audit
+  and its open findings are in `docs/SECURITY-AUDIT-2026-11.md`. Report a vulnerability privately: `SECURITY.md`.
 
 ## When a site asks if you're human
 The page pops up after a few seconds so you can do the check, and hides itself once it clears. The agent
@@ -291,9 +302,22 @@ pages; they neither stop a sign-in nor pop the page up. A check you have solved 
 page, so once its own response field is filled the sign-in goes on.
 
 ## When a site wants your passkey
-A sign-in that meets a passkey request shows you the page at once, and the agent tells you in one line.
+With `guardrails` at `parity` (the default), a sign-in that meets a passkey request and finds that
+passkey saved in your vault uses it, for that site and that one sign-in, and takes it out of Chrome again
+straight after. Your vault unlock stands in for Windows Hello or Touch ID there (`docs/THREAT-MODEL.md`
+SR-93). A request the page made as it loaded is answered by loading the page once more; one it made
+later, or on a page a form sent, cannot be answered without throwing the page away, so that one is
+yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
+`guardrails` at `light` or `full`) it shows you the page at once, and the agent tells you in one line.
 Confirm it in the pop-up (Bitwarden, Windows Hello or Touch ID); the page hides itself again once the site has
-its answer, and the agent goes on. phantab never answers a passkey request itself.
+its answer, and the agent goes on. Only a passkey saved in your vault is ever used for you: Windows
+Hello, your phone or a security key answer only when you confirm them. A page that asks for a passkey
+and also offers another way in ("Try another way", "Use your password", "Use your authenticator app")
+is not shown to you: the answer says `anotherWay: true`, and the agent takes that way and calls sign-in
+again, which fills the password or a saved code. A page that only offers to set up a passkey or
+two-step verification, with a control that goes on without it, is no passkey ask at all: the agent
+skips it. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
+does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
 
 ## When an agent makes an account for you
 Ask it to, and it fills in the form; phantab makes the password, saves it in your Bitwarden first, then
@@ -348,14 +372,14 @@ words from the lists below: nothing a page or a password manager wrote reaches t
 | Status | What it means | What the agent does next |
 |---|---|---|
 | `submitted` | The login was typed and sent, and what the page shows next is not a sign-in step phantab can go on with. It may be the signed-in page, or a human check. | Read the page to see where it landed; the answer ends with its snapshot. phantab never claims "signed in". |
-| `next-step` | It was sent, and the page now asks for the next part: a password after the email, or a code. | Call `browser_sign_in` again. The answer ends with the page's snapshot. |
+| `next-step` | It was sent, and the page now asks for the next part: a password after the email, or a code. | Call `browser_sign_in` again, whatever the next step asks (its `next` says so). The answer ends with the page's snapshot. |
 | `still-asking` | The password was sent and the page asks for it again. The site most likely rejected it. | Stop and tell the owner. Do not retry. |
 | `unknown` | It was sent, and phantab could not tell what the page did. | Read the page before anything else. |
-| `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | Show the owner the page (`browser_show`), or tell them. |
+| `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | With `anotherWay: true` (a passkey ask on a page that offers another way in), take that way with `browser_act` and call again, as its `next` says. Otherwise show the owner the page (`browser_show`), or tell them. |
 | `not-a-sign-in` | The page is not a sign-in form. The reason says why. | With `next: browser_sign_up`, call that. Otherwise carry on by hand or tell the owner. |
 | `not-ready` | The page was still loading or moved during the call. Nothing was sent. | Wait for the page, then call again. |
 | `none` | No saved login matches this site, or none of them has the name given in `account`. | Tell the owner. Never guess a password. |
-| `ambiguous` | More than one saved login matches; `count` says how many. | Ask the owner which, then call again with `account` set to its username (the email he signs in with) or its exact item name. |
+| `ambiguous` | More than one saved login matches; `count` says how many. | Call again with `account`: the login's username (the e-mail it signs in with) or its exact name in the vault. Its `next` says so. Ask the owner only when nothing in the task tells which. |
 | `refused` | The page or the login failed a safety check: a page not on HTTPS, a form phantab cannot trace, a login the password manager asks its own password for, a login other than the one this page already used, or a script (`browser_evaluate`) that ran on the page after the provider was asked. | Tell the owner. |
 | `ask-first` | The owner listed this site as one to be asked about first. | Ask the owner. |
 | `locked` | The password manager is locked. | Ask the owner to unlock it, then call again. |
@@ -374,7 +398,7 @@ Reasons, by status:
 
 | Status | Reason | What it means |
 |---|---|---|
-| `wall` | `passkey` | The site asks for a passkey. Only the owner can give one. |
+| `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. |
 | `wall` | `code-not-saved` | The page asks for a one-time code and the saved login holds no authenticator key. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |
@@ -383,8 +407,9 @@ Reasons, by status:
 | `wall` | `form-posts-elsewhere` | The form sends to a site the saved login is not for. |
 | `wall` | `form-posts-in-the-clear` | The form would put the login in the address (a GET form). |
 | `wall` | `field-not-editable` | The password field cannot be typed into. |
-| `not-a-sign-in` | `new-password`, `two-passwords`, `sign-up` | The form asks for a new password, or its button reads as signing up, subscribing or resetting a password. The answer adds `next: browser_sign_up`. |
-| `not-a-sign-in` | `card-fields`, `pay-button` | The form takes a card or pays. |
+| `not-a-sign-in` | `new-password`, `two-passwords`, `sign-up` | The form asks for a new password, or its button reads as signing up, subscribing or resetting a password. The answer adds `next: browser_sign_up`. For a form with a password field, a sign-up form elsewhere on the page or in another frame does not count. |
+| `not-a-sign-in` | `card-fields` | The form sign-in would fill takes a card; a payment provider's card frame inside that form is its card field, wherever the card fields sit in that frame's page. A card form elsewhere on the page, or a provider's frame beside the form, does not count: sign-in never types into it. |
+| `not-a-sign-in` | `pay-button` | The form's button names a payment ("Pay now", "Place order", "Log in and pay now"), or checks out and says nothing of signing in ("Checkout"). A sign-in button whose only pay word is "check out" ("Sign in and check out") is refused only with `guardrails` `light` or `full`; at `parity` sign-in presses it, as the agent could. |
 | `not-a-sign-in` | `not-sign-in-step` | A lone text field that does not look like a sign-in's first step. |
 | `not-a-sign-in` | `no-field` | The page has no field to sign in with. |
 | `stopped` | `rejected` | An earlier sign-in with this account ended `still-asking`. The owner lifts it with `phantab sign-in-clear <host>`. |
@@ -395,6 +420,18 @@ Reasons, by status:
 | `failed` | `blank-unconfirmed` | phantab could not confirm that an earlier call's value was cleared from this page. Each call on the page tries the clearing again, and the page is held until it is clear: call again in a moment, or open a new page. |
 | `failed` | `debug-logging` | Debug logging is on, which could print a typed value, so phantab fills nothing. |
 | `failed` | `error` | Anything else. |
+
+phantab reads a form's buttons ("Sign in", "Next", "Sign up", "Continue with …", "Forgot password")
+in English, Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese and
+Korean. In another language a password form with one submit button is still sent; one with several
+buttons ends in `no-clear-submit`, and a username-only first step in `not-sign-in-step`.
+`browser_sign_up` reads the same languages to tell a sign-up form from a sign-in form, and both read
+a button that pays ("Pagar ahora", "Kauf bestätigen", 「购买」) in them. The lists hold each language's
+usual words, not every form of them: a wording they miss is read as a language phantab does not
+know. German "Anmelden" is the word on a sign-in button, on a newsletter's and on a sign-up's: a
+lone e-mail box under it is taken for a sign-in step, as one under "Submit" is, and
+`browser_sign_up` answers `sign-in-form` for a sign-up form with one password box whose button says
+"Jetzt anmelden".
 
 `browser_sign_up` shares `not-ready`, `no-provider`, `ask-first`, `locked`, `provider-failed`,
 `refused`, `ambiguous`, `busy`, `stopped`, `owner-has-page` and `failed`. Three of them differ there:
@@ -432,7 +469,9 @@ and talks to the native program over Chrome's native messaging; the phantab serv
 127.0.0.1, behind a random token. The full path is in `docs/ARCHITECTURE.md`.
 
 **Will agent windows get in my way?** No. Agent pages open in hidden windows and never take focus. A
-page shows itself when it needs you for a check or a passkey, and you can take any page over yourself.
+page shows itself when it needs you for a check or a passkey: on Windows its window comes up above your
+other windows without taking your keyboard, and if something you use still covers it, its taskbar button
+flashes. You can take any page over yourself.
 
 **Which agents and clients does it work with?** Any MCP client over stdio. The installer sets up
 Claude Code and Codex; for others, point the client at `phantab mcp` (§ Connect your agent).
@@ -440,6 +479,12 @@ Claude Code and Codex; for others, point the client at `phantab mcp` (§ Connect
 **Can I use it for scraping or data extraction?** It reads pages as text an agent can act on, so an
 agent can collect data from pages it can reach in your browser, including ones behind your login. Keep
 to each site's terms. For large crawls of public pages, a headless crawler is a better tool.
+
+**A call failed because the bridge disconnected. What happened?** The extension brings the link back by
+itself, usually within a minute; until then a call fails at once and says when and why the link
+dropped. `phantab.log` in the runtime folder (`%LOCALAPPDATA%\phantab` on Windows) keeps each link up
+and down with its reason, each new extension worker, and each call that ran out of time. It holds no
+page address or content, and it is cut to the last 256 KB or so, with one older file `phantab.log.1`.
 
 **Does it work with Edge, Brave or Firefox?** It is built and tested for Google Chrome 125 or later.
 Other browsers are not supported.

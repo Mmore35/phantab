@@ -248,7 +248,8 @@ fn every_file(dir: &Path, since: std::time::SystemTime, out: &mut Vec<(PathBuf, 
             {
                 every_file(&path, since, out);
             }
-        } else if meta.len() < 4 << 20
+        } else if meta.is_file()
+            && meta.len() < 4 << 20
             && meta.modified().is_ok_and(|m| m >= since)
             && let Ok(bytes) = std::fs::read(&path)
         {
@@ -261,6 +262,8 @@ fn every_file(dir: &Path, since: std::time::SystemTime, out: &mut Vec<(PathBuf, 
 /// no temp path of its own, so anything it left there would be a new entry. Older entries are other
 /// programs': a browser profile there changes its files the whole time, and walking every file changed
 /// since had this test read over 10 GB and never end on a machine running other gates beside it.
+/// Both walkers read regular files only: `read` on a FIFO another program made in the temp folder waits
+/// for a writer that may never come, and a link is not followed (it is the entry's own metadata).
 fn new_in_temp(since: std::time::SystemTime, out: &mut Vec<(PathBuf, String)>) {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
     for entry in entries.flatten() {
@@ -274,7 +277,8 @@ fn new_in_temp(since: std::time::SystemTime, out: &mut Vec<(PathBuf, String)>) {
         let path = entry.path();
         if meta.is_dir() {
             every_file(&path, since, out);
-        } else if meta.len() < 4 << 20
+        } else if meta.is_file()
+            && meta.len() < 4 << 20
             && let Ok(bytes) = std::fs::read(&path)
         {
             out.push((path, String::from_utf8_lossy(&bytes).into_owned()));

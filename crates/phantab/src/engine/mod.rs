@@ -63,6 +63,9 @@ pub(crate) const PAGE_TEXT_LIMIT: usize = 300;
 #[derive(Debug, Default)]
 struct Creating {
     detached: Option<String>,
+    /// The tab ended without a detach to report (closed, or the owner pressed Cancel on Chrome's
+    /// debugging bar): nothing more is coming for an open waiting on a detach report.
+    gone: bool,
     /// The relay route of its page once attached (`c.transport`).
     route: Option<u64>,
 }
@@ -72,6 +75,11 @@ struct Creating {
 pub(crate) struct Check {
     verified: bool,
     last_error: Option<String>,
+    /// When and why the profile's link dropped, while it is down: a call then fails at once with it (#62).
+    link_down: Option<(String, String)>,
+    /// The extension worker of the profile's last link (its hello's `instance`): a link from another
+    /// one is a restarted worker.
+    worker: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -143,6 +151,8 @@ pub struct Engine {
     restoring: tokio::sync::watch::Sender<bool>,
     /// Set once this service has handed its pages over: no call runs on them after.
     handed: std::sync::atomic::AtomicBool,
+    /// `phantab.log` in the runtime folder: the link's ups and downs and the calls that ran out of time.
+    log: crate::event_log::EventLog,
 }
 
 impl std::fmt::Debug for Engine {
@@ -177,6 +187,11 @@ impl From<WindowError> for EngineError {
     fn from(e: WindowError) -> Self {
         EngineError(e.to_string())
     }
+}
+
+/// How a log line names `profile`: nothing for the usual one, " in <folder>" for another (SR-76).
+fn log_profile(profile: &str) -> String {
+    if profile == USUAL { String::new() } else { format!(" in {profile}") }
 }
 
 /// A `lastDisconnect` `d`, naming `profile` when it is not the usual one (SR-76).
@@ -243,6 +258,7 @@ impl Engine {
         options: crate::signin::Options,
     ) -> Arc<Self> {
         let mut events = setup.bridge.subscribe();
+        let log = crate::event_log::EventLog::in_dir(&setup.runtime);
         let engine = Arc::new_cyclic(|me| Self {
             me: me.clone(),
             setup,
@@ -252,6 +268,7 @@ impl Engine {
             routes: Mutex::default(),
             restoring: tokio::sync::watch::channel(false).0,
             handed: std::sync::atomic::AtomicBool::new(false),
+            log,
         });
         let weak = Arc::downgrade(&engine);
         tokio::spawn(async move {
@@ -292,7 +309,22 @@ impl Engine {
 
     fn on_event(&self, event: BridgeEvent) {
         match event {
-            BridgeEvent::Connect { profile, .. } => {
+            BridgeEvent::Connect { profile, version, instance } => {
+                let was = {
+                    let mut st = self.st();
+                    let check = Engine::check_mut(&mut st, &profile);
+                    check.link_down = None;
+                    check.worker.replace(instance.clone())
+                };
+                let new_worker = match was {
+                    Some(w) if w != instance => format!(", a new extension worker (was {w})"),
+                    _ => String::new(),
+                };
+                let version = version.as_deref().unwrap_or("of no stated version");
+                self.log.note(&format!(
+                    "link up{}: extension {version}, worker {instance}{new_worker}",
+                    log_profile(&profile)
+                ));
                 self.on_link_restore(&profile);
                 self.verify(&profile);
                 if *profile == *USUAL {
@@ -303,16 +335,20 @@ impl Engine {
             // the usual profile.
             BridgeEvent::Refused { profile, reason } => {
                 let profile = profile.unwrap_or_else(|| Arc::from(USUAL));
+                self.log.note(&format!("link refused{}: {reason}", log_profile(&profile)));
                 Engine::check_mut(&mut self.st(), &profile).last_error = Some(reason);
             }
             // Shared page IDs die with the link; the extension detaches its tabs and closes hidden agent
             // windows. Only that profile's: another profile's link and pages go on.
             BridgeEvent::Disconnect { profile, reason } => {
+                self.log.note(&format!("link down{}: {reason}", log_profile(&profile)));
                 let shared: Vec<Arc<Rec>> = {
                     let mut st = self.st();
-                    Engine::check_mut(&mut st, &profile).verified = false;
-                    st.last_disconnect =
-                        Some(in_profile(json!({ "at": iso_now(), "reason": reason }), &profile));
+                    let at = iso_now();
+                    let check = Engine::check_mut(&mut st, &profile);
+                    check.verified = false;
+                    check.link_down = Some((at.clone(), reason.clone()));
+                    st.last_disconnect = Some(in_profile(json!({ "at": at, "reason": reason }), &profile));
                     st.records.clone()
                 };
                 self.spare_gone(&profile, None);
@@ -353,6 +389,10 @@ impl Engine {
                 (Some(c), Some(m)) => {
                     c.detached = Some(m.clone());
                     c.route
+                }
+                (Some(c), None) => {
+                    c.gone = true;
+                    None
                 }
                 _ => None,
             };
@@ -631,6 +671,10 @@ impl PageService for Engine {
 
     async fn dispose(&self) -> EngineResult<()> {
         self.dispose_all().await
+    }
+
+    fn event_log(&self) -> Option<&crate::event_log::EventLog> {
+        Some(&self.log)
     }
 
     fn status(&self) -> Map<String, Value> {

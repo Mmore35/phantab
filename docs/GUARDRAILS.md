@@ -51,17 +51,28 @@ takes. Phantab reads the page only to decide; the refusal names the kind, never 
 It is a prompt for your word, not a wall. An agent can set `ownerConfirmed` without asking, and a page
 Phantab cannot read lets the step through (see § Gaps).
 
+`browser_sign_in` has no step of yours to wait on and takes no `ownerConfirmed`. A form whose button
+names a payment ("Pay now", "Place order", and "Log in and pay now" or "Sign in to buy" with them, or
+the same in the ten other languages sign-in reads) is never a sign-in: it answers `not-a-sign-in`,
+`pay-button` in every mode, and a form that takes a card answers `card-fields` in every mode. So does a
+button that only checks out ("Checkout", "Continue to checkout"): it says nothing of signing in. A
+sign-in button whose only pay word is "check out" (a store's "Sign in and check out", which opens the
+checkout and pays nothing) is a sign-in at `parity`, as the agent could press it with a click; with
+`light` or `full` it is refused as `pay-button` before the saved login is asked for.
+
 ## What each mode removes
 
 | Guardrail | `parity` | `light` | `full` |
 |---|---|---|---|
 | Sensitive-set confirmation (above), with every upload, dialog accept and move onto a page a form sent | off | on | on |
+| `browser_sign_in` refuses a sign-in button that also reads as checking out ("Sign in and check out") | off | on | on |
 | Sign-in send limits: 2 password sends an hour, 6 a day, per account | off | off | on |
 | Sign-in stops: an account stops after a rejected or unknown result, and a damaged guard file stops all, until `phantab sign-in-clear` | off | off | on |
 | `resume` on a shown tab waits for your handback (`ownerConfirmed` or the viewer's Return to agent) | off | off | on |
 | Recovering another session's orphaned page waits for `ownerConfirmed` | off | off | on |
 | Snapshots leave out what text fields hold (`value=`); a password's, and any field of a form that holds a new password, a card field, a code field or two password fields, is left out in every mode (THREAT-MODEL R8) | off | on | on |
 | Opening a closed allowed Chrome profile is left to you: Phantab waits 10 s for a window there instead of starting the profile with none (README § Another Chrome profile) | off | off | on |
+| A passkey wall goes to you even when the vault has a passkey for the site (README § When a site wants your passkey, THREAT-MODEL SR-93) | off | on | on |
 
 Removed outright: the tool description's "Honor user authorization for site actions". It was an
 instruction, not a mechanism; the sensitive set replaces it.
@@ -124,10 +135,6 @@ These are coordination and correctness. They protect your own work, not you from
 
 Follow-ups, each its own change:
 
-- **The pay-button sign-in refusal.** `sign_in` will not press a submit button that reads as a payment.
-  It sits in `signin_find.js`, a page script shared by every mode, and lifting it alone
-  leaves the password filled then blanked. It moves behind the setting once the sign-in sweep (#10)
-  lands.
 - **HTTP(S) only.** `open` and `navigate` take only website URLs (no `file:`, `chrome:` or `javascript:`).
 
 ## Developer tools (`devTools`)

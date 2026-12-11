@@ -5,9 +5,9 @@
 //! `disconnect` over an in-memory session store, and that a stored key goes only to the `bw` it was made
 //! with.
 //!
-//! Each call here runs the fake within a 20 s budget. On a machine busy with other builds a run can
-//! outlast it and answer `busy`, or leave no time for a write's closing `bw sync`; run this file alone
-//! before taking such a failure for the change's.
+//! Each call here runs the fake within a 20 s budget, a sign-up's write within 45 s. On a machine busy
+//! with other builds a run can outlast it and answer `busy`; run this file alone before taking such a
+//! failure for the change's.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fmt::Write as _;
@@ -291,6 +291,7 @@ const ALLOWED: &[&str] = &[
     "BITWARDENCLI_APPDATA_DIR",
     "BW_NOINTERACTION",
     "BW_SESSION",
+    "NODE_USE_SYSTEM_CA",
 ];
 
 #[tokio::test]
@@ -299,6 +300,9 @@ async fn the_child_gets_a_small_environment() {
     f.control(&json!({}));
     assert_eq!(f.ask(vec!["password"]).await, json!({"status": "ok"}));
     for run in f.runs() {
+        // phantab's own: the one that has `bw` trust the system's certificate store.
+        let names = run["env"].as_array().unwrap();
+        assert!(names.iter().any(|n| n == "NODE_USE_SYSTEM_CA"), "{names:?}");
         for name in run["env"].as_array().unwrap() {
             let name = name.as_str().unwrap();
             // Windows may add its own per-process variables (`=C:` and the like) to every child.
@@ -547,6 +551,59 @@ async fn a_passkey_with_no_password_is_a_passkey_wall() {
     assert_eq!(f.ask(vec!["password"]).await["status"], "ok", "a saved password still signs in");
 }
 
+/// A `passkey` call gets the login's one saved passkey as the protocol carries it (THREAT-MODEL SR-93):
+/// a GUID id as its sixteen bytes, every binary field in standard base64 for CDP. Anything it cannot
+/// load is the owner's to give: `wall` / `passkey`. No password is fetched with it.
+#[tokio::test]
+async fn a_passkey_call_gets_the_one_saved_passkey() {
+    // A fixture-shaped key: id-ecPublicKey and prime256v1 in a short DER, no key any site would take.
+    let key = "MBMGByqGSM49AgEGCCqGSM49AwEH";
+    let saved = |counter: &str| {
+        json!({"credentialId": "00010203-0405-0607-0809-0a0b0c0d0e0f", "keyType": "public-key",
+            "keyAlgorithm": "ECDSA", "keyCurve": "P-256", "keyValue": key, "rpId": "site.test",
+            "userHandle": "BAU", "counter": counter, "discoverable": "true"})
+    };
+    let f = Fake::new();
+    let mut item = one_login();
+    item["login"]["fido2Credentials"] = json!([saved("0")]);
+    f.control(&json!({"items": [item]}));
+    let (label, got) = f.ask_with(&json!({}), &[PAGE], None, None, vec!["passkey"], 20_000).await;
+    assert_eq!(label, json!({"status": "ok"}));
+    let (account_key, pairs) = got.unwrap();
+    assert_eq!(account_key, key_of(ID1));
+    let pairs: std::collections::HashMap<_, _> = pairs.into_iter().collect();
+    assert_eq!(pairs.len(), 4, "only the passkey: {:?}", pairs.keys());
+    assert_eq!(pairs["passkey.credentialId"], "AAECAwQFBgcICQoLDA0ODw==");
+    assert_eq!(pairs["passkey.rpId"], "site.test");
+    assert_eq!(pairs["passkey.userHandle"], "BAU=");
+    assert_eq!(pairs["passkey.privateKey"], "MBMGByqGSM49AgEGCCqGSM49AwEH");
+    assert!(!f.commands().iter().any(|c| c == "get"), "no totp or item fetched: {:?}", f.commands());
+    assert!(!f.log_text().contains(key), "the key is not logged");
+
+    let wall = json!({"status": "wall", "reason": "passkey"});
+    let mut rsa = saved("0");
+    rsa["keyAlgorithm"] = json!("RSA");
+    let mut bad_id = saved("0");
+    bad_id["credentialId"] = json!("not-a-guid");
+    let mut no_key = saved("0");
+    no_key["keyValue"] = Value::Null;
+    for (credentials, want) in [
+        (json!([saved("3")]), wall.clone()),
+        (json!([saved("0"), saved("0")]), wall.clone()),
+        (json!([rsa]), wall.clone()),
+        (json!([bad_id]), wall.clone()),
+        (json!([no_key]), wall.clone()),
+        (json!([]), json!({"status": "none"})),
+        (Value::Null, json!({"status": "none"})),
+    ] {
+        let f = Fake::new();
+        let mut item = one_login();
+        item["login"]["fido2Credentials"] = credentials.clone();
+        f.control(&json!({"items": [item]}));
+        assert_eq!(f.ask(vec!["passkey"]).await, want, "{credentials}");
+    }
+}
+
 #[tokio::test]
 async fn bad_output_fails_and_a_slow_cli_is_busy() {
     for (fields, want) in [
@@ -714,18 +771,26 @@ fn copy_of_fake(dir: &Path) -> PathBuf {
     copy
 }
 
-/// Writes `bytes` over the program at `path`, waiting out a sharing violation (Windows error 32): an
+/// Puts `bytes` at `path` by writing a new file beside it and renaming that over the program. Writing
+/// over the program in place is the trap: on macOS arm64 the fake is a signed Mach-O, and the kernel
+/// can kill the next start of a signed file changed in place (the macOS gate once failed the reconnect
+/// below with "Could not run bw status"). The pin is the path and its SHA-256, so the new file at the
+/// same path is the same test. The rename waits out a sharing violation (Windows errors 5 and 32): an
 /// antivirus scan of the freshly written program, or the bw just run still being torn down, can hold
-/// it for a moment, and a write that lands then is refused.
+/// it for a moment.
 fn rewrite(path: &Path, bytes: &[u8]) {
+    let part = path.with_extension("part");
+    std::fs::write(&part, bytes).unwrap();
+    // A new file has no execute bit on unix: it takes the program's.
+    std::fs::set_permissions(&part, std::fs::metadata(path).unwrap().permissions()).unwrap();
     let until = Instant::now() + std::time::Duration::from_secs(20);
     loop {
-        match std::fs::write(path, bytes) {
+        match std::fs::rename(&part, path) {
             Ok(()) => return,
-            Err(e) if e.raw_os_error() == Some(32) && Instant::now() < until => {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && Instant::now() < until => {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            Err(e) => panic!("rewriting {}: {e}", path.display()),
+            Err(e) => panic!("renaming {} over {}: {e}", part.display(), path.display()),
         }
     }
 }
@@ -899,6 +964,46 @@ fn connect_refuses_to_run_without_a_terminal() {
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("terminal window"), "{err}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+    assert_eq!(f.commands(), Vec::<String>::new(), "no bw ran");
+}
+
+/// A Git Bash (mintty) window is a terminal to Rust and no console to Windows, which cannot read a hidden
+/// line from it. `connect` says so before its first question, with the command to run, and runs no `bw`:
+/// it used to take the owner's `yes` and fail at the password.
+#[cfg(windows)]
+#[tokio::test]
+async fn connect_in_a_window_that_is_no_console_stops_before_its_first_question() {
+    use tokio::io::AsyncWriteExt as _;
+    let f = Fake::new();
+    f.control(&json!({"status": "locked"}));
+    std::fs::write(
+        f.dir.path().join("config.json"),
+        json!({"signInProvider": provider(&json!({}))}).to_string(),
+    )
+    .unwrap();
+    // What mintty gives a program as standard input: a pipe with the name of an msys pseudo-terminal,
+    // which is how Rust's `is_terminal` knows one.
+    let name = format!(r"\\.\pipe\msys-{:016x}-pty0-from-master", std::process::id());
+    let mut ours = tokio::net::windows::named_pipe::ServerOptions::new().create(&name).unwrap();
+    let theirs = std::fs::File::open(&name).unwrap();
+    ours.connect().await.unwrap();
+    // The answer to the question it must not get to.
+    ours.write_all(b"yes\r\n").await.unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_phantab"))
+        .args(["bitwarden", "connect"])
+        .env("PHANTAB_RUNTIME", f.dir.path())
+        .stdin(theirs)
+        .output()
+        .unwrap();
+    drop(ours);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("Type yes"), "asked before it knew it could read the password: {err}");
+    assert!(err.contains("not a Windows console"), "{err}");
+    // On any line: a path that needs quotes gets a line for each shell.
+    let command = |line: &str| line.contains("phantab") && line.contains("bitwarden connect");
+    assert!(err.lines().any(command), "{err}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "");
     assert_eq!(f.commands(), Vec::<String>::new(), "no bw ran");
 }
@@ -1088,7 +1193,9 @@ impl Fake {
             username,
             ITEM_NAME,
             regenerate,
-            20_000,
+            // A write runs status, list, create or edit, get, then the closing sync, all inside this
+            // budget: 20 s left no time for the sync in a loaded full test run.
+            45_000,
         )
         .await
     }
