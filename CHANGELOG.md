@@ -92,6 +92,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   to set up a passkey or two-step verification with a control to go on without it (Atlassian's
   security screen) read as a passkey wall; it is now no wall, and a password that lands on it is
   `submitted`. `next-step` and `ambiguous` now carry a `next` saying what to call [77].
+- Tests: `verification`'s `a_check_that_clears_by_itself_never_pops_up` failed on the macOS runner
+  when the open's look ran past the detector's 300 ms budget, so the open reported no check. It now
+  takes the next call's report, as the link case does [78].
 
 ## 0.6.4 (2026-12-09)
 
