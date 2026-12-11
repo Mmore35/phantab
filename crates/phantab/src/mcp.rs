@@ -118,7 +118,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "sign_in",
-            "Sign in to the site on this page with its saved login, with no secret ever shown to you. url in place of pageId opens the page first, as browser_open does with its defaults, so opening a sign-in page and signing in is one call; the result starts with the opened page's line. Sign-in only: refuses sign-up and paying forms. Returns a status and never a secret; call again per step (next-step). Never claims signed-in: after submitted or next-step the result ends with the page's snapshot, as browser_snapshot shows it. account picks one saved login by its exact name when status is ambiguous. vault picks one of the owner's configured password managers by name; omit it to use them in the owner's order. Statuses: README.md of phantab.",
+            "Sign in to the site on this page with its saved login, with no secret ever shown to you. url in place of pageId opens the page first, as browser_open does with its defaults, so opening a sign-in page and signing in is one call; the result starts with the opened page's line. Sign-in only: refuses sign-up and paying forms. Returns a status and never a secret; call again per step (next-step). Never claims signed-in: after submitted or next-step the result ends with the page's snapshot, as browser_snapshot shows it. account picks one saved login, by its exact name or its username (the email the owner signs in with), when status is ambiguous. vault picks one of the owner's configured password managers by name; omit it to use them in the owner's order. Statuses: README.md of phantab.",
             json!({ "pageId": s(), "url": s(), "account": s(), "vault": s() }),
             &[],
         ),
@@ -946,10 +946,10 @@ fn sign_in_next(answer: &mut Value) {
 
 /// The `next` of a `next-step`.
 const NEXT_STEP: &str = "The sign-in went on to its next step on this page. Call browser_sign_in on this page again to go on: it fills what it can and says what the step needs.";
-/// The `next` of an `ambiguous`. It names no login, only what `account` takes: the built-in
-/// Bitwarden source matches an item's exact name only (`bitwarden/matching.rs`), and some command
-/// providers also take a username, so the name comes first.
-const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the saved login's exact name in the vault. Some vaults also take its username or e-mail address.";
+/// The `next` of an `ambiguous`. It names no login, only what `account` takes (SR-67): a login's
+/// whole username or its exact name in the vault. The username comes first: the agent often knows the
+/// e-mail the owner signs in with, and never sees an item's name (SR-40).
+const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username (the e-mail it signs in with) or its exact name in the vault.";
 
 /// Whether a snapshot's arguments ask to read on (`textFrom`, `elementsFrom`): that answer is a part of
 /// the page, shown as one.

@@ -164,11 +164,20 @@ impl std::fmt::Debug for Engine {
     }
 }
 
+/// What a command that timed out most often means, after its "... timed out.". Chrome runs the renderer
+/// of a hidden window at idle priority (`relay::ATTACH_TIMEOUT` says more), and with every core busy an
+/// agent saw one Amazon page answer nothing for minutes, reloaded it to no effect, and could not tell
+/// why (owner report 2026-12-08).
+pub(crate) const STARVED: &str = "Chrome runs a tab in a hidden window at low priority, so a machine with every core busy can hold up its answers that long. Wait a moment and try again; a reload does not change the tab's priority.";
+
 impl From<CdpError> for EngineError {
-    /// The error's text, with a page's own words (a thrown error) cut to [`PAGE_TEXT_LIMIT`] (SR-32).
+    /// The error's text, with a page's own words (a thrown error) cut to [`PAGE_TEXT_LIMIT`] (SR-32), and
+    /// a command that timed out followed by [`STARVED`] (the text still reads "timed out", which callers
+    /// match).
     fn from(e: CdpError) -> Self {
         match e {
             CdpError::Evaluation { message, .. } => EngineError(cut_thrown(&message)),
+            e @ CdpError::Timeout { .. } => EngineError(format!("{e} {STARVED}")),
             other => EngineError(other.to_string()),
         }
     }

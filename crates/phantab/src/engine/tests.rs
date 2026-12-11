@@ -178,6 +178,19 @@ fn a_page_s_url_is_reported_cut() {
     assert!(super::report_url(&astral).encode_utf16().count() <= super::URL_LIMIT + 1);
 }
 
+/// A command that timed out says what most often holds a page up, and still reads "timed out" (the
+/// engine's checks match it); a wait that ran out is not a command that timed out.
+#[test]
+fn a_command_that_timed_out_says_why() {
+    let said =
+        EngineError::from(phantab_cdp::CdpError::Timeout { method: "Page.createIsolatedWorld".into() });
+    assert_eq!(said.0, format!("Page.createIsolatedWorld timed out. {}", super::STARVED));
+    assert!(said.0.contains("low priority") && said.0.contains("a reload does not"), "{}", said.0);
+    assert!(!said.0.contains("  "), "{}", said.0);
+    let waited = EngineError::from(phantab_cdp::CdpError::WaitTimeout { ms: 10, last: None });
+    assert_eq!(waited.0, "Timed out after waiting 10ms");
+}
+
 /// What the fake extension answers by default. A relay page's CDP gets a page with one frame `F`, a
 /// main-world context and an isolated world, `true` from every evaluate and same-document navigations.
 fn default_answer(op: &str, args: &Value, out: &mpsc::UnboundedSender<Value>) -> Result<Value, String> {

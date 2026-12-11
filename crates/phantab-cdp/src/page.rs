@@ -69,7 +69,8 @@ pub struct PageOptions {
     /// Per-command limit (puppeteer's `protocolTimeout`; the engine uses 15 s).
     pub protocol_timeout: Duration,
     /// phantab: the per-command limit for a session's first commands (`Page.enable` and the rest of
-    /// [`Page::attach`]'s set-up), which need the page's renderer itself to answer. A renderer that
+    /// [`Page::attach`]'s set-up) and for each document's `Page.createIsolatedWorld`, which need the
+    /// page's renderer itself to answer. A renderer that
     /// Chrome has put at low priority can take longer than `protocol_timeout` to answer when the machine
     /// is busy, so the engine gives these commands more time. The default equals `protocol_timeout`.
     pub attach_timeout: Duration,
@@ -1077,7 +1078,14 @@ impl Inner {
                 };
                 let _creating = CreatingWorld { inner: self, frame };
                 let params = json!({"frameId": frame, "worldName": ISOLATED_WORLD});
-                let made = self.send(main.session.as_ref(), "Page.createIsolatedWorld", params).await?;
+                // phantab: a document's set-up, answered by its renderer as an attach's first commands are,
+                // so it gets `attach_timeout`. A hidden window's renderer runs at idle priority, and on a
+                // busy machine every read after a navigation failed with "Page.createIsolatedWorld timed
+                // out." at 15 s (owner report 2026-12-08, Amazon product pages).
+                let limit = self.opts.attach_timeout;
+                let made = self
+                    .send_within(main.session.as_ref(), "Page.createIsolatedWorld", params, limit)
+                    .await?;
                 let id = made.get("executionContextId").and_then(Value::as_i64).ok_or_else(|| {
                     CdpError::Other("Page.createIsolatedWorld returned no execution context".into())
                 })?;
