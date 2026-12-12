@@ -833,6 +833,14 @@ impl Inner {
         self.send_within(session, method, params, self.opts.protocol_timeout).await
     }
 
+    /// The limit for the command that starts a navigation: the navigation's own `timeout` (zero keeps
+    /// the per-command limit). Chrome answers it only once the navigation is under way, which a cold
+    /// Chrome took more than the engine's 15 s per-command limit to reach, so an open that had 30 s
+    /// failed with "Page.navigate timed out." (2026-12).
+    fn navigate_limit(&self, timeout: Duration) -> Duration {
+        if timeout.is_zero() { self.opts.protocol_timeout } else { timeout }
+    }
+
     /// [`Self::send`] with a limit of its own.
     async fn send_within(
         &self,
@@ -1211,6 +1219,24 @@ async fn run_events(weak: Weak<Inner>, mut events: mpsc::UnboundedReceiver<Trans
     }
     if let Some(inner) = weak.upgrade() {
         inner.mark_closed("Transport closed");
+    }
+}
+
+/// `work`, failing with [`CdpError::NavigationTimeout`] once `timeout` passes (zero: no limit). The
+/// navigation's timeout is looked at first: the command under it has a limit of the same length
+/// ([`Inner::navigate_limit`], and a relay page's bridge `send`), and when both end on one tick the
+/// caller gets the navigation's error, which keeps the page where it got to.
+async fn navigation_within(
+    timeout: Duration,
+    work: impl Future<Output = Result<(), CdpError>>,
+) -> Result<(), CdpError> {
+    if timeout.is_zero() {
+        return work.await;
+    }
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep(timeout) => Err(CdpError::NavigationTimeout(millis(timeout))),
+        r = work => r,
     }
 }
 
@@ -1914,8 +1940,10 @@ impl Page {
             (f.session.clone(), f.same_document_navigations, f.swaps)
         };
         let work = async {
-            let res =
-                inner.send(session.as_ref(), "Page.navigate", json!({"url": url, "frameId": frame})).await?;
+            let params = json!({"url": url, "frameId": frame});
+            let res = inner
+                .send_within(session.as_ref(), "Page.navigate", params, inner.navigate_limit(timeout))
+                .await?;
             let error_text = res.get("errorText").and_then(Value::as_str).unwrap_or("");
             // Puppeteer: an HTTP error status is a loaded page, not a failed navigation.
             if error_text == "net::ERR_HTTP_RESPONSE_CODE_FAILURE" {
@@ -1959,13 +1987,7 @@ impl Page {
                 }
             }
         };
-        if timeout.is_zero() {
-            return work.await;
-        }
-        match tokio::time::timeout(timeout, work).await {
-            Ok(r) => r,
-            Err(_) => Err(CdpError::NavigationTimeout(millis(timeout))),
-        }
+        navigation_within(timeout, work).await
     }
 
     /// The tab's history (`Page.getNavigationHistory`): its entries, oldest first, and which is current.
@@ -1999,14 +2021,21 @@ impl Page {
     /// or a move within the document.
     pub async fn go_to_history_entry(&self, id: i64, timeout: Duration) -> Result<(), CdpError> {
         let session = self.main_session()?;
-        let sent = self.inner.send(session.as_ref(), "Page.navigateToHistoryEntry", json!({"entryId": id}));
+        let limit = self.inner.navigate_limit(timeout);
+        let sent = self.inner.send_within(
+            session.as_ref(),
+            "Page.navigateToHistoryEntry",
+            json!({"entryId": id}),
+            limit,
+        );
         self.navigated_by(sent, timeout).await
     }
 
     /// Loads the page anew (`Page.reload`) and waits for its new document, as [`Page::goto`] does.
     pub async fn reload(&self, timeout: Duration) -> Result<(), CdpError> {
         let session = self.main_session()?;
-        let sent = self.inner.send(session.as_ref(), "Page.reload", json!({}));
+        let limit = self.inner.navigate_limit(timeout);
+        let sent = self.inner.send_within(session.as_ref(), "Page.reload", json!({}), limit);
         self.navigated_by(sent, timeout).await
     }
 
@@ -2059,13 +2088,7 @@ impl Page {
                 }
             }
         };
-        if timeout.is_zero() {
-            return work.await;
-        }
-        match tokio::time::timeout(timeout, work).await {
-            Ok(r) => r,
-            Err(_) => Err(CdpError::NavigationTimeout(millis(timeout))),
-        }
+        navigation_within(timeout, work).await
     }
 
     /// Sends the main frame to `about:blank` by script in the page (phantab's isolated world, as every
