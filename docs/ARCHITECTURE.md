@@ -122,9 +122,9 @@ naming its code: the owner reloads the bridge once at chrome://extensions.
 ### Keeping results small
 Every byte a tool returns costs the agent tokens, so the MCP surface is built to say little:
 - `browser_snapshot` gives the page as lines, not JSON, and on a repeat only what changed; `full` asks
-  for the whole page again. A repeat lists new and changed controls whole and only counts what went
-  away; a control with an id or a link is the same control wherever it moved, so a page that only
-  shifted reads as unchanged.
+  for the whole page again. A repeat compares control lines whole, place included, so a control that
+  moved is new at its new x,y. It names up to 5 controls gone and counts more, saying an earlier x,y may
+  be stale; text lines gone are counted. A repeat that would not be much shorter is the whole page.
 - `browser_act` takes `then` (more actions, in order) and `snapshot` (the page after them), so a run of
   steps and its check is one call. `browser_open` takes `snapshot` (the new page, read at once).
 - Results show page ids by their first 8 characters and leave out page fields unchanged since the last

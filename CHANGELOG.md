@@ -6,10 +6,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Changed
-- A snapshot after a step counts the controls and text lines that went away instead of listing them
-  again, and a control with an id or a link keeps its place in the diff when the page only moved it:
-  a step that changed one field now reads as one line, not the whole form. A link's target reads
-  `href=..`, so a link to `#part` of the page is not taken for a `#id` [88].
+- A repeat snapshot compares control lines whole, place included: a control that moved shows at its
+  new x,y and as gone from its old one. Up to 5 controls gone are named after `GONE`; more are counted,
+  with word that an earlier x,y may be stale and `full` shows every control where it is now. Text lines
+  gone are counted. A link's target reads `href=..`, so a link to `#part` of the page is not taken for
+  a `#id` [88].
 
 ### Fixed
 - Tests: the agent cost lane measured Chrome's start as much as phantab: a lane's Chrome had loaded

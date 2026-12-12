@@ -82,7 +82,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "snapshot",
-            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href= (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
+            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href= (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter: a control that moved is new at its new x,y, controls gone are listed after GONE (more than 5 are only counted, and then an earlier x,y may be stale), and text lines gone are counted. Every result leaves out page fields unchanged since your last one for that page; full true shows everything. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
             json!({ "pageId": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
             &[],
         ),
@@ -502,17 +502,18 @@ impl Shown {
     /// Only what changed since `last`, the agent's last snapshot of the same page: a repeat snapshot is
     /// mostly the same controls and text again, which the agent already holds (on the cost tasks a fifth of
     /// all snapshot text, climb 2026-11-10-phantab-2x-cheaper step 4). The head is whole; then the control
-    /// lines that are new or changed, and the new text lines last, in page order. What is gone is only
-    /// counted: listing it was most of a diff after a filter or a page change (climb
-    /// 2026-12-12-phantab-10x-cheaper-faster), and the agent acts on what is there. A control a selector
-    /// reaches ([`placeless`]) that only moved counts as before: its selector still finds it. `None` when the
-    /// frames legend changed, since every `fN` would mean something else.
+    /// lines that are new or changed, in page order, and those gone: named when there are at most
+    /// [`GONE_NAMED`], else counted, with word that an x,y read earlier may be stale. Then the new text
+    /// lines; the text lines gone are only counted, since the agent acts on controls, not on text that went
+    /// away. Lines compare whole, place and all: a control that moved is gone from its old x,y and new at
+    /// its new one, since `click_xy` at the old place would miss it. `None` when the frames legend changed,
+    /// since every `fN` would mean something else.
     fn since(&self, last: &Self) -> Option<String> {
         if self.frames != last.frames {
             return None;
         }
-        let now: Vec<&str> = self.controls.iter().map(|c| placeless(c)).collect();
-        let before: Vec<&str> = last.controls.iter().map(|c| placeless(c)).collect();
+        let now: Vec<&str> = self.controls.iter().map(String::as_str).collect();
+        let before: Vec<&str> = last.controls.iter().map(String::as_str).collect();
         let (new, gone, kept) = changes(&now, &before);
         let lines = |t: &str| -> Vec<String> {
             t.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()
@@ -521,43 +522,47 @@ impl Shown {
         let now_text: Vec<&str> = now_text.iter().map(String::as_str).collect();
         let before_text: Vec<&str> = before_text.iter().map(String::as_str).collect();
         let (text_new, text_gone, text_kept) = changes(&now_text, &before_text);
-        let counted = |n: usize| if n == 0 { String::new() } else { format!(", {n} gone") };
         let mut out = format!(
-            "{}{}\nCONTROLS since your last snapshot of this page ({kept} more as before{}, not repeated)\n",
-            self.head,
-            self.frames,
-            counted(gone.len())
+            "{}{}\nCONTROLS since your last snapshot of this page ({kept} more as before, not repeated)\n",
+            self.head, self.frames
         );
-        // `new` holds keys, the whole line or the line past its place: each is shown whole, in page order.
-        let mut wanted: HashMap<&str, usize> = HashMap::new();
-        for k in new {
-            *wanted.entry(k).or_default() += 1;
+        for c in new {
+            out.push_str(c);
+            out.push('\n');
         }
-        for (c, k) in self.controls.iter().zip(&now) {
-            if let Some(n) = wanted.get_mut(k).filter(|n| **n > 0) {
-                *n -= 1;
-                out.push_str(c);
-                out.push('\n');
+        match gone.len() {
+            0 => {}
+            n if n <= GONE_NAMED => {
+                out.push_str("GONE\n");
+                for c in gone {
+                    out.push_str(c);
+                    out.push('\n');
+                }
+            }
+            n => {
+                let _ = writeln!(out, "GONE {n} controls, not listed: {STALE}");
             }
         }
+        let gone_text = match text_gone.len() {
+            0 => String::new(),
+            n => format!(", {n} gone"),
+        };
         let _ = writeln!(
             out,
-            "TEXT since your last snapshot of this page ({text_kept} more lines as before{}, not repeated):",
-            counted(text_gone.len())
+            "TEXT since your last snapshot of this page ({text_kept} more lines as before{gone_text}, not repeated):"
         );
         out.push_str(&text_new.join("\n"));
         Some(out)
     }
 }
 
-/// A control line as a diff compares it: past its `x,y` place when a selector reaches it (an id, or a
-/// link's href) and it is in no shadow root, so a control that only moved is the same control; else whole,
-/// since `click_xy` at its place is how the agent reaches it.
-fn placeless(line: &str) -> &str {
-    let Some((_, rest)) = line.split_once(' ') else { return line };
-    let tag = rest.split(' ').next().unwrap_or_default();
-    if (tag.contains('#') || tag == "a") && !line.contains(" shadow") { rest } else { line }
-}
+/// The most controls gone that a repeat snapshot names. Past it a list of what went away (after a filter or
+/// a page change, most of the page) costs more than it tells, so it is counted, with [`STALE`].
+const GONE_NAMED: usize = 5;
+
+/// Said when controls gone are only counted: the agent cannot tell which of its earlier places still hold.
+const STALE: &str =
+    "an x,y from an earlier snapshot may be stale; full true shows every control where it is now";
 
 /// `now` against `before`, counting repeats: the lines of `now` that `before` lacks, in order; the lines of
 /// `before` that `now` lacks, in order; and how many lines both hold.
@@ -2002,8 +2007,8 @@ mod tests {
         }
     }
 
-    /// A repeat snapshot shows only what changed: new and changed controls, gone controls and text lines,
-    /// then the new text last.
+    /// A repeat snapshot shows only what changed: new and changed controls, the controls gone by name, how
+    /// many text lines went, then the new text last.
     #[test]
     fn a_repeat_snapshot_shows_what_changed() {
         let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
@@ -2017,8 +2022,10 @@ mod tests {
         assert_eq!(
             next.since(&last).unwrap(),
             "{\"pageId\":\"p\"}\n\
-             CONTROLS since your last snapshot of this page (20 more as before, 1 gone, not repeated)\n\
+             CONTROLS since your last snapshot of this page (20 more as before, not repeated)\n\
              1,50 button \"Added\"\n\
+             GONE\n\
+             1,50 button \"Add\"\n\
              TEXT since your last snapshot of this page (20 more lines as before, 1 gone, not repeated):\n\
              Cart: 1\nThanks"
         );
@@ -2097,24 +2104,63 @@ mod tests {
         );
     }
 
-    /// A control a selector reaches that only moved is as before; one in a shadow root, which the agent
-    /// reaches at its place, is shown again where it is now.
+    /// A control that moved is new at its new place and gone from its old one, whatever reaches it: an id,
+    /// a link, a link with no href, a shadow root. Repeats count each time.
     #[test]
-    fn a_control_that_only_moved_is_as_before_unless_its_place_is_how_it_is_reached() {
-        let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
+    fn a_control_that_moved_is_shown_where_it_is_now() {
+        let nav: Vec<String> = (0..30).map(|i| format!("{i},0 a \"Nav {i}\" href=/n{i}")).collect();
         let mut before: Vec<&str> = nav.iter().map(String::as_str).collect();
-        before.extend(["9,100 a \"Shipping\" #shipping", "9,120 button#go \"Go\"", "9,140 input type=checkbox shadow"]);
+        before.extend([
+            "9,100 a \"Shipping\" href=#shipping",
+            "9,110 a \"More\"",
+            "9,120 button#go \"Go\"",
+            "9,130 button \"Remove\"",
+            "9,130 button \"Remove\"",
+        ]);
         let mut now: Vec<&str> = nav.iter().map(String::as_str).collect();
-        now.extend(["9,300 a \"Shipping\" #shipping", "9,320 button#go \"Go\"", "9,340 input type=checkbox shadow"]);
+        now.extend([
+            "9,300 a \"Shipping\" href=#shipping",
+            "9,310 a \"More\"",
+            "9,120 button#go \"Go\"",
+            "9,130 button \"Remove\"",
+        ]);
         let body = (0..20).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
         let (last, next) = (page(&before, &body), page(&now, &body));
         assert_eq!(
             next.since(&last).unwrap(),
             "{\"pageId\":\"p\"}\n\
-             CONTROLS since your last snapshot of this page (22 more as before, 1 gone, not repeated)\n\
-             9,340 input type=checkbox shadow\n\
+             CONTROLS since your last snapshot of this page (32 more as before, not repeated)\n\
+             9,300 a \"Shipping\" href=#shipping\n\
+             9,310 a \"More\"\n\
+             GONE\n\
+             9,100 a \"Shipping\" href=#shipping\n\
+             9,110 a \"More\"\n\
+             9,130 button \"Remove\"\n\
              TEXT since your last snapshot of this page (20 more lines as before, not repeated):\n"
         );
+    }
+
+    /// Past [`GONE_NAMED`] controls gone, a repeat counts them and says an earlier x,y may be stale.
+    #[test]
+    fn many_controls_gone_are_counted_with_a_warning() {
+        let rows: Vec<String> = (0..40).map(|i| format!("1,{i} a \"Row {i}\" href=/r{i}")).collect();
+        let before: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let now: Vec<&str> = rows[..34].iter().map(String::as_str).collect();
+        let body = (0..20).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+        let (last, next) = (page(&before, &body), page(&now, "Line 0"));
+        assert_eq!(
+            next.since(&last).unwrap(),
+            format!(
+                "{{\"pageId\":\"p\"}}\n\
+                 CONTROLS since your last snapshot of this page (34 more as before, not repeated)\n\
+                 GONE 6 controls, not listed: {STALE}\n\
+                 TEXT since your last snapshot of this page (1 more lines as before, 19 gone, not repeated):\n"
+            )
+        );
+        let five = page(&rows[..35].iter().map(String::as_str).collect::<Vec<_>>(), &body);
+        let shown = five.since(&last).unwrap();
+        assert!(shown.contains("GONE\n1,35 a \"Row 35\" href=/r35\n"), "{shown}");
+        assert!(!shown.contains("stale"), "{shown}");
     }
 
     /// The whole snapshot when the changes are not much shorter, or the frames legend moved.
@@ -2137,7 +2183,7 @@ mod tests {
         let one = page(&["1,1 a \"A\""], "");
         assert_eq!(
             one.since(&same).unwrap(),
-            "{\"pageId\":\"p\"}\nCONTROLS since your last snapshot of this page (1 more as before, 1 gone, not repeated)\nTEXT since your last snapshot of this page (0 more lines as before, not repeated):\n",
+            "{\"pageId\":\"p\"}\nCONTROLS since your last snapshot of this page (1 more as before, not repeated)\nGONE\n1,1 a \"A\"\nTEXT since your last snapshot of this page (0 more lines as before, not repeated):\n",
             "a repeated line counts each time"
         );
     }
