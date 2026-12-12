@@ -2116,26 +2116,32 @@ mod tests {
             "9,120 button#go \"Go\"",
             "9,130 button \"Remove\"",
             "9,130 button \"Remove\"",
+            "9,140 input type=checkbox shadow",
         ]);
         let mut now: Vec<&str> = nav.iter().map(String::as_str).collect();
         now.extend([
             "9,300 a \"Shipping\" href=#shipping",
             "9,310 a \"More\"",
-            "9,120 button#go \"Go\"",
+            "9,320 button#go \"Go\"",
             "9,130 button \"Remove\"",
+            "9,340 input type=checkbox shadow",
         ]);
         let body = (0..20).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
         let (last, next) = (page(&before, &body), page(&now, &body));
         assert_eq!(
             next.since(&last).unwrap(),
             "{\"pageId\":\"p\"}\n\
-             CONTROLS since your last snapshot of this page (32 more as before, not repeated)\n\
+             CONTROLS since your last snapshot of this page (31 more as before, not repeated)\n\
              9,300 a \"Shipping\" href=#shipping\n\
              9,310 a \"More\"\n\
+             9,320 button#go \"Go\"\n\
+             9,340 input type=checkbox shadow\n\
              GONE\n\
              9,100 a \"Shipping\" href=#shipping\n\
              9,110 a \"More\"\n\
+             9,120 button#go \"Go\"\n\
              9,130 button \"Remove\"\n\
+             9,140 input type=checkbox shadow\n\
              TEXT since your last snapshot of this page (20 more lines as before, not repeated):\n"
         );
     }

@@ -60,8 +60,9 @@ has the test and the recorded runs, so you can run it yourself.
   steals focus. Click the toolbar badge (`PT`) and every tab is taken back from the agents at once.
   Chrome's "started debugging this browser" bar can be turned off at install (below).
 - **It is cheap to run.** Every byte a tool returns costs your agent tokens, so phantab returns little:
-  `browser_snapshot` gives the page as plain lines, not JSON, and on a repeat only what changed;
-  `browser_act` runs several actions and the check after them in one call; page ids are shortened and
+  `browser_snapshot` gives the page as plain lines, not JSON (a link's target as `href=`), and on a
+  repeat only what changed: a moved control at its new x,y, the controls gone named or, past 5,
+  counted; `browser_act` runs several actions and the check after them in one call; page ids are shortened and
   unchanged fields left out. phantab never turns on Chrome's audit event stream, and turns on its
   network and console streams, most of a heavy page's protocol traffic, only for a page whose agent
   asks for them with the developer tools (below).
