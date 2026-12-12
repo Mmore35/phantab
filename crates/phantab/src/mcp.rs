@@ -42,7 +42,10 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         a.insert("find".into(), s());
         // The guardrails' owner confirmation (docs/GUARDRAILS.md) is the first action's alone: a `then`
         // step it would refuse is repeated on its own, once the owner approves that step.
-        a.insert("ownerConfirmed".into(), json!({ "type": "boolean" }));
+        a.insert(
+            "ownerConfirmed".into(),
+            json!({ "type": "boolean", "description": "The owner explicitly approved this first step itself; never inferred from their intent." }),
+        );
     }
     vec![
         (
