@@ -50,6 +50,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   its processes. The lane now loads one page first, as a person's running browser has. Its task app
   also forgot a tick on reload, so an agent that reloaded to check ticked the task again; a tick
   now lasts the tab's session [86].
+- Tests: the `phantab-cdp` case of a closed connection failing a command still waiting
+  (`transport_close_fails_pending_and_later_sends`) gave that command 300 ms, so on a loaded machine
+  the command timed out before the close reached it and the case failed; it now gives it 60 s [92].
 
 ## 0.6.8 (2026-12-12)
 
