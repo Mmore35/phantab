@@ -375,7 +375,8 @@ fn rebuild(last: &str, changes: &str) -> Option<String> {
 /// is no longer held, and after a count of controls gone only the new ones are.
 #[test]
 fn a_snapshot_since_reads_back() {
-    let last = "{\"pageId\":\"p\"}\nCONTROLS\n0,0 a \"Nav\" href=/n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0";
+    let last =
+        "{\"pageId\":\"p\"}\nCONTROLS\n0,0 a \"Nav\" href=/n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0";
     let changes = "{\"pageId\":\"p\"}\n\
                    CONTROLS since your last snapshot of this page (1 more as before, not repeated)\n\
                    1,50 button \"Added\"\n\
@@ -541,15 +542,34 @@ async fn scripted_tasks_cost_and_keep_what_agents_need() {
         // A long article: one fact deep in the page, with a distractor that closed the same year.
         m.begin("article");
         let p = page_id(&m.call("open", &json!({ "url": url("article") })));
-        // find reads the whole page, past the first part's 18,000 characters (the last spur), and shows
-        // a heading's section: the answer's paragraph does not name the spur.
-        m.call("snapshot", &json!({ "pageId": p, "find": "tillamook|eagle point" }));
-        m.must_have_read(&[
-            "The Tillamook spur closed in 1957",
-            "Surveyed at 38.6 km",
-            "The Eagle Point spur closed in 1969",
-        ]);
-        assert!(!m.read.contains("The Kessler spur closed"), "find showed a section not holding it");
+        m.snap(&p);
+        m.must_have_read(&["The Tillamook spur closed in 1957", "Surveyed at 38.6 km"]);
+        // find, beside the task: it reads the whole page, past the first part's 18,000 characters (the
+        // last spur), and shows a heading's section, since the answer's paragraph does not name the spur.
+        m.uncounted(|m| {
+            m.call("snapshot", &json!({ "pageId": p, "find": "Tillamook|spur|closed|kilomet| km" }));
+            let section =
+                m.read.split("\nThe Tillamook spur\nThe Tillamook spur left").nth(1).unwrap_or_default();
+            let section = section.split('…').next().unwrap_or_default();
+            assert!(
+                section.contains("Surveyed at 38.6 km")
+                    && section.contains("The Tillamook spur closed in 1957"),
+                "find split the Tillamook section: {}",
+                m.read
+            );
+            m.read.clear();
+            m.call("snapshot", &json!({ "pageId": p, "find": "tillamook|eagle point" }));
+            m.must_have_read(&[
+                "The Tillamook spur closed in 1957",
+                "Surveyed at 38.6 km",
+                "The Eagle Point spur closed in 1969",
+            ]);
+            assert!(!m.read.contains("The Kessler spur closed"), "find showed a section not holding it");
+            // A find is not the page's last snapshot: the next one is still the changes since the whole one.
+            m.read.clear();
+            m.snap(&p);
+            assert!(m.read.contains(SINCE), "a find changed what the next snapshot is since: {}", m.read);
+        });
         m.call("close", &json!({ "pageId": p }));
 
         // Large data: one customer's refunds out of 1,200 orders, by search and a status filter.

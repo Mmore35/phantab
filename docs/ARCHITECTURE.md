@@ -124,11 +124,15 @@ Every byte a tool returns costs the agent tokens, so the MCP surface is built to
 - `browser_snapshot` gives the page as lines, not JSON, and on a repeat only what changed; `full` asks
   for the whole page again. A repeat compares control lines whole, place included, so a control that
   moved is new at its new x,y. It names up to 5 controls gone and counts more, saying an earlier x,y may
-  be stale; text lines gone are counted. A repeat that would not be much shorter is the whole page. `find` reads every part of the page and keeps only the controls and text
-  lines holding it, ranked: a word is worth more the fewer lines hold it, a line worth under a third
-  of the best is left out, and the best lines come first up to 4,000 characters of text and 2,000 of
-  controls (a short line brings the lines after it up to the next short one); such a read is
-  not kept as the last snapshot, so the next diff is against what the agent last saw whole.
+  be stale; text lines gone are counted. A repeat that would not be much shorter is the whole page.
+- `find` searches up to 11 parts of the page (a search cut short says where to read on) and keeps only the controls whose text or name holds
+  it (never a place, id, href or value) and the text lines that do. A word is worth `ln(1 + lines /
+  lines holding it)`, so a rare word counts most and a common one still counts; a line worth under a
+  third of the best is counted, not shown. The best come first up to 4,000 characters of text and
+  2,000 of controls, in page order, and the rest are counted. A short line (60 characters at most)
+  brings the lines after it up to the next short one, a longer line comes after the nearest short line
+  above it, and `…` marks each run left out. A line past 1,000 characters is cut around the match. A
+  find is not kept as the last snapshot, so the next diff is against what the agent last saw whole.
 - `browser_act` takes `then` (more actions, in order) and `snapshot` (the page after them), so a run of
   steps and its check is one call. `browser_open` takes `snapshot` (the new page, read at once).
 - Results show page ids by their first 8 characters and leave out page fields unchanged since the last
