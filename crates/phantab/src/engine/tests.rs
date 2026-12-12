@@ -558,7 +558,8 @@ async fn by_default_pages_share_a_site_and_only_a_handed_over_page_refuses_its_o
         let e = &f.engine;
         let a = rec(e, "a", FIXTURE, Fields::default()).await;
         a.lock().paused = true;
-        let own = err(e.act("a", &json!({ "pageId": a.id, "action": "click", "selector": "#go" })).await);
+        let own =
+            err(e.act("a", &json!({ "pageId": a.id, "action": "click", "selector": "#go" }), false).await);
         assert_eq!(own, "Page is handed to the owner. Wait for handback, then resume.");
     }
 }
@@ -746,7 +747,10 @@ async fn calls_check_the_owner_and_a_handed_page_refuses_writes_but_not_reads() 
     assert_eq!(e.pages("b").as_array().unwrap().len(), 0);
     r.lock().paused = true;
     let write = json!({ "pageId": r.id, "action": "click", "selector": "#a" });
-    assert_eq!(err(e.act("a", &write).await), "Page is handed to the owner. Wait for handback, then resume.");
+    assert_eq!(
+        err(e.act("a", &write, false).await),
+        "Page is handed to the owner. Wait for handback, then resume."
+    );
     assert_eq!(err(e.close("a", &id).await), "Page is handed to the owner. Wait for handback, then resume.");
     assert_eq!(e.snapshot("a", &id).await.unwrap()["pageId"], json!(r.id));
     assert_eq!(e.show("a", &id).await.unwrap()["handoff"], "already-shown");
@@ -800,7 +804,7 @@ async fn without_full_guardrails_resume_and_recovery_need_no_owner_word() {
         r.lock().paused = true;
         let write = json!({ "pageId": r.id, "action": "click", "selector": "#a" });
         assert_eq!(
-            err(e.act("a", &write).await),
+            err(e.act("a", &write, false).await),
             "Page is handed to the owner. Wait for handback, then resume."
         );
         e.resume("a", &id).await.unwrap();
@@ -896,7 +900,7 @@ async fn the_sensitive_set_waits_for_owner_confirmed() {
                 }
             }
             if asks {
-                assert_eq!(err(e.act("a", &click).await), asked(what), "{guardrails:?}");
+                assert_eq!(err(e.act("a", &click, false).await), asked(what), "{guardrails:?}");
             }
             // Typing, filling, scrolling and navigating are never asked about.
             for args in [
@@ -1233,7 +1237,7 @@ async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     let delay = Duration::from_millis(150);
     let page = framed_page(delay).await;
     let start = tokio::time::Instant::now();
-    let read = super::read::read_page(&page, false, None, &[]).await.unwrap();
+    let read = super::read::read_page(&page, false, None, &[], None).await.unwrap();
     let took = start.elapsed();
     assert_eq!(read["text"], "main\n[frame https://child.invalid]\nchild");
     assert_eq!(
@@ -1299,7 +1303,7 @@ async fn navigating_page(destroyed: u32, reads: Arc<AtomicU32>) -> Page {
 async fn a_snapshot_the_page_navigates_under_reads_the_new_document() {
     let reads = Arc::new(AtomicU32::new(0));
     let page = navigating_page(2, Arc::clone(&reads)).await;
-    let read = super::read::read_page(&page, false, None, &[]).await.unwrap();
+    let read = super::read::read_page(&page, false, None, &[], None).await.unwrap();
     assert_eq!((read["title"].clone(), read["text"].clone()), (json!("Sent"), json!("the new page")));
     assert_eq!(reads.load(Ordering::SeqCst), 3);
 }
@@ -1310,7 +1314,7 @@ async fn a_page_that_keeps_navigating_still_fails_the_snapshot() {
     let reads = Arc::new(AtomicU32::new(0));
     let page = navigating_page(u32::MAX, Arc::clone(&reads)).await;
     let start = tokio::time::Instant::now();
-    let failed = super::read::read_page(&page, false, None, &[]).await.unwrap_err();
+    let failed = super::read::read_page(&page, false, None, &[], None).await.unwrap_err();
     assert!(failed.is_navigating(), "{failed}");
     let took = start.elapsed();
     assert!(took >= Duration::from_secs(5) && took < Duration::from_secs(6), "{took:?}");
@@ -1351,7 +1355,7 @@ async fn failures_no_detach_can_cause_return_at_once_and_the_rest_wait_for_one()
     let id = r.id.clone();
     let quick = async |args: Value| {
         let start = tokio::time::Instant::now();
-        let message = err(e.act("a", &args).await);
+        let message = err(e.act("a", &args, false).await);
         (message, start.elapsed())
     };
     for (args, expected) in [
@@ -1372,7 +1376,7 @@ async fn failures_no_detach_can_cause_return_at_once_and_the_rest_wait_for_one()
     let thrower = e.record(throwing_page().await, "a", Fields::default()).unwrap();
     let start = tokio::time::Instant::now();
     let message =
-        err(e.act("a", &json!({ "pageId": thrower.id, "action": "click", "selector": "#[" })).await);
+        err(e.act("a", &json!({ "pageId": thrower.id, "action": "click", "selector": "#[" }), false).await);
     assert_eq!(message, "'#[' is not a valid selector");
     let message = err(e.snapshot("a", &json!({ "pageId": thrower.id })).await);
     assert_eq!(message, "'#[' is not a valid selector");
@@ -1670,7 +1674,10 @@ async fn a_failed_resume_marks_its_hidden_window_hidden_and_the_next_show_shows_
     let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
     assert!(r.lock().paused && r.lock().handback, "a failed re-show gave the page to the agent");
     let write = json!({ "pageId": opened["pageId"], "action": "click", "selector": "a" });
-    assert_eq!(err(e.act("a", &write).await), "Page is handed to the owner. Wait for handback, then resume.");
+    assert_eq!(
+        err(e.act("a", &write, false).await),
+        "Page is handed to the owner. Wait for handback, then resume."
+    );
     assert!(!f.windows.is_visible(NativeHandle(7)).await.unwrap());
     assert_eq!(shown_marks(&ext, ops_from), [json!(true), json!(false)]);
     f.windows.fail_shows(false);

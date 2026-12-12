@@ -2937,3 +2937,194 @@ async fn a_refused_script_leaves_its_page_open_to_sign_in() {
     assert_eq!(signed["status"], json!("submitted"), "{signed}");
     lane.finish().await;
 }
+
+/// A follow snapshot (`follow` true) of a fresh `/engine/follow` page, after `before` (a hook of the
+/// page's, run first): the page, its tab, the snapshot and its token.
+async fn followed(lane: &Lane, path: &str, before: &str) -> (String, i64, Value, String) {
+    let page = lane.open("a", path).await;
+    let tab = lane.ext.last_window_tab();
+    if !before.is_empty() {
+        lane.ext.eval(tab, &format!("hooks.{before}()")).await;
+    }
+    let snap = lane.ok("snapshot", json!({ "pageId": page, "follow": true }), "a").await;
+    let token = snap["followToken"].as_str().unwrap_or_default().to_owned();
+    assert!(token.len() == 12 && token.bytes().all(|b| b.is_ascii_hexdigit()), "{snap}");
+    (page, tab, snap, token)
+}
+
+/// The x,y a snapshot shows the control with this `id` at, or the `n`th whose text is `label`.
+fn point(snap: &Value, id: &str, label: &str, n: usize) -> (i64, i64) {
+    let e = element(snap, id)
+        .or_else(|| snap["elements"].as_array()?.iter().filter(|e| e["text"] == json!(label)).nth(n));
+    let e = e.unwrap_or_else(|| panic!("no {id} {label} {n} in {snap}"));
+    (e["x"].as_i64().unwrap(), e["y"].as_i64().unwrap())
+}
+
+/// `browser_act`'s follow at `at`, as the service's `follow_click`.
+async fn follow_at(
+    lane: &Lane,
+    page: &str,
+    token: &str,
+    at: (i64, i64),
+    more: &Value,
+) -> Result<Value, String> {
+    let mut args = json!({ "pageId": page, "action": "click_xy", "x": at.0, "y": at.1, "follow": token });
+    for (k, v) in more.as_object().into_iter().flatten() {
+        args[k] = v.clone();
+    }
+    lane.call("follow_click", args, "a").await
+}
+
+/// A page's mousedowns, its frame's included, and what its presses reached.
+async fn presses(lane: &Lane, tab: i64) -> (u64, u64, String) {
+    let n = |v: Value| v.as_u64().unwrap_or(u64::MAX);
+    let said = lane.ext.eval(tab, "hooks.said()").await;
+    (
+        n(lane.ext.eval(tab, "hooks.downs()").await),
+        n(lane.ext.eval(tab, "hooks.frameDowns()").await),
+        said.as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// `browser_act`'s follow: a control a follow snapshot showed is pressed once where it is now, after a late
+/// banner pushed its stable booking section down or its row traded places with another; and nothing is
+/// pressed when the control or its item changed, when it was drawn again, disabled or switched, when it
+/// sits beside a look-alike, when it is covered or will not stand still, or when the snapshot did not
+/// show it. Every case dispatches at most one press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followed_click_presses_the_control_it_showed_where_it_is_now_or_nothing() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    let none = json!({});
+
+    // The motivating case: one Check in, in its booking's section, and a banner above the section.
+    let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+    let checkin = point(&snap, "checkin", "", 0);
+    lane.ext.eval(tab, "hooks.banner()").await;
+    follow_at(&lane, &a, &token, checkin, &none).await.unwrap();
+    assert_eq!(presses(&lane, tab).await, (1, 0, "pressed checkin. ".to_owned()));
+    // A newer follow snapshot binds what it shows: the old point is the banner's now, no control there.
+    let newer = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
+    let token2 = newer["followToken"].as_str().unwrap().to_owned();
+    assert_ne!(token2, token);
+    let stale = follow_at(&lane, &a, &token2, checkin, &none).await.unwrap_err();
+    assert!(stale.contains("showed no control at") && stale.contains("Nothing was pressed"), "{stale}");
+    // The older token still means the control it showed, which is followed again.
+    follow_at(&lane, &a, &token, checkin, &none).await.unwrap();
+    assert_eq!(presses(&lane, tab).await.0, 2);
+    // A token that no follow snapshot gave, an ordinary snapshot's lack of one, and a follow on act.
+    let ordinary = lane.snap("a", &a).await;
+    assert!(ordinary.get("followToken").is_none(), "{ordinary}");
+    let made_up = follow_at(&lane, &a, "0123456789ab", point(&ordinary, "checkin", "", 0), &none).await;
+    assert!(made_up.unwrap_err().contains("Nothing was pressed"));
+    let on_act = lane
+        .act("a", &a, json!({ "action": "click_xy", "x": checkin.0, "y": checkin.1, "follow": token }))
+        .await
+        .unwrap_err();
+    assert!(on_act.contains("follow is sent as follow_click"), "{on_act}");
+    let hover = lane
+        .call(
+            "follow_click",
+            json!({ "pageId": a, "action": "hover_xy", "x": 1, "y": 1, "follow": token }),
+            "a",
+        )
+        .await
+        .unwrap_err();
+    assert!(hover.contains("Nothing was"), "{hover}");
+    let read_on = lane.err("snapshot", json!({ "pageId": a, "follow": true, "textFrom": 10 }), "a").await;
+    assert!(read_on.contains("follow binds the whole snapshot"), "{read_on}");
+    assert_eq!(presses(&lane, tab).await.0, 2, "no refusal pressed anything");
+
+    // Swapped rows: the first Cancel is row A's, followed to where row A is now.
+    let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+    let cancel_a = point(&snap, "", "Cancel", 0);
+    lane.ext.eval(tab, "hooks.swap()").await;
+    follow_at(&lane, &a, &token, cancel_a, &none).await.unwrap();
+    assert_eq!(presses(&lane, tab).await, (1, 0, "pressed cancel a. ".to_owned()));
+
+    // Each change that stops a follow, with nothing pressed: (hook, control, what the refusal says).
+    let item = "no longer in the same item";
+    let switched = "now disabled, or it was switched on or off";
+    for (hook, id, label, said) in [
+        ("rebook", "checkin", "", item),
+        ("recycle", "", "Cancel", item),
+        ("rerender", "", "Cancel", "is gone from the page"),
+        ("disable", "checkin", "", switched),
+        ("ariaDisable", "checkin", "", switched),
+        ("toggle", "remind", "", switched),
+        ("cover", "checkin", "", "covered"),
+        ("spin", "checkin", "", "the control kept moving"),
+        ("", "", "Add", "beside a look-alike"),
+    ] {
+        let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+        let at = point(&snap, id, label, 0);
+        if !hook.is_empty() {
+            lane.ext.eval(tab, &format!("hooks.{hook}()")).await;
+        }
+        let stopped = follow_at(&lane, &a, &token, at, &none).await.unwrap_err();
+        assert!(stopped.contains(said) && stopped.contains("Nothing was pressed"), "{hook}: {stopped}");
+        assert_eq!(presses(&lane, tab).await, (0, 0, String::new()), "{hook}");
+    }
+
+    // A control past the snapshot's limits was not shown, so it is not bound.
+    let (a, tab, snap, token) = followed(&lane, "/engine/follow", "many").await;
+    assert!(snap.get("more").is_some(), "past the limits: {snap}");
+    assert!(!snap["elements"].as_array().unwrap().iter().any(|e| e["text"] == json!("Item 299")), "{snap}");
+    let unshown = "(() => { const r = [...document.querySelectorAll('#more button')].pop().getBoundingClientRect(); \
+                   return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()";
+    let xy = lane.ext.eval(tab, unshown).await;
+    let at = (xy[0].as_i64().unwrap(), xy[1].as_i64().unwrap());
+    let omitted = follow_at(&lane, &a, &token, at, &none).await.unwrap_err();
+    assert!(omitted.contains("showed no control at"), "{omitted}");
+    assert_eq!(presses(&lane, tab).await.0, 0);
+    lane.finish().await;
+}
+
+/// With guardrails full a followed click on a pay button asks first, on the element it would press, and
+/// presses it once after the owner's yes; and a control in a website frame is followed when a banner
+/// moves its frame, but not once the frame holds a new document.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followed_click_is_checked_on_its_element_and_reaches_into_frames() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let none = json!({});
+
+    let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+    let pay = point(&snap, "pay", "", 0);
+    lane.ext.eval(tab, "hooks.banner()").await;
+    let ask = follow_at(&lane, &a, &token, pay, &none).await.unwrap_err();
+    assert!(ask.starts_with("Confirm first"), "{ask}");
+    assert_eq!(presses(&lane, tab).await.0, 0);
+    follow_at(&lane, &a, &token, pay, &json!({ "ownerConfirmed": true })).await.unwrap();
+    assert_eq!(presses(&lane, tab).await, (1, 0, "pressed pay. ".to_owned()));
+
+    let a = lane.open("a", "/engine/follow?frame").await;
+    let tab = lane.ext.last_window_tab();
+    let mut snap = Value::Null;
+    let read = lane
+        .until(Duration::from_secs(15), async || {
+            snap = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
+            snap["framesUnread"] == json!(0) && element(&snap, "seat").is_some()
+        })
+        .await;
+    assert!(read, "{snap}");
+    let token = snap["followToken"].as_str().unwrap().to_owned();
+    let seat = point(&snap, "seat", "", 0);
+    lane.ext.eval(tab, "hooks.banner()").await;
+    follow_at(&lane, &a, &token, seat, &none).await.unwrap();
+    // A press in a frame from another site is that frame's mousedown alone.
+    let pressed = async || presses(&lane, tab).await == (0, 1, "pressed seat. ".to_owned());
+    assert!(lane.until(Duration::from_secs(5), pressed).await, "{:?}", presses(&lane, tab).await);
+
+    let snap = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
+    let (token, seat) = (snap["followToken"].as_str().unwrap().to_owned(), point(&snap, "seat", "", 0));
+    lane.ext.eval(tab, "hooks.reframe()").await;
+    let reloaded = async || lane.ext.eval(tab, "hooks.frameLoads()").await == json!(2);
+    assert!(lane.until(Duration::from_secs(10), reloaded).await);
+    let stale = follow_at(&lane, &a, &token, seat, &none).await.unwrap_err();
+    assert!(stale.contains("Nothing was pressed"), "{stale}");
+    assert_eq!(presses(&lane, tab).await.1, 1, "nothing pressed in the new frame document");
+    lane.finish().await;
+}

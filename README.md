@@ -226,6 +226,18 @@ the lines holding its rarer words first), a heading bringing the lines under it:
 on a long page is one call and a few lines. It counts what it leaves out and says how to read it, and a
 search that stops short of the page's end says where to read on.
 
+A control can move between the snapshot that showed it and the click: a banner that loads late pushes
+a booking's Check in button down, or a list sorts itself again. To press that same control where it is
+now, read the page with `browser_snapshot` `follow: true`, which shows the whole snapshot and answers a
+`followToken`, then call `browser_act` with `follow` set to that token and `["click_xy", x, y]` at the
+control as that snapshot showed it. It is pressed once. Nothing is pressed, and the answer says why,
+when the control is gone or drawn again, its label, kind or state changed (disabled, ticked or switched),
+the row or section around it changed (it may be another booking's now), it sits beside a look-alike in
+one parent, or it is covered or will not stand still. `follow` goes with none of `find`, `path`,
+`textFrom` and `elementsFrom`. An ordinary snapshot binds nothing and costs nothing more. A service from
+before `follow` refuses it rather than click at x,y: restart the service (`browser_status` says when it
+is stale). `docs/GUARDRAILS.md` § Follow says what it checks and what it cannot.
+
 Results can be files. `browser_screenshot` takes a PNG or JPEG of the view, the full page or one
 element, at a view size of your choosing (390 wide for a phone), and with `path` saves it there and
 answers only the path and size, so an image costs the agent no tokens. `browser_snapshot` with `path`

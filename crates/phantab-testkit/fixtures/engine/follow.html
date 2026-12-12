@@ -1,0 +1,66 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Follow</title>
+<style>body{margin:0;font:16px sans-serif}button{margin:4px}li{padding:4px}</style></head>
+<body>
+<div id="top"></div>
+<section id="booking" aria-label="Booking B-17"><h2>Booking B-17</h2><p>Room 4, two nights</p><button id="checkin">Check in</button></section>
+<ul id="list">
+<li data-id="a"><div><span>Booking A, 2 guests</span> <div><div><button>Cancel</button></div></div></div></li>
+<li data-id="b"><div><span>Booking B, 3 guests</span> <div><div><button>Cancel</button></div></div></div></li>
+</ul>
+<div id="pair"><button>Add</button><button>Add</button></div>
+<section aria-label="Checkout"><p>Total 120.00</p><button id="pay">Pay now</button></section>
+<fieldset><legend>Reminders</legend><button id="remind" type="button" aria-pressed="false">Remind me</button></fieldset>
+<div id="more"></div>
+<p id="said"></p>
+<script>
+// browser_act's follow, against a page that changes between the snapshot and the click. `hooks` are
+// called by the test, each one change: `banner` adds text above everything, `swap` trades the two rows,
+// `recycle` gives row A's node to another booking, `rerender` draws the rows again as new nodes,
+// `rebook` changes the booking around Check in, `disable`, `ariaDisable` and `toggle` change a control's
+// state, `cover` lays an overlay over the page, `spin` keeps Check in moving, `reframe` loads the frame
+// again and `many` adds 300 buttons, more than a snapshot shows. Every mousedown is counted (`downs`, the
+// frame's in `frameDowns`, and its loads in `frameLoads`), and each press says which control it reached in `#said`.
+(() => {
+  const said = document.getElementById('said');
+  let downs = 0, frameDowns = 0, frameLoads = 0;
+  document.addEventListener('mousedown', () => { downs++; }, true);
+  addEventListener('message', (e) => {
+    if (e.data === 'down') frameDowns++;
+    if (e.data === 'ready') frameLoads++;
+    if (typeof e.data === 'string' && e.data.startsWith('pressed ')) said.textContent += e.data + '. ';
+  });
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const row = b.closest('li');
+    said.textContent += 'pressed ' + (b.id || (row ? 'cancel ' + row.dataset.id : b.textContent)) + '. ';
+  });
+  const $ = (s) => document.querySelector(s);
+  if (location.search.includes('frame')) {
+    const f = document.createElement('iframe');
+    f.id = 'frame';
+    f.src = '{{TWIN}}/engine/follow-frame';
+    f.style.cssText = 'width:320px;height:90px;border:0;display:block';
+    $('#top').after(f);
+  }
+  window.hooks = {
+    downs: () => downs,
+    frameDowns: () => frameDowns,
+    frameLoads: () => frameLoads,
+    said: () => said.textContent,
+    banner: () => $('#top').insertAdjacentHTML('beforeend', '<p style="height:150px;margin:0">Your check-in window is now open.</p>'),
+    swap: () => { const l = $('#list'); l.prepend(l.lastElementChild); },
+    recycle: () => { const li = $('li[data-id=a]'); li.dataset.id = 'c'; li.querySelector('span').textContent = 'Booking C, 1 guest'; },
+    rerender: () => { const l = $('#list'); l.innerHTML = l.innerHTML; },
+    rebook: () => { $('#booking p').textContent = 'Room 9, one night'; },
+    disable: () => { $('#checkin').disabled = true; },
+    ariaDisable: () => { $('#checkin').setAttribute('aria-disabled', 'true'); },
+    toggle: () => { $('#remind').setAttribute('aria-pressed', 'true'); },
+    cover: () => document.body.insertAdjacentHTML('beforeend', '<div id="cover" style="position:fixed;inset:0;background:#0003"></div>'),
+    spin: () => { let n = 0; setInterval(() => { n = (n + 9) % 270; $('#checkin').style.marginLeft = n + 'px'; }, 4); },
+    reframe: () => { const f = $('#frame'); f.src = f.src; },
+    many: () => { let h = ''; for (let i = 0; i < 300; i++) h += '<button>Item ' + i + '</button>'; $('#more').innerHTML = h; },
+  };
+})();
+</script>
+</body></html>

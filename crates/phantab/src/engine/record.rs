@@ -103,6 +103,8 @@ pub(crate) struct RecState {
     /// What `browser_emulate` set on the page, as the page list shows it (THREAT-MODEL SR-91); empty
     /// when none. A re-attach starts a new debugging session, which has none.
     pub emulation: serde_json::Map<String, Value>,
+    /// The last follow snapshots' tokens and what each bound (`super::follow`).
+    pub follows: VecDeque<super::follow::Follow>,
 }
 
 /// What kind of verification check a page shows.
@@ -282,6 +284,7 @@ impl Rec {
                 verification: None,
                 verify_history: VecDeque::new(),
                 emulation: serde_json::Map::new(),
+                follows: VecDeque::new(),
             }),
         }
     }

@@ -192,6 +192,45 @@ On, what each one reaches:
 After updating phantab, reload the extension at `chrome://extensions` so it relays the developer
 tools. The threat model's SR-90 and SR-91 have the details.
 
+## Follow (`browser_act` `follow`)
+A followed click (`README.md`) is a `click_xy`, asked about as one, with one difference: the check reads
+the element follow would press, in its own frame, not whatever the main document has at the point, so a
+pay button in a website frame is asked about too (compare § Gaps). `ownerConfirmed` covers it as it
+covers any first step, and the check runs after follow found the control and before the press.
+
+What follow holds a control to, and where it stops with nothing pressed:
+
+- **The element itself.** A follow snapshot binds each control it shows in each frame's isolated world,
+  which the page's own scripts cannot see. A control removed, or drawn again as a new node, is gone; a
+  frame that loaded a new document, or a page that navigated, has nothing bound. A matching label alone
+  is never enough.
+- **Its whole fingerprint and state.** Tag, id, name, type, whole label (never the 160 characters a
+  snapshot shows), a link's target and whether it is in a shadow root; disabled or `aria-disabled`,
+  checked, `aria-checked`, `aria-pressed` and `aria-selected`. Any change stops it.
+- **Its item.** For a control with look-alikes (the same tag, type and label), the largest element
+  around it that holds none of them, such as its own row however deep it sits; for a one-off control,
+  the nearest list item, row, article, section, fieldset, form, dialog, or one of several siblings of
+  one class, that has text besides the control's own, so a banner above its section leaves it alone;
+  else the whole page. The item's whole text must be unchanged, so a row reused for another booking
+  stops it. A control with a look-alike in its own parent has no item and is never followed.
+- **That snapshot, that point.** The token is the agent's own, for the page's current document, and the
+  x,y must be exactly one control's in that snapshot: a point from another read, or a control the size
+  limits left out, is refused. The last 8 tokens of a page are kept; an older one still means what its
+  snapshot showed.
+- **A control that stands still.** It is scrolled to, measured, the pointer moved onto it and measured
+  again a frame later, up to 3 times, and it must not be covered at its point. Then it is pressed at
+  that point, once.
+- **One press.** Nothing is sent again after a press began, and a press that may have landed says so.
+
+What it cannot do: the checks run in one pass just before the press, but the page can still change the
+element in the last instant between the final check and Chrome delivering the press, a few milliseconds.
+Follow narrows that window; it does not close it.
+
+Versions: the followed click is its own service method, `follow_click`. A service from before it refuses
+that method before it does anything, so an MCP client newer than its service never clicks at x,y in its
+place, even when the service was swapped between the snapshot and the click. A follow snapshot from such
+a service carries no token and is refused too.
+
 ## Gaps (the light check)
 - A control in a website frame that a `click` finds by selector is read in its own frame. A `click_xy`
   on a point in a website frame (same-origin or not, such as a payment provider's own card frame), and a
