@@ -39,6 +39,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         let list = json!({ "type": "array", "items": { "type": ["string", "number"] } });
         a.insert("steps".into(), json!({ "type": "array", "items": list }));
         a.insert("snapshot".into(), json!({ "type": "boolean" }));
+        a.insert("find".into(), s());
         // The guardrails' owner confirmation (docs/GUARDRAILS.md) is the first action's alone: a `then`
         // step it would refuse is repeated on its own, once the owner approves that step.
         a.insert("ownerConfirmed".into(), json!({ "type": "boolean" }));
@@ -64,8 +65,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "open",
-            "Open an independent invisible page sharing the owner Chrome login by default. visible explicitly opens a normal owner tab. isolated-headless has separate login. Does not control existing tabs. With snapshot true, the result ends with the new page's snapshot, as browser_snapshot shows it, so opening a page and reading it is one call. profile opens it in another Chrome profile the owner allowed, by its name or folder (default: the everyday one); a closed one starts without a window.",
-            json!({ "url": s(), "mode": { "type": "string", "enum": ["shared-hidden", "visible", "isolated-headless"] }, "snapshot": { "type": "boolean" }, "profile": s() }),
+            "Open an independent invisible page sharing the owner Chrome login by default. visible explicitly opens a normal owner tab. isolated-headless has separate login. Does not control existing tabs. With snapshot true, the result ends with the new page's snapshot, as browser_snapshot shows it, so opening a page and reading it is one call; find gives only what holds it, as browser_snapshot's find does (and implies snapshot). profile opens it in another Chrome profile the owner allowed, by its name or folder (default: the everyday one); a closed one starts without a window.",
+            json!({ "url": s(), "mode": { "type": "string", "enum": ["shared-hidden", "visible", "isolated-headless"] }, "snapshot": { "type": "boolean" }, "find": s(), "profile": s() }),
             &["url"],
         ),
         (
@@ -82,8 +83,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "snapshot",
-            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
-            json!({ "pageId": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
+            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. find reads the whole page and shows only the controls and text lines holding it (case ignored; a|b for either), a short line such as a heading with the lines after it up to the next short one. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
+            json!({ "pageId": s(), "find": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
             &[],
         ),
         (
@@ -100,7 +101,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "act",
-            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
+            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out; find shows only what holds it, as browser_snapshot's find does), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
             act,
             &[],
         ),
@@ -549,6 +550,78 @@ impl Shown {
     }
 }
 
+impl Shown {
+    /// Only what holds `find` (`browser_snapshot`'s own): the head and the frames, the controls whose
+    /// line holds it, and the text lines that do, case ignored, `a|b` for either. A matched short line,
+    /// such as a heading ([`HEADING`] characters at most), brings the longer lines after it up to the next
+    /// short one, at most [`SECTION`] characters, since a heading names what the lines under it are about
+    /// and seldom repeat; each run the agent is not shown before it starts with `…`. On the cost article
+    /// (climb 2026-12-12-phantab-10x-cheaper-faster) the agent read 28 k characters, in two parts, for
+    /// one spur's three paragraphs under a heading naming it.
+    fn holding(&self, find: &str) -> String {
+        let needles: Vec<String> =
+            find.split('|').map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
+        let holds = |l: &str| {
+            let l = l.to_lowercase();
+            needles.iter().any(|n| l.contains(n.as_str()))
+        };
+        let controls: Vec<&String> = self.controls.iter().filter(|c| holds(c)).collect();
+        let mut out = format!(
+            "{}{}\nCONTROLS holding find ({} of {})\n",
+            self.head,
+            self.frames,
+            controls.len(),
+            self.controls.len()
+        );
+        for c in controls {
+            out.push_str(c);
+            out.push('\n');
+        }
+        let lines: Vec<&str> = self.text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let short = |l: &str| l.chars().count() <= HEADING;
+        let mut shown = vec![false; lines.len()];
+        for (i, l) in lines.iter().enumerate() {
+            if !holds(l) {
+                continue;
+            }
+            shown[i] = true;
+            if !short(l) {
+                continue;
+            }
+            let mut size = 0;
+            for (j, next) in lines.iter().enumerate().skip(i + 1) {
+                size += next.len();
+                if short(next) || (size > SECTION && j > i + 1) {
+                    break;
+                }
+                shown[j] = true;
+            }
+        }
+        let kept = shown.iter().filter(|s| **s).count();
+        let _ = writeln!(out, "TEXT holding find ({kept} of {} lines):", lines.len());
+        let mut last = None;
+        for (i, l) in lines.iter().enumerate().filter(|(i, _)| shown[*i]) {
+            if last.is_some_and(|j: usize| j + 1 != i) || (last.is_none() && i > 0) {
+                out.push_str("…\n");
+            }
+            out.push_str(l);
+            out.push('\n');
+            last = Some(i);
+        }
+        if last.is_some_and(|j| j + 1 < lines.len()) {
+            out.push_str("…\n");
+        }
+        out
+    }
+}
+
+/// The most parts `find` reads on to past a snapshot's first: 10 parts of 18,000 characters.
+const FIND_PARTS: usize = 10;
+/// The most characters a text line has that `find` reads as a heading ([`Shown::holding`]).
+const HEADING: usize = 60;
+/// The most characters of the lines a heading that holds `find` brings with it.
+const SECTION: usize = 3000;
+
 /// A control line as a diff compares it: past its `x,y` place when a selector reaches it (an id, or a
 /// link's href) and it is in no shadow root, so a control that only moved is the same control; else whole,
 /// since `click_xy` at its place is how the agent reaches it.
@@ -961,6 +1034,33 @@ const NEXT_STEP: &str = "The sign-in went on to its next step on this page. Call
 /// e-mail the owner signs in with, and never sees an item's name (SR-40).
 const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username (the e-mail it signs in with) or its exact name in the vault.";
 
+/// A screenshot's answer as MCP image content: its fields under `"type": "image"`.
+fn image_content(value: Value) -> Value {
+    let mut image = serde_json::Map::new();
+    image.insert("type".into(), json!("image"));
+    if let Value::Object(m) = value {
+        image.extend(m);
+    }
+    Value::Object(image)
+}
+
+/// `find` taken out of a call's `arguments` (this server's own: the service never sees it), or why it is
+/// refused: it must hold text to look for, and it reads the whole page, so not with a read-on.
+fn take_find(
+    arguments: Option<&mut serde_json::Map<String, Value>>,
+    reads_on: bool,
+) -> Result<Option<String>, &'static str> {
+    let find = match arguments.and_then(|a| a.remove("find")) {
+        None => return Ok(None),
+        Some(Value::String(f)) if !f.split('|').all(|n| n.trim().is_empty()) => f,
+        Some(_) => return Err("find must be text to look for (a|b for either)."),
+    };
+    if reads_on {
+        return Err("find reads the whole page: leave textFrom and elementsFrom out.");
+    }
+    Ok(Some(find))
+}
+
 /// Whether a snapshot's arguments ask to read on (`textFrom`, `elementsFrom`): that answer is a part of
 /// the page, shown as one.
 fn reads_on(arguments: Option<&serde_json::Map<String, Value>>) -> bool {
@@ -1104,6 +1204,7 @@ impl Server {
         then: Vec<serde_json::Map<String, Value>>,
         snapshot: bool,
         page: Option<String>,
+        find: Option<&str>,
     ) -> CallToolResult {
         let mut steps = vec![first];
         for mut step in then {
@@ -1148,7 +1249,7 @@ impl Server {
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
             return failure(&if snapshot {
-                self.and_snapshot(said, page, false, "the failure").await
+                self.and_snapshot(said, page, false, "the failure", find).await
             } else {
                 said
             });
@@ -1160,19 +1261,64 @@ impl Server {
         }
         let mut text = lines.join("\n");
         if snapshot {
-            text = self.and_snapshot(text, page, all_bare, "them").await;
+            text = self.and_snapshot(text, page, all_bare, "them", find).await;
         }
         result(json!({ "content": [{ "type": "text", "text": text }] }))
+    }
+
+    /// A snapshot as `find` shows it ([`Shown::holding`]): read on to the end of the page first, up to
+    /// [`FIND_PARTS`] parts more, since what holds `find` can be anywhere on it. It is not the agent's
+    /// last snapshot of the page, which the agent was not shown, so a framed control names its frame's
+    /// origin, as in a read-on.
+    async fn found(&self, mut value: Value, page: Option<String>, find: &str) -> String {
+        for _ in 0..FIND_PARTS {
+            let Some(more) = value.get("more").and_then(Value::as_object).cloned() else { break };
+            let mut args = more.clone();
+            args.retain(|k, _| k == "textFrom" || k == "elementsFrom");
+            if args.is_empty() {
+                break;
+            }
+            args.insert("pageId".into(), page.clone().map_or(Value::Null, Value::String));
+            let Ok(part) = rpc("snapshot", Value::Object(args), &self.client, true).await else { break };
+            let Value::Object(whole) = &mut value else { break };
+            if let (Some(Value::String(t)), Some(Value::String(on))) = (whole.get_mut("text"), part.get("text")) {
+                t.push_str(on);
+            }
+            if let (Some(Value::Array(e)), Some(Value::Array(on))) =
+                (whole.get_mut("elements"), part.get("elements"))
+            {
+                e.extend(on.iter().cloned());
+            }
+            if let Some(left) = part.get("elementsLeft") {
+                whole.insert("elementsOmitted".into(), left.clone());
+            }
+            match part.get("more") {
+                Some(m) => whole.insert("more".into(), m.clone()),
+                None => whole.remove("more"),
+            };
+        }
+        self.trim(&mut value, false);
+        Shown::read(&value, false).map_or_else(|| value.to_string(), |s| s.holding(find))
     }
 
     /// `text`, then the page's snapshot as `browser_snapshot` shows it, or the snapshot alone when
     /// `alone`. A snapshot that fails adds a line saying so after `what` it followed: what came before it
     /// was done, so the answer is no failure, and the agent reads the page itself.
-    async fn and_snapshot(&self, text: String, page: Option<String>, alone: bool, what: &str) -> String {
+    async fn and_snapshot(
+        &self,
+        text: String,
+        page: Option<String>,
+        alone: bool,
+        what: &str,
+        find: Option<&str>,
+    ) -> String {
         let args = json!({ "pageId": page.clone().map_or(Value::Null, Value::String) });
         match rpc("snapshot", args, &self.client, true).await {
             Ok(value) => {
-                let shown = self.answer("snapshot", value, page, false);
+                let shown = match find {
+                    Some(find) => self.found(value, page, find).await,
+                    None => self.answer("snapshot", value, page, false),
+                };
                 if alone { shown } else { format!("{text}\n{shown}") }
             }
             Err(e) => format!("{text}\nThe snapshot after {what} failed: {e}"),
@@ -1272,6 +1418,11 @@ impl Server {
         let everything = method == "snapshot"
             && arguments.as_mut().and_then(|a| a.remove("full")) == Some(Value::Bool(true));
         let reads_on = method == "snapshot" && reads_on(arguments.as_ref());
+        // And `find`, on `open`, `snapshot` and `act`: only what holds it is shown.
+        let find = match take_find(arguments.as_mut(), reads_on) {
+            Ok(find) => find,
+            Err(refused) => return failure(refused),
+        };
         // So are `act`'s `then` and `snapshot`.
         let plan = match (method, arguments.as_mut()) {
             ("act", Some(a)) => {
@@ -1308,7 +1459,7 @@ impl Server {
             return failure(&refused);
         }
         if let (Some((then, snapshot)), Some(a)) = (plan, arguments.as_ref()) {
-            return self.act(a.clone(), then, snapshot, page).await;
+            return self.act(a.clone(), then, snapshot || find.is_some(), page, find.as_deref()).await;
         }
         let selector =
             arguments.as_ref().and_then(|a| a.get("selector")).and_then(Value::as_str).map(str::to_owned);
@@ -1321,14 +1472,11 @@ impl Server {
                 // A screenshot saved to a file answers with the file, as text.
                 let saved = method == "screenshot" && value.get("data").is_none();
                 let content = if method == "screenshot" && !saved {
-                    let mut image = serde_json::Map::new();
-                    image.insert("type".into(), json!("image"));
-                    if let Value::Object(m) = value {
-                        image.extend(m);
-                    }
-                    Value::Object(image)
+                    image_content(value)
                 } else if reads_on {
                     json!({ "type": "text", "text": self.read_on(value, everything) })
+                } else if let (Some(find), "snapshot") = (find.as_deref(), method) {
+                    json!({ "type": "text", "text": self.found(value, page, find).await })
                 } else if method == "snapshot" {
                     json!({ "type": "text", "text": self.answer(method, value, page, everything) })
                 } else {
@@ -1338,10 +1486,10 @@ impl Server {
                         self.seen().last.clone_from(&opened);
                     }
                     let mut text = self.answer(method, value, page.clone(), everything);
-                    if read_opened && opened.is_some() {
-                        text = self.and_snapshot(text, opened, false, "it").await;
+                    if (read_opened || find.is_some()) && opened.is_some() {
+                        text = self.and_snapshot(text, opened, false, "it", find.as_deref()).await;
                     } else if landed {
-                        text = self.and_snapshot(text, page.clone(), false, "it").await;
+                        text = self.and_snapshot(text, page.clone(), false, "it", None).await;
                     }
                     if let Some(line) = opened_first {
                         text = format!("{line}\n{text}");
@@ -2108,6 +2256,49 @@ mod tests {
              9,340 input type=checkbox shadow\n\
              TEXT since your last snapshot of this page (20 more lines as before, not repeated):\n"
         );
+    }
+
+    /// `find` shows the controls holding it and its text lines, a heading with the lines under it.
+    #[test]
+    fn find_shows_only_what_holds_it() {
+        let para = |n: &str| format!("The {n} spur closed late, and this line is long enough to be no heading at all.");
+        let body = [
+            "Contents".to_owned(),
+            "The Ashby spur".to_owned(),
+            "The Tillamook spur".to_owned(),
+            "The Ashby spur".to_owned(),
+            para("Ashby"),
+            "The Tillamook spur".to_owned(),
+            "Surveyed at 38.6 km in 1929, it climbed steadily from the junction over timber trestles.".to_owned(),
+            para("Tillamook"),
+            "The Kessler spur".to_owned(),
+            para("Kessler"),
+            "A long line naming tillamook once more, which comes alone since it is no heading.".to_owned(),
+            para("Zigzag"),
+        ]
+        .join("\n");
+        let shown = page(&["1,1 a \"The Tillamook spur\" #tillamook", "1,2 a \"The Ashby spur\" #ashby"], &body);
+        assert_eq!(
+            shown.holding("TILLAMOOK"),
+            format!(
+                "{{\"pageId\":\"p\"}}\n\
+                 CONTROLS holding find (1 of 2)\n\
+                 1,1 a \"The Tillamook spur\" #tillamook\n\
+                 TEXT holding find (5 of 12 lines):\n\
+                 …\n\
+                 The Tillamook spur\n\
+                 …\n\
+                 The Tillamook spur\n\
+                 Surveyed at 38.6 km in 1929, it climbed steadily from the junction over timber trestles.\n\
+                 {}\n\
+                 …\n\
+                 A long line naming tillamook once more, which comes alone since it is no heading.\n\
+                 …\n",
+                para("Tillamook")
+            )
+        );
+        assert!(shown.holding("kessler | nowhere").contains("The Kessler spur\nThe Kessler spur closed"));
+        assert!(shown.holding("nowhere").ends_with("CONTROLS holding find (0 of 2)\nTEXT holding find (0 of 12 lines):\n"));
     }
 
     /// The whole snapshot when the changes are not much shorter, or the frames legend moved.

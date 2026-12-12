@@ -115,7 +115,9 @@ again.
 ### Keeping results small
 Every byte a tool returns costs the agent tokens, so the MCP surface is built to say little:
 - `browser_snapshot` gives the page as lines, not JSON, and on a repeat only what changed; `full` asks
-  for the whole page again.
+  for the whole page again. `find` reads every part of the page and keeps only the controls and text
+  lines holding it (a short line brings the lines after it up to the next short one); such a read is
+  not kept as the last snapshot, so the next diff is against what the agent last saw whole.
 - `browser_act` takes `then` (more actions, in order) and `snapshot` (the page after them), so a run of
   steps and its check is one call. `browser_open` takes `snapshot` (the new page, read at once).
 - Results show page ids by their first 8 characters and leave out page fields unchanged since the last

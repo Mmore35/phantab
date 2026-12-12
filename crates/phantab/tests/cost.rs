@@ -506,8 +506,15 @@ async fn scripted_tasks_cost_and_keep_what_agents_need() {
         // A long article: one fact deep in the page, with a distractor that closed the same year.
         m.begin("article");
         let p = page_id(&m.call("open", &json!({ "url": url("article") })));
-        m.snap(&p);
-        m.must_have_read(&["The Tillamook spur closed in 1957", "Surveyed at 38.6 km"]);
+        // find reads the whole page, past the first part's 18,000 characters (the last spur), and shows
+        // a heading's section: the answer's paragraph does not name the spur.
+        m.call("snapshot", &json!({ "pageId": p, "find": "tillamook|eagle point" }));
+        m.must_have_read(&[
+            "The Tillamook spur closed in 1957",
+            "Surveyed at 38.6 km",
+            "The Eagle Point spur closed in 1969",
+        ]);
+        assert!(!m.read.contains("The Kessler spur closed"), "find showed a section not holding it");
         m.call("close", &json!({ "pageId": p }));
 
         // Large data: one customer's refunds out of 1,200 orders, by search and a status filter.
