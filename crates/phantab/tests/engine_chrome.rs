@@ -1243,7 +1243,7 @@ async fn a_typed_space_is_checked_as_a_press_of_space() {
 /// into the one field the selector names, waits for that field's own list to settle, and clicks the one
 /// option with that name; it is done only when the field shows the label as chosen. Everything it cannot be
 /// sure of is refused with what it typed removed, and nothing ever submits the form or follows a link
-/// (THREAT-MODEL SR-94).
+/// (THREAT-MODEL SR-96).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn select_chooses_in_a_searchable_combobox_only_what_it_can_prove() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -1331,15 +1331,27 @@ async fn select_chooses_in_a_searchable_combobox_only_what_it_can_prove() {
     assert_eq!(value("deaf").await, json!("Early"));
 
     // Fields it does not type into: payment, text already there, several matches, no combobox at all.
-    let card = select("#card", "4111").await.unwrap_err();
+    // Each is refused before select touches it, so a field the page had focused keeps the focus and no
+    // blur fires the page's validation or autosave.
+    let untouched = async |id: &str, label: &str| {
+        let look = format!("[document.activeElement.id, window.__fb['{id}'] || [0, 0]]");
+        read(&format!("document.getElementById('{id}').focus()")).await;
+        let before = read(&look).await;
+        assert_eq!(before[0], json!(id), "{before}");
+        let said = select(&format!("#{id}"), label).await.unwrap_err();
+        assert_eq!(read(&look).await, before, "{said}");
+        said
+    };
+    let card = untouched("card", "4111").await;
     assert!(card.contains("payment card"), "{card}");
-    let pre = select("#pre", "Yes").await.unwrap_err();
+    let pre = untouched("pre", "Yes").await;
     assert!(pre.contains("already holds typed text"), "{pre}");
     assert_eq!(value("pre").await, json!("typed by someone"));
     let twins = select(".twin", "Yes").await.unwrap_err();
     assert!(twins.contains("the selector matches 2 elements"), "{twins}");
-    let plain = select("#plain", "Yes").await.unwrap_err();
+    let plain = untouched("plain", "Yes").await;
     assert!(plain.contains("not a <select>, nor an <input role=combobox>"), "{plain}");
+    read("document.activeElement.blur()").await;
 
     // The focus moved away while it typed: it stops typing and presses nothing where the focus went.
     let thief = select("#thief", "Monday").await.unwrap_err();
@@ -1389,10 +1401,16 @@ async fn a_combobox_option_is_asked_about_as_a_click_on_it_would_be() {
     lane.act("a", &page, yes).await.unwrap();
     assert_eq!(shown().await, json!(["Pay now", ""]));
     // The field itself reads as a payment (its own name is "Donate"), though no option does: asked
-    // about before it is clicked, so nothing is typed and nothing is left to remove.
+    // about before it is clicked, so nothing is typed, nothing is left to remove, and the field the page
+    // had focused keeps the focus (no blur fires while the owner is asked).
+    let look = "[document.activeElement.id, window.__fb['gift'] || [0, 0]]";
+    lane.ext.eval(tab, "document.getElementById('gift').focus()").await;
+    let before = lane.ext.eval(tab, look).await;
+    assert_eq!(before[0], json!("gift"), "{before}");
     let gift = json!({ "action": "select", "selector": "#gift", "text": "Once" });
     let asked = lane.act("a", &page, gift.clone()).await.unwrap_err();
     assert!(asked.starts_with(ASK) && !asked.contains("typed"), "{asked}");
+    assert_eq!(lane.ext.eval(tab, look).await, before);
     let gift_shown =
         "[document.getElementById('gift-shown').innerText, document.getElementById('gift').value]";
     assert_eq!(lane.ext.eval(tab, gift_shown).await, json!(["", ""]));

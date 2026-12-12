@@ -88,7 +88,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T98 | With `devTools` on, an injected agent leaves an emulation on the owner's page (a slowed CPU, an offline network, a false location or user agent), or a trace running after its page closes, so the owner's own browsing is changed or recorded. | SR-91 | L1, L3 |
 | T99 | With `devTools` on, an injected agent uses `browser_emulate`'s location to make a site read a position without the owner's permission. | SR-91 | L3 |
 | T88 | With `guardrails` `light` or `full` (phantab only), a page that wants an injected agent's payment, password change or delete to go through unasked shadows the DOM names the sensitive-set check reads (a form field named `querySelector` or `querySelectorAll`), so the check throws and an unreadable page lets the act through. | SR-77; an agent that sets `ownerConfirmed` unasked is residual R3 | L3 |
-| T102 | A page makes an agent's `select` in a searchable combobox choose something else or send the form: an open list the field does not name, an option named as another is, an option that is a link or submit button, a list or field swapped before the click, the focus moved so the typed label or a key lands in another field, or text elsewhere in the widget (a hint) that reads as the label though the click was ignored. | SR-94 | L1, L3 |
+| T104 | A page makes an agent's `select` in a searchable combobox choose something else or send the form: an open list the field does not name, an option named as another is, an option that is a link or submit button, a list or field swapped before the click, the focus moved so the typed label or a key lands in another field, or text elsewhere in the widget (a hint) that reads as the label though the click was ignored. | SR-96 | L1, L3 |
 
 ### B2 and B3: clients, local processes and the service port
 
@@ -808,7 +808,7 @@ its anchored words and a test where it must not fire.
   `markup_that_shadows_dom_properties_cannot_silence_the_sensitive_check`) clicks by selector and by
   point and presses Enter on a page that shadows every one of those names, and is refused each time.*
 
-- **SR-94** `select` on a searchable combobox (`engine/combobox.rs`, `page_js/combobox.js`, hardened
+- **SR-96** `select` on a searchable combobox (`engine/combobox.rs`, `page_js/combobox.js`, hardened
   as SR-34's scripts are) takes one empty, enabled, visible text `<input role=combobox>` that is not a
   password, card or one-time-code field, and reads options only from the one `role=listbox` the field
   names with `aria-controls` or `aria-owns`, whose id no other element has. It types only while that

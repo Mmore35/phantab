@@ -48,6 +48,11 @@
 <div role="listbox" id="stray"><div role="option">Referral</div><div role="option">Yes</div></div>
 <script>
 window.__submits = 0;
+// window.__fb[id] counts that element's [focus, blur] events, so a test can see that select left the
+// focus where the page had it (a blur is what fires a site's validation or autosave).
+window.__fb = {};
+document.addEventListener('focusin', e => { (window.__fb[e.target.id] ||= [0, 0])[0]++; });
+document.addEventListener('focusout', e => { (window.__fb[e.target.id] ||= [0, 0])[1]++; });
 function combo(id, labels, o = {}) {
   const input = document.getElementById(id), w = input.parentElement, shown = document.getElementById(id + '-shown');
   const list = document.createElement('div');

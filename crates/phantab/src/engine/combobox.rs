@@ -10,7 +10,9 @@
 //! page once more than just before the click; anything else is an error. On a refusal before the option
 //! click, it removes what it typed with Backspace, only while the field still has the focus and holds a
 //! prefix of that text, so it never deletes what was there before, then takes the focus off the field (by
-//! script, no key) so its menu closes; after the click, which may have landed, it touches nothing more.
+//! script, no key) so its menu closes; after the click, which may have landed, it touches nothing more. A
+//! refusal before select clicked the field (an unfit field, a guardrails question) touches nothing at all:
+//! the focus stays where the page had it, so no blur fires the page's validation or autosave.
 //! With guardrails on, the field and the option are asked about as a click would be.
 
 use std::time::Duration;
@@ -218,8 +220,19 @@ pub(super) async fn choose(
     let Some(field) = abortable(signal, p.query_selector_in(frame, selector)).await.map_err(said)? else {
         return Err(refuse("the combobox was removed before select could use it"));
     };
-    let mut run =
-        Run { p, frame, field: &field, selector, label, typed: &typed, guard, signal, what, sent: 0 };
+    let mut run = Run {
+        p,
+        frame,
+        field: &field,
+        selector,
+        label,
+        typed: &typed,
+        guard,
+        signal,
+        what,
+        sent: 0,
+        clicked: false,
+    };
     let done = run.go().await;
     let done = match done {
         Err(Stop::Refused(why)) => {
@@ -265,6 +278,8 @@ struct Run<'a> {
     what: &'a str,
     /// The characters typed so far, the most Backspace may remove.
     sent: usize,
+    /// Whether select has clicked the field: before that, a refusal leaves the page as it was.
+    clicked: bool,
 }
 
 impl Run<'_> {
@@ -298,6 +313,7 @@ impl Run<'_> {
         if let Some(ask) = self.sensitive(vec![json!("selector"), json!(self.selector)]).await {
             return Err(Stop::Ask(ask));
         }
+        self.clicked = true;
         abortable(self.signal, self.p.click_element(self.field)).await.map_err(|e| self.said(e))?;
         let start = Instant::now();
         while !self.focused().await {
@@ -470,7 +486,11 @@ impl Run<'_> {
     /// typed): one Backspace per character sent at most, each only while the field has the focus and holds
     /// a prefix of the typed text, so nothing that was there before, and no chosen value or chip (Backspace
     /// in an empty field removes one), is deleted. Then the focus is taken off the field if it is still there.
+    /// Before select clicked the field it does nothing: the page's focus and the field are as they were.
     async fn clean_up(&self) -> &'static str {
+        if !self.clicked {
+            return "";
+        }
         let mut left = self.sent;
         while left > 0 {
             if !self.focused().await {
