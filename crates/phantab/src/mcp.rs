@@ -83,7 +83,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "snapshot",
-            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. find reads the whole page and shows only the controls and text lines holding it (case ignored; a|b for either), a short line such as a heading with the lines after it up to the next short one. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
+            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. find reads the whole page and shows only the controls and text lines holding it (case ignored; a|b for several), those holding its rarer words first, up to about 4,000 characters, a short line such as a heading with the lines after it up to the next short one. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
             json!({ "pageId": s(), "find": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
             &[],
         ),
@@ -551,54 +551,107 @@ impl Shown {
 }
 
 impl Shown {
-    /// Only what holds `find` (`browser_snapshot`'s own): the head and the frames, the controls whose
-    /// line holds it, and the text lines that do, case ignored, `a|b` for either. A matched short line,
-    /// such as a heading ([`HEADING`] characters at most), brings the longer lines after it up to the next
-    /// short one, at most [`SECTION`] characters, since a heading names what the lines under it are about
-    /// and seldom repeat; each run the agent is not shown before it starts with `…`. On the cost article
-    /// (climb 2026-12-12-phantab-10x-cheaper-faster) the agent read 28 k characters, in two parts, for
-    /// one spur's three paragraphs under a heading naming it.
+    /// Only what holds `find` (`browser_snapshot`'s own): the head and the frames, then the controls and
+    /// text lines that hold its words best, case ignored, `a|b` for several. A word counts for more the
+    /// fewer of the page's lines hold it, so a line holding the rare word of a list is worth more than one
+    /// holding two of its common ones. A line is shown when it is worth at least a third of the best
+    /// line, the best first while they fit in [`FIND_MAX`] characters of text and [`FIND_CONTROLS_MAX`]
+    /// of controls, then in page order. A shown short line, such
+    /// as a heading ([`HEADING`] characters at most), brings the longer lines after it up to the next short
+    /// one, at most [`SECTION`] characters, since a heading names what the lines under it are about and
+    /// they seldom repeat it; each run the agent is not shown before it starts with `…`. On the cost
+    /// article (climb 2026-12-12-phantab-10x-cheaper-faster) the agent read 28 k characters for one spur's
+    /// three paragraphs under a heading naming it, and asked for `Tillamook|spur|closed|kilomet| km`:
+    /// every spur's section holds `spur` and ` km`, and only Tillamook's holds `tillamook`.
     fn holding(&self, find: &str) -> String {
-        let needles: Vec<String> =
+        let mut needles: Vec<String> =
             find.split('|').map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
-        let holds = |l: &str| {
-            let l = l.to_lowercase();
-            needles.iter().any(|n| l.contains(n.as_str()))
-        };
-        let controls: Vec<&String> = self.controls.iter().filter(|c| holds(c)).collect();
+        needles.sort();
+        needles.dedup();
+        let lines: Vec<&str> = self.text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let lower: Vec<String> = self
+            .controls
+            .iter()
+            .map(|l| l.to_lowercase())
+            .chain(lines.iter().map(|l| l.to_lowercase()))
+            .collect();
+        let count = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+        let weights: Vec<f64> = needles
+            .iter()
+            .map(|n| {
+                (count(lower.len() + 1) / count(lower.iter().filter(|l| l.contains(n.as_str())).count() + 1))
+                    .ln()
+            })
+            .collect();
+        let worth: Vec<f64> = lower
+            .iter()
+            .map(|l| {
+                needles.iter().zip(&weights).filter(|(n, _)| l.contains(n.as_str())).map(|(_, w)| w).sum()
+            })
+            .collect();
+        let best = worth.iter().copied().fold(0.0, f64::max);
+        let shown_worth = |w: f64| w > 0.0 && w * 3.0 >= best;
+        let (controls_worth, text_worth) = worth.split_at(self.controls.len());
+        let held = |ws: &[f64]| ws.iter().filter(|w| **w > 0.0).count();
+        let mut picked: Vec<usize> =
+            (0..self.controls.len()).filter(|i| shown_worth(controls_worth[*i])).collect();
+        picked.sort_by(|a, b| controls_worth[*b].total_cmp(&controls_worth[*a]).then(a.cmp(b)));
+        let mut size = 0;
+        picked.retain(|i| {
+            size += self.controls[*i].len() + 1;
+            size == self.controls[*i].len() + 1 || size <= FIND_CONTROLS_MAX
+        });
+        picked.sort_unstable();
         let mut out = format!(
-            "{}{}\nCONTROLS holding find ({} of {})\n",
+            "{}{}\nCONTROLS holding find ({} of {}",
             self.head,
             self.frames,
-            controls.len(),
+            picked.len(),
             self.controls.len()
         );
-        for c in controls {
-            out.push_str(c);
+        let weaker = held(controls_worth) - picked.len();
+        if weaker > 0 {
+            let _ = write!(out, "; {weaker} more holding its words left out");
+        }
+        out.push_str(")\n");
+        for i in picked {
+            out.push_str(&self.controls[i]);
             out.push('\n');
         }
-        let lines: Vec<&str> = self.text.lines().filter(|l| !l.trim().is_empty()).collect();
+        // Each shown line with the section a heading brings, best first, while they fit.
         let short = |l: &str| l.chars().count() <= HEADING;
+        let mut order: Vec<usize> = (0..lines.len()).filter(|i| shown_worth(text_worth[*i])).collect();
+        order.sort_by(|a, b| text_worth[*b].total_cmp(&text_worth[*a]).then(a.cmp(b)));
         let mut shown = vec![false; lines.len()];
-        for (i, l) in lines.iter().enumerate() {
-            if !holds(l) {
-                continue;
-            }
-            shown[i] = true;
-            if !short(l) {
-                continue;
-            }
-            let mut size = 0;
-            for (j, next) in lines.iter().enumerate().skip(i + 1) {
-                size += next.len();
-                if short(next) || (size > SECTION && j > i + 1) {
-                    break;
+        let mut size = 0;
+        for (k, i) in order.iter().copied().enumerate() {
+            let mut unit = vec![i];
+            if short(lines[i]) {
+                let mut section = 0;
+                for (j, next) in lines.iter().enumerate().skip(i + 1) {
+                    section += next.len();
+                    if short(next) || (section > SECTION && j > i + 1) {
+                        break;
+                    }
+                    unit.push(j);
                 }
+            }
+            let more: usize = unit.iter().filter(|j| !shown[**j]).map(|j| lines[*j].len() + 1).sum();
+            if k > 0 && size + more > FIND_MAX {
+                continue;
+            }
+            size += more;
+            for j in unit {
                 shown[j] = true;
             }
         }
         let kept = shown.iter().filter(|s| **s).count();
-        let _ = writeln!(out, "TEXT holding find ({kept} of {} lines):", lines.len());
+        let _ = write!(out, "TEXT holding find ({kept} of {} lines", lines.len());
+        let weaker = (0..lines.len()).filter(|i| text_worth[*i] > 0.0 && !shown[*i]).count();
+        if weaker > 0 {
+            let _ = write!(out, "; {weaker} more holding its words left out: a narrower find shows them");
+        }
+        out.push_str("):\n");
         let mut last = None;
         for (i, l) in lines.iter().enumerate().filter(|(i, _)| shown[*i]) {
             if last.is_some_and(|j: usize| j + 1 != i) || (last.is_none() && i > 0) {
@@ -615,6 +668,10 @@ impl Shown {
     }
 }
 
+/// The most characters of text lines `find` shows ([`Shown::holding`]).
+const FIND_MAX: usize = 4000;
+/// The most characters of control lines `find` shows ([`Shown::holding`]).
+const FIND_CONTROLS_MAX: usize = 2000;
 /// The most parts `find` reads on to past a snapshot's first: 10 parts of 18,000 characters.
 const FIND_PARTS: usize = 10;
 /// The most characters a text line has that `find` reads as a heading ([`Shown::holding`]).
@@ -1281,7 +1338,9 @@ impl Server {
             args.insert("pageId".into(), page.clone().map_or(Value::Null, Value::String));
             let Ok(part) = rpc("snapshot", Value::Object(args), &self.client, true).await else { break };
             let Value::Object(whole) = &mut value else { break };
-            if let (Some(Value::String(t)), Some(Value::String(on))) = (whole.get_mut("text"), part.get("text")) {
+            if let (Some(Value::String(t)), Some(Value::String(on))) =
+                (whole.get_mut("text"), part.get("text"))
+            {
                 t.push_str(on);
             }
             if let (Some(Value::Array(e)), Some(Value::Array(on))) =
@@ -2244,9 +2303,17 @@ mod tests {
     fn a_control_that_only_moved_is_as_before_unless_its_place_is_how_it_is_reached() {
         let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
         let mut before: Vec<&str> = nav.iter().map(String::as_str).collect();
-        before.extend(["9,100 a \"Shipping\" #shipping", "9,120 button#go \"Go\"", "9,140 input type=checkbox shadow"]);
+        before.extend([
+            "9,100 a \"Shipping\" #shipping",
+            "9,120 button#go \"Go\"",
+            "9,140 input type=checkbox shadow",
+        ]);
         let mut now: Vec<&str> = nav.iter().map(String::as_str).collect();
-        now.extend(["9,300 a \"Shipping\" #shipping", "9,320 button#go \"Go\"", "9,340 input type=checkbox shadow"]);
+        now.extend([
+            "9,300 a \"Shipping\" #shipping",
+            "9,320 button#go \"Go\"",
+            "9,340 input type=checkbox shadow",
+        ]);
         let body = (0..20).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
         let (last, next) = (page(&before, &body), page(&now, &body));
         assert_eq!(
@@ -2261,7 +2328,9 @@ mod tests {
     /// `find` shows the controls holding it and its text lines, a heading with the lines under it.
     #[test]
     fn find_shows_only_what_holds_it() {
-        let para = |n: &str| format!("The {n} spur closed late, and this line is long enough to be no heading at all.");
+        let para = |n: &str| {
+            format!("The {n} spur closed late, and this line is long enough to be no heading at all.")
+        };
         let body = [
             "Contents".to_owned(),
             "The Ashby spur".to_owned(),
@@ -2269,7 +2338,8 @@ mod tests {
             "The Ashby spur".to_owned(),
             para("Ashby"),
             "The Tillamook spur".to_owned(),
-            "Surveyed at 38.6 km in 1929, it climbed steadily from the junction over timber trestles.".to_owned(),
+            "Surveyed at 38.6 km in 1929, it climbed steadily from the junction over timber trestles."
+                .to_owned(),
             para("Tillamook"),
             "The Kessler spur".to_owned(),
             para("Kessler"),
@@ -2277,7 +2347,8 @@ mod tests {
             para("Zigzag"),
         ]
         .join("\n");
-        let shown = page(&["1,1 a \"The Tillamook spur\" #tillamook", "1,2 a \"The Ashby spur\" #ashby"], &body);
+        let shown =
+            page(&["1,1 a \"The Tillamook spur\" #tillamook", "1,2 a \"The Ashby spur\" #ashby"], &body);
         assert_eq!(
             shown.holding("TILLAMOOK"),
             format!(
@@ -2298,7 +2369,57 @@ mod tests {
             )
         );
         assert!(shown.holding("kessler | nowhere").contains("The Kessler spur\nThe Kessler spur closed"));
-        assert!(shown.holding("nowhere").ends_with("CONTROLS holding find (0 of 2)\nTEXT holding find (0 of 12 lines):\n"));
+        assert!(
+            shown
+                .holding("nowhere")
+                .ends_with("CONTROLS holding find (0 of 2)\nTEXT holding find (0 of 12 lines):\n")
+        );
+    }
+
+    /// A wide `find` shows the lines holding its rare word, not every line holding a common one: on a
+    /// page of forty spurs, `tillamook|spur|closed| km` is one spur's section, not the page.
+    #[test]
+    fn find_shows_the_rare_word_first() {
+        let names = (0..40).map(|i| if i == 23 { "Tillamook".to_owned() } else { format!("Spur{i:02}") });
+        let mut body = Vec::new();
+        for (i, n) in names.enumerate() {
+            body.push(format!("The {n} spur"));
+            body.push(format!(
+                "The {n} spur left the main line at Harlow, and its main traffic was timber and milk."
+            ));
+            body.push(format!(
+                "Surveyed at {}.5 km in 1929, it climbed steadily over several timber trestles.",
+                10 + i
+            ));
+            body.push(format!(
+                "The {n} spur closed in {}, when the last mill it served shut down for good.",
+                1930 + i
+            ));
+        }
+        let shown = page(
+            &["1,1 a \"The Tillamook spur\" #tillamook", "1,2 a \"The Spur01 spur\" #spur01"],
+            &body.join("\n"),
+        );
+        let found = shown.holding("Tillamook|spur|closed| km");
+        assert!(
+            found.contains("CONTROLS holding find (1 of 2; 1 more holding its words left out)\n1,1 a"),
+            "{found}"
+        );
+        assert!(found.contains("The Tillamook spur\nThe Tillamook spur left"), "{found}");
+        assert!(found.contains("Surveyed at 33.5 km"), "{found}");
+        assert!(found.contains("The Tillamook spur closed in 1953"), "{found}");
+        assert!(
+            found.contains("TEXT holding find (4 of 160 lines; 156 more holding its words left out"),
+            "{found}"
+        );
+        assert!(!found.contains("Spur05"), "{found}");
+        // One word that every line holds is cut at the budget, best (first) lines first.
+        let found = shown.holding("spur");
+        assert!(found.len() < FIND_MAX + FIND_CONTROLS_MAX + 400, "{}", found.len());
+        assert!(
+            found.contains("The Spur00 spur\n") && found.contains("left out: a narrower find shows them"),
+            "{found}"
+        );
     }
 
     /// The whole snapshot when the changes are not much shorter, or the frames legend moved.

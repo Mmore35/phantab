@@ -216,8 +216,9 @@ A snapshot holds at most 18,000 characters of text and 180 controls. A page with
 where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or `elementsFrom` reads
 the next part, so an agent can read a long page to its end. With `find` (`browser_snapshot`,
 `browser_open` or `browser_act`) phantab reads the whole page itself and answers only the controls
-and text lines holding what was asked (`a|b` for either), a short heading line bringing its section:
-looking one thing up on a long page is one call and a few lines.
+and text lines holding what was asked (`a|b` for several, the lines holding its rarer words first),
+a short heading line bringing its section: looking one thing up on a long page is one call and a few
+lines.
 
 Results can be files. `browser_screenshot` takes a PNG or JPEG of the view, the full page or one
 element, at a view size of your choosing (390 wide for a phone), and with `path` saves it there and
