@@ -21,7 +21,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   not tied to the field, an option that is a link or a submit button, a field already holding text or
   reading as a password or card field, and the focus leaving it are refused, with what it typed
   removed; an option click the widget does not show as taken is an error. It never presses Enter.
-  Under guardrails `light` or `full` the option is asked about as a click on it would be.
+  Under guardrails `light` or `full` the option is asked about as a click on it would be [94].
 
 ### Changed
 - A repeat snapshot compares control lines whole, place included: a control that moved shows at its
