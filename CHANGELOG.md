@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.7 (2026-12-12)
 
 ### Fixed
 - A passkey wall said `extension-refused` whenever arming the saved passkey failed, though the bridge
