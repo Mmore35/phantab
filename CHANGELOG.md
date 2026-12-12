@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.6 (2026-12-11)
 
 ### Added
 - A `wall` / `passkey` answer says why no saved passkey was used, in `passkey`: one fixed word, such
