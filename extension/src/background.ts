@@ -11,7 +11,7 @@ const PROTOCOL = 1; // the service's bridge protocol (docs/ARCHITECTURE.md, Name
 // an older copy of this worker after the files change, even across its restarts: getManifest() then names
 // a newer version than the code that runs (Chrome 158 ran the code of 0.6.2 under a manifest of 0.6.5).
 // The hello names this too, and a reload compares it, never getManifest(), so stale code shows itself.
-const CODE_VERSION = '0.6.7';
+const CODE_VERSION = '0.6.8';
 const instance = crypto.randomUUID();
 // tabId -> a token for that attach. cleanup detaches only the attachments that existed when it began: a
 // tab Chrome detached meanwhile and the next service attached again has a new token, and is the new one's.

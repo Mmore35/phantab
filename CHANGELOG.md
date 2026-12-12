@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.8 (2026-12-12)
 
 ### Fixed
 - Chrome can keep running an older bridge worker under the files an update installed, across its
@@ -14,9 +14,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   version its code was built as (`code` in its hello) and reloads when that is not the service's.
   `browser_status` says `staleBridge` while Chrome runs bridge code of another version, and
   `phantab.log` keeps the code's version. Code from before 0.6.3 cannot reload itself: reload the
-  bridge once at chrome://extensions.
+  bridge once at chrome://extensions [85].
 - README said the service log keeps Chrome's own answer when a passkey step is refused. The service
-  writes no such line; it no longer says so.
+  writes no such line; it no longer says so [85].
 
 ## 0.6.7 (2026-12-12)
 
