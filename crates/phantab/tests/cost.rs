@@ -12,7 +12,8 @@
 //! `hold_a_lane_for_real_agents` (only with `PHANTAB_TEST_COST_HOLD=<dir>`) starts the same lane and keeps it
 //! up for a real agent: it writes `<dir>/lane.json` (the binary, the environment `phantab mcp` needs to reach
 //! this lane, the task URLs), appends every recorded post to `<dir>/posts.jsonl`, and stops when `<dir>/stop`
-//! exists or after `PHANTAB_TEST_COST_HOLD_SECS` (default 1800).
+//! exists or after `PHANTAB_TEST_COST_HOLD_SECS` (default 1800). Its Chrome has loaded one page first, as a
+//! person's running browser has.
 //! With `PHANTAB_TEST_COST_SIGNIN` the lane also has a stand-in password manager (the fixture provider over
 //! `<dir>/vault.json`, holding one saved login for the fixture site) and offers the parity benchmark's tasks
 //! (`bench/parity`); it then also writes `<dir>/site.json`, what the account site holds (its cart, its
@@ -706,6 +707,13 @@ async fn hold_a_lane_for_real_agents() {
             .await
             .expect("the session cookie is set");
     }
+    // A person's browser is already running when an agent opens a page in it; a Chrome started a moment ago
+    // is not: its first page spawns processes, which took 2 to 17 s on a busy Windows machine and as little
+    // as 0.2 s on the next page (climb 2026-12-12-phantab-10x-cheaper-faster, readings 006-007). One page
+    // to the fixture site, closed, so a task's time is the agent's and phantab's, not Chrome's start.
+    let warm = lane.browser.new_page().await.expect("a warm-up page");
+    let _ = warm.goto(&lane.fixtures.url("/cost/signin"), Duration::from_secs(60)).await;
+    let _ = warm.close().await;
     let info = json!({
         "bin": env!("CARGO_BIN_EXE_phantab"),
         "runtime": lane.rt.path(),
