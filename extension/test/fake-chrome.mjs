@@ -1,10 +1,13 @@
 // A small fake of the chrome.* surface the worker uses. It records every call in `calls`,
 // keeps just enough state (tabs, windows, session storage) for the ops to be meaningful,
 // and lets a test fire the events Chrome would.
+import { readFileSync } from 'node:fs';
 import { setImmediate as tick } from 'node:timers/promises';
 
 export const EXTENSION_ID = 'ownextensionidownextensionidaaaa';
 export const WORKER = new URL('../dist/background.js', import.meta.url).href;
+// The version the worker's code was built as (CODE_VERSION): manifest.json's, which manifest.test.mjs checks.
+export const CODE = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8')).version;
 let generation = 0;
 
 class FakeEvent {
@@ -47,7 +50,7 @@ export async function settle(rounds = 5) { for (let i = 0; i < rounds; i++) awai
  * Builds a fake chrome, installs it as the global, and starts a fresh copy of the worker
  * (a new module URL each time, so module state never leaks between tests).
  */
-export async function startWorker({ windows = [], tabs = [], session = {}, local = {}, connectFailures = 0, start = true, worker = WORKER, files = {} } = {}) {
+export async function startWorker({ windows = [], tabs = [], session = {}, local = {}, connectFailures = 0, start = true, worker = WORKER, files = {}, manifestVersion = '0.1.0' } = {}) {
   const calls = [];
   const record = (name, ...args) => { calls.push({ name, args }); };
   const state = {
@@ -110,7 +113,8 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
     runtime: {
       id: EXTENSION_ID,
       lastError: undefined,
-      getManifest: () => ({ version: '0.1.0' }),
+      // The files' version: Chrome can run code of another one (CODE_VERSION in background.ts).
+      getManifest: () => ({ version: manifestVersion }),
       getURL: path => `chrome-extension://${EXTENSION_ID}/${path}`,
       connectNative(host) {
         if (stale()) return new FakePort(host); // linked to nothing, and not this test's port

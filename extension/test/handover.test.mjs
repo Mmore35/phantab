@@ -2,7 +2,7 @@
 // attached and their hidden windows open until the next service says it is done, or the deadline passes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startWorker, loadWorker, settle } from './fake-chrome.mjs';
+import { startWorker, loadWorker, settle, CODE } from './fake-chrome.mjs';
 
 async function advance(t, ms, step = 100) {
   for (let i = 0; i < ms; i += step) { t.mock.timers.tick(step); await settle(); }
@@ -113,7 +113,7 @@ test('outside a handover, attaching a tab another debugger holds still fails', a
 
 test('a welcome from a service of another version reloads the extension once nothing is attached, once per version', async () => {
   const fake = await startWorker({ windows: [{ id: 1, lastFocused: true }], tabs: [{ id: 5, windowId: 1 }] });
-  fake.port.receive({ welcome: true, version: '0.1.0' });
+  fake.port.receive({ welcome: true, version: CODE });
   await settle();
   assert.deepEqual(fake.callsOf('runtime.reload'), [], 'the same version');
 
@@ -130,6 +130,23 @@ test('a welcome from a service of another version reloads the extension once not
   again.port.receive({ welcome: true, version: '0.2.0' });
   await settle();
   assert.deepEqual(again.callsOf('runtime.reload'), [], 'files the update left as they were do not reload it again');
+});
+
+// Chrome kept running an older copy of the worker under newer files (Chrome 158, the 0.6.2 worker under the
+// files of 0.6.7, across restarts): the manifest then matches the service, and only the code is old.
+test('code older than its files reloads when a service of the files\' version welcomes it', async () => {
+  const fake = await startWorker({ manifestVersion: '9.9.9' });
+  assert.equal(fake.port.sent[0].hello.version, '9.9.9');
+  assert.equal(fake.port.sent[0].hello.code, CODE);
+  fake.port.receive({ welcome: true, version: '9.9.9' });
+  await settle();
+  assert.equal(fake.callsOf('runtime.reload').length, 1, 'the code is not the service\'s version');
+  assert.equal(fake.state.local.reloadedFor, '9.9.9');
+
+  const current = await startWorker({ manifestVersion: '0.1.0' });
+  current.port.receive({ welcome: true, version: CODE });
+  await settle();
+  assert.deepEqual(current.callsOf('runtime.reload'), [], 'code of the service\'s version, whatever the manifest says');
 });
 
 // A tab handed to its owner is detached, but the extension still reads its check (lookQuiet): a reload would forget it.

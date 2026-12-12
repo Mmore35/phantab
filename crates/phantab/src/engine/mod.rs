@@ -80,6 +80,26 @@ pub(crate) struct Check {
     /// The extension worker of the profile's last link (its hello's `instance`): a link from another
     /// one is a restarted worker.
     worker: Option<String>,
+    /// `staleBridge` in status: the last link's bridge runs code of another version ([`stale_bridge`]).
+    stale_bridge: Option<String>,
+}
+
+/// `staleBridge`: what to do when the code Chrome runs for the bridge is not this service's version, or
+/// None when it is. Chrome can keep running an older worker under newer files, across its restarts too
+/// (Chrome 158 ran the worker of 0.6.2 under the files of 0.6.7, so passkeys were refused): the manifest's
+/// version then looks current, and only the code's own (`code`, from bridge 0.6.8) tells.
+pub(crate) fn stale_bridge(manifest: Option<&str>, code: Option<&str>) -> Option<String> {
+    let ours = env!("CARGO_PKG_VERSION");
+    match code {
+        Some(code) if code == ours => None,
+        Some(code) => Some(format!(
+            "Chrome runs phantab bridge code of {code}; this phantab is {ours}. The bridge reloads itself once no agent page is open; if this stays, reload \"phantab bridge\" once at chrome://extensions."
+        )),
+        None => Some(format!(
+            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); this phantab is {ours}. That code cannot reload itself and a Chrome restart may keep it: reload \"phantab bridge\" once at chrome://extensions.",
+            manifest.unwrap_or("no version")
+        )),
+    }
 }
 
 #[derive(Debug, Default)]
@@ -309,11 +329,13 @@ impl Engine {
 
     fn on_event(&self, event: BridgeEvent) {
         match event {
-            BridgeEvent::Connect { profile, version, instance } => {
+            BridgeEvent::Connect { profile, version, code, instance } => {
+                let stale = stale_bridge(version.as_deref(), code.as_deref());
                 let was = {
                     let mut st = self.st();
                     let check = Engine::check_mut(&mut st, &profile);
                     check.link_down = None;
+                    check.stale_bridge.clone_from(&stale);
                     check.worker.replace(instance.clone())
                 };
                 let new_worker = match was {
@@ -321,8 +343,14 @@ impl Engine {
                     _ => String::new(),
                 };
                 let version = version.as_deref().unwrap_or("of no stated version");
+                // The code's version only when it is not this service's (`staleBridge`).
+                let code = match (&code, &stale) {
+                    (_, None) => String::new(),
+                    (Some(c), Some(_)) => format!(" (code {c})"),
+                    (None, Some(_)) => " (code too old to name its version)".to_owned(),
+                };
                 self.log.note(&format!(
-                    "link up{}: extension {version}, worker {instance}{new_worker}",
+                    "link up{}: extension {version}{code}, worker {instance}{new_worker}",
                     log_profile(&profile)
                 ));
                 self.on_link_restore(&profile);
@@ -486,6 +514,10 @@ impl Engine {
             usual.and_then(|c| c.last_error.clone()).map_or(Value::Null, Value::String),
         );
         m.insert("lastDisconnect".into(), st.last_disconnect.clone().unwrap_or(Value::Null));
+        // Only while it is so: Chrome running bridge code of another version.
+        if let Some(stale) = usual.and_then(|c| c.stale_bridge.clone()) {
+            m.insert("staleBridge".into(), Value::String(stale));
+        }
         // Keyed by folder: Chrome's names need not be unique.
         let others = self.setup.config.allowed_other_profiles();
         if !others.is_empty() {
@@ -495,15 +527,16 @@ impl Engine {
             for folder in others {
                 let check = st.checks.get(folder.as_str());
                 let name = names.iter().find(|(f, _)| *f == folder).map(|(_, n)| n.clone());
-                o.insert(
-                    folder.clone(),
-                    json!({
-                        "name": name,
-                        "connected": self.setup.bridge.connected_in(&folder),
-                        "profileVerified": check.is_some_and(|c| c.verified),
-                        "lastError": check.and_then(|c| c.last_error.clone()),
-                    }),
-                );
+                let mut entry = json!({
+                    "name": name,
+                    "connected": self.setup.bridge.connected_in(&folder),
+                    "profileVerified": check.is_some_and(|c| c.verified),
+                    "lastError": check.and_then(|c| c.last_error.clone()),
+                });
+                if let Some(stale) = check.and_then(|c| c.stale_bridge.clone()) {
+                    entry["staleBridge"] = Value::String(stale);
+                }
+                o.insert(folder.clone(), entry);
             }
             m.insert("otherProfiles".into(), Value::Object(o));
         }

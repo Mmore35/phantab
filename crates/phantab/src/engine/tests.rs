@@ -66,6 +66,18 @@ impl Ext {
         version: &str,
         instance: &str,
     ) -> Self {
+        Self::connect_code(bridge, profile, version, Some(env!("CARGO_PKG_VERSION")), instance).await
+    }
+
+    /// [`Ext::connect_worker`] whose code was built as `code` (the hello's `code`; `None` sends none, as
+    /// a bridge from before 0.6.8 does).
+    async fn connect_code(
+        bridge: &Arc<Bridge>,
+        profile: Option<&str>,
+        version: &str,
+        code: Option<&str>,
+        instance: &str,
+    ) -> Self {
         let (ours, theirs) = tokio::io::duplex(4 * 1024 * 1024);
         bridge.accept(ours);
         let (mut rd, mut wr) = tokio::io::split(theirs);
@@ -115,6 +127,9 @@ impl Ext {
         };
         let ext = Self { calls, handler, out, tasks: vec![writer, reader] };
         let mut hello = json!({ "version": version, "protocol": 1, "instance": instance });
+        if let Some(c) = code {
+            hello["code"] = json!(c);
+        }
         if let Some(p) = profile {
             hello["profile"] = json!(p);
         }
@@ -608,6 +623,43 @@ async fn a_dropped_link_fails_a_call_at_once_and_the_log_keeps_each_up_and_down(
         ],
         "{log}"
     );
+}
+
+/// Chrome 158 kept running the bridge worker of 0.6.2 under the files of 0.6.7, across its restarts: the
+/// hello named the manifest's 0.6.5 and passkeys were refused (`extension-refused`) with nothing to say
+/// why. Status now names a bridge whose code is not this service's version, and the log keeps it; a
+/// current one adds nothing.
+#[tokio::test]
+async fn status_names_a_bridge_running_code_of_another_version() {
+    let ours = env!("CARGO_PKG_VERSION");
+    let f = fixture_profiles(Recording::new(), None, None, &["Profile 2"], None);
+    let e = &f.engine;
+    let usual = Ext::connect_code(e.bridge(), None, ours, None, "old-worker").await;
+    let work = Ext::connect_code(e.bridge(), Some("Profile 2"), ours, Some("0.6.6"), "work").await;
+    let stale = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
+    assert!(
+        stale.contains("too old to name its version") && stale.contains(&format!("manifest says {ours}")),
+        "{stale}"
+    );
+    assert!(stale.contains("chrome://extensions"), "{stale}");
+    let theirs = e.status_map()["otherProfiles"]["Profile 2"]["staleBridge"].as_str().unwrap().to_owned();
+    assert!(theirs.contains(&format!("code of 0.6.6; this phantab is {ours}")), "{theirs}");
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    assert!(
+        log.contains(&format!(
+            "link up: extension {ours} (code too old to name its version), worker old-worker"
+        )),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!("link up in Profile 2: extension {ours} (code 0.6.6), worker work")),
+        "{log}"
+    );
+
+    drop((usual, work));
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let _current = Ext::connect_worker(e.bridge(), None, ours, "reloaded").await;
+    assert_eq!(e.status_map().get("staleBridge"), None, "{:?}", e.status_map());
 }
 
 #[tokio::test]

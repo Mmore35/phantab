@@ -3,6 +3,20 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- Chrome can keep running an older bridge worker under the files an update installed, across its
+  restarts too: Chrome 158 ran the worker of 0.6.2 under the files of 0.6.7, so every saved passkey
+  was refused (`extension-refused`), and the bridge's self-reload never ran, because it compared the
+  manifest's version, which read as current. The bridge now names the version its code was built as
+  (`code` in its hello) and reloads when that is not the service's. `browser_status` says
+  `staleBridge` while Chrome runs bridge code of another version, and `phantab.log` keeps the code's
+  version. A bridge from before this release cannot reload itself: reload it once at
+  chrome://extensions.
+- README said the service log keeps Chrome's own answer when a passkey step is refused. The service
+  writes no such line; it no longer says so.
+
 ## 0.6.7 (2026-12-12)
 
 ### Fixed

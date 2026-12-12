@@ -59,8 +59,10 @@ pub fn op_timeout(op: &str) -> Duration {
 /// What the bridge reports. Every subscriber sees every event, in arrival order.
 #[derive(Debug, Clone)]
 pub enum BridgeEvent {
-    /// An extension said hello and was welcomed; it is now its profile's link.
-    Connect { profile: Profile, version: Option<String>, instance: String },
+    /// An extension said hello and was welcomed; it is now its profile's link. `version` is its manifest's,
+    /// `code` the version its worker's code was built as (from bridge 0.6.8; absent before): Chrome can
+    /// run an older worker under newer files, so only `code` says what runs.
+    Connect { profile: Profile, version: Option<String>, code: Option<String>, instance: String },
     /// A connection was refused (protocol mismatch, a second live profile). The text is for the owner.
     /// `profile` is the allowed profile the refused copy claimed, when it named one (a second live copy).
     Refused { profile: Option<Profile>, reason: String },
@@ -1005,6 +1007,7 @@ impl Bridge {
             self.drop_link(&profile, "replaced by a newer bridge connection");
         }
         let version = hello.get("version").and_then(Value::as_str).map(str::to_owned);
+        let code = hello.get("code").and_then(Value::as_str).map(cut_label);
         lock(&self.state).links.insert(
             Arc::clone(&profile),
             Link { conn: Arc::clone(conn), instance: instance.to_owned(), version: version.clone() },
@@ -1026,7 +1029,7 @@ impl Bridge {
         self.connected.send_modify(|c| {
             c.insert(Arc::clone(&profile));
         });
-        self.emit(BridgeEvent::Connect { profile, version, instance: instance.to_owned() });
+        self.emit(BridgeEvent::Connect { profile, version, code, instance: instance.to_owned() });
         Ok(())
     }
 
