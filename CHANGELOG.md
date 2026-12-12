@@ -17,6 +17,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `phantab update --health` passed while a bridge still ran old code. It now also waits up to 90 s for
   every connected bridge to run the installed build while the service reloads it, and fails, naming the
   profile, when one still runs other code and will not be reloaded.
+- An open could fail at 15 s with "Page.navigate timed out." though it had 30 s: the command that starts
+  a navigation (and a reload or Back/Forward) now has the navigation's own time.
 
 ## 0.6.8 (2026-12-12)
 
