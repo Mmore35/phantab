@@ -10,6 +10,7 @@
 //!
 //! Error texts are part of the interface agents read: change them only on purpose.
 
+mod combobox;
 mod devtools;
 mod echo;
 mod files;

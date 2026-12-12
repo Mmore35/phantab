@@ -14,6 +14,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   cut or unread is said, with how to read it. `find` with `full`, `path`, `textFrom`, `elementsFrom` or
   `snapshot` false is refused, and a find is not the last snapshot a repeat's changes are counted
   from. [89]
+- `select` chooses in a searchable combobox (React Select and its kind), not only a `<select>`: given
+  the field (`<input role=combobox>`), it types the label and clicks the one option with exactly that
+  name in the list the field names with `aria-controls` or `aria-owns`, waiting for an async list to
+  settle, and succeeds only when the field shows the label as chosen. No such option, several, a list
+  not tied to the field, an option that is a link or a submit button, a field already holding text or
+  reading as a password or card field, and the focus leaving it are refused, with what it typed
+  removed; an option click the widget does not show as taken is an error. It never presses Enter.
+  Under guardrails `light` or `full` the option is asked about as a click on it would be.
 
 ### Changed
 - A repeat snapshot compares control lines whole, place included: a control that moved shows at its

@@ -242,6 +242,14 @@ from your computer into a file input, answer the page's next dialog (`["dialog",
 prompt's text), and go back, forward or reload. With guardrails `light` or `full`, every upload and
 every dialog accept waits for your yes (`docs/GUARDRAILS.md`).
 
+`select` takes a `<select>`, or a searchable combobox (a React Select field and its kind) by its text
+field: it types the label into that field and clicks the one option with exactly that name in the list
+the field names as its own (`aria-controls`), then checks that the field shows it as chosen. Anything it
+cannot be sure of (no such option, several, a list not tied to the field, an option that is a link or a
+submit button, a field that already holds text, the focus moving away) it refuses, removing what it
+typed. It never presses Enter, so it never sends the form. A widget it does not support is chosen with
+click and type.
+
 Developer tools are off unless `config.json` sets `"devTools": true`, which `phantab install
 --dev-tools` writes (`docs/GUARDRAILS.md` § Developer tools). Then `browser_evaluate` runs a script in
 the page, as its own scripts run, and answers its result (a form's own objects, say, such as a

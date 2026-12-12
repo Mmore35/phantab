@@ -20,8 +20,10 @@ keeps it when it rewrites the file.
 
 ## The sensitive set (`light`, `full`)
 A `click`, `click_xy`, a press of Enter or Space (also as the last key of a combination such as
-`Shift+Enter`), a `type` whose text has a line break or a space (it presses Enter or Space), or a drop
-(`drag` checks its `to` element, `drag_xy` its drop point), on a control that reads as one of these:
+`Shift+Enter`), a `type` whose text has a line break or a space (it presses Enter or Space), a drop
+(`drag` checks its `to` element, `drag_xy` its drop point), or a `select` in a searchable combobox
+(the field it clicks and the option it would click, both checked before either is chosen), on a control
+that reads as one of these:
 
 - **a payment or checkout**: pay, place order, complete purchase, buy now, check out, book now, donate,
   confirm and pay; a submit button in a form with a card field (`autocomplete="cc-…"`); a PayPal, Apple

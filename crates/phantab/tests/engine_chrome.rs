@@ -1239,6 +1239,157 @@ async fn a_typed_space_is_checked_as_a_press_of_space() {
     lane.finish().await;
 }
 
+/// `select` on a searchable combobox (`/forms/combobox`, built the way React Select is) types the label
+/// into the one field the selector names, waits for that field's own list to settle, and clicks the one
+/// option with that name; it is done only when the field shows the label as chosen. Everything it cannot be
+/// sure of is refused with what it typed removed, and nothing ever submits the form or follows a link.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn select_chooses_in_a_searchable_combobox_only_what_it_can_prove() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let page = lane.open("a", "/forms/combobox").await;
+    let tab = lane.ext.last_window_tab();
+    let select = async |selector: &str, label: &str| {
+        lane.act("a", &page, json!({ "action": "select", "selector": selector, "text": label })).await
+    };
+    let read = async |js: &str| lane.ext.eval(tab, js).await;
+    let shown = async |id: &str| read(&format!("document.getElementById('{id}-shown').innerText")).await;
+    let value = async |id: &str| read(&format!("document.getElementById('{id}').value")).await;
+
+    // Chosen: the value shows beside the emptied field. Exactly the name, not one that starts with it; an
+    // async list, with and without aria-busy; chips added one by one; the native select as before.
+    select("#yn", "Yes").await.unwrap();
+    assert_eq!((shown("yn").await, value("yn").await), (json!("Yes"), json!("")));
+    select("#yn", "No").await.unwrap();
+    assert_eq!(shown("yn").await, json!("No"));
+    select("#src", "Other").await.unwrap();
+    assert_eq!(shown("src").await, json!("Other"));
+    select("#city", "Springfield, Gamma State").await.unwrap();
+    assert_eq!(shown("city").await, json!("Springfield, Gamma State"));
+    select("#slow", "North").await.unwrap();
+    assert_eq!(shown("slow").await, json!("North"));
+    select("#multi", "Alpha").await.unwrap();
+    select("#multi", "  beta ").await.unwrap();
+    assert_eq!(shown("multi").await, json!("Alpha\nBeta"));
+    select("#hinted", "Yes").await.unwrap();
+    select("#links", "Plain choice").await.unwrap();
+    assert_eq!(shown("links").await, json!("Plain choice"));
+    select("#native", "Two").await.unwrap();
+    assert_eq!(value("native").await, json!("two"));
+
+    // No such option: refused, naming what typing showed, and only what select typed is erased (the
+    // chosen value and the chips stay, though Backspace in an empty field would remove one).
+    let none = select("#yn", "Maybe").await.unwrap_err();
+    assert!(
+        none.starts_with("#yn: no option is named \"Maybe\"")
+            && none.ends_with("What select typed was removed."),
+        "{none}"
+    );
+    assert_eq!((shown("yn").await, value("yn").await), (json!("No"), json!("")));
+    let none = select("#multi", "Delta").await.unwrap_err();
+    assert!(none.contains("no option is named \"Delta\""), "{none}");
+    assert_eq!((shown("multi").await, value("multi").await), (json!("Alpha\nBeta"), json!("")));
+    let two = select("#dup", "Same name").await.unwrap_err();
+    assert!(two.contains("2 options are named \"Same name\""), "{two}");
+    assert_eq!(shown("dup").await, json!(""));
+
+    // A list the field does not name as its own is never read, though an open one elsewhere holds the
+    // label: none named, a named element that is no list, and an id two elements have.
+    for sel in ["#loose", "#wrongref"] {
+        let loose = select(sel, "Referral").await.unwrap_err();
+        assert!(
+            loose.contains("not tied to it (no aria-controls or aria-owns names a role=listbox)"),
+            "{loose}"
+        );
+        assert_eq!(value(&sel[1..]).await, json!(""), "{sel}");
+    }
+    let shared = select("#dupid", "Referral").await.unwrap_err();
+    assert!(shared.contains("an id more than one element has"), "{shared}");
+
+    // An option that is a link or a submit button is not clicked.
+    for label in ["Open help page", "Send form"] {
+        let sends = select("#links", label).await.unwrap_err();
+        assert!(sends.contains("is a link or a form's submit button"), "{sends}");
+    }
+    assert_eq!(shown("links").await, json!("Plain choice"));
+
+    // A widget that ignores the click but empties the field and closes, beside a static hint that already
+    // reads the label, is unconfirmed: the hint is no evidence. One that keeps the label in the field is
+    // not supported. One that ignores the click outright is unconfirmed, the query it left said to be
+    // there, and left as it is (its menu still open), since the click may yet have done something.
+    let hint = select("#hint", "Yes").await.unwrap_err();
+    assert!(hint.contains("does not show it as chosen") && !hint.contains("still in the field"), "{hint}");
+    let keeps = select("#keeps", "Small").await.unwrap_err();
+    assert!(keeps.contains("does not show it as chosen"), "{keeps}");
+    let deaf = select("#deaf", "Early").await.unwrap_err();
+    assert!(
+        deaf.contains("does not show it as chosen") && deaf.ends_with("clear it before choosing again."),
+        "{deaf}"
+    );
+    assert_eq!(value("deaf").await, json!("Early"));
+
+    // Fields it does not type into: payment, text already there, several matches, no combobox at all.
+    let card = select("#card", "4111").await.unwrap_err();
+    assert!(card.contains("payment card"), "{card}");
+    let pre = select("#pre", "Yes").await.unwrap_err();
+    assert!(pre.contains("already holds typed text"), "{pre}");
+    assert_eq!(value("pre").await, json!("typed by someone"));
+    let twins = select(".twin", "Yes").await.unwrap_err();
+    assert!(twins.contains("the selector matches 2 elements"), "{twins}");
+    let plain = select("#plain", "Yes").await.unwrap_err();
+    assert!(plain.contains("not a <select>, nor an <input role=combobox>"), "{plain}");
+
+    // The focus moved away while it typed: it stops typing and presses nothing where the focus went.
+    let thief = select("#thief", "Monday").await.unwrap_err();
+    assert!(
+        thief.contains("the focus left the combobox while select typed its label")
+            && thief.ends_with("may still be in the field."),
+        "{thief}"
+    );
+    assert_eq!(value("notes").await, json!("keep"));
+    // The field was replaced as it was typed in: refused, nothing chosen.
+    select("#stale", "Sales").await.unwrap_err();
+    assert_eq!(shown("stale").await, json!(""));
+
+    assert_eq!(read("[window.__submits, location.hash]").await, json!([0, ""]));
+    lane.finish().await;
+}
+
+/// With guardrails on, the option a combobox `select` would click is asked about as a click on it would
+/// be, before anything is chosen, and what was typed is removed; the owner's yes chooses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_combobox_option_is_asked_about_as_a_click_on_it_would_be() {
+    const ASK: &str = "Confirm first: this looks like a payment or checkout.";
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "light").await;
+    let page = lane.open("a", "/forms/combobox").await;
+    let tab = lane.ext.last_window_tab();
+    let shown = async || {
+        lane.ext
+            .eval(
+                tab,
+                "[document.getElementById('pay-shown').innerText, document.getElementById('pay').value]",
+            )
+            .await
+    };
+    let pay = json!({ "action": "select", "selector": "#pay", "text": "Pay now" });
+    let asked = lane.act("a", &page, pay.clone()).await.unwrap_err();
+    assert!(asked.starts_with(ASK) && asked.ends_with("What select typed was removed."), "{asked}");
+    assert_eq!(shown().await, json!(["", ""]));
+    lane.act("a", &page, json!({ "action": "select", "selector": "#pay", "text": "Standard" }))
+        .await
+        .unwrap();
+    assert_eq!(shown().await, json!(["Standard", ""]));
+    let mut yes = pay;
+    yes["ownerConfirmed"] = json!(true);
+    lane.act("a", &page, yes).await.unwrap();
+    assert_eq!(shown().await, json!(["Pay now", ""]));
+    assert_eq!(lane.ext.eval(tab, "window.__submits").await, json!(0));
+    lane.finish().await;
+}
+
 /// A selector's readiness wait, its sensitive-set check and its action all land on one element. An
 /// earlier website frame holds a match only inside an open shadow root, which the wait passes over (its
 /// point is the frame's, not the page's); a later frame holds one in its document. Whatever the
