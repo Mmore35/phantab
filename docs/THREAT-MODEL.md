@@ -89,6 +89,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T99 | With `devTools` on, an injected agent uses `browser_emulate`'s location to make a site read a position without the owner's permission. | SR-91 | L3 |
 | T103 | A screenshot asked to hide some elements (`mask`) shows them anyway: saved or answered before the mask is painted, by a service that predates masks and ignores the key, with a box placed wrong (a device scale, a scroll, a frame, a shadow root, an overflow or shadow past the box, a page that moved between measuring and capturing), or with an earlier file overwritten by a picture that was then refused; or the mask is used to read more of the page than its selectors' boxes. | SR-95; a value no selector matches and a page written to defeat the checks are residual R25 | L1, L3, L4 |
 | T88 | With `guardrails` `light` or `full` (phantab only), a page that wants an injected agent's payment, password change or delete to go through unasked shadows the DOM names the sensitive-set check reads (a form field named `querySelector` or `querySelectorAll`), so the check throws and an unreadable page lets the act through. | SR-77; an agent that sets `ownerConfirmed` unasked is residual R3 | L3 |
+| T104 | A page makes an agent's `select` in a searchable combobox choose something else or send the form: an open list the field does not name, an option named as another is, an option that is a link or submit button, a list or field swapped before the click, the focus moved so the typed label or a key lands in another field, or text elsewhere in the widget (a hint) that reads as the label though the click was ignored. | SR-96 | L1, L3 |
 
 ### B2 and B3: clients, local processes and the service port
 
@@ -219,6 +220,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T81 | A link's token leaks (chat history, a proxy log, a referrer) and drives the page. | SR-71, SR-8; the chat is residual R19 | L3 |
 | T82 | A link holder floods the page with input. | SR-8 | L1, L3 |
 | T83 | A wake token leaks (the agent's chat, the process table) and is used to read or drive the page. | SR-72: it reads only the check's state and page id, through the endpoint token's `/rpc` | L1 |
+| T102 | A hand-off's watch (`browser_show {wakeOn}`) leaks what the owner types or sees, reads a site the owner went on to, takes the page back from the owner, or is fooled by a stale, reloaded or forged phrase into waking the agent as if the step were done. | SR-94 | L1, L3 |
 
 ## Rust-specific requirements
 
@@ -807,6 +809,23 @@ its anchored words and a test where it must not fire.
   `markup_that_shadows_dom_properties_cannot_silence_the_sensitive_check`) clicks by selector and by
   point and presses Enter on a page that shadows every one of those names, and is refused each time.*
 
+- **SR-96** `select` on a searchable combobox (`engine/combobox.rs`, `page_js/combobox.js`, hardened
+  as SR-34's scripts are) takes one empty, enabled, visible text `<input role=combobox>` that is not a
+  password, card or one-time-code field, and reads options only from the one `role=listbox` the field
+  names with `aria-controls` or `aria-owns`, whose id no other element has. It types only while that
+  field has the focus, and clicks only the one enabled option whose name is exactly the label, refusing
+  one that is or holds a link or a form's submit button and checking the option, the list and the focus
+  again just before the click. It never presses Enter, Escape or a shortcut. It reports a choice only
+  when the field has let go of the typed text and its own part of the page shows the label once more
+  than just before the click, so a static hint or another widget's text is no evidence; otherwise it is
+  an error. On a refusal it removes, with Backspace while the field has the focus, only a prefix of what
+  it typed, never text or chips that were there before. Under `light` and `full` the field and the
+  option's point are checked by SR-77 before either is clicked. *Unit tests in `engine/combobox.rs`
+  and the real-Chrome lane (`engine_chrome.rs`,
+  `select_chooses_in_a_searchable_combobox_only_what_it_can_prove` and
+  `a_combobox_option_is_asked_about_as_a_click_on_it_would_be`) cover each case on
+  `/forms/combobox`, and that the form is never sent.*
+
 - **SR-88** `screenshot` and `snapshot` save their result to a file only when asked with `path`.
   Writing a file adds little: the MCP client that asks already runs as the owner, with his disk, and
   the service writes as that same user, so it writes nothing the client could not. What is refused:
@@ -1091,6 +1110,40 @@ its anchored words and a test where it must not fire.
   that reveals when a check ended, nothing more. It answers for 17 minutes after its pop-up, then is
   forgotten. It is never written to disk or into `status`. *L1: the token is not the link's, opens no
   viewer on either listener, and an unknown one answers `gone`.*
+- **SR-94** A hand-off's watch (`browser_show {pageId, wakeOn: {confirm?, error?}}`, README § Connect
+  your agent). The agent declares up front at most 8 phrases of 3 to 100 characters, plain text (no
+  control or markup characters); a refusal never echoes one, and neither does any result, log or
+  error. It is refused with `release` or `verification`, on an isolated page, off http(s), with a bridge
+  older than 0.6.9, and on a page that is already the owner's or already watched: a watch is set once,
+  as the hand-off starts, and a repeated `browser_show` neither rearms nor extends it.
+  - *What is read.* While the owner holds the tab, the extension's `lookFor` runs one script in the
+    tab's main frame, in its isolated world, about once a second (look-for.js), with no debugger
+    attached. It first compares `location.origin` with the origin the page was handed over on; on any
+    other origin it reads nothing and answers only that. On that origin it reads the main document's
+    text nodes, skipping form controls, anything editable (contenteditable, designMode), anything a
+    widget role makes a control (a text box, a list's options, a keyboard's keys), templates, scripts,
+    hidden and unrendered elements, embedded documents, shadow roots and frames, and answers one
+    boolean per phrase, the document's `timeOrigin`, how it was reached and whether the read was
+    complete. No page text leaves the page.
+  - *What counts as new.* The baseline is read right after the detach. A phrase counts only on the
+    armed origin, and only when, in the armed document, a complete read saw it absent earlier, or in a
+    document made after the arm that was not reached by reload or back/forward. A document reached by
+    reload or back/forward, or made before the arm, counts nothing. A read is complete only when the
+    document had loaded, had a body and was read whole (2,000,000 characters); an incomplete read's
+    misses are unknown. A phrase fires once successive reads of one document have shown it for 1 s; a
+    failed read, an off-origin read or a new document restarts every count; an error wins a tie.
+  - *What it answers.* The watch ends once, with one of `confirm`, `error`, `returned`, `closed` or
+    `expired` (15 minutes), through `handoff-wait`'s token: 24 CSPRNG bytes, held as SR-72 holds a
+    check's, that answers only a hand-off's watch, never a check's, and only its state and page id.
+    It does nothing to the page: no attach, resume, retry, click or navigation. The owner's handback
+    (`full`) and the sensitive set are unchanged.
+
+  A page can forge a phrase: the answer is a hint, and the agent checks the page before acting on it.
+  *L1: the phrase rules, the refusals and the matcher's stale, reload, back/forward, incomplete-read
+  and stability cases (engine tests); L3: a real page in headless Chrome wakes `handoff-wait` on a new
+  phrase and on nothing in editable content, fields, options, an on-screen keyboard, a template,
+  hidden text, a stale banner, its reload, a back/forward return or another origin, with nothing
+  attached and the owner keeping the tab (verification.rs).*
 - **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request with the owner's own
   authenticator: it counts them in an agent's page and hands the tab to the owner (or, under parity,
   answers with a passkey saved in the vault, SR-93). The counter (`PASSKEY_WATCH`) runs in the page's main

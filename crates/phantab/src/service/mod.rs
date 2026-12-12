@@ -283,7 +283,8 @@ enum Method {
     /// `handover`: the service saves its pages for the next one and exits without closing them (an
     /// update's restart, docs/ARCHITECTURE.md, Handover).
     Handover,
-    /// `check_wait {watch}`: the wake command's wait for a verification hand-off to end.
+    /// `check_wait {watch, kind}`: a wake command's wait for a verification hand-off to end, or with
+    /// `kind: "handoff"` for a hand-off's watch (`browser_show {wakeOn}`).
     CheckWait,
     /// `restart_quiet`: the owner's Chrome restarts with the quiet-debugging flag (`phantab chrome
     /// restart-quiet`).
@@ -310,7 +311,7 @@ impl Method {
     /// in the queue it held every other agent's calls for up to 15 s. A sign-in queues only its fill and
     /// click, as asking a provider takes seconds. `disconnect` changes nothing, so it waits only for the
     /// client's own calls, not another agent's long navigate. A wake's `check_wait` only watches a
-    /// check's state, for up to a minute. The engine's methods: [`EngineMethod::turn`].
+    /// check's or a hand-off watch's state, for up to a minute. The engine's methods: [`EngineMethod::turn`].
     fn turn(self, args: &Value, client: &str) -> Option<Turn> {
         match self {
             Self::Status | Self::Heartbeat | Self::CheckWait => None,
@@ -418,7 +419,8 @@ impl Service {
                     Method::RestartQuiet => svc.engine.restart_quiet().await,
                     Method::CheckWait => {
                         let watch = args.get("watch").and_then(Value::as_str).unwrap_or("");
-                        Ok(svc.engine.check_wait(watch).await)
+                        let handoff = args.get("kind").and_then(Value::as_str) == Some("handoff");
+                        Ok(svc.engine.check_wait(watch, handoff).await)
                     }
                     // Taken by `spawn_call` above.
                     Method::Engine(m) => svc.engine.call(m, args, &client).await,

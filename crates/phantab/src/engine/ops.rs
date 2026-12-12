@@ -785,6 +785,8 @@ impl Engine {
     /// `show(owner, {pageId})`.
     pub(crate) async fn show(&self, owner: &str, args: &Value) -> EngineResult {
         let r = self.get(&Self::page_id(args), owner, false)?;
+        // A watch is refused before anything is shown (`handoff_wake`); without `wakeOn`, nothing changes.
+        let wake = self.wake_on_refusal(&r, args)?;
         if arg(args, "verification").is_some_and(truthy) {
             return self.show_check(&r).await;
         }
@@ -834,7 +836,14 @@ impl Engine {
             Ok(v) => {
                 // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
                 self.hand_to_owner(&r).await;
-                Ok(Self::handoff_now(&r, v))
+                let mut out = Self::handoff_now(&r, v);
+                if let (Some(wake), Value::Object(_)) = (wake, &out) {
+                    let field = self.arm_wake(&r, wake).await;
+                    if let Value::Object(m) = &mut out {
+                        m.insert("handoffWake".into(), field);
+                    }
+                }
+                Ok(out)
             }
             Err(e) => {
                 let window_id = {
@@ -1043,6 +1052,8 @@ impl Engine {
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
             (s.viewer_token.take(), s.tab_id, s.detached.is_some(), handed, s.page.clone(), viewer_tab)
         };
+        // The owner gave the page back: a hand-off's watch ends now, before the re-attach.
+        Self::end_wake(r, super::handoff_wake::WakeState::Returned);
         if let Some(token) = token {
             self.st().viewers.retain(|v| v.token != token);
         }

@@ -98,6 +98,19 @@ fn kind(word: &str) -> Option<&'static str> {
     }
 }
 
+/// The sensitive-set refusal for what `SENSITIVE` answered (`word`), or `None` to let the step through: a
+/// step `confirm_first` cannot see ahead, such as `select`'s click on a combobox option it finds only
+/// once it has typed, asks here with the same words. `signing_up` lets a password kind through, as
+/// [`Engine::confirm_first`] does for a form `browser_sign_up` filled.
+pub(super) fn confirm_message(word: &str, signing_up: bool) -> Option<String> {
+    let what = kind(word)?;
+    (!(what == PASSWORD_CHANGE && signing_up)).then(|| {
+        format!(
+            "Confirm first: this looks like {what}. Ask the owner, and only once they approve it, repeat the same act with ownerConfirmed true."
+        )
+    })
+}
+
 /// The keys that operate a focused control: Enter submits a field's form, Space presses a button.
 const PRESSING: &[&str] = &["Enter", "NumpadEnter", " ", "Space", "Spacebar"];
 
