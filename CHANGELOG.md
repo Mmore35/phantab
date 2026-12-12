@@ -10,7 +10,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   extension relays the `WebAuthn` commands since 0.6.3: it blamed the extension for a step Chrome
   refused. It now says which step: `webauthn-refused`, `authenticator-refused`, `key-refused`,
   `on-load-refused` or `direct-refused`, and keeps `extension-refused` for a method the extension
-  does not relay. The service log keeps Chrome's own answer.
+  does not relay. The service log keeps Chrome's own answer [82].
 
 ## 0.6.6 (2026-12-11)
 
