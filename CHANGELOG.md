@@ -22,7 +22,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   control went or was drawn again, sits beside a look-alike, is covered or keeps moving. With
   guardrails on, the check reads the element it would press, in its own frame. The click is a service
   method of its own, so a service from before it refuses it instead of clicking at x,y. Ordinary
-  snapshots and clicks are unchanged.
+  snapshots and clicks are unchanged. [95]
 
 ### Changed
 - A repeat snapshot compares control lines whole, place included: a control that moved shows at its
