@@ -2220,22 +2220,30 @@ async fn a_wake_token_answers_the_checks_end_and_nothing_else() {
     assert!(watch.len() == 48 && watch.bytes().all(|b| b.is_ascii_hexdigit()), "{wake}");
     assert!(!report["link"].as_str().unwrap().contains(watch), "the wake token is not the link's");
     assert!(e.viewer_page(watch, true).is_none() && e.viewer_page(watch, false).is_none());
-    assert_eq!(e.wait_watch(&"0".repeat(48)).await, json!({ "state": "gone" }));
+    assert_eq!(e.wait_watch(&"0".repeat(48), false).await, json!({ "state": "gone" }));
+    assert_eq!(
+        e.wait_watch(watch, true).await,
+        json!({ "state": "gone" }),
+        "a check's token is no hand-off's"
+    );
 
     let waiting = {
         let (e, w) = (Arc::clone(e), watch.to_owned());
-        tokio::spawn(async move { e.wait_watch(&w).await })
+        tokio::spawn(async move { e.wait_watch(&w, false).await })
     };
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!waiting.is_finished(), "a live check keeps its wake waiting");
     r.lock().verification.as_ref().unwrap().state.send_replace(CheckState::Cleared);
     let ended_as = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
-    assert_eq!(ended_as, json!({ "state": "cleared", "pageId": r.id }));
+    assert_eq!(ended_as, json!({ "kind": "check", "state": "cleared", "pageId": r.id }));
 
     let ended = e.verification_field(&r).unwrap();
     assert!(ended.get("wake").is_none() && ended.get("link").is_none(), "{ended}");
     assert!(r.lock().verification.is_none(), "the report took the ended check");
-    assert_eq!(e.wait_watch(watch).await, json!({ "state": "cleared", "pageId": r.id }));
+    assert_eq!(
+        e.wait_watch(watch, false).await,
+        json!({ "kind": "check", "state": "cleared", "pageId": r.id })
+    );
 }
 
 /// A check's pop-up whose window came up behind another says so in the check's report while it is live,
@@ -2945,4 +2953,339 @@ async fn a_stale_handover_file_is_removed_and_not_taken() {
     assert_eq!(f.engine.take_handover(), Vec::new());
     assert!(!file.exists(), "the leftover is removed");
     tokio::time::timeout(Duration::from_millis(200), f.engine.restored()).await.expect("nothing to wait for");
+}
+
+/// `wakeOn`'s rules (SR-94). A refusal names the rule broken and never echoes a phrase.
+#[test]
+fn wake_on_takes_only_a_few_plain_phrases_and_never_echoes_one() {
+    use super::handoff_wake::{Kind, parse_wake_on};
+    let ok = parse_wake_on(&json!({ "confirm": ["  Order   PLACED "], "error": ["card declined"] })).unwrap();
+    assert_eq!(
+        ok.phrases,
+        vec![(Kind::Confirm, "order placed".into()), (Kind::Error, "card declined".into())]
+    );
+    assert_eq!(parse_wake_on(&json!({ "error": ["Payment failed"] })).unwrap().phrases.len(), 1);
+    let secret = "zq-secret-zq";
+    let long = format!("{secret}{}", "x".repeat(100));
+    let nine: Vec<String> = (0..9).map(|i| format!("{secret} {i}")).collect();
+    for bad in [
+        json!(null),
+        json!([secret]),
+        json!(secret),
+        json!({}),
+        json!({ "confirm": [] }),
+        json!({ "confirm": secret }),
+        json!({ "confirm": [secret], "other": [secret] }),
+        json!({ "confirm": [7] }),
+        json!({ "confirm": ["ab"] }),
+        json!({ "confirm": ["   a   "] }),
+        json!({ "confirm": [long] }),
+        json!({ "confirm": [format!("{secret}\nnext")] }),
+        json!({ "confirm": [format!("{secret}\u{7}")] }),
+        json!({ "confirm": [secret], "error": [secret.to_uppercase()] }),
+        json!({ "confirm": nine }),
+    ] {
+        let e = parse_wake_on(&bad).expect_err(&bad.to_string()).0;
+        assert!(e.starts_with("wakeOn: "), "{e}");
+        assert!(!e.to_lowercase().contains("zq-secret"), "a refusal never echoes a phrase: {e}");
+    }
+}
+
+/// What `lookFor` answers, as the watch reads it: off the origin, on it, or a missed read.
+#[test]
+fn a_look_for_answer_is_on_off_or_missed() {
+    use super::handoff_wake::{Read, parse_read};
+    let on = |via: &str| json!({ "onOrigin": true, "doc": 10.5, "at": 20.0, "via": via, "complete": true, "hits": [true, false] });
+    assert_eq!(parse_read(&json!({ "onOrigin": false }), 2), Read::Off);
+    let read = Read::On { doc: 10.5, at: 20.0, fresh_nav: true, complete: true, hits: vec![true, false] };
+    assert_eq!(parse_read(&on("navigate"), 2), read);
+    let mut partial = on("navigate");
+    partial.as_object_mut().unwrap().remove("complete");
+    assert!(
+        matches!(parse_read(&partial, 2), Read::On { complete: false, .. }),
+        "complete only when it says so"
+    );
+    assert!(matches!(parse_read(&on("reload"), 2), Read::On { fresh_nav: false, .. }));
+    assert!(matches!(parse_read(&on("back_forward"), 2), Read::On { fresh_nav: false, .. }));
+    assert_eq!(parse_read(&on("navigate"), 3), Read::Failed, "an answer for other phrases is missed");
+    for missed in [
+        json!(null),
+        json!({}),
+        json!({ "onOrigin": true, "doc": 1, "at": 2 }),
+        json!({ "onOrigin": true, "doc": "x", "at": 2, "hits": [true] }),
+    ] {
+        assert_eq!(parse_read(&missed, 1), Read::Failed, "{missed}");
+    }
+}
+
+/// A matcher test's read of the armed origin: document `doc` (its `timeOrigin`, ms), read 1 ms later;
+/// `fresh_nav` false for a reload or a back/forward return.
+fn wake_read(doc: f64, fresh_nav: bool, complete: bool, hits: &[bool]) -> super::handoff_wake::Read {
+    super::handoff_wake::Read::On { doc, at: doc + 1.0, fresh_nav, complete, hits: hits.to_vec() }
+}
+
+/// The armed document of the matcher tests, made at 1000 ms and armed at 5000 ms.
+const WAKE_BASE_DOC: f64 = 1000.0;
+
+/// A matcher for [confirm, error] armed on [`WAKE_BASE_DOC`], whose baseline read saw `hits`.
+fn wake_matcher(hits: &[bool]) -> super::handoff_wake::Matcher {
+    use super::handoff_wake::{Kind, Matcher, Read};
+    let baseline =
+        Read::On { doc: WAKE_BASE_DOC, at: 5000.0, fresh_nav: true, complete: true, hits: hits.to_vec() };
+    Matcher::new(vec![Kind::Confirm, Kind::Error], &baseline).unwrap()
+}
+
+/// The matcher never fires on a phrase that is not new (SR-94): a stale one, its reload, a back/forward
+/// return or a page from before the arm; and a miss in an incomplete read (loading, no body, cut short)
+/// is unknown, never proof that a phrase is gone.
+#[test]
+fn a_wake_never_fires_on_a_phrase_that_is_not_new() {
+    use super::handoff_wake::{Kind, Matcher, Read, STEADY};
+    let t0 = tokio::time::Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let read = |doc: f64, via: bool, hits: &[bool]| wake_read(doc, via, true, hits);
+    let partial = |doc: f64, via: bool, hits: &[bool]| wake_read(doc, via, false, hits);
+    let base_doc = WAKE_BASE_DOC;
+    let kinds = vec![Kind::Confirm, Kind::Error];
+    let new = || wake_matcher(&[true, false]);
+    assert!(
+        Matcher::new(kinds.clone(), &Read::Off).is_none()
+            && Matcher::new(kinds.clone(), &Read::Failed).is_none()
+    );
+    let steady = u64::try_from(STEADY.as_millis()).unwrap();
+
+    // A confirmation already on the page at the arm never counts, however long it stays.
+    let mut m = new();
+    for t in (0..=steady * 4).step_by(500) {
+        assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(t)), None, "stale at {t}");
+    }
+    // ... nor after a reload or a back/forward return, nor in a page made before the arm (bfcache).
+    for (doc, via) in [(6000.0, false), (4000.0, true)] {
+        let mut m = new();
+        for t in (0..=steady * 3).step_by(500) {
+            assert_eq!(m.feed(&read(doc, via, &[true, false]), at(t)), None, "doc {doc} via {via} at {t}");
+        }
+    }
+    // A slow reload or back/forward load that is blank at first and then shows the old phrase again: the
+    // blank read is incomplete, and such a document counts nothing even once it has loaded.
+    for via_reload in [6000.0, 6500.0] {
+        let mut m = new();
+        assert_eq!(m.feed(&partial(via_reload, false, &[false, false]), at(0)), None);
+        assert_eq!(m.feed(&read(via_reload, false, &[false, false]), at(500)), None);
+        for t in (1000..=1000 + steady * 3).step_by(500) {
+            assert_eq!(
+                m.feed(&read(via_reload, false, &[true, false]), at(t)),
+                None,
+                "doc {via_reload} at {t}"
+            );
+        }
+    }
+    // In the armed document, a miss while it was still loading, or in a read cut short, is unknown.
+    let mut m = Matcher::new(kinds.clone(), &partial(base_doc, true, &[false, false])).unwrap();
+    for t in (0..=steady * 3).step_by(500) {
+        assert_eq!(
+            m.feed(&read(base_doc, true, &[true, false]), at(t)),
+            None,
+            "an incomplete baseline at {t}"
+        );
+    }
+    let mut m = new();
+    assert_eq!(m.feed(&partial(base_doc, true, &[false, false]), at(0)), None);
+    for t in (500..=500 + steady * 3).step_by(500) {
+        assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(t)), None, "a truncated read at {t}");
+    }
+}
+
+/// The matcher fires on a phrase that shows as something new, in one document, for `STEADY` (SR-94),
+/// and not on a flicker; a missed or off-origin read, or a new document, restarts every count.
+#[test]
+fn a_wake_fires_only_on_a_new_steady_phrase_in_one_document() {
+    use super::handoff_wake::{Kind, Matcher, Read, STEADY};
+    let t0 = tokio::time::Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    let read = |doc: f64, via: bool, hits: &[bool]| wake_read(doc, via, true, hits);
+    let partial = |doc: f64, via: bool, hits: &[bool]| wake_read(doc, via, false, hits);
+    let base_doc = WAKE_BASE_DOC;
+    let kinds = vec![Kind::Confirm, Kind::Error];
+    let new = || wake_matcher(&[true, false]);
+    let steady = u64::try_from(STEADY.as_millis()).unwrap();
+
+    // A phrase an incomplete read does find is there: a new document's count goes on through it.
+    let mut m = new();
+    assert_eq!(m.feed(&partial(7000.0, true, &[false, true]), at(0)), None);
+    assert_eq!(m.feed(&read(7000.0, true, &[false, true]), at(steady)), Some(Kind::Error));
+    // Absent, then present in the same document: it fires once it has shown for STEADY.
+    let mut m = new();
+    assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(0)), None);
+    assert_eq!(m.feed(&read(base_doc, true, &[false, false]), at(500)), None);
+    assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(1000)), None);
+    assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(1000 + steady - 1)), None);
+    assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(1000 + steady)), Some(Kind::Confirm));
+    // A new document reached by a navigation after the arm counts from its first read.
+    let mut m = new();
+    assert_eq!(m.feed(&read(7000.0, true, &[false, true]), at(0)), None);
+    assert_eq!(m.feed(&read(7000.0, true, &[false, true]), at(steady)), Some(Kind::Error));
+    // A flicker (shown, then gone before STEADY) does not.
+    let mut m = new();
+    assert_eq!(m.feed(&read(7000.0, true, &[false, true]), at(0)), None);
+    assert_eq!(m.feed(&read(7000.0, true, &[false, false]), at(500)), None);
+    assert_eq!(m.feed(&read(7000.0, true, &[false, true]), at(1000)), None);
+    assert_eq!(m.feed(&read(7000.0, true, &[false, false]), at(1000 + steady)), None);
+    // A missed read restarts the count; an off-origin read forgets the document too.
+    let mut m = new();
+    assert_eq!(m.feed(&read(7000.0, true, &[false, true]), at(0)), None);
+    assert_eq!(m.feed(&Read::Failed, at(500)), None);
+    assert_eq!(m.feed(&read(7000.0, true, &[false, true]), at(steady)), None, "the count restarted");
+    assert_eq!(m.feed(&read(7000.0, true, &[false, true]), at(2 * steady)), Some(Kind::Error));
+    let mut m = new();
+    assert_eq!(m.feed(&read(base_doc, true, &[false, false]), at(0)), None);
+    assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(100)), None);
+    assert_eq!(m.feed(&Read::Off, at(200)), None);
+    assert_eq!(
+        m.feed(&read(base_doc, true, &[true, false]), at(100 + steady)),
+        None,
+        "absent was in a document it left"
+    );
+    assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(100 + 3 * steady)), None);
+    // A document change mid-count restarts it: no count is carried across documents.
+    let mut m = new();
+    assert_eq!(m.feed(&read(base_doc, true, &[false, false]), at(0)), None);
+    assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(100)), None);
+    assert_eq!(m.feed(&read(8000.0, false, &[true, false]), at(100 + steady)), None, "a reload is not new");
+    // Two phrases count on their own; an error wins a tie.
+    let blank =
+        Read::On { doc: base_doc, at: 5000.0, fresh_nav: true, complete: true, hits: vec![false, false] };
+    let mut m = Matcher::new(kinds.clone(), &blank).unwrap();
+    assert_eq!(m.feed(&read(base_doc, true, &[true, false]), at(0)), None);
+    assert_eq!(m.feed(&read(base_doc, true, &[true, true]), at(steady / 2)), None);
+    assert_eq!(
+        m.feed(&read(base_doc, true, &[true, true]), at(steady)),
+        Some(Kind::Confirm),
+        "the error is still counting"
+    );
+    let mut m = Matcher::new(kinds, &blank).unwrap();
+    assert_eq!(m.feed(&read(base_doc, true, &[true, true]), at(0)), None);
+    assert_eq!(m.feed(&read(base_doc, true, &[true, true]), at(steady)), Some(Kind::Error));
+}
+
+/// A page handed to its owner, as `hand_to_owner` leaves it, whose extension answers `lookFor` from
+/// `hits`: on the fixture's origin, in document 1, made before the arm.
+async fn handed_with_look_for(hits: Arc<Mutex<Vec<bool>>>) -> (Fixture, Ext, Arc<Rec>) {
+    let (f, ext) = connected(Recording::new()).await;
+    let r = rec(&f.engine, "a", FIXTURE, hidden(5)).await;
+    {
+        let mut s = r.lock();
+        s.paused = true;
+        s.handed = true;
+    }
+    ext.set_handler(move |op, args| {
+        (op == "lookFor").then(|| {
+            assert_eq!(args["origin"], json!("https://fixture.invalid"));
+            Ok(json!({ "onOrigin": true, "doc": 1.0, "at": 9.0e12, "via": "navigate", "complete": true, "hits": hits.lock().unwrap().clone() }))
+        })
+    });
+    (f, ext, r)
+}
+
+/// An armed hand-off answers a `handoff-wait` token with its category alone, once a phrase shows as new
+/// and stays; a check's wait never takes it (SR-94).
+#[tokio::test]
+async fn a_hand_off_wake_answers_only_its_category() {
+    use super::handoff_wake::{Kind, WakeOn};
+    let hits = Arc::new(Mutex::new(vec![false]));
+    let (f, ext, r) = handed_with_look_for(Arc::clone(&hits)).await;
+    let e = &f.engine;
+    let wake = WakeOn { phrases: vec![(Kind::Confirm, "zq-done-zq".into())] };
+    let out = e.arm_wake(&r, wake).await;
+    assert_eq!(out["state"], json!("watching"), "{out}");
+    let cmd = out["wake"].as_str().unwrap().to_owned();
+    let (_, token) = cmd.rsplit_once(" handoff-wait ").unwrap();
+    assert!(token.len() == 48 && token.bytes().all(|b| b.is_ascii_hexdigit()), "{cmd}");
+    assert!(!out.to_string().contains("zq-done"), "{out}");
+    assert_eq!(
+        e.wait_watch(token, false).await,
+        json!({ "state": "gone" }),
+        "a hand-off's token is no check's"
+    );
+    assert!(
+        err(e.wake_on_refusal(&r, &json!({ "wakeOn": { "confirm": ["zq-done-zq"] } })))
+            .contains("already has this page")
+    );
+
+    let waiting = {
+        let (e, t) = (Arc::clone(e), token.to_owned());
+        tokio::spawn(async move { e.wait_watch(&t, true).await })
+    };
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!waiting.is_finished(), "nothing new yet");
+    hits.lock().unwrap()[0] = true;
+    let ended = tokio::time::timeout(Duration::from_secs(8), waiting).await.unwrap().unwrap();
+    assert_eq!(ended, json!({ "kind": "handoff", "state": "confirm", "pageId": r.id }));
+    assert!(r.lock().wake.is_none() && r.lock().paused && r.lock().handed, "the owner keeps the tab");
+    let reads = ext.calls.lock().unwrap().iter().filter(|(op, _)| op == "lookFor").count();
+    assert!(reads >= 3, "{reads}");
+    let wrong =
+        ext.calls.lock().unwrap().iter().any(|(op, _)| ["attach", "send", "resume"].contains(&op.as_str()));
+    assert!(!wrong, "the watch only reads");
+}
+
+/// A hand-off's watch ends, once, when the page is handed back, closes, or the watch expires; a later
+/// end never changes its answer (SR-94).
+#[tokio::test]
+async fn a_hand_off_wake_ends_once_on_return_close_or_expiry() {
+    use super::handoff_wake::{Kind, WakeOn, WakeState};
+    let wake = || WakeOn { phrases: vec![(Kind::Error, "zq-failed-zq".into())] };
+    let token = |v: &Value| v["wake"].as_str().unwrap().rsplit_once(" handoff-wait ").unwrap().1.to_owned();
+
+    let (f, _ext, r) = handed_with_look_for(Arc::new(Mutex::new(vec![false]))).await;
+    let t = token(&f.engine.arm_wake(&r, wake()).await);
+    super::Engine::end_wake(&r, WakeState::Returned);
+    super::Engine::end_wake(&r, WakeState::Closed);
+    assert_eq!(f.engine.wait_watch(&t, true).await["state"], json!("returned"));
+
+    let (f, _ext, r) = handed_with_look_for(Arc::new(Mutex::new(vec![false]))).await;
+    let t = token(&f.engine.arm_wake(&r, wake()).await);
+    f.engine.forget(&r.id);
+    assert_eq!(f.engine.wait_watch(&t, true).await["state"], json!("closed"));
+
+    let (f, _ext, r) = handed_with_look_for(Arc::new(Mutex::new(vec![false]))).await;
+    let t = token(&f.engine.arm_wake(&r, wake()).await);
+    if let Some(w) = r.lock().wake.as_mut() {
+        w.started = tokio::time::Instant::now().checked_sub(super::verify::EXPIRY).unwrap();
+    }
+    let ended = tokio::time::timeout(Duration::from_secs(5), f.engine.wait_watch(&t, true)).await.unwrap();
+    assert_eq!(ended["state"], json!("expired"));
+
+    // A page the extension cannot read on its origin is handed over all the same, with no wake.
+    let (f, ext, r) = handed_with_look_for(Arc::new(Mutex::new(vec![false]))).await;
+    ext.set_handler(|op, _| (op == "lookFor").then(|| Ok(json!({ "onOrigin": false }))));
+    let out = f.engine.arm_wake(&r, wake()).await;
+    assert_eq!(out["state"], json!("unavailable"), "{out}");
+    assert!(out.get("wake").is_none() && r.lock().wake.is_none());
+}
+
+/// A watch is asked for only on an ordinary hand-off of a website page, from an extension that can read
+/// one; anything else is refused before the page is shown, so the owner never holds a page nobody watches.
+#[tokio::test]
+async fn wake_on_is_refused_where_nothing_could_watch() {
+    let wake = json!({ "confirm": ["Order placed"] });
+    let (f, _ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, hidden(5)).await;
+    assert!(e.wake_on_refusal(&r, &json!({ "wakeOn": wake })).unwrap().is_some());
+    assert!(e.wake_on_refusal(&r, &json!({ "wakeOn": null })).unwrap().is_none());
+    for flag in ["release", "verification"] {
+        let got = err(e.wake_on_refusal(&r, &json!({ "wakeOn": wake, flag: true })));
+        assert!(got.contains("only on an ordinary hand-off"), "{flag}: {got}");
+    }
+    let blank = rec(e, "a", "about:blank", hidden(6)).await;
+    assert!(err(e.wake_on_refusal(&blank, &json!({ "wakeOn": wake }))).contains("only on an http(s) page"));
+
+    let f = fixture(Recording::new());
+    let _old = Ext::connect_version(f.engine.bridge(), None, "0.6.7").await;
+    f.engine.require_browser(&usual()).await.unwrap();
+    let r = rec(&f.engine, "a", FIXTURE, hidden(5)).await;
+    let got = err(f.engine.wake_on_refusal(&r, &json!({ "wakeOn": wake })));
+    assert!(got.contains("phantab update"), "{got}");
+    assert!(f.engine.wake_on_refusal(&r, &json!({})).unwrap().is_none(), "no wakeOn, no version asked");
 }

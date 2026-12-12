@@ -1,0 +1,17 @@
+<title>Cart</title>
+<main>
+  <h1>Your cart</h1>
+  <!-- The site's own app fills this in a moment after the page loads: an earlier order's banner, stale by
+       now. A slow reload shows the page without it first. -->
+  <div id="app"></div>
+  <!-- The card is not sent: the answer is the same whatever was typed. -->
+  <form id="pay" method="get" action="/handoff/declined">
+    <label>Card <input id="card"></label>
+    <button id="paybtn">Pay now</button>
+  </form>
+</main>
+<script>
+  setTimeout(() => {
+    document.getElementById('app').innerHTML = '<p id="stale">Order placed on 3 March</p>';
+  }, 600);
+</script>

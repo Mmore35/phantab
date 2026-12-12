@@ -54,7 +54,7 @@ const SITE_LIMIT: usize = 3;
 pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// How long a wake token answers after its pop-up: past [`EXPIRY`], so a waiter that looks just after
 /// the check ended still learns how it ended, and the CLI's own cap (`cli::WAKE_LIMIT`) fits inside.
-const WATCH_KEEP: Duration = Duration::from_mins(17);
+pub(super) const WATCH_KEEP: Duration = Duration::from_mins(17);
 
 /// The most controls a page with a loose title may offer and still be a check by that title alone: a
 /// check page shows its own box and a link or two, an ordinary page its navigation. A page with a field
@@ -541,7 +541,7 @@ impl Engine {
                 token,
                 page: r.id.clone(),
                 made: Instant::now(),
-                state: v.state.subscribe(),
+                state: super::Watched::Check(v.state.subscribe()),
             });
             v.watch_token = watch.as_ref().map(|w| w.token.clone());
             let held = v.shown;
@@ -553,7 +553,7 @@ impl Engine {
         // The engine lock after the record's, never inside it (see `within_limits`).
         if let Some(w) = watch {
             let mut st = self.st();
-            st.watches.retain(|w| w.made.elapsed() < WATCH_KEEP);
+            st.watches.retain(super::Watch::kept);
             st.watches.push(w);
         }
         let Some(workspace) = workspace else { return };
@@ -754,13 +754,14 @@ impl Engine {
         Value::Object(out)
     }
 
-    /// `check_wait {watch}` (the `wake` command's call): until the hand-off holding this wake token
-    /// ends, or [`WAIT_LIMIT`]. Every token is compared, in constant time (SR-72), and only the state
-    /// and page id come back.
-    pub(crate) async fn wait_watch(&self, watch: &str) -> Value {
+    /// `check_wait {watch, kind}` (a wake command's call): until the hand-off holding this wake token
+    /// ends, or [`WAIT_LIMIT`]. Every token is compared, in constant time (SR-72, SR-94), and only the
+    /// kind, state and page id come back. A token of the other kind (`handoff` for a hand-off's wake, else
+    /// a check's) is as unknown as no token: `gone`.
+    pub(crate) async fn wait_watch(&self, watch: &str, handoff: bool) -> Value {
         let found = {
             let mut st = self.st();
-            st.watches.retain(|w| w.made.elapsed() < WATCH_KEEP);
+            st.watches.retain(super::Watch::kept);
             let mut found = None;
             for w in &st.watches {
                 if same_secret(w.token.as_bytes(), watch.as_bytes()) {
@@ -769,15 +770,12 @@ impl Engine {
             }
             found
         };
-        let Some((page, mut rx)) = found else { return json!({ "state": "gone" }) };
-        let ended = tokio::time::timeout(WAIT_LIMIT, rx.wait_for(|s| !s.live())).await.map(|r| r.map(|s| *s));
-        let state = match ended {
-            Ok(Ok(s)) => s.name(),
-            // The hand-off went without an end state; nothing is left to wait for.
-            Ok(Err(_)) => "gone",
-            Err(_) => rx.borrow().name(),
+        let (kind, page, state) = match found {
+            Some((page, super::Watched::Check(rx))) if !handoff => ("check", page, wait_end(rx).await),
+            Some((page, super::Watched::Handoff(rx))) if handoff => ("handoff", page, wait_end(rx).await),
+            _ => return json!({ "state": "gone" }),
         };
-        json!({ "state": state, "pageId": page })
+        json!({ "kind": kind, "state": state, "pageId": page })
     }
 
     /// The viewer's Done: Phantab looks for itself, since the owner may press it before the page has
@@ -818,8 +816,43 @@ impl Engine {
     }
 }
 
-fn is_website(url: &str) -> bool {
+pub(super) fn is_website(url: &str) -> bool {
     url.starts_with("http:") || url.starts_with("https:")
+}
+
+/// A watched state: one that ends, and its name.
+pub(super) trait Ends: Copy + Send + Sync {
+    fn ended(self) -> bool;
+    fn name(self) -> &'static str;
+}
+
+impl Ends for CheckState {
+    fn ended(self) -> bool {
+        !self.live()
+    }
+    fn name(self) -> &'static str {
+        CheckState::name(self)
+    }
+}
+
+impl Ends for super::handoff_wake::WakeState {
+    fn ended(self) -> bool {
+        !self.live()
+    }
+    fn name(self) -> &'static str {
+        super::handoff_wake::WakeState::name(self)
+    }
+}
+
+/// Waits up to [`WAIT_LIMIT`] for a watched state to end; its name then, or the live one's at the limit.
+async fn wait_end<S: Ends>(mut rx: watch::Receiver<S>) -> &'static str {
+    let ended = tokio::time::timeout(WAIT_LIMIT, rx.wait_for(|s| s.ended())).await.map(|r| r.map(|s| *s));
+    match ended {
+        Ok(Ok(s)) => s.name(),
+        // The hand-off went without an end state; nothing is left to wait for.
+        Ok(Err(_)) => "gone",
+        Err(_) => rx.borrow().name(),
+    }
 }
 
 /// A reported state that is still live (a widget is reported but not yet a hand-off): the result's own
@@ -828,13 +861,18 @@ fn is_live_name(state: &str) -> bool {
     matches!(state, "checking" | "with-owner")
 }
 
-/// The `wake` command for a wake token: this binary, quoted, then `check-wait <token>`. Forward slashes,
-/// so the line runs as given in a POSIX shell on Windows too. `None` if the binary's path is unknown.
+/// The `wake` command for a wake token: this binary, quoted, then `check-wait <token>`.
 fn wake_command(watch: &str) -> Option<String> {
+    wake_command_for("check-wait", watch)
+}
+
+/// A wake command: this binary, quoted, then `<verb> <token>`. Forward slashes, so the line runs as given
+/// in a POSIX shell on Windows too. `None` if the binary's path is unknown.
+pub(super) fn wake_command_for(verb: &str, watch: &str) -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     let exe = exe.to_str()?;
     let exe = if cfg!(windows) { exe.replace('\\', "/") } else { exe.to_owned() };
-    Some(format!("\"{exe}\" check-wait {watch}"))
+    Some(format!("\"{exe}\" {verb} {watch}"))
 }
 
 fn kind_name(kind: CheckKind) -> &'static str {

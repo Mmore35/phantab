@@ -29,6 +29,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
     let s = || json!({ "type": "string" });
     let page = || json!({ "pageId": s() });
     let number = || json!({ "type": "number" });
+    // A hand-off's wake phrases (`show`'s `wakeOn`; the engine checks the rest, handoff_wake.rs).
+    let phrases = || json!({ "type": "array", "items": { "type": "string", "minLength": 3, "maxLength": 100 }, "maxItems": 8 });
     // An action's own fields: `act`'s, and each of its `then` steps'.
     let action = || json!({ "action": { "type": "string", "enum": ["navigate", "click", "fill", "select", "press", "type", "scroll", "click_xy", "hover", "hover_xy", "drag", "drag_xy", "upload", "dialog", "back", "forward", "reload"] }, "selector": s(), "text": s(), "url": s(), "key": s(), "x": number(), "y": number(), "deltaY": number(), "to": s(), "toX": number(), "toY": number(), "files": { "type": "array", "items": s() }, "answer": { "type": "string", "enum": ["accept", "dismiss"] } });
     let mut act = json!({ "pageId": s() });
@@ -110,8 +112,12 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "show",
-            "Show the exact working page to the owner and pause agent writes. Shared workspaces reveal the actual Chrome window with unsaved state intact; isolated headless pages use a local interactive view. The window comes up above the owner's other windows without taking their keyboard; onScreen false in the result means something they use still covers it, and its note says what to tell them. While the owner has a shared page, Phantab detaches from its tab, so the site sees an ordinary tab (not with a remote view or a passkey request): it is not read or captured until it is handed back. With verification true, hand the owner the page's verification check (one reported as state widget); Phantab takes the page back by itself once it clears, and the result's verification.wake, started in the background before you end your turn, exits then so your harness wakes you. With release true, the page becomes the owner's ordinary tab for good, as when the work is done and the owner submits it: your record of it ends (it leaves browser_pages, and there is nothing to resume or close) and the tab stays open. Not for isolated-headless pages.",
-            json!({ "pageId": s(), "verification": { "type": "boolean" }, "release": { "type": "boolean" } }),
+            "Show the exact working page to the owner and pause agent writes. Shared workspaces reveal the actual Chrome window with unsaved state intact; isolated headless pages use a local interactive view. The window comes up above the owner's other windows without taking their keyboard; onScreen false in the result means something they use still covers it, and its note says what to tell them. While the owner has a shared page, Phantab detaches from its tab, so the site sees an ordinary tab (not with a remote view or a passkey request): it is not read or captured until it is handed back. With verification true, hand the owner the page's verification check (one reported as state widget); Phantab takes the page back by itself once it clears, and the result's verification.wake, started in the background before you end your turn, exits then so your harness wakes you. With wakeOn {confirm: [...], error: [...]}, 1 to 8 phrases in all, each the plain words the site shows once the owner's step went through or failed, Phantab watches that tab on the page's own site while the owner keeps it, reading the text they read and never what they type, and the result's handoffWake.wake, started the same way, exits with confirm or error the first time one shows as something new, or when the page is handed back, closes or 15 minutes pass: a hint to verify the outcome another way, never a reason to resume, retry or act on the page. With release true, the page becomes the owner's ordinary tab for good, as when the work is done and the owner submits it: your record of it ends (it leaves browser_pages, and there is nothing to resume or close) and the tab stays open. Not for isolated-headless pages.",
+            json!({ "pageId": s(), "verification": { "type": "boolean" }, "release": { "type": "boolean" }, "wakeOn": {
+                "type": "object",
+                "properties": { "confirm": phrases(), "error": phrases() },
+                "additionalProperties": false,
+            } }),
             &["pageId"],
         ),
         (
