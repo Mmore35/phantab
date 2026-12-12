@@ -24,6 +24,7 @@
 
 mod release;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -169,21 +170,24 @@ pub fn installed_version(runtime: &Path) -> Result<String> {
     )
 }
 
-/// The flags that make `phantab install` register again exactly where this install did: `--runtime`, and
-/// each client file the record names that is still there. The server name, browser binding, profiles,
-/// sign-in providers, developer tools and quiet debugging come from the runtime's own files, as at any
-/// later install.
+/// The `phantab install` runs that register again exactly where this install did, each its flags:
+/// `--runtime`, a `--server-name`, and each client file the record names under that name that is still
+/// there. One install takes one server name, and refuses clients recorded under several without
+/// `--server-name`, so clients recorded under two names (a trial install under another name, say) take
+/// one run each. The browser binding, profiles, sign-in providers, developer tools and quiet debugging
+/// come from the runtime's own files, as at any later install.
 ///
 /// # Errors
 /// No record, or no client file left in it.
-pub fn install_flags(runtime: &Path) -> Result<Vec<String>> {
+pub fn install_flags(runtime: &Path) -> Result<Vec<Vec<String>>> {
     let record = load_object(&runtime.join(RECORD))?.with_context(|| {
         format!("phantab is not installed in {}; run phantab install first", runtime.display())
     })?;
-    let mut flags = vec!["--runtime".to_owned(), runtime.to_string_lossy().into_owned()];
+    let mut by_name: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (key, entry) in &record {
         // A client entry is the one kind with both; the native host, the binary and any note have neither.
-        if entry.get("installed").is_none() || entry.get("serverName").is_none() {
+        let Some(name) = entry.get("serverName").and_then(Value::as_str) else { continue };
+        if entry.get("installed").is_none() {
             continue;
         }
         if !Path::new(key).is_file() {
@@ -194,13 +198,23 @@ pub fn install_flags(runtime: &Path) -> Result<Vec<String>> {
             Some(kind) => kind == "codex",
             None => Path::new(key).extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")),
         };
+        let flags = by_name.entry(name).or_default();
         flags.push(if codex { "--codex-config" } else { "--claude-config" }.to_owned());
         flags.push(key.clone());
     }
-    if flags.len() == 2 {
+    if by_name.is_empty() {
         bail!("The install record names no client config that still exists; run phantab install with yours");
     }
-    Ok(flags)
+    let runtime = runtime.to_string_lossy().into_owned();
+    Ok(by_name
+        .into_iter()
+        .map(|(name, clients)| {
+            let mut flags =
+                vec!["--runtime".to_owned(), runtime.clone(), "--server-name".to_owned(), name.to_owned()];
+            flags.extend(clients);
+            flags
+        })
+        .collect())
 }
 
 fn load_object(path: &Path) -> Result<Option<Map<String, Value>>> {
@@ -239,6 +253,11 @@ fn clear_failures(updates: &Path, tag: &str) {
     if all.remove(tag).is_some() {
         let _ = write_json(&updates.join(FAILURES), &Value::Object(all));
     }
+}
+
+/// Runs `program install` once with each of `installs`' flags, in turn, stopping at the first that fails.
+fn run_installs(program: &Path, installs: &[Vec<String>]) -> Result<()> {
+    installs.iter().try_for_each(|flags| run_install(program, flags))
 }
 
 /// Runs `program install <flags>`, its output going to our stderr (the log), never our stdout.
@@ -324,7 +343,19 @@ fn keep_rollback(runtime: &Path, updates: &Path) -> Result<PathBuf> {
 /// The journal of a run between the rollback copy and the end of the install. Found at the next run's
 /// start, it means that run stopped in between (a crash, a power cut), so its rollback runs then.
 /// `counted`: the failure was already counted against the release, so the rollback does not count it again.
-fn write_journal(updates: &Path, tag: &str, from: &str, flags: &[String], counted: bool) -> Result<()> {
+/// `flags` is the one install's flags when there is one, the shape every phantab reads, so an older one
+/// can still put it back; with several (clients under several server names), a list of each one's.
+fn write_journal(
+    updates: &Path,
+    tag: &str,
+    from: &str,
+    installs: &[Vec<String>],
+    counted: bool,
+) -> Result<()> {
+    let flags = match installs {
+        [one] => json!(one),
+        all => json!(all),
+    };
     write_json(
         &updates.join(JOURNAL),
         &json!({ "tag": tag, "from": from, "phase": "installing", "flags": flags, "counted": counted }),
@@ -335,13 +366,13 @@ fn remove_journal(updates: &Path) {
     let _ = std::fs::remove_file(updates.join(JOURNAL));
 }
 
-/// Puts the kept install back with the flags the failed install had.
-fn roll_back(updates: &Path, flags: &[String]) -> Result<()> {
+/// Puts the kept install back with the installs the failed update ran, each with its flags.
+fn roll_back(updates: &Path, installs: &[Vec<String>]) -> Result<()> {
     let kept = updates.join(ROLLBACK).join(exe_name());
     if !kept.is_file() {
         bail!("there is no rollback copy at {}", kept.display());
     }
-    run_install(&kept, flags)
+    run_installs(&kept, installs)
 }
 
 /// A run interrupted mid-install, or one whose rollback failed: roll back as that run would have, and
@@ -349,13 +380,19 @@ fn roll_back(updates: &Path, flags: &[String]) -> Result<()> {
 fn recover(updates: &Path) -> Result<()> {
     let Some(journal) = load_object(&updates.join(JOURNAL))? else { return Ok(()) };
     let tag = journal.get("tag").and_then(Value::as_str).unwrap_or_default().to_owned();
-    let flags: Vec<String> = journal
-        .get("flags")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default();
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|f| f.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default()
+    };
+    // One install's flags, or a list of each install's ([`write_journal`]).
+    let installs: Vec<Vec<String>> = match journal.get("flags") {
+        Some(Value::Array(all)) if all.iter().all(Value::is_array) => all.iter().map(strings).collect(),
+        Some(one) => vec![strings(one)],
+        None => Vec::new(),
+    };
     // Install with no flags would register its defaults, not where this install is: never that.
-    if flags.first().map(String::as_str) != Some("--runtime") {
+    if installs.is_empty() || installs.iter().any(|f| f.first().map(String::as_str) != Some("--runtime")) {
         bail!(
             "An earlier update of {tag} stopped mid-install, and its journal names no install flags. {}",
             way_out(updates)
@@ -369,7 +406,7 @@ fn recover(updates: &Path) -> Result<()> {
         ("stopped mid-install", "putting the old one back failed")
     };
     eprintln!("phantab update: an earlier update of {tag} {what}; putting the old one back.");
-    if let Err(e) = roll_back(updates, &flags) {
+    if let Err(e) = roll_back(updates, &installs) {
         bail!("An earlier update of {tag} {what}; {now}: {e:#}. {}", way_out(updates));
     }
     remove_journal(updates);
@@ -531,12 +568,12 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
     // of it not executable; install.sh marks it so for a first install, and this does for an update.
     fsops::set_executable(&program).map_err(not_counted)?;
 
-    let flags = install_flags(step.runtime).map_err(not_counted)?;
+    let installs = install_flags(step.runtime).map_err(not_counted)?;
     keep_rollback(step.runtime, updates).map_err(not_counted)?;
-    write_journal(updates, tag, installed, &flags, false).map_err(not_counted)?;
+    write_journal(updates, tag, installed, &installs, false).map_err(not_counted)?;
     // A release whose tag is not its build's version would install, then look older than its tag to
     // every later run and install again each time: it is a failed install.
-    let done = run_install(&program, &flags).and_then(|()| match installed_version(step.runtime)? {
+    let done = run_installs(&program, &installs).and_then(|()| match installed_version(step.runtime)? {
         v if v == to => Ok(()),
         v => bail!("{tag} installed version {v}, not {to}: its tag and its build disagree"),
     });
@@ -544,7 +581,7 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
         remove_journal(updates);
         return Ok(());
     };
-    match roll_back(updates, &flags) {
+    match roll_back(updates, &installs) {
         Ok(()) => {
             remove_journal(updates);
             Err(counted(e.context(format!("{installed} was put back"))))
@@ -554,7 +591,7 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
         Err(back) => {
             let error =
                 anyhow!("{e:#}, and putting {installed} back failed too: {back:#}. {}", way_out(updates));
-            match write_journal(updates, tag, installed, &flags, true) {
+            match write_journal(updates, tag, installed, &installs, true) {
                 Ok(()) => Err(counted(error)),
                 Err(_) => Err(not_counted(error)),
             }
@@ -704,10 +741,14 @@ mod tests {
                 (gone.to_string_lossy()): entry,
             }),
         );
-        let flags = install_flags(tmp.path()).unwrap();
+        let installs = install_flags(tmp.path()).unwrap();
+        let [flags] = installs.as_slice() else { panic!("one install for one server name: {installs:?}") };
         let s = |p: &Path| p.to_string_lossy().into_owned();
-        assert_eq!(flags[..2], ["--runtime".to_owned(), s(tmp.path())]);
-        let pairs: Vec<_> = flags[2..].chunks(2).map(|c| (c[0].clone(), c[1].clone())).collect();
+        assert_eq!(
+            flags[..4],
+            ["--runtime".to_owned(), s(tmp.path()), "--server-name".into(), "phantab".into()]
+        );
+        let pairs: Vec<_> = flags[4..].chunks(2).map(|c| (c[0].clone(), c[1].clone())).collect();
         assert_eq!(pairs.len(), 2, "{flags:?}");
         assert!(pairs.contains(&("--claude-config".into(), s(&claude))), "{flags:?}");
         assert!(pairs.contains(&("--codex-config".into(), s(&codex))), "{flags:?}");

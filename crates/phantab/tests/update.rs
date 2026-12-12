@@ -211,14 +211,34 @@ impl Setup {
 
     /// The flags a reinstall here must have.
     fn flags(&self) -> Vec<String> {
+        self.flags_for("phantab", &self.claude)
+    }
+
+    /// The flags of a reinstall of the Claude config `client`, recorded under the server name `name`.
+    fn flags_for(&self, name: &str, client: &Path) -> Vec<String> {
         let s = |p: &Path| p.to_string_lossy().into_owned();
         vec![
             "install".into(),
             "--runtime".into(),
             s(self.rt.path()),
+            "--server-name".into(),
+            name.into(),
             "--claude-config".into(),
-            s(&self.claude),
+            s(client),
         ]
+    }
+
+    /// Records a second Claude config, under the server name `name`, as an earlier install under that
+    /// name left it. Returns its path.
+    fn add_client(&self, name: &str) -> PathBuf {
+        let client = self.rt.path().join("home").join(format!("{name}.claude.json"));
+        std::fs::write(&client, "{}").unwrap();
+        let path = self.rt.path().join("registration-v2.json");
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        record[client.to_string_lossy().as_ref()] =
+            json!({ "original": null, "installed": {}, "serverName": name, "kind": "claude" });
+        std::fs::write(path, record.to_string()).unwrap();
+        client
     }
 }
 
@@ -480,6 +500,36 @@ fn a_failed_install_is_rolled_back_with_the_same_flags() {
     assert_eq!(s.failures(), json!({ TAG: 1 }));
 }
 
+/// Clients recorded under two server names (one left by a trial install under another name): one install
+/// takes one name, so each name is installed on its own, with `--server-name`. Before, the update ran one
+/// install for all of them, which refused, and so did the rollback, leaving the journal behind.
+#[test]
+fn clients_recorded_under_two_names_are_installed_one_name_at_a_time() {
+    let s = Setup::new();
+    let trial = s.add_client("trial");
+    let (answer, code) = s.update();
+    assert_eq!(answer, json!({ "state": "updated", "from": "0.1.0", "to": "0.2.0" }), "{answer}");
+    assert_eq!(code, 0);
+    let bundle = |name: &str, client: &Path| ("bundle".to_owned(), s.flags_for(name, client));
+    assert_eq!(s.installs(), [bundle("phantab", &s.claude), bundle("trial", &trial)]);
+    assert_eq!(s.journal(), None);
+}
+
+/// The rollback of a failed install puts back each server name the same way.
+#[test]
+fn clients_recorded_under_two_names_are_rolled_back_one_name_at_a_time() {
+    let s = Setup::new();
+    let trial = s.add_client("trial");
+    s.control(&json!({ "version": "0.2.0", "fail": true }), &json!({ "version": "0.1.0" }));
+    let (answer, code) = s.update();
+    assert!(answer["reason"].as_str().unwrap().contains("0.1.0 was put back"), "{answer}");
+    assert_eq!(code, 1);
+    let rollback = |name: &str, client: &Path| ("rollback".to_owned(), s.flags_for(name, client));
+    let installs = s.installs();
+    assert_eq!(installs[1..], [rollback("phantab", &s.claude), rollback("trial", &trial)], "{installs:?}");
+    assert_eq!(s.journal(), None);
+}
+
 /// When the rollback fails too, the error says how out, the journal stays, and the failure is counted
 /// once: each later run tries the rollback first, and stops at it until it works.
 #[test]
@@ -575,6 +625,28 @@ fn an_interrupted_install_is_rolled_back_at_the_next_run() {
     assert_eq!(roles, ["rollback", "bundle"]);
     assert!(!updates.join("transaction.json").exists());
     assert_eq!(s.failures(), json!({ "v0.1.5": 1 }));
+}
+
+/// A run under two server names that stopped mid-install left one list of flags per install: the next
+/// run puts each back, then updates.
+#[test]
+fn an_interrupted_install_under_two_names_is_rolled_back_at_the_next_run() {
+    let s = Setup::new();
+    let trial = s.add_client("trial");
+    let updates = s.rt.path().join("updates");
+    std::fs::create_dir_all(updates.join("rollback")).unwrap();
+    std::fs::copy(FAKE_INSTALLER, updates.join("rollback").join(format!("phantab{EXE}"))).unwrap();
+    let flags = [&s.flags()[1..], &s.flags_for("trial", &trial)[1..]];
+    let journal = json!({ "tag": "v0.1.5", "from": "0.1.0", "phase": "installing", "flags": flags });
+    std::fs::write(updates.join("transaction.json"), journal.to_string()).unwrap();
+
+    let (answer, _) = s.update();
+    assert_eq!(answer, json!({ "state": "updated", "from": "0.1.0", "to": "0.2.0" }), "{answer}");
+    let installs = s.installs();
+    let rollback = |name: &str, client: &Path| ("rollback".to_owned(), s.flags_for(name, client));
+    assert_eq!(installs[..2], [rollback("phantab", &s.claude), rollback("trial", &trial)], "{installs:?}");
+    assert_eq!(installs.len(), 4, "then the update installs both: {installs:?}");
+    assert!(!updates.join("transaction.json").exists());
 }
 
 #[test]
