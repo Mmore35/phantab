@@ -146,6 +146,11 @@ fn status_reason(s: &str, r: &str) -> Value {
     json!({"status": s, "reason": r})
 }
 
+/// A passkey wall, with the fixed word for why the saved passkey was not used.
+fn passkey_wall(why: &str) -> Value {
+    json!({"status": "wall", "reason": "passkey", "passkey": why})
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     let Some(chrome) = skip_unless_chrome() else { return };
@@ -931,7 +936,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     case!("a passkey asked as the page loads is a passkey wall, before anything is asked or filled", async {
         cx.fx.reset();
         let r = cx.open_watched("passkey-onload").await;
-        assert_eq!(cx.sign(&r).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
         assert_eq!(cx.requests().len(), 0, "no value fetched");
         assert_eq!(cx.posts().len(), 0);
         assert!(r.input_values().await.iter().all(String::is_empty), "nothing typed under the pop-up");
@@ -941,7 +946,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     case!("a passkey asked after the username step is a passkey wall, not next-step", async {
         cx.fx.reset();
         let r = cx.open_watched("passkey-ask").await;
-        assert_eq!(cx.sign(&r).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign(&r).await, passkey_wall("asked-late"));
         assert_eq!(cx.requests()[0]["want"], json!(["username"]));
         assert_eq!(cx.posts().len(), 0, "the page asked for the passkey instead of posting");
         cx.lane.close(&r).await;
@@ -952,7 +957,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     case!("a password that lands on a security-key step is a passkey wall, not submitted", async {
         cx.fx.reset();
         let r = cx.open_watched("passthenkey").await;
-        assert_eq!(cx.sign(&r).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign(&r).await, passkey_wall("no-control"));
         assert!(cx.posted(0, "pass", PASSWORD), "the value was not posted");
         cx.lane.close(&r).await;
     });
@@ -993,7 +998,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.fx.reset();
         cx.control(&saved("b3RoZXI", 0));
         let r = cx.lane.open_counted("a", &key_site).await;
-        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("asked-again"));
         let [path, text] = r.eval_main(said).await.as_array().cloned().unwrap().try_into().unwrap();
         assert_eq!((path, text), (json!("/sign-in/passkey-site"), json!("That passkey did not sign you in")));
         cx.lane.close(&r).await;
@@ -1005,7 +1010,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));
         let r = cx.lane.open_counted("a", &cx.fx.url("passkey-site")).await;
-        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("other-site"));
         assert_eq!(cx.requests().len(), 1);
         assert_eq!(
             r.eval_main(said).await,
@@ -1019,7 +1024,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 3));
         let r = cx.lane.open_counted("a", &key_site).await;
-        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("key-counts"));
         assert_eq!(
             r.eval_main(said).await,
             json!(["/sign-in/passkey-site", ""]),
@@ -1063,7 +1068,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             // The page's own button, pressed as the agent would: its request waits on the stand-in.
             r.eval_main("()=>{ window.kept = 1; document.querySelector('button').click(); return true; }")
                 .await;
-            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("asked-late"));
             assert_eq!(cx.requests().len(), 0);
             assert_eq!(
                 r.eval_main("()=>window.kept ?? null").await,
@@ -1096,7 +1101,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             assert_eq!(r.eval_main(framed).await["loading"], json!(1), "the frame asked as it loaded");
-            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("asked-late"));
             assert_eq!(cx.requests().len(), 0);
             assert_eq!(
                 r.eval_main("()=>window.kept ?? null").await,
@@ -1113,7 +1118,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         let r = cx.lane.open_counted("a", &key_site).await;
         r.eval_main(&submit("/post/topasskey?onload=1")).await;
         r.wait_loaded("/post/topasskey").await;
-        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("asked-late"));
         assert_eq!(cx.requests().len(), 0);
         assert_eq!(cx.posts().len(), 1, "the form was sent once, and its page never loaded again");
         cx.lane.close(&r).await;
@@ -1141,7 +1146,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             "()=>{ history.replaceState(null, '', '/redirect?to=%2Fsign-in%2Flanded'); return true; }",
         )
         .await;
-        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("reopen-failed"));
         assert_eq!(cx.requests().len(), 1);
         cx.lane.close(&r).await;
     });
@@ -1150,7 +1155,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));
         let r = cx.lane.open_counted("a", &key_site).await;
-        assert_eq!(cx.sign(&r).await, status_reason("wall", "passkey"));
+        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
         assert_eq!(cx.requests().len(), 0);
         assert_eq!(r.eval_main(said).await, json!(["/sign-in/passkey-site", ""]));
         cx.lane.close(&r).await;
@@ -1163,7 +1168,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             cx.control(&saved(PASSKEY_USER, 0));
             let off = keyed.without_passkeys();
             let r = cx.lane.open_counted("a", &key_site).await;
-            assert_eq!(cx.sign_on(&off, &r, json!({})).await, status_reason("wall", "passkey"));
+            assert_eq!(cx.sign_on(&off, &r, json!({})).await, passkey_wall("passkeys-off"));
             assert_eq!(cx.requests().len(), 0);
             assert_eq!(r.eval_main(said).await, json!(["/sign-in/passkey-site", ""]));
             cx.lane.close(&r).await;

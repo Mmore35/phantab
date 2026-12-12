@@ -118,7 +118,7 @@ impl CredentialSource for CommandSource {
         }
         // A passkey only from a source that releases one: the wall stays the owner's.
         if request.want.contains(&"passkey") && !self.caps().has(Caps::PASSKEY_RELEASE) {
-            return Answer::Not(Outcome::with("wall", "passkey"));
+            return Answer::Not(Outcome::with("wall", "passkey").why("vault-cannot-release"));
         }
         ask_command(&self.command, self.pin.as_deref(), self.caps.is_some(), request, budget).await
     }
@@ -806,7 +806,9 @@ mod tests {
         // Its program would fail the test's way (provider-failed) if it ran; the wall stays the owner's.
         let command = json!({"command": [dir.path().join("never-run").to_string_lossy()]});
         let answer = open(Some(&command), dir.path()).ask(&request, Duration::from_secs(5)).await;
-        assert!(matches!(answer, Answer::Not(o) if o == Outcome::with("wall", "passkey")));
+        assert!(
+            matches!(answer, Answer::Not(o) if o == Outcome::with("wall", "passkey").why("vault-cannot-release"))
+        );
     }
 
     #[tokio::test]

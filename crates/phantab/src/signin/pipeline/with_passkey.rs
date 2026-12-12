@@ -1,6 +1,7 @@
 //! A passkey wall signed in with a saved passkey (THREAT-MODEL SR-93), where the host
-//! allows it ([`Host::passkeys`]: `guardrails: parity`). `None` from [`sign_in`] is the wall as before:
-//! the tab goes to the owner.
+//! allows it ([`Host::passkeys`]: `guardrails: parity`). `Err(why)` from [`sign_in`] is the wall as
+//! before, the tab the owner's, with a fixed word for why the saved passkey was not used
+//! ([`super::super::label::PASSKEY_WHY`]): the answer's `passkey`.
 //!
 //! One call: the page's passkey watch running in its main frame → a request the page made on its own
 //! as it loaded and is waiting on (as GitHub's two-factor page does), on a page a GET shows again, or
@@ -44,6 +45,25 @@ use crate::sign_in_guard::{
     account_stopped, host_stopped, now_millis, read_guard, record_send, stop_account,
 };
 
+/// A passkey wall's answer, or `Err` with why the wall stays the owner's.
+type Tried = Result<Outcome, &'static str>;
+
+/// Why the vault gave no passkey, from its answer: its own word if it said one.
+fn vault_why(o: &Outcome) -> &'static str {
+    if let Some(why) = o.why {
+        return why;
+    }
+    match o.status {
+        "none" => "none-saved",
+        "ambiguous" => "several-logins",
+        "locked" => "vault-locked",
+        "busy" => "vault-busy",
+        "ask-first" => "ask-first",
+        "refused" | "wall" => "vault-refused",
+        _ => "vault-failed",
+    }
+}
+
 /// How the armed key is asked for: the page's one passkey control pressed, or the page opened again
 /// because it asked as it loaded.
 enum Press<'a> {
@@ -84,8 +104,8 @@ async fn reloadable(page: &Page, main: &FrameId) -> bool {
     matches!(redirects, Ok(Ok(n)) if n.as_u64().is_some_and(|n| n > 0))
 }
 
-/// Signs in on a passkey wall with the provider's saved passkey for the page's site, or `None` to hand
-/// the wall to the owner: passkeys off, no watch in the main frame, a request waiting that is not one
+/// Signs in on a passkey wall with the provider's saved passkey for the page's site, or `Err(why)` to
+/// hand the wall to the owner: passkeys off, no watch in the main frame, a request waiting that is not one
 /// to open again, no request waiting and no single passkey control, or no passkey the provider would
 /// release.
 pub(super) async fn sign_in(
@@ -93,32 +113,34 @@ pub(super) async fn sign_in(
     r: &dyn SignInRecord,
     args: &Value,
     start: Instant,
-) -> Result<Option<Outcome>, Thrown> {
+) -> Result<Tried, Thrown> {
     if !host.passkeys() {
-        return Ok(None);
+        return Ok(Err("passkeys-off"));
     }
     let page = r.page();
-    let Ok(main) = page.main_frame() else { return Ok(None) };
+    let Ok(main) = page.main_frame() else { return Ok(Err("no-watch")) };
     // The whole page's counts first, then the main frame's: a main-frame request that settles between
     // the two reads leaves the main frame fewer waiting than the page, which is refused below.
     let asks = passkey::asks(&page).await;
     // No watch in the main frame (an owner's tab runs none): nothing to send the request to the key,
     // so nothing is asked for or armed.
-    let Ok(Ok(Some(own))) = timeout(ms(1000), page.passkey_asks(&main)).await else { return Ok(None) };
+    let Ok(Ok(Some(own))) = timeout(ms(1000), page.passkey_asks(&main)).await else {
+        return Ok(Err("no-watch"));
+    };
     if asks.pending > 0 {
         // Only a request the main document made on its own as it loaded is made again by opening the
         // page again. One a frame made (only the main frame goes direct, and a frame's own load may
         // follow a step the agent took in it), or one made after a press (the agent's, or a page's
         // later step), would be thrown away, and the page shown again at its start.
         if own.pending < asks.pending || own.loading < own.pending || !reloadable(&page, &main).await {
-            return Ok(None);
+            return Ok(Err("asked-late"));
         }
         return Box::pin(with_control(host, r, args, start, &main, Press::Reopen)).await;
     }
     let found = timeout(ms(3000), page.evaluate_handle(&main, PASSKEY_CONTROL, vec![])).await;
-    let Some(control) = found.ok().and_then(Result::ok) else { return Ok(None) };
+    let Some(control) = found.ok().and_then(Result::ok) else { return Ok(Err("no-control")) };
     let out = if control.is_nullish() {
-        Ok(None)
+        Ok(Err("no-control"))
     } else {
         Box::pin(with_control(host, r, args, start, &main, Press::Control(&control))).await
     };
@@ -133,29 +155,34 @@ async fn with_control(
     start: Instant,
     main: &FrameId,
     press: Press<'_>,
-) -> Result<Option<Outcome>, Thrown> {
+) -> Result<Tried, Thrown> {
     let options = host.options();
     let (t, allow_loopback) = (options.times(), options.allow_loopback());
     let guard_file = host.guard_file();
-    let Some(top) = top_href(r).await.and_then(|v| v.as_str().map(str::to_owned)) else { return Ok(None) };
+    let Some(top) = top_href(r).await.and_then(|v| v.as_str().map(str::to_owned)) else {
+        return Ok(Err("page-moved"));
+    };
     if !matches!(secure(&top, allow_loopback), Ok(true)) {
-        return Ok(None);
+        return Ok(Err("not-https"));
     }
     // A GET of an address with a fragment may only move within the document, which asks nothing again.
     let reopen = matches!(press, Press::Reopen);
     if reopen && top.contains('#') {
-        return Ok(None);
+        return Ok(Err("asked-late"));
     }
     let Some((url, site)) = strip(&top).ok().and_then(|url| host_of(&url).ok().map(|h| (url, h))) else {
-        return Ok(None);
+        return Ok(Err("not-https"));
     };
     let hosts = vec![site];
-    if !on(&r.page(), main, &top) || start.elapsed() >= ms(t.fill_by_ms) {
-        return Ok(None);
+    if !on(&r.page(), main, &top) {
+        return Ok(Err("page-moved"));
     }
-    let Ok(guard) = read_guard(&guard_file) else { return Ok(None) };
+    if start.elapsed() >= ms(t.fill_by_ms) {
+        return Ok(Err("no-time"));
+    }
+    let Ok(guard) = read_guard(&guard_file) else { return Ok(Err("guard")) };
     if !matches!(host_stopped(&guard, &hosts), Ok(None)) {
-        return Ok(None);
+        return Ok(Err("guard"));
     }
     let held = r.account().filter(|(_, at)| at.elapsed() < HELD).map(|(key, _)| key);
     let account = args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned);
@@ -167,26 +194,29 @@ async fn with_control(
         source::vault_arg(args).ok().flatten(),
     );
     // No passkey the provider would release, whatever the reason, leaves the wall the owner's.
-    let Answer::Ok { values, account_key: key } = source.ask(&request, ms(t.provider_ms).min(left)).await
-    else {
-        return Ok(None);
+    let (values, key) = match source.ask(&request, ms(t.provider_ms).min(left)).await {
+        Answer::Ok { values, account_key } => (values, account_key),
+        Answer::Not(o) => return Ok(Err(vault_why(&o))),
     };
-    let Some(saved) = values.passkey.as_ref() else { return Ok(None) };
+    let Some(saved) = values.passkey.as_ref() else { return Ok(Err("none-saved")) };
     // Another account's key, or a key for another site, never loads (SR-93), even one Chrome would
     // refuse to use here anyway: the owner chooses.
-    if held.as_ref().is_some_and(|h| *h != key) || !saved.fits(&hosts[0]) {
-        return Ok(None);
+    if held.as_ref().is_some_and(|h| *h != key) {
+        return Ok(Err("other-account"));
     }
-    let Ok(guard) = read_guard(&guard_file) else { return Ok(None) };
+    if !saved.fits(&hosts[0]) {
+        return Ok(Err("other-site"));
+    }
+    let Ok(guard) = read_guard(&guard_file) else { return Ok(Err("guard")) };
     if !matches!(account_stopped(&guard, &key), Ok(None)) {
-        return Ok(None);
+        return Ok(Err("guard"));
     }
     r.set_account(key.clone());
     let queued = Box::pin(arm_and_press(host, r, main, press, &top, saved, &key, &hosts, start));
     let (armed, before) = match host.serializer().run(queued).await {
-        Ok(Some(armed)) => armed,
-        Ok(None) => return Ok(None),
-        Err(out) => return Ok(Some(out)),
+        Ok(Ok(armed)) => armed,
+        Ok(Err(why)) => return Ok(Err(why)),
+        Err(out) => return Ok(Ok(out)),
     };
     // Opened again after the queue, as an agent's `navigate` would be, so other calls are not held for
     // the load. A GET of the address the page shows, never a reload that could post a form again; the
@@ -200,20 +230,23 @@ async fn with_control(
             && landed(&page, main, &top);
         if !arrived {
             armed.remove().await;
-            return Ok((!r.is_current()).then(|| Outcome::with("failed", "page-ended")));
+            if r.is_current() {
+                return Ok(Err("reopen-failed"));
+            }
+            return Ok(Ok(Outcome::with("failed", "page-ended")));
         }
     }
     let outcome = observe(host, r, main, &top, armed, before, start).await;
     if outcome.status == "unknown" {
         drop(stop_account(&guard_file, &key, &hosts, "unknown").await);
     }
-    Ok(Some(outcome))
+    Ok(Ok(outcome))
 }
 
 /// The queued part, as a fill and click are: the page unchanged since it was read, the send recorded
 /// (a passkey is no password, so it does not count towards the limit), the key armed, the control
 /// pressed. The armed key and the page's passkey counts before the press, once the press may have gone;
-/// `None` for the owner's wall, nothing armed.
+/// `Err(why)` for the owner's wall, nothing armed.
 #[expect(clippy::too_many_arguments, reason = "what the call learned, as `Asked` carries for a fill")]
 async fn arm_and_press(
     host: &dyn Host,
@@ -225,7 +258,7 @@ async fn arm_and_press(
     key: &str,
     hosts: &[String],
     start: Instant,
-) -> Result<Option<(VirtualKey, PasskeyAsks)>, Outcome> {
+) -> Result<Result<(VirtualKey, PasskeyAsks), &'static str>, Outcome> {
     if !r.is_current() {
         return Err(Outcome::with("failed", "page-ended"));
     }
@@ -233,19 +266,19 @@ async fn arm_and_press(
         return Err(Outcome::of("owner-has-page"));
     }
     if start.elapsed() > ms(host.options().times().fill_by_ms) {
-        return Ok(None);
+        return Ok(Err("no-time"));
     }
     let page = r.page();
     if r.detached()
         || top_href(r).await.as_ref().and_then(Value::as_str) != Some(top)
         || !on(&page, main, top)
     {
-        return Ok(None);
+        return Ok(Err("page-moved"));
     }
     if !matches!(record_send(&host.guard_file(), key, hosts, false, now_millis()).await, Ok(None)) {
-        return Ok(None);
+        return Ok(Err("guard"));
     }
-    let Some(before) = passkey::read(&page).await else { return Ok(None) };
+    let Some(before) = passkey::read(&page).await else { return Ok(Err("no-watch")) };
     let loaded = VirtualPasskey {
         credential_id: saved.credential_id.expose(),
         rp_id: &saved.rp_id,
@@ -257,11 +290,13 @@ async fn arm_and_press(
     let control = match press {
         Press::Control(control) => control,
         Press::Reopen => {
-            let Ok(armed) = page.arm_passkey_on_load(main, &loaded).await else { return Ok(None) };
-            return Ok(Some((armed, PasskeyAsks::default())));
+            let Ok(armed) = page.arm_passkey_on_load(main, &loaded).await else {
+                return Ok(Err("extension-refused"));
+            };
+            return Ok(Ok((armed, PasskeyAsks::default())));
         }
     };
-    let Ok(armed) = page.arm_passkey(main, &loaded).await else { return Ok(None) };
+    let Ok(armed) = page.arm_passkey(main, &loaded).await else { return Ok(Err("extension-refused")) };
     match page.press_element(control).await {
         Ok(()) => {}
         Err(ClickError::NotPressed(e)) => {
@@ -272,7 +307,7 @@ async fn arm_and_press(
             let _ = page.mouse_reset().await;
         }
     }
-    Ok(Some((armed, before)))
+    Ok(Ok((armed, before)))
 }
 
 /// Until the page's request settles or the page moves on, then the key comes down, then what the page
@@ -310,8 +345,11 @@ async fn observe(
         return Outcome::of("unknown");
     }
     // Never asked in time, or asked and not answered with the key: the owner's to give.
-    if !moved && answered != Some(true) {
-        return passkey_wall();
+    if !moved && answered.is_none() {
+        return passkey_wall().why("not-asked");
+    }
+    if !moved && answered == Some(false) {
+        return passkey_wall().why("not-accepted");
     }
     let mut next = None;
     let stop = (Instant::now() + ms(t.settle_ms)).min(start + ms(t.call_ms));
@@ -327,7 +365,7 @@ async fn observe(
     let Some(next) = next else { return Outcome::of("unknown") };
     let refused = refusal(&next, host.refuses_pay());
     if refused.as_ref().is_some_and(is_passkey_wall) || passkey::waiting(&r.page()).await {
-        return passkey_wall();
+        return passkey_wall().why("asked-again");
     }
     match (&next.chosen, refused) {
         (Some(_), None) => Outcome::of("next-step"),

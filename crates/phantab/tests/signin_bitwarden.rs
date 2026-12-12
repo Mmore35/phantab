@@ -553,7 +553,7 @@ async fn a_passkey_with_no_password_is_a_passkey_wall() {
 
 /// A `passkey` call gets the login's one saved passkey as the protocol carries it (THREAT-MODEL SR-93):
 /// a GUID id as its sixteen bytes, every binary field in standard base64 for CDP. Anything it cannot
-/// load is the owner's to give: `wall` / `passkey`. No password is fetched with it.
+/// load is the owner's to give: `wall` / `passkey`, with the word for why. No password is fetched with it.
 #[tokio::test]
 async fn a_passkey_call_gets_the_one_saved_passkey() {
     // A fixture-shaped key: id-ecPublicKey and prime256v1 in a short DER, no key any site would take.
@@ -580,7 +580,8 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
     assert!(!f.commands().iter().any(|c| c == "get"), "no totp or item fetched: {:?}", f.commands());
     assert!(!f.log_text().contains(key), "the key is not logged");
 
-    let wall = json!({"status": "wall", "reason": "passkey"});
+    // Each wall says which way the key could not load, as a fixed word (`passkey`).
+    let wall = |why: &str| json!({"status": "wall", "reason": "passkey", "passkey": why});
     let mut rsa = saved("0");
     rsa["keyAlgorithm"] = json!("RSA");
     let mut bad_id = saved("0");
@@ -588,11 +589,11 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
     let mut no_key = saved("0");
     no_key["keyValue"] = Value::Null;
     for (credentials, want) in [
-        (json!([saved("3")]), wall.clone()),
-        (json!([saved("0"), saved("0")]), wall.clone()),
-        (json!([rsa]), wall.clone()),
-        (json!([bad_id]), wall.clone()),
-        (json!([no_key]), wall.clone()),
+        (json!([saved("3")]), wall("key-counts")),
+        (json!([saved("0"), saved("0")]), wall("several-saved")),
+        (json!([rsa]), wall("key-type")),
+        (json!([bad_id]), wall("key-shape")),
+        (json!([no_key]), wall("key-shape")),
         (json!([]), json!({"status": "none"})),
         (Value::Null, json!({"status": "none"})),
     ] {

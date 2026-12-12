@@ -128,6 +128,8 @@ impl CredentialSource for Chain {
         }
         let asked = Request { account_key: key, ..request.clone() };
         let mut best: Option<Outcome> = None;
+        let cannot_release =
+            need.has(Caps::PASSKEY_RELEASE) && !entries.iter().any(|e| e.source.caps().has(need));
         for entry in entries.into_iter().filter(|e| e.source.caps().has(need)) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -148,7 +150,9 @@ impl CredentialSource for Chain {
                 Answer::Not(why) => return Answer::Not(why),
             }
         }
-        Answer::Not(best.unwrap_or_else(|| Outcome::of("none")))
+        // A passkey asked of providers none of which releases one says so.
+        let none = Outcome::of("none");
+        Answer::Not(best.unwrap_or(if cannot_release { none.why("vault-cannot-release") } else { none }))
     }
 
     async fn create(&self, request: &CreateRequest, budget: Duration) -> Created {
@@ -374,8 +378,17 @@ mod tests {
         assert_eq!(status(&passkey), "ok two:k");
         let asked = totp.asks.load(Ordering::SeqCst);
         let c = chain(&[("one", false, &[], &totp)]);
-        assert_eq!(status(&c.ask(&request(None, &["passkey"]), Duration::from_secs(5)).await), "none");
+        let none = c.ask(&request(None, &["passkey"]), Duration::from_secs(5)).await;
+        assert!(
+            matches!(&none, Answer::Not(o) if *o == Outcome::of("none").why("vault-cannot-release")),
+            "says no source releases one"
+        );
         assert_eq!(totp.asks.load(Ordering::SeqCst), asked, "never asked for a passkey");
+        // A password asked of no source says only `none`.
+        assert!(
+            matches!(chain(&[("w", false, &[], &write_only)]).ask(&request(None, &["password"]), Duration::from_secs(5)).await,
+            Answer::Not(o) if o == Outcome::of("none"))
+        );
     }
 
     #[tokio::test]

@@ -266,40 +266,43 @@ fn no_reprompt(value: Option<&Value>) -> bool {
 /// The login's one saved passkey, as [`super::secret::Passkey`] holds it, then
 /// checked as a command provider's is ([`Passkey::take`]). None saved is `none`. Two, a key that is not
 /// ES256 on P-256, a counter that is not `"0"` or a field Bitwarden wrote another way is `wall` /
-/// `passkey`: the owner can still give it. The strings move out of the item into a scrubbed object.
+/// `passkey`: the owner can still give it. Each says which ([`Outcome::why`]). The strings move out of
+/// the item into a scrubbed object.
 fn passkey_of(item: &mut Value) -> Result<Passkey, Outcome> {
-    let wall = Outcome::with("wall", "passkey");
+    let wall = |why| Outcome::with("wall", "passkey").why(why);
     let Some(Value::Array(saved)) = item.pointer_mut("/login/fido2Credentials") else {
-        return Err(Outcome::of("none"));
+        return Err(Outcome::of("none").why("none-saved"));
     };
     let one = match saved.as_mut_slice() {
-        [] => return Err(Outcome::of("none")),
+        [] => return Err(Outcome::of("none").why("none-saved")),
         [one] => one,
-        _ => return Err(wall),
+        _ => return Err(wall("several-saved")),
     };
     let is = |name: &str, want: &str| {
         one.get(name).and_then(Value::as_str).is_some_and(|v| v.eq_ignore_ascii_case(want))
     };
     if !is("keyType", "public-key") || !is("keyAlgorithm", "ECDSA") || !is("keyCurve", "P-256") {
-        return Err(wall);
+        return Err(wall("key-type"));
     }
     let counter = match one.get("counter") {
         Some(Value::String(c)) if c == "0" => 0,
-        _ => return Err(wall),
+        Some(Value::String(c)) if c.parse::<u64>().is_ok() => return Err(wall("key-counts")),
+        _ => return Err(wall("key-shape")),
     };
     let rp_id = one.get("rpId").and_then(Value::as_str).unwrap_or_default().to_owned();
     let mut moved = |name: &str| match one.get_mut(name) {
         Some(Value::String(s)) if !s.is_empty() => Some(std::mem::take(s)),
         _ => None,
     };
-    let id = Secret::new(moved("credentialId").ok_or(wall)?);
-    let credential_id = Secret::new(raw_id(id.expose()).ok_or(wall)?);
+    let id = Secret::new(moved("credentialId").ok_or(wall("key-shape"))?);
+    let credential_id = Secret::new(raw_id(id.expose()).ok_or(wall("key-shape"))?);
     let key = Scrubbed(json!({
         "credentialId": credential_id.expose(), "rpId": rp_id, "userHandle": moved("userHandle"),
         "privateKey": moved("keyValue"), "counter": counter,
     }));
     Passkey::take(&key.0).map_err(|e| match e {
-        NotTaken::Shape | NotTaken::Counts => wall,
+        NotTaken::Shape => wall("key-shape"),
+        NotTaken::Counts => wall("key-counts"),
     })
 }
 

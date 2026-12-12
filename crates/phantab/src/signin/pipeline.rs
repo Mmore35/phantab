@@ -1285,11 +1285,11 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     };
     // Any passkey wall (a login saved with a passkey alone, a page that asks for one on load, a second
     // step after the password): first the saved passkey, where the host allows it (THREAT-MODEL SR-93),
-    // as the owner's password manager would answer it. `None` leaves the wall the owner's.
+    // as the owner's password manager would answer it. `Err(why)` leaves the wall the owner's, saying why.
     let outcome = if is_passkey_wall(&outcome) {
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start)).await {
-            Ok(Some(o)) => o,
-            Ok(None) => outcome,
+            Ok(Ok(o)) => o,
+            Ok(Err(why)) => outcome.why(why),
             Err(Thrown) => Outcome::FAILED,
         }
     } else {

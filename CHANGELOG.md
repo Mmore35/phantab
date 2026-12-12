@@ -3,6 +3,15 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- A `wall` / `passkey` answer says why no saved passkey was used, in `passkey`: one fixed word, such
+  as `none-saved` (the login holds no passkey), `several-saved`, `key-counts`, `asked-late` or
+  `vault-cannot-release`. README § When a site wants your passkey lists them. Before, every reason gave
+  the same answer, and neither the agent nor the owner could tell a key phantab could not load from one
+  that was never saved.
+
 ## 0.6.5 (2026-12-11)
 
 ### Changed

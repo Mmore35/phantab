@@ -1050,7 +1050,9 @@ its anchored words and a test where it must not fire.
   build lets the fake provider release the fixture key, `testReleasesPasskeys`), for
   `want: ["passkey"]` and the top page's URL alone, and loads the answer into a CDP virtual
   authenticator on that tab for one sign-in. Windows Hello, a phone or a hardware key stay the
-  owner's (SR-75).
+  owner's (SR-75). Every way the wall stays the owner's adds `passkey`, one word of a fixed list
+  (`PASSKEY_WHY`, label.rs; the label drops any other), never the page's words or a vault field
+  (SR-39): it says which check stopped the key, not what the key or the login holds.
   - *The key.* It comes as a password does (SR-38) and is taken only in one shape: a P-256 PKCS#8 key
     and a counter of 0 (a key that counts is the owner's to give: the vault keeps no count, so a site
     would see it go back). It lives in `Secret`s from the seal to the

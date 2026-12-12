@@ -332,7 +332,9 @@ pub(crate) fn open_answer_with(
         if *name == "passkey" {
             match values.get("passkey").map(Passkey::take) {
                 Some(Ok(key)) => out.passkey = Some(key),
-                Some(Err(NotTaken::Counts)) => return Answer::Not(Outcome::with("wall", "passkey")),
+                Some(Err(NotTaken::Counts)) => {
+                    return Answer::Not(Outcome::with("wall", "passkey").why("key-counts"));
+                }
                 _ => return Answer::Not(Outcome::of("provider-failed")),
             }
             continue;
@@ -644,7 +646,7 @@ mod tests {
             Answer::Ok { .. } => Outcome::of("ok"),
             Answer::Not(o) => o,
         };
-        assert_eq!(outcome(&answer(passkey(5))), Outcome::with("wall", "passkey"));
+        assert_eq!(outcome(&answer(passkey(5))), Outcome::with("wall", "passkey").why("key-counts"));
         assert_eq!(outcome(&answer(json!({"passkey": "AQID"}))), Outcome::of("provider-failed"));
         assert_eq!(outcome(&answer(json!({"password": "p"}))), Outcome::of("provider-failed"));
         assert_eq!(

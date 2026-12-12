@@ -319,6 +319,35 @@ two-step verification, with a control that goes on without it, is no passkey ask
 skips it. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
 does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
 
+A passkey wall says why no saved passkey was used, in `passkey`: one fixed word, never the page's text
+or anything from your vault.
+
+| `passkey` | Why |
+|---|---|
+| `passkeys-off` | `guardrails` is `light` or `full`. |
+| `no-watch` | The tab runs no passkey watch (a tab you opened yourself), or the page did not answer it. |
+| `asked-late` | The page asked after it loaded, in a frame, or on a page a form sent: answering would throw the page away. |
+| `no-control` | Nothing waiting, and not one passkey button to press. |
+| `not-https` | The page is not on HTTPS. |
+| `page-moved` | The page changed while the sign-in was getting the key. |
+| `no-time` | The call ran out of time first. |
+| `guard` | The sign-in guard stopped this site or account. |
+| `extension-refused` | The bridge extension refused the `WebAuthn` commands (an older one, until it reloads). |
+| `reopen-failed` | Loading the page again failed or landed elsewhere. |
+| `not-asked` | The key was armed, but the page never asked for it in time. |
+| `not-accepted` | The page asked, and the key did not answer it. |
+| `asked-again` | The key answered, and the site asked for a passkey again (it turned that key down). |
+| `none-saved` | The login holds no passkey. A passkey saved as a login of its own is not in this one. |
+| `several-saved` | The login holds more than one passkey. |
+| `several-logins` | More than one login matches the site: name one with `account`. |
+| `key-type` | The passkey is not ES256 (P-256), the only kind phantab loads. |
+| `key-counts` | The passkey keeps a count above 0: your vault keeps no count, so the site would see it go back. |
+| `key-shape` | A field of the passkey is missing or written another way. |
+| `other-site` | The passkey is for another site. |
+| `other-account` | The passkey is another account's than the one this sign-in holds. |
+| `vault-cannot-release` | No provider in the list releases passkeys (a command provider never does). |
+| `vault-locked`, `vault-busy`, `vault-refused`, `ask-first`, `vault-failed` | The vault was locked, busy, refused (a reprompt login), asks you first for this site, or failed. |
+
 ## When an agent makes an account for you
 Ask it to, and it fills in the form; phantab makes the password, saves it in your Bitwarden first, then
 types it into the page. The agent never sees it, and it presses the site's own button itself. The new
@@ -398,7 +427,7 @@ Reasons, by status:
 
 | Status | Reason | What it means |
 |---|---|---|
-| `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). With `anotherWay: true` the page offers another way in, which the agent takes. |
+| `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. |
 | `wall` | `code-not-saved` | The page asks for a one-time code and the saved login holds no authenticator key. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |

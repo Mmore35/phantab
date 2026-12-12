@@ -33,6 +33,40 @@ pub(crate) const STATUS: &[&str] = &[
 const ECHOED_PASSWORD: &str = "The site showed the password back on the page after it was typed. phantab redacts it from everything it returns, and refuses screenshots of that tab until the tab closes. The site's page and anything running on it could read the password: if this password is in use, a reset is advisable.";
 const ECHOED_CODE: &str = "The site showed the one-time code back on the page after it was typed. phantab redacts it from everything it returns, and refuses screenshots of that tab until the tab closes.";
 
+/// Why a passkey wall's saved passkey was not used (`passkey` beside `wall` / `passkey`): a fixed word,
+/// never page text or anything from the vault. README § When a site wants your passkey lists them.
+pub(crate) const PASSKEY_WHY: &[&str] = &[
+    // The page or the browser.
+    "passkeys-off",
+    "no-watch",
+    "asked-late",
+    "no-control",
+    "not-https",
+    "page-moved",
+    "no-time",
+    "guard",
+    "extension-refused",
+    "reopen-failed",
+    "not-asked",
+    "not-accepted",
+    "asked-again",
+    // The vault.
+    "none-saved",
+    "several-saved",
+    "key-counts",
+    "key-type",
+    "key-shape",
+    "several-logins",
+    "other-site",
+    "other-account",
+    "vault-cannot-release",
+    "vault-locked",
+    "vault-busy",
+    "vault-refused",
+    "ask-first",
+    "vault-failed",
+];
+
 /// Which value a site showed back on its page after the submit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Echoed {
@@ -121,19 +155,26 @@ pub(crate) struct Outcome {
     pub(crate) count: Option<i64>,
     /// The site showed a value back.
     pub(crate) echoed: Option<Echoed>,
+    /// On a passkey wall: why the saved passkey was not used ([`PASSKEY_WHY`]).
+    pub(crate) why: Option<&'static str>,
 }
 
 impl Outcome {
     pub(crate) const fn of(status: &'static str) -> Self {
-        Outcome { status, reason: None, count: None, echoed: None }
+        Outcome { status, reason: None, count: None, echoed: None, why: None }
     }
 
     pub(crate) const fn with(status: &'static str, reason: &'static str) -> Self {
-        Outcome { status, reason: Some(reason), count: None, echoed: None }
+        Outcome { status, reason: Some(reason), count: None, echoed: None, why: None }
     }
 
     pub(crate) const fn echoed(self, echoed: Echoed) -> Self {
         Outcome { echoed: Some(echoed), ..self }
+    }
+
+    /// The same answer, saying why a saved passkey was not used ([`PASSKEY_WHY`]).
+    pub(crate) const fn why(self, why: &'static str) -> Self {
+        Outcome { why: Some(why), ..self }
     }
 
     pub(crate) const FAILED: Outcome = Outcome::with("failed", "error");
@@ -157,6 +198,12 @@ pub(crate) fn label(v: &Outcome) -> Value {
     }
     if v.status == "not-a-sign-in" && v.reason.is_some_and(|r| SIGN_UP_SHAPED.contains(&r)) {
         out.insert("next".into(), "browser_sign_up".into());
+    }
+    if v.status == "wall"
+        && v.reason == Some("passkey")
+        && let Some(why) = v.why.and_then(|w| PASSKEY_WHY.iter().copied().find(|p| *p == w))
+    {
+        out.insert("passkey".into(), why.into());
     }
     if let Some(echoed) = v.echoed {
         out.insert("echoed".into(), true.into());
@@ -211,6 +258,17 @@ mod tests {
             json!({"status": "stopped", "reason": "limit"})
         );
         assert_eq!(label(&Outcome::with("wall", "made-up")), json!({"status": "wall"}));
+        // A passkey wall says why its saved passkey was not used, as one of the fixed words only.
+        let wall = Outcome::with("wall", "passkey");
+        assert_eq!(
+            label(&wall.why("none-saved")).to_string(),
+            r#"{"status":"wall","reason":"passkey","passkey":"none-saved"}"#
+        );
+        assert_eq!(label(&wall.why("made-up")), json!({"status": "wall", "reason": "passkey"}));
+        assert_eq!(
+            label(&Outcome::with("wall", "captcha").why("none-saved")),
+            json!({"status": "wall", "reason": "captcha"})
+        );
         assert_eq!(label(&Outcome::of("ok")), json!({"status": "failed", "reason": "error"}));
         assert_eq!(label(&Outcome::of("")), json!({"status": "failed", "reason": "error"}));
         let many = Outcome { count: Some(4), ..Outcome::of("ambiguous") };
@@ -218,7 +276,8 @@ mod tests {
         let stray = Outcome { count: Some(4), ..Outcome::of("none") };
         assert_eq!(label(&stray), json!({"status": "none"}));
         // Key order: status, reason, count.
-        let both = Outcome { status: "ambiguous", reason: Some("error"), count: Some(2), echoed: None };
+        let both =
+            Outcome { status: "ambiguous", reason: Some("error"), count: Some(2), echoed: None, why: None };
         assert_eq!(label(&both).to_string(), r#"{"status":"ambiguous","reason":"error","count":2}"#);
         // An echo adds `echoed` and its note, after the rest; the status stays the call's own.
         let shown = label(&Outcome::of("submitted").echoed(Echoed::Password));
@@ -279,6 +338,40 @@ mod tests {
         assert_eq!(label_sign_up(&many), json!({"status": "ambiguous", "count": 2}));
         for s in SIGN_UP_STATUS {
             assert_eq!(label_sign_up(&Outcome::of(s))["status"], json!(s));
+        }
+    }
+
+    /// Every reason word the code gives is one the label keeps (any other would vanish from the
+    /// answer without a word), and README § When a site wants your passkey names each.
+    #[test]
+    fn every_passkey_reason_is_listed_and_documented() {
+        let sources = [
+            include_str!("pipeline/with_passkey.rs"),
+            include_str!("pipeline.rs"),
+            include_str!("bitwarden/mod.rs"),
+            include_str!("source.rs"),
+            include_str!("chain.rs"),
+            include_str!("provider.rs"),
+        ];
+        let mut used = std::collections::BTreeSet::new();
+        for text in sources {
+            for open in [".why(\"", "Err(\"", "wall(\"", "=> \""] {
+                for (at, _) in text.match_indices(open) {
+                    let rest = &text[at + open.len()..];
+                    let word = &rest[..rest.find('"').unwrap()];
+                    if open.starts_with('.') || open == "wall(\"" || PASSKEY_WHY.contains(&word) {
+                        used.insert(word);
+                    }
+                }
+            }
+        }
+        for word in &used {
+            assert!(PASSKEY_WHY.contains(word), "{word} is not in PASSKEY_WHY");
+        }
+        assert!(used.len() >= 20, "the scan found the words: {used:?}");
+        let readme = include_str!("../../../../README.md");
+        for word in PASSKEY_WHY {
+            assert!(readme.contains(&format!("`{word}`")), "README does not name `{word}`");
         }
     }
 }
