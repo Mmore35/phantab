@@ -96,6 +96,7 @@ manifest's, and `code`, from 0.6.8); a link whose code is not the service's vers
 reloads the bridge itself (`engine/reload.rs`): it opens the bridge's `reload.html`, a page of the files
 on disk that calls `chrome.runtime.reload()`, in a hidden window with the `createWindow` op every bridge
 version has. Only when Developer mode is on in that profile (Secure Preferences
+`account_values.extensions.ui.developer_mode` in a profile that syncs it, else
 `extensions.ui.developer_mode`: Chrome turns an unpacked extension off when it reloads with it off), the
 bridge's files are the service's version and hold the page, the profile holds nothing a reload would
 lose (no agent page, none being opened, no kept window, no handover), the link has been up 20 s, and no

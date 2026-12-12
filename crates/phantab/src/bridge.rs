@@ -288,17 +288,26 @@ pub fn lists_extension(user_data_dir: &Path, dir: &str, id: &str) -> bool {
     !settings(user_data_dir, dir, id).is_empty()
 }
 
-/// Whether Developer mode is on at `chrome://extensions` in profile `dir`: `extensions.ui.developer_mode`
-/// of its Secure Preferences, where Chrome keeps it as a protected setting, or of its Preferences only
-/// when there is no Secure Preferences to read (Chrome on Windows ignores the setting there). Chrome 158
-/// turns an unpacked extension off when it reloads with Developer mode off, and only the owner turns it
-/// back on, so phantab reloads the bridge only when this says on ([`crate::engine`]'s `reload`).
+/// Whether Developer mode is on at `chrome://extensions` in profile `dir`, read from its Secure
+/// Preferences, where Chrome keeps it as a protected setting, or from its Preferences only when there is no
+/// Secure Preferences to read (Chrome on Windows ignores the setting there). A profile signed in to a
+/// Google account that syncs it keeps the value Chrome uses under `account_values` (Chrome 158 wrote only
+/// `account_values.extensions.ui.developer_mode` there, with no `extensions.ui.developer_mode` at all), and
+/// that value wins over the profile's own. Chrome 158 turns an unpacked extension off when it reloads with
+/// Developer mode off, and only the owner turns it back on, so phantab reloads the bridge only when this
+/// says on ([`crate::engine`]'s `reload`).
 #[must_use]
 pub fn developer_mode(user_data_dir: &Path, dir: &str) -> bool {
     let folder = user_data_dir.join(dir);
-    let prefs =
-        read_json(&folder.join("Secure Preferences")).or_else(|| read_json(&folder.join("Preferences")));
-    prefs.and_then(|p| p.pointer("/extensions/ui/developer_mode")?.as_bool()).unwrap_or(false)
+    let Some(prefs) =
+        read_json(&folder.join("Secure Preferences")).or_else(|| read_json(&folder.join("Preferences")))
+    else {
+        return false;
+    };
+    ["/account_values/extensions/ui/developer_mode", "/extensions/ui/developer_mode"]
+        .iter()
+        .find_map(|key| prefs.pointer(key)?.as_bool())
+        .unwrap_or(false)
 }
 
 /// An extension's display name: its manifest name, or the `__MSG_x__` message it names in
@@ -1278,6 +1287,37 @@ impl Drop for Forget<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Developer mode as Chrome 158 keeps it: a synced profile's account value wins over its own, which a
+    /// synced profile may not have at all; Preferences counts only with no Secure Preferences to read.
+    #[test]
+    fn developer_mode_reads_the_account_value_first() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("P")).unwrap();
+        let write = |file: &str, prefs: Value| {
+            std::fs::write(dir.path().join("P").join(file), prefs.to_string()).unwrap();
+        };
+        assert!(!developer_mode(dir.path(), "P"), "nothing to read");
+        write("Preferences", json!({ "extensions": { "ui": { "developer_mode": true } } }));
+        assert!(developer_mode(dir.path(), "P"), "Preferences, with no Secure Preferences");
+        write("Secure Preferences", json!({ "extensions": { "ui": {} } }));
+        assert!(!developer_mode(dir.path(), "P"), "Secure Preferences without it: off, Preferences ignored");
+        write(
+            "Secure Preferences",
+            json!({ "account_values": { "extensions": { "ui": { "developer_mode": true } } } }),
+        );
+        assert!(developer_mode(dir.path(), "P"), "only the account value, as a synced profile keeps it");
+        write(
+            "Secure Preferences",
+            json!({
+                "account_values": { "extensions": { "ui": { "developer_mode": false } } },
+                "extensions": { "ui": { "developer_mode": true } },
+            }),
+        );
+        assert!(!developer_mode(dir.path(), "P"), "the account value wins");
+        write("Secure Preferences", json!({ "extensions": { "ui": { "developer_mode": true } } }));
+        assert!(developer_mode(dir.path(), "P"), "the profile's own, with no account value");
+    }
 
     #[test]
     fn extension_id_matches_the_shipped_manifest() {
