@@ -1414,9 +1414,11 @@ async fn a_failure_acts_on_a_reported_detach_and_wakes_on_one_that_comes_later()
             if n > 1 {
                 return Ok(n);
             }
+            // No other extension's frame: naming one reads the profile's files, which took 350 to 820 ms
+            // on a loaded Windows machine and is not the wake this bound times.
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                out.send(detach_event(5, true)).unwrap();
+                out.send(detach_event(5, false)).unwrap();
             });
             Err(EngineError("Target closed".to_owned()))
         }
