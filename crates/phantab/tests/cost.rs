@@ -550,6 +550,15 @@ async fn scripted_tasks_cost_and_keep_what_agents_need() {
         // wait reads the main document only, and the row is in a shadow root: read again instead.
         m.snap(&p);
         m.must_have_read(&["Migrate billing exports (done)"]);
+
+        // An agent that reloads to check must find the tick kept, not a fresh box to tick again (the post
+        // check below counts one tick). Its own task, so the app's own numbers stay comparable.
+        m.begin("app-reload");
+        m.act(&p, json!({ "action": "reload" }));
+        m.call("wait", &json!({ "pageId": p, "selector": "#task-filter" }));
+        m.act(&p, json!({ "action": "fill", "selector": "#task-filter", "text": "billing exports" }));
+        m.snap(&p);
+        m.must_have_read(&["Migrate billing exports (done)"]);
         m.call("close", &json!({ "pageId": p }));
 
         // A five-step checkout: two products with options, a coupon, an address, delivery, payment, review.
@@ -680,12 +689,14 @@ async fn hold_a_lane_for_real_agents() {
             .expect("the session cookie is set");
     }
     // A person's browser is already running when an agent opens a page in it; a Chrome started a moment ago
-    // is not: its first page spawns processes, which took 2 to 17 s on a busy Windows machine and as little
-    // as 0.2 s on the next page (climb 2026-12-12-phantab-10x-cheaper-faster, readings 006-007). One page
-    // to the fixture site, closed, so a task's time is the agent's and phantab's, not Chrome's start.
+    // is not: its first page spawns processes, which took seconds on a busy Windows machine where the next
+    // page took a fraction of one. One page to the fixture site, closed, so a task's time is the agent's and
+    // phantab's, not Chrome's start. A warm-up that fails stops the lane: a cold lane must not pass as warm.
     let warm = lane.browser.new_page().await.expect("a warm-up page");
-    let _ = warm.goto(&lane.fixtures.url("/cost/signin"), Duration::from_secs(60)).await;
-    let _ = warm.close().await;
+    warm.goto(&lane.fixtures.url("/cost/signin"), Duration::from_secs(60))
+        .await
+        .expect("the warm-up page loads");
+    warm.close().await.expect("the warm-up page closes");
     let info = json!({
         "bin": env!("CARGO_BIN_EXE_phantab"),
         "runtime": lane.rt.path(),

@@ -315,10 +315,11 @@ async fn arm_and_press(
 }
 
 /// The wall's word for a step of arming the key that failed: `extension-refused` only for a method the
-/// bridge extension does not relay (an older one, until it reloads), otherwise the step that failed.
-/// The service log keeps Chrome's or the bridge's own answer, which names a method and never the key
-/// (SR-93); for direct mode, which runs in the page and so could answer with the page's text, only the
-/// step (SR-41).
+/// bridge code Chrome runs does not relay (code older than 0.6.3: status says `staleBridge`), otherwise
+/// the step that failed. The trace (`tracing`, read only where a subscriber runs, as in tests; the
+/// service installs none) keeps Chrome's or the bridge's own answer, which names a method and never the
+/// key (SR-93); for direct mode, which runs in the page and so could answer with the page's text, only
+/// the step (SR-41).
 fn arm_refused(e: &ArmError) -> &'static str {
     if e.step == ArmStep::Direct {
         tracing::warn!("a saved passkey was not armed: the frame's direct mode did not turn on");

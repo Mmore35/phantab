@@ -155,9 +155,8 @@ nvm's or Homebrew's newer node first for the run.
   within a tolerance. Both failed in a run beside other gates, and both passed alone five times out of
   five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's. Others
   seen failing in a Windows full run at 100% CPU and passing alone at the same head: `verification`'s
-  `done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back`, the lib test
-  `engine::tests::a_failure_acts_on_a_reported_detach_and_wakes_on_one_that_comes_later` (a timing
-  bound), `signin_chrome`'s one case, and three `engine_chrome` cases timing out on `Page.navigate`.
+  `done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back`, `signin_chrome`'s one case,
+  and three `engine_chrome` cases timing out on `Page.navigate`.
 - `cargo test -p phantab-window --lib` failed once in a nine-head run on a machine other work shared,
   and was not a change's: it ended with exit code 0xc0000409 and 23 of its 96 tests unfinished
   (`win32`, `quiet_win32`, `secure_dir`), with no test named as failed; it passed at the next head,
