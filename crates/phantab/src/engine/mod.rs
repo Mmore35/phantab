@@ -24,6 +24,7 @@ mod read;
 mod record;
 mod recover;
 mod relay;
+mod reload;
 mod signin_host;
 mod steps;
 mod verify;
@@ -82,28 +83,29 @@ pub(crate) struct Check {
     worker: Option<String>,
     /// `staleBridge` in status: the last link's bridge runs code of another version ([`stale_bridge`]).
     stale_bridge: Option<String>,
+    /// Since when, while it is so ([`reload`]).
+    stale_since: Option<tokio::time::Instant>,
+    /// When phantab last reloaded the bridge; kept across links ([`reload`]).
+    reload_tried: Option<reload::Tried>,
 }
 
-/// `staleBridge`: what to do when the code Chrome runs for the bridge is not this service's version, or
+/// `staleBridge`'s first words: what Chrome runs, when the bridge code is not this service's version, or
 /// None when it is. Chrome can keep running an older worker under newer files, across its restarts too
 /// (Chrome 158 ran the worker of 0.6.2 under files of 0.6.5 and then 0.6.7, so passkeys were refused): the
 /// manifest's version is then newer than the code, and only the code's own (`code`, from bridge 0.6.8)
-/// tells. A bridge that names no code and whose manifest is another version may still reload itself
-/// (0.6.3 to 0.6.7 compare the manifest), so only "if this stays" sends the owner to `chrome://extensions`:
-/// a reload by hand drops every agent page. One whose manifest already says this version cannot.
+/// tells. Status ends the line with what becomes of it ([`reload::Plan`]): phantab reloads the bridge.
 pub(crate) fn stale_bridge(manifest: Option<&str>, code: Option<&str>) -> Option<String> {
-    const RELOAD: &str = "reload \"phantab bridge\" once at chrome://extensions";
     let ours = env!("CARGO_PKG_VERSION");
     match (code, manifest) {
         (Some(code), _) if code == ours => None,
-        (Some(code), _) => Some(format!(
-            "Chrome runs phantab bridge code of {code}; this phantab is {ours}. The bridge reloads itself once no agent page is open; if this stays after that, {RELOAD}."
-        )),
+        (Some(code), _) => {
+            Some(format!("Chrome runs phantab bridge code of {code}; this phantab is {ours}."))
+        }
         (None, Some(manifest)) if manifest == ours => Some(format!(
-            "Chrome runs phantab bridge code older than its manifest ({manifest}), too old to name its version; this phantab is {ours}. That code cannot reload itself for this version, and a Chrome restart may keep it: {RELOAD}."
+            "Chrome runs phantab bridge code older than its manifest ({manifest}), too old to name its version; this phantab is {ours}."
         )),
         (None, manifest) => Some(format!(
-            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); this phantab is {ours}. Bridges from 0.6.3 reload themselves once no agent page is open; if this stays after that, {RELOAD}.",
+            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); this phantab is {ours}.",
             manifest.unwrap_or("no version")
         )),
     }
@@ -314,6 +316,14 @@ impl Engine {
                 engine.on_event(event);
             }
         });
+        let weak = Arc::downgrade(&engine);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(reload::TICK).await;
+                let Some(engine) = weak.upgrade() else { break };
+                engine.reload_stale(reload::SETTLE).await;
+            }
+        });
         engine
     }
 
@@ -342,6 +352,11 @@ impl Engine {
                     let mut st = self.st();
                     let check = Engine::check_mut(&mut st, &profile);
                     check.link_down = None;
+                    if stale.is_none() {
+                        check.stale_since = None;
+                    } else if check.stale_since.is_none() {
+                        check.stale_since = Some(tokio::time::Instant::now());
+                    }
                     check.stale_bridge.clone_from(&stale);
                     check.worker.replace(instance.clone())
                 };
@@ -383,6 +398,7 @@ impl Engine {
                     let check = Engine::check_mut(&mut st, &profile);
                     check.verified = false;
                     check.stale_bridge = None;
+                    check.stale_since = None;
                     check.link_down = Some((at.clone(), reason.clone()));
                     st.last_disconnect = Some(in_profile(json!({ "at": at, "reason": reason }), &profile));
                     st.records.clone()
@@ -523,8 +539,11 @@ impl Engine {
         );
         m.insert("lastDisconnect".into(), st.last_disconnect.clone().unwrap_or(Value::Null));
         // Only while it is so: Chrome running bridge code of another version.
-        if let Some(stale) = usual.and_then(|c| c.stale_bridge.clone()) {
-            m.insert("staleBridge".into(), Value::String(stale));
+        if let Some(c) = usual
+            && let Some(stale) = &c.stale_bridge
+        {
+            let plan = self.reload_plan(USUAL, c.reload_tried.as_ref());
+            m.insert("staleBridge".into(), Value::String(format!("{stale} {}", plan.advice())));
         }
         // Keyed by folder: Chrome's names need not be unique.
         let others = self.setup.config.allowed_other_profiles();
@@ -541,8 +560,11 @@ impl Engine {
                     "profileVerified": check.is_some_and(|c| c.verified),
                     "lastError": check.and_then(|c| c.last_error.clone()),
                 });
-                if let Some(stale) = check.and_then(|c| c.stale_bridge.clone()) {
-                    entry["staleBridge"] = Value::String(stale);
+                if let Some(c) = check
+                    && let Some(stale) = &c.stale_bridge
+                {
+                    let plan = self.reload_plan(&folder, c.reload_tried.as_ref());
+                    entry["staleBridge"] = Value::String(format!("{stale} {}", plan.advice()));
                 }
                 o.insert(folder.clone(), entry);
             }

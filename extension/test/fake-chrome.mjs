@@ -227,7 +227,7 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
         get: call('storage.session.get', async keys => Object.fromEntries([keys].flat().filter(k => k in state.session).map(k => [k, structuredClone(state.session[k])]))),
         set: call('storage.session.set', async items => { Object.assign(state.session, structuredClone(items)); }),
       },
-      // Unlike session, kept through an extension reload (the handover deadline, the reload guard).
+      // Unlike session, kept through an extension reload (the handover deadline).
       local: {
         get: call('storage.local.get', async keys => Object.fromEntries([keys].flat().filter(k => k in state.local).map(k => [k, structuredClone(state.local[k])]))),
         set: call('storage.local.set', async items => { Object.assign(state.local, structuredClone(items)); }),

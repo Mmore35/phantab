@@ -3,6 +3,18 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.9 (2026-12-12)
+
+### Fixed
+- An update reached Chrome only when the owner reloaded the bridge at chrome://extensions: Chrome kept
+  running the bridge worker of 0.6.2 under the files of 0.6.8, across its restarts, and that code
+  cannot reload itself. phantab now reloads a bridge whose code is not its version by itself, in a
+  hidden window, once no agent page is open in that profile: the bridge's new `reload.html` is a page of
+  the files on disk, so even old code can be sent to it. Chrome turns an unpacked extension off when it
+  reloads with Developer mode off, so phantab reloads it only while Developer mode is on, and no bridge
+  reloads itself any more (0.6.3 to 0.6.8 did, and turned themselves off with it off). `staleBridge`
+  says what happens next: the reload, Developer mode to turn on once, or files of another version.
+
 ## 0.6.8 (2026-12-12)
 
 ### Fixed

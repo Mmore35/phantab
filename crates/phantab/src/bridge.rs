@@ -288,6 +288,19 @@ pub fn lists_extension(user_data_dir: &Path, dir: &str, id: &str) -> bool {
     !settings(user_data_dir, dir, id).is_empty()
 }
 
+/// Whether Developer mode is on at `chrome://extensions` in profile `dir`: `extensions.ui.developer_mode`
+/// of its Secure Preferences, where Chrome keeps it as a protected setting, or of its Preferences only
+/// when there is no Secure Preferences to read (Chrome on Windows ignores the setting there). Chrome 158
+/// turns an unpacked extension off when it reloads with Developer mode off, and only the owner turns it
+/// back on, so phantab reloads the bridge only when this says on ([`crate::engine`]'s `reload`).
+#[must_use]
+pub fn developer_mode(user_data_dir: &Path, dir: &str) -> bool {
+    let folder = user_data_dir.join(dir);
+    let prefs =
+        read_json(&folder.join("Secure Preferences")).or_else(|| read_json(&folder.join("Preferences")));
+    prefs.and_then(|p| p.pointer("/extensions/ui/developer_mode")?.as_bool()).unwrap_or(false)
+}
+
 /// An extension's display name: its manifest name, or the `__MSG_x__` message it names in
 /// `_locales/<default_locale>`. `path` is relative to `<profile>/Extensions` for store installs and
 /// absolute for unpacked ones. The ID when nothing resolves.
@@ -1016,10 +1029,10 @@ impl Bridge {
         // and forwards every event, which `receive` then drops; one that reads it forwards only these.
         // `devTools` (SR-90): declared only while the setting is on; without it the extension refuses the
         // developer-tools commands and forwards none of their events.
-        // `version`: an extension of another version reloads itself, once nothing would be lost, so
-        // Chrome runs the files an update installed.
-        let mut welcome =
-            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") });
+        // No `version`: bridges 0.6.3 to 0.6.8 reloaded themselves when it named another version, and with
+        // Developer mode off Chrome turns a reloaded unpacked extension off. The engine reloads a stale
+        // bridge instead, once it has read that Developer mode is on (`engine::reload`).
+        let mut welcome = json!({ "welcome": true, "events": phantab_cdp::EVENTS });
         if self.dev_tools {
             welcome["devTools"] = Value::Bool(true);
         }

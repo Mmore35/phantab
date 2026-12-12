@@ -83,6 +83,13 @@ pub(crate) struct Pending {
     until: Option<tokio::time::Instant>,
 }
 
+impl Pending {
+    /// Whether a handover's pages are still being waited for.
+    pub(crate) fn waiting(&self) -> bool {
+        self.until.is_some()
+    }
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
