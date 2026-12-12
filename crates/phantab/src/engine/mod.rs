@@ -25,7 +25,6 @@ mod record;
 mod recover;
 mod relay;
 mod reload;
-pub(crate) use reload::RELOADS;
 mod signin_host;
 mod steps;
 mod verify;
@@ -86,8 +85,11 @@ pub(crate) struct Check {
     stale_bridge: Option<String>,
     /// Since when, while it is so ([`reload`]).
     stale_since: Option<tokio::time::Instant>,
-    /// When phantab last reloaded the bridge; kept across links ([`reload`]).
-    reload_tried: Option<reload::Tried>,
+    /// The code version the last link's bridge named (its hello's `code`).
+    code: Option<String>,
+    /// phantab's reload of the bridge, in progress or how the last one ended; kept across links
+    /// ([`reload`]).
+    reload: reload::Reload,
 }
 
 /// `staleBridge`'s first words: what Chrome runs, when the bridge code is not this service's version, or
@@ -144,6 +146,11 @@ pub(crate) struct State {
     trace: Option<measure::Tracing>,
     /// A handover's pages not yet taken back ([`handover`]).
     pending: handover::Pending,
+    /// The `open` and `attach` calls running per profile: no bridge reload starts there meanwhile
+    /// ([`reload`]).
+    using: HashMap<Profile, usize>,
+    /// True while a handover out of this service runs: no bridge reload starts ([`reload`]).
+    handing: bool,
 }
 
 /// A live view token and the page it shows. A local token opens the viewer on this machine and never
@@ -181,6 +188,8 @@ pub struct Engine {
     restoring: tokio::sync::watch::Sender<bool>,
     /// Set once this service has handed its pages over: no call runs on them after.
     handed: std::sync::atomic::AtomicBool,
+    /// Counts the ends of bridge reloads: what waits on one watches it ([`reload`]).
+    reloads: tokio::sync::watch::Sender<u64>,
     /// `phantab.log` in the runtime folder: the link's ups and downs and the calls that ran out of time.
     log: crate::event_log::EventLog,
 }
@@ -298,6 +307,7 @@ impl Engine {
             routes: Mutex::default(),
             restoring: tokio::sync::watch::channel(false).0,
             handed: std::sync::atomic::AtomicBool::new(false),
+            reloads: tokio::sync::watch::channel(0).0,
             log,
         });
         let weak = Arc::downgrade(&engine);
@@ -322,7 +332,7 @@ impl Engine {
             loop {
                 tokio::time::sleep(reload::TICK).await;
                 let Some(engine) = weak.upgrade() else { break };
-                engine.reload_stale(reload::SETTLE).await;
+                engine.reload_stale(reload::SETTLE, reload::RECONNECT).await;
             }
         });
         engine
@@ -349,7 +359,7 @@ impl Engine {
         match event {
             BridgeEvent::Connect { profile, version, code, instance } => {
                 let stale = stale_bridge(version.as_deref(), code.as_deref());
-                let was = {
+                let (was, reloaded) = {
                     let mut st = self.st();
                     let check = Engine::check_mut(&mut st, &profile);
                     check.link_down = None;
@@ -359,7 +369,15 @@ impl Engine {
                         check.stale_since = Some(tokio::time::Instant::now());
                     }
                     check.stale_bridge.clone_from(&stale);
-                    check.worker.replace(instance.clone())
+                    check.code.clone_from(&code);
+                    let reloaded = Engine::reload_on_connect(
+                        &profile,
+                        check,
+                        &instance,
+                        code.as_deref(),
+                        stale.is_some(),
+                    );
+                    (check.worker.replace(instance.clone()), reloaded)
                 };
                 let new_worker = match was {
                     Some(w) if w != instance => format!(", a new extension worker (was {w})"),
@@ -376,6 +394,10 @@ impl Engine {
                     "link up{}: extension {version}{code}, worker {instance}{new_worker}",
                     log_profile(&profile)
                 ));
+                if let Some(said) = reloaded {
+                    self.log.note(&said);
+                    self.reloads.send_modify(|n| *n += 1);
+                }
                 self.on_link_restore(&profile);
                 self.verify(&profile);
                 if *profile == *USUAL {
@@ -400,6 +422,7 @@ impl Engine {
                     check.verified = false;
                     check.stale_bridge = None;
                     check.stale_since = None;
+                    check.code = None;
                     check.link_down = Some((at.clone(), reason.clone()));
                     st.last_disconnect = Some(in_profile(json!({ "at": at, "reason": reason }), &profile));
                     st.records.clone()
@@ -543,9 +566,13 @@ impl Engine {
         if let Some(c) = usual
             && let Some(stale) = &c.stale_bridge
         {
-            let plan = self.reload_plan(USUAL, c.reload_tried.as_ref());
+            let plan = self.reload_plan(USUAL, &c.reload);
             m.insert("staleBridge".into(), Value::String(format!("{stale} {}", plan.advice())));
         }
+        m.insert(
+            "bridgeUpdate".into(),
+            self.bridge_update(USUAL, self.setup.bridge.connected_in(USUAL), usual),
+        );
         // Keyed by folder: Chrome's names need not be unique.
         let others = self.setup.config.allowed_other_profiles();
         if !others.is_empty() {
@@ -555,18 +582,20 @@ impl Engine {
             for folder in others {
                 let check = st.checks.get(folder.as_str());
                 let name = names.iter().find(|(f, _)| *f == folder).map(|(_, n)| n.clone());
+                let connected = self.setup.bridge.connected_in(&folder);
                 let mut entry = json!({
                     "name": name,
-                    "connected": self.setup.bridge.connected_in(&folder),
+                    "connected": connected,
                     "profileVerified": check.is_some_and(|c| c.verified),
                     "lastError": check.and_then(|c| c.last_error.clone()),
                 });
                 if let Some(c) = check
                     && let Some(stale) = &c.stale_bridge
                 {
-                    let plan = self.reload_plan(&folder, c.reload_tried.as_ref());
+                    let plan = self.reload_plan(&folder, &c.reload);
                     entry["staleBridge"] = Value::String(format!("{stale} {}", plan.advice()));
                 }
+                entry["bridgeUpdate"] = self.bridge_update(&folder, connected, check);
                 o.insert(folder.clone(), entry);
             }
             m.insert("otherProfiles".into(), Value::Object(o));
@@ -608,6 +637,8 @@ impl Engine {
     /// allowed profile that is closed is started ([`Engine::link_up`]).
     pub(crate) async fn require_browser(&self, profile: &Profile) -> EngineResult<()> {
         let result = async {
+            // A bridge being reloaded is waited for, not reported down (`reload`).
+            self.wait_reload(profile).await?;
             self.link_up(profile).await?;
             let timed = || async {
                 let at = std::time::Instant::now();

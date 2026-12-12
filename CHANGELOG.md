@@ -31,11 +31,18 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   reloads with Developer mode off, so phantab reloads it only while Developer mode is on, and no bridge
   reloads itself any more (0.6.3 to 0.6.8 did, and turned themselves off with it off). `staleBridge`
   says what happens next: the reload, Developer mode to turn on once, or files of another version.
+  An open or attach in that profile waits for a reload under way, and a reload never starts under one;
+  other profiles are not held up. A reload counts as done only when a new bridge worker connects
+  running this version's code; a reload page Chrome does not open, a bridge that does not reload or
+  does not come back, and one that comes back on old code are each said as such, in `bridgeUpdate` in
+  status for every profile. Developer mode that cannot be read is said as unknown, not as off.
   Developer mode is read where Chrome keeps it for a profile signed in to a Google account that syncs
   it (`account_values` in Secure Preferences), so a synced profile with it on is not taken for off [91].
-- `phantab update --health` passed while a bridge still ran old code. It now also waits up to 90 s for
-  every connected bridge to run the installed build while the service reloads it, and fails, naming the
-  profile, when one still runs other code and will not be reloaded [91].
+- `phantab update --health` passed while a bridge still ran old code. It now also waits up to 150 s for
+  every connected bridge to run the installed build while the service reloads it, and prints JSON with
+  `state` `current`, `pending` (a reload not yet made, or a Chrome closed before it) or `error` (exit 1:
+  one that will not happen without someone, naming the profile), and each profile's `bridgeUpdate`. A
+  profile with no Chrome open is checked when it next connects [91].
 - An open could fail at 15 s with "Page.navigate timed out." though it had 30 s: the command that starts
   a navigation (and a reload or Back/Forward) now has the navigation's own time [90].
 - Tests: the agent cost lane measured Chrome's start as much as phantab: a lane's Chrome had loaded

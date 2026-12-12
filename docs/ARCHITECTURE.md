@@ -100,7 +100,15 @@ version has. Only when Developer mode is on in that profile (Secure Preferences
 `extensions.ui.developer_mode`: Chrome turns an unpacked extension off when it reloads with it off), the
 bridge's files are the service's version and hold the page, the profile holds nothing a reload would
 lose (no agent page, none being opened, no kept window, no handover), the link has been up 20 s, and no
-reload was tried in the last hour. The welcome names no version since 0.6.9, so no bridge reloads itself
+reload failed in the last hour (a page Chrome did not open, a minute). Developer mode is read as on,
+off, not set (Chrome reads that as off, so no reload) or unreadable, and the last two are said as
+unknown, never as off. The check that the profile is idle and the mark that it is reloading are one
+step under the state lock; from then until a new worker's handshake names the service's code, or 60 s
+pass, an open or attach in that profile waits for it (`use_profile`) and a handover is refused, while
+other profiles go on. An open or attach holds the profile (`using`) until it returns, so a reload never
+starts under one. The reload state outlives the link's drop: a handshake from the same worker, from a
+new worker on old code, or none within 60 s are each a failure of their own, and status says them as
+`bridgeUpdate` per profile, which `phantab update --health` reads. The welcome names no version since 0.6.9, so no bridge reloads itself
 (0.6.3 to 0.6.8 did when it named another version, and turned themselves off with Developer mode off).
 `SERVICE_PROTOCOL` and `BRIDGE_PROTOCOL` are accepted from `MIN_SERVICE_PROTOCOL` and
 `MIN_BRIDGE_PROTOCOL` up, so the old and new halves of an update keep talking while it settles.

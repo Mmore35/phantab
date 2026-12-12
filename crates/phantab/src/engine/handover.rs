@@ -137,9 +137,11 @@ impl Engine {
     pub(crate) async fn handover_out(&self, clients: Vec<(String, Duration)>) -> EngineResult {
         let records = self.st().records.clone();
         {
-            let st = self.st();
+            let mut st = self.st();
             let why = if let Some(why) = records.iter().find_map(|r| refusal(r)) {
                 Some(why)
+            } else if st.checks.values().any(|c| c.reload.deadline().is_some()) {
+                Some("the phantab bridge is reloading to run this version")
             } else if st.trace.is_some() {
                 Some("a trace is running")
             } else if !st.creating.is_empty() {
@@ -156,7 +158,20 @@ impl Engine {
                     "Handover refused: {why}. Retry once it is over, or close the page."
                 )));
             }
+            // From this look on no bridge reload starts (`reload`); a refusal below lets them again.
+            st.handing = true;
         }
+        let result = self.hand_over_pages(records, clients).await;
+        self.st().handing = false;
+        result
+    }
+
+    /// [`Engine::handover_out`] once nothing refuses it.
+    async fn hand_over_pages(
+        &self,
+        records: Vec<Arc<Rec>>,
+        clients: Vec<(String, Duration)>,
+    ) -> EngineResult {
         self.close_spare(|_| true).await;
         let mut armed: Vec<Profile> = Vec::new();
         for r in &records {

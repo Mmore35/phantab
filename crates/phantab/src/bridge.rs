@@ -288,26 +288,54 @@ pub fn lists_extension(user_data_dir: &Path, dir: &str, id: &str) -> bool {
     !settings(user_data_dir, dir, id).is_empty()
 }
 
-/// Whether Developer mode is on at `chrome://extensions` in profile `dir`, read from its Secure
-/// Preferences, where Chrome keeps it as a protected setting, or from its Preferences only when there is no
-/// Secure Preferences to read (Chrome on Windows ignores the setting there). A profile signed in to a
-/// Google account that syncs it keeps the value Chrome uses under `account_values` (Chrome 158 wrote only
+/// Developer mode at `chrome://extensions` in a profile, as [`developer_mode`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevMode {
+    On,
+    Off,
+    /// The file Chrome keeps it in has no Developer mode setting at all: Chrome then has it off, unless it
+    /// keeps the value somewhere this does not read (as Chrome 158 started keeping it under `account_values`).
+    NotSet,
+    /// The setting could not be read; the text says why.
+    Unreadable(String),
+}
+
+/// Developer mode at `chrome://extensions` in profile `dir`, read from its Secure Preferences, where Chrome
+/// keeps it as a protected setting, or from its Preferences only when there is no Secure Preferences to read
+/// (Chrome on Windows ignores the setting there). A profile signed in to a Google account that syncs it
+/// keeps the value Chrome uses under `account_values` (Chrome 158 wrote only
 /// `account_values.extensions.ui.developer_mode` there, with no `extensions.ui.developer_mode` at all), and
 /// that value wins over the profile's own. Chrome 158 turns an unpacked extension off when it reloads with
 /// Developer mode off, and only the owner turns it back on, so phantab reloads the bridge only when this
-/// says on ([`crate::engine`]'s `reload`).
+/// says [`DevMode::On`] ([`crate::engine`]'s `reload`).
 #[must_use]
-pub fn developer_mode(user_data_dir: &Path, dir: &str) -> bool {
+pub fn developer_mode(user_data_dir: &Path, dir: &str) -> DevMode {
     let folder = user_data_dir.join(dir);
-    let Some(prefs) =
-        read_json(&folder.join("Secure Preferences")).or_else(|| read_json(&folder.join("Preferences")))
-    else {
-        return false;
+    let mut prefs = None;
+    for file in ["Secure Preferences", "Preferences"] {
+        match std::fs::read(folder.join(file)) {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(v) => {
+                    prefs = Some(v);
+                    break;
+                }
+                Err(e) => return DevMode::Unreadable(format!("its {file} file does not parse ({e})")),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return DevMode::Unreadable(format!("reading its {file} file failed ({e})")),
+        }
+    }
+    let Some(prefs) = prefs else {
+        return DevMode::Unreadable("it has no Preferences file".to_owned());
     };
-    ["/account_values/extensions/ui/developer_mode", "/extensions/ui/developer_mode"]
+    let on = ["/account_values/extensions/ui/developer_mode", "/extensions/ui/developer_mode"]
         .iter()
-        .find_map(|key| prefs.pointer(key)?.as_bool())
-        .unwrap_or(false)
+        .find_map(|key| prefs.pointer(key)?.as_bool());
+    match on {
+        Some(true) => DevMode::On,
+        Some(false) => DevMode::Off,
+        None => DevMode::NotSet,
+    }
 }
 
 /// An extension's display name: its manifest name, or the `__MSG_x__` message it names in
@@ -1289,34 +1317,46 @@ mod tests {
     use super::*;
 
     /// Developer mode as Chrome 158 keeps it: a synced profile's account value wins over its own, which a
-    /// synced profile may not have at all; Preferences counts only with no Secure Preferences to read.
+    /// synced profile may not have at all; Preferences counts only with no Secure Preferences to read; and
+    /// a setting that is not there, or a file that cannot be read, is said as such, never as off.
     #[test]
     fn developer_mode_reads_the_account_value_first() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("P")).unwrap();
-        let write = |file: &str, prefs: Value| {
-            std::fs::write(dir.path().join("P").join(file), prefs.to_string()).unwrap();
+        let write = |file: &str, prefs: &str| {
+            std::fs::write(dir.path().join("P").join(file), prefs).unwrap();
         };
-        assert!(!developer_mode(dir.path(), "P"), "nothing to read");
-        write("Preferences", json!({ "extensions": { "ui": { "developer_mode": true } } }));
-        assert!(developer_mode(dir.path(), "P"), "Preferences, with no Secure Preferences");
-        write("Secure Preferences", json!({ "extensions": { "ui": {} } }));
-        assert!(!developer_mode(dir.path(), "P"), "Secure Preferences without it: off, Preferences ignored");
+        let mode = || developer_mode(dir.path(), "P");
+        assert!(matches!(mode(), DevMode::Unreadable(why) if why == "it has no Preferences file"));
+        write("Preferences", &json!({ "extensions": { "ui": { "developer_mode": true } } }).to_string());
+        assert_eq!(mode(), DevMode::On, "Preferences, with no Secure Preferences");
+        write("Secure Preferences", &json!({ "extensions": { "ui": {} } }).to_string());
+        assert_eq!(mode(), DevMode::NotSet, "Secure Preferences without it: not set, Preferences ignored");
         write(
             "Secure Preferences",
-            json!({ "account_values": { "extensions": { "ui": { "developer_mode": true } } } }),
+            &json!({ "account_values": { "extensions": { "ui": { "developer_mode": true } } } }).to_string(),
         );
-        assert!(developer_mode(dir.path(), "P"), "only the account value, as a synced profile keeps it");
+        assert_eq!(mode(), DevMode::On, "only the account value, as a synced profile keeps it");
         write(
             "Secure Preferences",
-            json!({
+            &json!({
                 "account_values": { "extensions": { "ui": { "developer_mode": false } } },
                 "extensions": { "ui": { "developer_mode": true } },
-            }),
+            })
+            .to_string(),
         );
-        assert!(!developer_mode(dir.path(), "P"), "the account value wins");
-        write("Secure Preferences", json!({ "extensions": { "ui": { "developer_mode": true } } }));
-        assert!(developer_mode(dir.path(), "P"), "the profile's own, with no account value");
+        assert_eq!(mode(), DevMode::Off, "the account value wins");
+        write(
+            "Secure Preferences",
+            &json!({ "extensions": { "ui": { "developer_mode": true } } }).to_string(),
+        );
+        assert_eq!(mode(), DevMode::On, "the profile's own, with no account value");
+        write("Secure Preferences", "{ half written");
+        assert!(
+            matches!(mode(), DevMode::Unreadable(why) if why.starts_with("its Secure Preferences file does not parse")),
+            "{:?}",
+            mode()
+        );
     }
 
     #[test]
