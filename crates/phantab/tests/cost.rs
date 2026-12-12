@@ -378,7 +378,7 @@ fn a_snapshot_since_reads_back() {
     assert_eq!(rebuild(last, "{}\nCONTROLS\nTEXT:\n"), None);
 }
 
-/// One control line, `x,y tag#id name=.. "text" href flags`: its x, y and its first standalone quoted
+/// One control line, `x,y tag#id name=.. "text" href=.. flags`: its x, y and its first standalone quoted
 /// string as `text` (a quoted value inside `#..` or `name=..` is skipped whole).
 fn control_line(line: &str) -> Option<Value> {
     let (xy, mut rest) = line.split_once(' ')?;
@@ -418,10 +418,12 @@ fn a_compact_snapshot_reads_back() {
     let shown = "{\"pageId\":\"p\",\"url\":\"http://h/a\",\"title\":\"T\",\"elementsOmitted\":0}\n\
                  FRAMES f1=http://twin:9\n\
                  CONTROLS\n\
-                 3,4 a \"Home\" /a#home\n\
+                 3,4 a \"Home\" href=/a#home\n\
+                 3,8 a \"NW-1\" href=#order-NW-1\n\
+                 3,9 div#order-NW-1 \"NW-1\"\n\
                  10,20 input#email name=email type=email \"Your email\" offscreen\n\
                  1,2 button shadow f1\n\
-                 -5,6 a \"Go \\\"now\\\"\" \"https://x.test/a b\" f1 role=\"tab\"\n\
+                 -5,6 a \"Go \\\"now\\\"\" href=\"https://x.test/a b\" f1 role=\"tab\"\n\
                  TEXT:\n\
                  Line one\nLine \"two\"";
     let snap = compact_snapshot(shown).unwrap();
@@ -429,7 +431,8 @@ fn a_compact_snapshot_reads_back() {
     assert_eq!(snap["text"], "Line one\nLine \"two\"");
     assert_eq!(control(&snap, "Go \"now\"")["x"], -5);
     assert_eq!(control(&snap, "Your email")["y"], 20);
-    assert_eq!(snap["elements"][2], json!({ "x": 1, "y": 2 }));
+    assert_eq!(snap["elements"][4], json!({ "x": 1, "y": 2 }));
+    assert_eq!(control(&snap, "NW-1")["y"], 8);
     let id_quoted = compact_snapshot("{}\nCONTROLS\n7,8 a#\"a b\" name=\"c d\" \"Real\"\nTEXT:\n").unwrap();
     assert_eq!(id_quoted["elements"][0]["text"], "Real");
     assert_eq!(compact_snapshot("{}\nCONTROLS\nTEXT:\nonly text").unwrap()["text"], "only text");

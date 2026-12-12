@@ -8,7 +8,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Changed
 - A snapshot after a step counts the controls and text lines that went away instead of listing them
   again, and a control with an id or a link keeps its place in the diff when the page only moved it:
-  a step that changed one field now reads as one line, not the whole form. [88]
+  a step that changed one field now reads as one line, not the whole form. A link's target reads
+  `href=..`, so a link to `#part` of the page is not taken for a `#id` [88].
 
 ### Fixed
 - Tests: the agent cost lane measured Chrome's start as much as phantab: a lane's Chrome had loaded

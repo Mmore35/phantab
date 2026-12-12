@@ -82,7 +82,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "snapshot",
-            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
+            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href= (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
             json!({ "pageId": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
             &[],
         ),
@@ -428,8 +428,9 @@ impl Shown {
                     ("text", Value::String(s)) => {
                         let _ = write!(line, " {}", Value::String(s.clone()));
                     }
+                    // Labelled, so a link to `#part` of this page never reads as a `#id` selector.
                     ("href", Value::String(s)) => {
-                        let _ = write!(line, " {}", word(s));
+                        let _ = write!(line, " href={}", word(s));
                     }
                     ("inShadow", Value::Bool(true)) => line.push_str(" shadow"),
                     ("offscreen", Value::Bool(true)) => line.push_str(" offscreen"),
@@ -1950,6 +1951,8 @@ mod tests {
             "text": "Line one\nLine \"two\"",
             "elements": [
                 { "tag": "a", "text": "Home", "href": "/a#home", "x": 3, "y": 4 },
+                { "tag": "a", "text": "NW-1", "href": "#order-NW-1", "x": 3, "y": 8 },
+                { "tag": "div", "id": "order-NW-1", "text": "NW-1", "x": 3, "y": 9 },
                 { "tag": "input", "id": "email", "name": "email", "type": "email", "text": "Your email", "x": 10, "y": 20, "offscreen": true },
                 { "tag": "button", "text": "", "x": 1, "y": 2, "inShadow": true, "frame": "http://twin:9" },
                 { "tag": "a", "text": "Go \"now\"", "href": "https://x.test/a b", "x": -5, "y": 6, "frame": "http://twin:9", "role": "tab" },
@@ -1961,14 +1964,18 @@ mod tests {
             "{\"pageId\":\"p\",\"url\":\"http://h/a\",\"title\":\"T\",\"elementsOmitted\":0}\n\
              FRAMES f1=http://twin:9\n\
              CONTROLS\n\
-             3,4 a \"Home\" /a#home\n\
+             3,4 a \"Home\" href=/a#home\n\
+             3,8 a \"NW-1\" href=#order-NW-1\n\
+             3,9 div#order-NW-1 \"NW-1\"\n\
              10,20 input#email name=email type=email \"Your email\" offscreen\n\
              1,2 button shadow f1\n\
-             -5,6 a \"Go \\\"now\\\"\" \"https://x.test/a b\" f1 role=\"tab\"\n\
+             -5,6 a \"Go \\\"now\\\"\" href=\"https://x.test/a b\" f1 role=\"tab\"\n\
              TEXT:\n\
              Line one\nLine \"two\""
         );
         assert_eq!(snapshot_text(&json!({ "pageId": "p" })), None);
+        // The service's own answer, which the CLI prints, keeps href as a JSON field.
+        assert_eq!(snap["elements"][1]["href"], json!("#order-NW-1"));
     }
 
     /// A field's value, which a snapshot at parity reads, is shown quoted, after the field's own keys.
@@ -2055,7 +2062,7 @@ mod tests {
             Shown::part(&controls).unwrap(),
             "{\"pageId\":\"p\",\"elementsLeft\":3,\"more\":{\"elementsFrom\":182}}\n\
              CONTROLS\n\
-             1,2 a \"Next\" /n\n\
+             1,2 a \"Next\" href=/n\n\
              3,4 button#go frame=\"http://twin:9\"\n"
         );
         let text = json!({ "pageId": "p", "more": { "textFrom": 36000 }, "text": "Line 9\nLine 10" });
