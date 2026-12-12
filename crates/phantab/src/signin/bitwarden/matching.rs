@@ -361,6 +361,7 @@ mod tests {
     fn choosing_one_login() {
         let urls = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let page = urls(&["https://site.test/login"]);
+        let no_login = || Err(Outcome::of("none").why("no-login"));
         let one = item(ID1, "Work", &json!([{"uri": "https://site.test", "match": null}]));
         let two = item(ID2, "Home", &json!([{"uri": "site.test"}, {"uri": "https://sso.test"}]));
         let www = item(ID2, "Www", &json!([{"uri": "https://www.site.test"}]));
@@ -376,21 +377,14 @@ mod tests {
             Ok(1),
             "a host entry for another host is not a fit"
         );
-        assert_eq!(
-            choose(std::slice::from_ref(&host), &page, None, None),
-            Err(Outcome::of("none").why("no-login"))
-        );
+        assert_eq!(choose(std::slice::from_ref(&host), &page, None, None), no_login());
         let both = [one.clone(), two.clone()];
         assert_eq!(
             choose(&both, &page, None, None),
             Err(Outcome { count: Some(2), ..Outcome::of("ambiguous") })
         );
         assert_eq!(choose(&both, &page, Some("Home"), None), Ok(1));
-        assert_eq!(
-            choose(&both, &page, Some("home"), None),
-            Err(Outcome::of("none").why("no-login")),
-            "names are exact"
-        );
+        assert_eq!(choose(&both, &page, Some("home"), None), no_login(), "names are exact");
         // A username names its login too, case aside; an empty account or username names nothing.
         let mut one_user = one.clone();
         one_user["login"]["username"] = json!("Owner@Mail.test");
@@ -400,12 +394,8 @@ mod tests {
         assert_eq!(choose(&users, &page, Some("owner@mail.test"), None), Ok(0));
         assert_eq!(choose(&users, &page, Some("Owner@Mail.test"), None), Ok(0));
         assert_eq!(choose(&users, &page, Some("Home"), None), Ok(1));
-        assert_eq!(choose(&users, &page, Some(""), None), Err(Outcome::of("none").why("no-login")));
-        assert_eq!(
-            choose(&users, &page, Some("owner@mail"), None),
-            Err(Outcome::of("none").why("no-login")),
-            "whole"
-        );
+        assert_eq!(choose(&users, &page, Some(""), None), no_login());
+        assert_eq!(choose(&users, &page, Some("owner@mail"), None), no_login(), "whole");
         // A name of one and a username of another: both, so still ambiguous.
         let mut named_like = users[1].clone();
         named_like["name"] = json!("owner@mail.test");
@@ -462,11 +452,7 @@ mod tests {
         let mut bad_id = one.clone();
         bad_id["id"] = json!("../etc");
         for i in [trash, card, bad_id, json!("item"), json!({"type": 1})] {
-            assert_eq!(
-                choose(std::slice::from_ref(&i), &page, None, None),
-                Err(Outcome::of("none").why("no-login")),
-                "{i}"
-            );
+            assert_eq!(choose(std::slice::from_ref(&i), &page, None, None), no_login(), "{i}");
         }
         assert_eq!(choose(&[one], &[], None, None), Err(Outcome::of("refused")));
     }
