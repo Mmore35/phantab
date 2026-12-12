@@ -5,6 +5,23 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## 0.6.9 (2026-12-12)
 
+### Added
+- `find` on `browser_snapshot`, `browser_open` and `browser_act`: phantab searches up to 11 parts of the
+  page and answers only the controls whose text or name holds the text asked for (`a|b` for
+  several, case ignored) and the text lines that do, those holding its rarer words first, up to 4,000
+  characters of text and 2,000 of controls. A short line such as a heading comes with the lines under
+  it, a longer line with the nearest heading above it, and `…` marks lines left out. What is left out,
+  cut or unread is said, with how to read it. `find` with `full`, `path`, `textFrom`, `elementsFrom` or
+  `snapshot` false is refused, and a find is not the last snapshot a repeat's changes are counted
+  from. [89]
+
+### Changed
+- A repeat snapshot compares control lines whole, place included: a control that moved shows at its
+  new x,y and as gone from its old one. Up to 5 controls gone are named after `GONE`; more are counted,
+  with word that an earlier x,y may be stale and `full` shows every control where it is now. Text lines
+  gone are counted. A link's target reads `href=..`, so a link to `#part` of the page is not taken for
+  a `#id` [88].
+
 ### Fixed
 - An update reached Chrome only when the owner reloaded the bridge at chrome://extensions: Chrome kept
   running the bridge worker of 0.6.2 under the files of 0.6.8, across its restarts, and that code
@@ -15,12 +32,17 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   reloads itself any more (0.6.3 to 0.6.8 did, and turned themselves off with it off). `staleBridge`
   says what happens next: the reload, Developer mode to turn on once, or files of another version.
   Developer mode is read where Chrome keeps it for a profile signed in to a Google account that syncs
-  it (`account_values` in Secure Preferences), so a synced profile with it on is not taken for off.
+  it (`account_values` in Secure Preferences), so a synced profile with it on is not taken for off [91].
 - `phantab update --health` passed while a bridge still ran old code. It now also waits up to 90 s for
   every connected bridge to run the installed build while the service reloads it, and fails, naming the
-  profile, when one still runs other code and will not be reloaded.
+  profile, when one still runs other code and will not be reloaded [91].
 - An open could fail at 15 s with "Page.navigate timed out." though it had 30 s: the command that starts
-  a navigation (and a reload or Back/Forward) now has the navigation's own time.
+  a navigation (and a reload or Back/Forward) now has the navigation's own time [90].
+- Tests: the agent cost lane measured Chrome's start as much as phantab: a lane's Chrome had loaded
+  no page, so the agent's first page waited 2 to 17 s on a busy Windows machine for Chrome to spawn
+  its processes. The lane now loads one page first, as a person's running browser has. Its task app
+  also forgot a tick on reload, so an agent that reloaded to check ticked the task again; a tick
+  now lasts the tab's session [86].
 
 ## 0.6.8 (2026-12-12)
 

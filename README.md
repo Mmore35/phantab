@@ -60,8 +60,9 @@ has the test and the recorded runs, so you can run it yourself.
   steals focus. Click the toolbar badge (`PT`) and every tab is taken back from the agents at once.
   Chrome's "started debugging this browser" bar can be turned off at install (below).
 - **It is cheap to run.** Every byte a tool returns costs your agent tokens, so phantab returns little:
-  `browser_snapshot` gives the page as plain lines, not JSON, and on a repeat only what changed;
-  `browser_act` runs several actions and the check after them in one call; page ids are shortened and
+  `browser_snapshot` gives the page as plain lines, not JSON (a link's target as `href=`), and on a
+  repeat only what changed: a moved control at its new x,y, the controls gone named or, past 5,
+  counted; `browser_act` runs several actions and the check after them in one call; page ids are shortened and
   unchanged fields left out. phantab never turns on Chrome's audit event stream, and turns on its
   network and console streams, most of a heavy page's protocol traffic, only for a page whose agent
   asks for them with the developer tools (below).
@@ -219,7 +220,12 @@ tools when you turn them on (below). Each tool describes itself to the agent.
 
 A snapshot holds at most 18,000 characters of text and 180 controls. A page with more says so and
 where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or `elementsFrom` reads
-the next part, so an agent can read a long page to its end.
+the next part, so an agent can read a long page to its end. With `find` (`browser_snapshot`,
+`browser_open` or `browser_act`) phantab searches up to 11 parts of the page itself and answers only
+the controls whose text or name holds what was asked, and the text lines that do (`a|b` for several,
+the lines holding its rarer words first), a heading bringing the lines under it: looking one thing up
+on a long page is one call and a few lines. It counts what it leaves out and says how to read it, and a
+search that stops short of the page's end says where to read on.
 
 Results can be files. `browser_screenshot` takes a PNG or JPEG of the view, the full page or one
 element, at a view size of your choosing (390 wide for a phone), and with `path` saves it there and

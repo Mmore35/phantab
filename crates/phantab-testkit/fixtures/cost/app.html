@@ -44,6 +44,7 @@ customElements.define('tb-task', class extends HTMLElement {
       if (!e.target.checked) return;
       t.done = true;
       this.task = t;
+      sessionStorage.setItem('tb-done', JSON.stringify([...JSON.parse(sessionStorage.getItem('tb-done') || '[]'), t.id]));
       fetch('/post/cost-task', { method: 'POST', body: new URLSearchParams({ project: 'orion', task: t.id, done: 'true' }) });
     };
   }
@@ -60,6 +61,12 @@ const tasks = Array.from({ length: 4800 }, (_, i) => ({
 }));
 Object.assign(tasks[2127], { title: 'Migrate billing exports', who: 'Priya Nandakumar', due: '2026-12-04', done: false });
 Object.assign(tasks[2128], { title: 'Review billing exports', who: 'Priya Nair', due: '2026-12-11', done: false });
+// A tick is saved, as a real app saves it: a reload shows it done (an agent that reloads to check must not
+// find it unticked and tick it again).
+for (const id of JSON.parse(sessionStorage.getItem('tb-done') || '[]')) {
+  const t = tasks[Number(id.slice(4)) - 1000];
+  if (t) t.done = true;
+}
 const ROW = 31;
 const views = {
   home: () => '<h1>Good evening</h1><p>You have 12 tasks due this week and 3 unread mentions.</p><ul>' + projects.slice(0, 6).map(p => `<li><a href="#/project/${slug(p)}">${p}</a> — recently viewed</li>`).join('') + '</ul>',

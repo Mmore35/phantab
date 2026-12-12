@@ -39,9 +39,13 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         let list = json!({ "type": "array", "items": { "type": ["string", "number"] } });
         a.insert("steps".into(), json!({ "type": "array", "items": list }));
         a.insert("snapshot".into(), json!({ "type": "boolean" }));
+        a.insert("find".into(), s());
         // The guardrails' owner confirmation (docs/GUARDRAILS.md) is the first action's alone: a `then`
         // step it would refuse is repeated on its own, once the owner approves that step.
-        a.insert("ownerConfirmed".into(), json!({ "type": "boolean" }));
+        a.insert(
+            "ownerConfirmed".into(),
+            json!({ "type": "boolean", "description": "The owner explicitly approved this first step itself; never inferred from their intent." }),
+        );
     }
     vec![
         (
@@ -64,8 +68,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "open",
-            "Open an independent invisible page sharing the owner Chrome login by default. visible explicitly opens a normal owner tab. isolated-headless has separate login. Does not control existing tabs. With snapshot true, the result ends with the new page's snapshot, as browser_snapshot shows it, so opening a page and reading it is one call. profile opens it in another Chrome profile the owner allowed, by its name or folder (default: the everyday one); a closed one starts without a window.",
-            json!({ "url": s(), "mode": { "type": "string", "enum": ["shared-hidden", "visible", "isolated-headless"] }, "snapshot": { "type": "boolean" }, "profile": s() }),
+            "Open an independent invisible page sharing the owner Chrome login by default. visible explicitly opens a normal owner tab. isolated-headless has separate login. Does not control existing tabs. With snapshot true, the result ends with the new page's snapshot, as browser_snapshot shows it, so opening a page and reading it is one call; find gives only what holds it, as browser_snapshot's find does (and implies snapshot). profile opens it in another Chrome profile the owner allowed, by its name or folder (default: the everyday one); a closed one starts without a window.",
+            json!({ "url": s(), "mode": { "type": "string", "enum": ["shared-hidden", "visible", "isolated-headless"] }, "snapshot": { "type": "boolean" }, "find": s(), "profile": s() }),
             &["url"],
         ),
         (
@@ -82,8 +86,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "snapshot",
-            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter, and every result leaves out page fields unchanged since your last one for that page; full true shows everything. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
-            json!({ "pageId": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
+            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href= (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter: a control that moved is new at its new x,y, controls gone are listed after GONE (more than 5 are only counted, and then an earlier x,y may be stale), and text lines gone are counted. Every result leaves out page fields unchanged since your last one for that page; full true shows everything. find searches up to 11 parts of the page (a search cut short says where to read on) and shows only the controls whose text or name holds it and the text lines that do (case ignored; a|b for several), those holding its rarer words first, up to 4,000 characters of text and 2,000 of controls; a heading comes with the lines under it, … marks lines left out, and the matches not shown are counted. find goes with none of full, path, textFrom and elementsFrom. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
+            json!({ "pageId": s(), "find": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
             &[],
         ),
         (
@@ -100,7 +104,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "act",
-            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
+            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out; find shows only what holds it, as browser_snapshot's find does), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
             act,
             &[],
         ),
@@ -428,8 +432,9 @@ impl Shown {
                     ("text", Value::String(s)) => {
                         let _ = write!(line, " {}", Value::String(s.clone()));
                     }
+                    // Labelled, so a link to `#part` of this page never reads as a `#id` selector.
                     ("href", Value::String(s)) => {
-                        let _ = write!(line, " {}", word(s));
+                        let _ = write!(line, " href={}", word(s));
                     }
                     ("inShadow", Value::Bool(true)) => line.push_str(" shadow"),
                     ("offscreen", Value::Bool(true)) => line.push_str(" offscreen"),
@@ -501,9 +506,12 @@ impl Shown {
     /// Only what changed since `last`, the agent's last snapshot of the same page: a repeat snapshot is
     /// mostly the same controls and text again, which the agent already holds (on the cost tasks a fifth of
     /// all snapshot text, climb 2026-11-10-phantab-2x-cheaper step 4). The head is whole; then the control
-    /// lines that are new or changed, those gone, the text lines gone (each a JSON string), and the new text
-    /// lines last, in page order. A changed line counts as gone and new. `None` when the frames legend
-    /// changed, since every `fN` would mean something else.
+    /// lines that are new or changed, in page order, and those gone: named when there are at most
+    /// [`GONE_NAMED`], else counted, with word that an x,y read earlier may be stale. Then the new text
+    /// lines; the text lines gone are only counted, since the agent acts on controls, not on text that went
+    /// away. Lines compare whole, place and all: a control that moved is gone from its old x,y and new at
+    /// its new one, since `click_xy` at the old place would miss it. `None` when the frames legend changed,
+    /// since every `fN` would mean something else.
     fn since(&self, last: &Self) -> Option<String> {
         if self.frames != last.frames {
             return None;
@@ -526,27 +534,262 @@ impl Shown {
             out.push_str(c);
             out.push('\n');
         }
-        if !gone.is_empty() {
-            out.push_str("GONE\n");
-            for c in gone {
-                out.push_str(c);
-                out.push('\n');
+        match gone.len() {
+            0 => {}
+            n if n <= GONE_NAMED => {
+                out.push_str("GONE\n");
+                for c in gone {
+                    out.push_str(c);
+                    out.push('\n');
+                }
+            }
+            n => {
+                let _ = writeln!(out, "GONE {n} controls, not listed: {STALE}");
             }
         }
-        if !text_gone.is_empty() {
-            out.push_str("TEXT GONE\n");
-            for t in text_gone {
-                let _ = writeln!(out, "{}", Value::String(t.to_owned()));
-            }
-        }
+        let gone_text = match text_gone.len() {
+            0 => String::new(),
+            n => format!(", {n} gone"),
+        };
         let _ = writeln!(
             out,
-            "TEXT since your last snapshot of this page ({text_kept} more lines as before, not repeated):"
+            "TEXT since your last snapshot of this page ({text_kept} more lines as before{gone_text}, not repeated):"
         );
         out.push_str(&text_new.join("\n"));
         Some(out)
     }
 }
+
+impl Shown {
+    /// What holds `find` (`browser_snapshot`'s own; case ignored, `a|b` for several): the head and the
+    /// frames, then the controls whose text or name holds one of its words, and the text lines that do. A
+    /// control's place, id, href and value are never searched, so `120` finds no control at y 120. A word
+    /// counts for more the fewer of the page's controls and lines hold it, `ln(1 + all / holding it)`, so a
+    /// line holding a list's rare word comes before those holding only its common ones, and a word on every
+    /// line still counts. A line worth under a third of the best is counted, not shown. The best come
+    /// first while they fit, [`FIND_MAX`] characters of text and [`FIND_CONTROLS_MAX`] of controls, shown in
+    /// page order; the rest are counted, with [`FIND_MORE`]. A short line ([`HEADING`]), such as a heading,
+    /// brings the longer lines after it up to the next short one, at most [`SECTION`] characters, since the
+    /// lines under a heading seldom repeat it; a longer line comes after the nearest short line above it;
+    /// and each run of lines not shown is marked `…`, so no line reads as part of a section it is not in. A
+    /// line past [`LINE_MAX`] characters is cut around what it holds. `said` is what a person reads of
+    /// each control ([`said`]), and `unread` what was not searched.
+    fn holding(&self, said: &[String], find: &str, unread: Option<&str>) -> String {
+        let mut words: Vec<String> =
+            find.split('|').map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
+        words.sort();
+        words.dedup();
+        let lines: Vec<&str> = self.text.lines().filter(|l| !l.trim().is_empty()).collect();
+        let lower: Vec<String> =
+            said.iter().map(|s| s.to_lowercase()).chain(lines.iter().map(|l| l.to_lowercase())).collect();
+        let worth = worth(&lower, &words);
+        let best = worth.iter().copied().fold(0.0, f64::max);
+        let strong = |w: f64| w > 0.0 && w * 3.0 >= best;
+        let (controls_worth, text_worth) = worth.split_at(self.controls.len());
+        let ranked = |ws: &[f64]| {
+            let mut r: Vec<usize> = (0..ws.len()).filter(|i| strong(ws[*i])).collect();
+            r.sort_by(|a, b| ws[*b].total_cmp(&ws[*a]).then(a.cmp(b)));
+            r
+        };
+        let controls: Vec<String> = self.controls.iter().map(|l| cut(l, &words)).collect();
+        let control_hits = ranked(controls_worth);
+        let units: Vec<Vec<usize>> = control_hits.iter().map(|i| vec![*i]).collect();
+        let on_controls = fitting(&units, &controls, FIND_CONTROLS_MAX);
+        let shown: Vec<String> = lines.iter().map(|l| cut(l, &words)).collect();
+        let text_hits = ranked(text_worth);
+        let on_text = fitting(&sections(&lines, &shown, &text_hits), &shown, FIND_MAX);
+        let weak = |ws: &[f64], shown: &[bool]| {
+            (0..ws.len()).filter(|i| ws[*i] > 0.0 && !strong(ws[*i]) && !shown[*i]).count()
+        };
+        let notes = |more: usize, weak: usize| {
+            let mut n = String::new();
+            if more > 0 {
+                let _ = write!(n, "; {more} more holding it not shown");
+            }
+            if weak > 0 {
+                let _ = write!(n, "; {weak} more holding only its commoner words");
+            }
+            n
+        };
+        let mut out = format!("{}{}\n", self.head, self.frames);
+        if let Some(unread) = unread {
+            let _ = writeln!(out, "NOT SEARCHED: {unread}");
+        }
+        let control_count = on_controls.iter().filter(|s| **s).count();
+        let control_notes = notes(control_hits.len() - control_count, weak(controls_worth, &on_controls));
+        let _ = writeln!(
+            out,
+            "CONTROLS holding find ({control_count} of {}{control_notes})",
+            self.controls.len()
+        );
+        let mut cut_any = false;
+        for i in (0..controls.len()).filter(|i| on_controls[*i]) {
+            cut_any |= controls[i] != self.controls[i];
+            out.push_str(&controls[i]);
+            out.push('\n');
+        }
+        let text_notes =
+            notes(text_hits.iter().filter(|i| !on_text[**i]).count(), weak(text_worth, &on_text));
+        let _ = writeln!(
+            out,
+            "TEXT holding find ({} of {} lines{text_notes}):",
+            on_text.iter().filter(|s| **s).count(),
+            lines.len()
+        );
+        let mut last = None;
+        for i in (0..lines.len()).filter(|i| on_text[*i]) {
+            if last.map_or(i > 0, |j: usize| j + 1 != i) {
+                out.push_str("…\n");
+            }
+            cut_any |= shown[i] != lines[i];
+            out.push_str(&shown[i]);
+            out.push('\n');
+            last = Some(i);
+        }
+        if last.is_some_and(|j| j + 1 < lines.len()) {
+            out.push_str("…\n");
+        }
+        if cut_any || !control_notes.is_empty() || !text_notes.is_empty() {
+            out.push_str(FIND_MORE);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// How much each of `lower` (lowercased controls' words and text lines) is worth to a find of `words`:
+/// the sum of the words it holds, each `ln(1 + lines / lines holding it)`.
+fn worth(lower: &[String], words: &[String]) -> Vec<f64> {
+    let count = |n: usize| f64::from(u32::try_from(n).unwrap_or(u32::MAX));
+    let weights: Vec<f64> = words
+        .iter()
+        .map(|w| match lower.iter().filter(|l| l.contains(w.as_str())).count() {
+            0 => 0.0,
+            held => (1.0 + count(lower.len()) / count(held)).ln(),
+        })
+        .collect();
+    lower
+        .iter()
+        .map(|l| words.iter().zip(&weights).filter(|(w, _)| l.contains(w.as_str())).map(|(_, x)| x).sum())
+        .collect()
+}
+
+/// For each of `hits` (text lines, the best first), the lines shown with it: a short line ([`HEADING`])
+/// and the lines after it up to the next short one, at most [`SECTION`] characters of `shown`; a longer
+/// line after the nearest short line above it. A short line shown first as another's heading still brings
+/// its own section when its turn comes.
+fn sections(lines: &[&str], shown: &[String], hits: &[usize]) -> Vec<Vec<usize>> {
+    let short = |i: usize| lines[i].chars().count() <= HEADING;
+    // The nearest short line above each line, in one pass.
+    let mut heading = Vec::with_capacity(lines.len());
+    let mut last_short = None;
+    for i in 0..lines.len() {
+        heading.push(last_short);
+        if short(i) {
+            last_short = Some(i);
+        }
+    }
+    hits.iter()
+        .map(|&i| {
+            if !short(i) {
+                return heading[i].into_iter().chain([i]).collect();
+            }
+            let mut unit = vec![i];
+            let mut section = 0;
+            for (j, line) in shown.iter().enumerate().skip(i + 1) {
+                section += line.chars().count();
+                if short(j) || (section > SECTION && j > i + 1) {
+                    break;
+                }
+                unit.push(j);
+            }
+            unit
+        })
+        .collect()
+}
+
+/// Which of `lines` are shown: each of `units` (the best first) that adds a line not yet shown, while
+/// they fit in `max` characters; the first always, which [`cut`] and [`SECTION`] bound.
+fn fitting(units: &[Vec<usize>], lines: &[String], max: usize) -> Vec<bool> {
+    let mut on = vec![false; lines.len()];
+    let mut used = 0;
+    for unit in units {
+        let new: Vec<usize> = unit.iter().copied().filter(|j| !on[*j]).collect();
+        let size: usize = new.iter().map(|j| lines[*j].chars().count() + 1).sum();
+        if !new.is_empty() && (used + size <= max || used == 0) {
+            for j in new {
+                on[j] = true;
+            }
+            used += size;
+        }
+    }
+    on
+}
+
+/// `line`, or past [`LINE_MAX`] characters the part of it around the first of `words` (lowercased) it
+/// holds, cut on characters, never inside one.
+fn cut(line: &str, words: &[String]) -> String {
+    let n = line.chars().count();
+    if n <= LINE_MAX {
+        return line.to_owned();
+    }
+    // Where each byte of the lowercased line came from, in characters of `line`: a character's lowercase
+    // can be longer than it.
+    let mut lower = String::new();
+    let mut char_at = Vec::new();
+    for (k, c) in line.chars().enumerate() {
+        for l in c.to_lowercase() {
+            char_at.extend(std::iter::repeat_n(k, l.len_utf8()));
+            lower.push(l);
+        }
+    }
+    let at = words.iter().filter_map(|w| lower.find(w.as_str())).min().map_or(0, |b| char_at[b]);
+    let from = at.saturating_sub(LINE_MAX / 4).min(n - LINE_MAX);
+    let kept: String = line.chars().skip(from).take(LINE_MAX).collect();
+    format!(
+        "{}{kept}{} [a line of {n} characters, cut]",
+        if from > 0 { "…" } else { "" },
+        if from + LINE_MAX < n { "…" } else { "" }
+    )
+}
+
+/// What a person reads of each control of a snapshot, for [`Shown::holding`]: its text (the page folds a
+/// label or placeholder into it) and its name. Never its place, id, href or value. Made only for a find,
+/// so an ordinary snapshot holds no second copy of its labels.
+fn said(value: &Value) -> Vec<String> {
+    let elements = value.get("elements").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    elements
+        .iter()
+        .map(|e| {
+            let words = |k: &str| e.get(k).and_then(Value::as_str).unwrap_or_default();
+            format!("{} {}", words("text"), words("name"))
+        })
+        .collect()
+}
+
+/// The most characters of text lines `find` shows ([`Shown::holding`]).
+const FIND_MAX: usize = 4000;
+/// The most characters of control lines `find` shows ([`Shown::holding`]).
+const FIND_CONTROLS_MAX: usize = 2000;
+/// Said when `find` counts lines it does not show, or cuts one: how to see them. `full` true, since a plain
+/// snapshot after this one may be only the changes since an earlier one, which leave them out again.
+const FIND_MORE: &str = "For what is not shown: browser_snapshot with full true and no find shows the whole page, and its more says where to read on.";
+/// The most parts past a snapshot's first that `find` reads on to.
+const FIND_PARTS: usize = 10;
+/// The most characters a text line has that `find` reads as a heading ([`Shown::holding`]).
+const HEADING: usize = 60;
+/// The most characters of the lines a heading that holds `find` brings with it.
+const SECTION: usize = 3000;
+/// The most characters of one line `find` shows ([`cut`]).
+const LINE_MAX: usize = 1000;
+
+/// The most controls gone that a repeat snapshot names. Past it a list of what went away (after a filter or
+/// a page change, most of the page) costs more than it tells, so it is counted, with [`STALE`].
+const GONE_NAMED: usize = 5;
+
+/// Said when controls gone are only counted: the agent cannot tell which of its earlier places still hold.
+const STALE: &str =
+    "an x,y from an earlier snapshot may be stale; full true shows every control where it is now";
 
 /// `now` against `before`, counting repeats: the lines of `now` that `before` lacks, in order; the lines of
 /// `before` that `now` lacks, in order; and how many lines both hold.
@@ -951,6 +1194,42 @@ const NEXT_STEP: &str = "The sign-in went on to its next step on this page. Call
 /// e-mail the owner signs in with, and never sees an item's name (SR-40).
 const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username (the e-mail it signs in with) or its exact name in the vault.";
 
+/// A screenshot's answer as MCP image content: its fields under `"type": "image"`.
+fn image_content(value: Value) -> Value {
+    let mut image = serde_json::Map::new();
+    image.insert("type".into(), json!("image"));
+    if let Value::Object(m) = value {
+        image.extend(m);
+    }
+    Value::Object(image)
+}
+
+/// `find` taken out of a call's `arguments` (this server's own: the service never sees it), or why the
+/// call is refused before anything is done: `find` must hold text to look for, and it shows a part of the
+/// whole page here, so not with a read-on, `full`, `path` or `snapshot` false.
+fn take_find(arguments: Option<&mut serde_json::Map<String, Value>>) -> Result<Option<String>, &'static str> {
+    let Some(a) = arguments else { return Ok(None) };
+    let words = match a.remove("find") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(f)) if !f.split('|').all(|n| n.trim().is_empty()) => f,
+        Some(_) => return Err("find must be text to look for (a|b for either)."),
+    };
+    let given = |k: &str| a.get(k).is_some_and(|v| !v.is_null());
+    if given("textFrom") || given("elementsFrom") {
+        return Err("find reads the whole page: leave textFrom and elementsFrom out.");
+    }
+    if a.get("full") == Some(&Value::Bool(true)) {
+        return Err("find shows only what holds it: leave full out, or find out to read the whole page.");
+    }
+    if given("path") {
+        return Err("find answers here, not in a file: leave path out, or find out to save the snapshot.");
+    }
+    if a.get("snapshot") == Some(&Value::Bool(false)) {
+        return Err("find shows the page after the actions: leave snapshot false out, or find out.");
+    }
+    Ok(Some(words))
+}
+
 /// Whether a snapshot's arguments ask to read on (`textFrom`, `elementsFrom`): that answer is a part of
 /// the page, shown as one.
 fn reads_on(arguments: Option<&serde_json::Map<String, Value>>) -> bool {
@@ -1094,6 +1373,7 @@ impl Server {
         then: Vec<serde_json::Map<String, Value>>,
         snapshot: bool,
         page: Option<String>,
+        find: Option<&str>,
     ) -> CallToolResult {
         let mut steps = vec![first];
         for mut step in then {
@@ -1138,7 +1418,7 @@ impl Server {
             // 2026-11-13-phantab-2x-faster-than-competition's shop runs, an agent whose step failed read
             // the page in its very next call, a turn of its own.
             return failure(&if snapshot {
-                self.and_snapshot(said, page, false, "the failure").await
+                self.and_snapshot(said, page, false, "the failure", find).await
             } else {
                 said
             });
@@ -1150,19 +1430,91 @@ impl Server {
         }
         let mut text = lines.join("\n");
         if snapshot {
-            text = self.and_snapshot(text, page, all_bare, "them").await;
+            text = self.and_snapshot(text, page, all_bare, "them", find).await;
         }
         result(json!({ "content": [{ "type": "text", "text": text }] }))
+    }
+
+    /// A snapshot as `find` shows it ([`Shown::holding`]): read on to the end of the page first, up to
+    /// [`FIND_PARTS`] parts more, since what holds `find` can be anywhere on it. A read-on that fails, or a
+    /// page longer than that, is said, with where reading on starts. It is not the agent's last snapshot
+    /// of the page, which the agent was not shown, so the next snapshot's changes are still since the last
+    /// whole one, and a framed control names its frame's origin, as in a read-on.
+    async fn found(&self, mut value: Value, page: Option<String>, find: &str) -> String {
+        let mut unread = None;
+        let mut parts = 1;
+        loop {
+            let Some(more) = value.get("more").and_then(Value::as_object).cloned() else { break };
+            let mut args = more;
+            args.retain(|k, _| k == "textFrom" || k == "elementsFrom");
+            if args.is_empty() {
+                break;
+            }
+            let from: Vec<String> = args.iter().map(|(k, v)| format!("{k} {v}")).collect();
+            let from = from.join(" and ");
+            if parts > FIND_PARTS {
+                unread = Some(format!(
+                    "the page goes on past the {parts} parts find reads; browser_snapshot with {from} reads on"
+                ));
+                break;
+            }
+            args.insert("pageId".into(), page.clone().map_or(Value::Null, Value::String));
+            let part = match rpc("snapshot", Value::Object(args), &self.client, true).await {
+                Ok(part) => part,
+                Err(e) => {
+                    unread = Some(format!(
+                        "reading on past part {parts} failed ({e}); browser_snapshot with {from} reads on"
+                    ));
+                    break;
+                }
+            };
+            parts += 1;
+            let Value::Object(whole) = &mut value else { break };
+            if let (Some(Value::String(t)), Some(Value::String(on))) =
+                (whole.get_mut("text"), part.get("text"))
+            {
+                t.push_str(on);
+            }
+            if let (Some(Value::Array(e)), Some(Value::Array(on))) =
+                (whole.get_mut("elements"), part.get("elements"))
+            {
+                e.extend(on.iter().cloned());
+            }
+            if let Some(left) = part.get("elementsLeft") {
+                whole.insert("elementsOmitted".into(), left.clone());
+            }
+            match part.get("more") {
+                Some(m) => whole.insert("more".into(), m.clone()),
+                None => whole.remove("more"),
+            };
+        }
+        // What was not read is said in words, with where to read on.
+        if let Value::Object(whole) = &mut value {
+            whole.remove("more");
+        }
+        self.trim(&mut value, false);
+        Shown::read(&value, false)
+            .map_or_else(|| value.to_string(), |s| s.holding(&said(&value), find, unread.as_deref()))
     }
 
     /// `text`, then the page's snapshot as `browser_snapshot` shows it, or the snapshot alone when
     /// `alone`. A snapshot that fails adds a line saying so after `what` it followed: what came before it
     /// was done, so the answer is no failure, and the agent reads the page itself.
-    async fn and_snapshot(&self, text: String, page: Option<String>, alone: bool, what: &str) -> String {
+    async fn and_snapshot(
+        &self,
+        text: String,
+        page: Option<String>,
+        alone: bool,
+        what: &str,
+        find: Option<&str>,
+    ) -> String {
         let args = json!({ "pageId": page.clone().map_or(Value::Null, Value::String) });
         match rpc("snapshot", args, &self.client, true).await {
             Ok(value) => {
-                let shown = self.answer("snapshot", value, page, false);
+                let shown = match find {
+                    Some(find) => self.found(value, page, find).await,
+                    None => self.answer("snapshot", value, page, false),
+                };
                 if alone { shown } else { format!("{text}\n{shown}") }
             }
             Err(e) => format!("{text}\nThe snapshot after {what} failed: {e}"),
@@ -1258,7 +1610,13 @@ impl Server {
             Err(refused) => return failure(&refused),
         };
         let mut arguments = arguments;
-        // `full` is this server's own: the service never sees it.
+        // `find`, on `open`, `snapshot` and `act`, is this server's own: only what holds it is shown. It is
+        // taken first, since it refuses what it does not go with before anything is done.
+        let find = match take_find(arguments.as_mut()) {
+            Ok(find) => find,
+            Err(refused) => return failure(refused),
+        };
+        // So is `full`.
         let everything = method == "snapshot"
             && arguments.as_mut().and_then(|a| a.remove("full")) == Some(Value::Bool(true));
         let reads_on = method == "snapshot" && reads_on(arguments.as_ref());
@@ -1298,7 +1656,7 @@ impl Server {
             return failure(&refused);
         }
         if let (Some((then, snapshot)), Some(a)) = (plan, arguments.as_ref()) {
-            return self.act(a.clone(), then, snapshot, page).await;
+            return self.act(a.clone(), then, snapshot || find.is_some(), page, find.as_deref()).await;
         }
         let selector =
             arguments.as_ref().and_then(|a| a.get("selector")).and_then(Value::as_str).map(str::to_owned);
@@ -1311,14 +1669,11 @@ impl Server {
                 // A screenshot saved to a file answers with the file, as text.
                 let saved = method == "screenshot" && value.get("data").is_none();
                 let content = if method == "screenshot" && !saved {
-                    let mut image = serde_json::Map::new();
-                    image.insert("type".into(), json!("image"));
-                    if let Value::Object(m) = value {
-                        image.extend(m);
-                    }
-                    Value::Object(image)
+                    image_content(value)
                 } else if reads_on {
                     json!({ "type": "text", "text": self.read_on(value, everything) })
+                } else if let (Some(find), "snapshot") = (find.as_deref(), method) {
+                    json!({ "type": "text", "text": self.found(value, page, find).await })
                 } else if method == "snapshot" {
                     json!({ "type": "text", "text": self.answer(method, value, page, everything) })
                 } else {
@@ -1328,10 +1683,10 @@ impl Server {
                         self.seen().last.clone_from(&opened);
                     }
                     let mut text = self.answer(method, value, page.clone(), everything);
-                    if read_opened && opened.is_some() {
-                        text = self.and_snapshot(text, opened, false, "it").await;
+                    if (read_opened || find.is_some()) && opened.is_some() {
+                        text = self.and_snapshot(text, opened, false, "it", find.as_deref()).await;
                     } else if landed {
-                        text = self.and_snapshot(text, page.clone(), false, "it").await;
+                        text = self.and_snapshot(text, page.clone(), false, "it", None).await;
                     }
                     if let Some(line) = opened_first {
                         text = format!("{line}\n{text}");
@@ -1940,6 +2295,8 @@ mod tests {
             "text": "Line one\nLine \"two\"",
             "elements": [
                 { "tag": "a", "text": "Home", "href": "/a#home", "x": 3, "y": 4 },
+                { "tag": "a", "text": "NW-1", "href": "#order-NW-1", "x": 3, "y": 8 },
+                { "tag": "div", "id": "order-NW-1", "text": "NW-1", "x": 3, "y": 9 },
                 { "tag": "input", "id": "email", "name": "email", "type": "email", "text": "Your email", "x": 10, "y": 20, "offscreen": true },
                 { "tag": "button", "text": "", "x": 1, "y": 2, "inShadow": true, "frame": "http://twin:9" },
                 { "tag": "a", "text": "Go \"now\"", "href": "https://x.test/a b", "x": -5, "y": 6, "frame": "http://twin:9", "role": "tab" },
@@ -1951,14 +2308,18 @@ mod tests {
             "{\"pageId\":\"p\",\"url\":\"http://h/a\",\"title\":\"T\",\"elementsOmitted\":0}\n\
              FRAMES f1=http://twin:9\n\
              CONTROLS\n\
-             3,4 a \"Home\" /a#home\n\
+             3,4 a \"Home\" href=/a#home\n\
+             3,8 a \"NW-1\" href=#order-NW-1\n\
+             3,9 div#order-NW-1 \"NW-1\"\n\
              10,20 input#email name=email type=email \"Your email\" offscreen\n\
              1,2 button shadow f1\n\
-             -5,6 a \"Go \\\"now\\\"\" \"https://x.test/a b\" f1 role=\"tab\"\n\
+             -5,6 a \"Go \\\"now\\\"\" href=\"https://x.test/a b\" f1 role=\"tab\"\n\
              TEXT:\n\
              Line one\nLine \"two\""
         );
         assert_eq!(snapshot_text(&json!({ "pageId": "p" })), None);
+        // The service's own answer, which the CLI prints, keeps href as a JSON field.
+        assert_eq!(snap["elements"][1]["href"], json!("#order-NW-1"));
     }
 
     /// A field's value, which a snapshot at parity reads, is shown quoted, after the field's own keys.
@@ -1985,8 +2346,8 @@ mod tests {
         }
     }
 
-    /// A repeat snapshot shows only what changed: new and changed controls, gone controls and text lines,
-    /// then the new text last.
+    /// A repeat snapshot shows only what changed: new and changed controls, the controls gone by name, how
+    /// many text lines went, then the new text last.
     #[test]
     fn a_repeat_snapshot_shows_what_changed() {
         let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
@@ -2004,9 +2365,7 @@ mod tests {
              1,50 button \"Added\"\n\
              GONE\n\
              1,50 button \"Add\"\n\
-             TEXT GONE\n\
-             \"Cart: 0\"\n\
-             TEXT since your last snapshot of this page (20 more lines as before, not repeated):\n\
+             TEXT since your last snapshot of this page (20 more lines as before, 1 gone, not repeated):\n\
              Cart: 1\nThanks"
         );
         let server = Server {
@@ -2049,7 +2408,7 @@ mod tests {
             Shown::part(&controls).unwrap(),
             "{\"pageId\":\"p\",\"elementsLeft\":3,\"more\":{\"elementsFrom\":182}}\n\
              CONTROLS\n\
-             1,2 a \"Next\" /n\n\
+             1,2 a \"Next\" href=/n\n\
              3,4 button#go frame=\"http://twin:9\"\n"
         );
         let text = json!({ "pageId": "p", "more": { "textFrom": 36000 }, "text": "Line 9\nLine 10" });
@@ -2082,6 +2441,318 @@ mod tests {
             next.since(&last).unwrap(),
             "the next whole snapshot is told apart from the last whole one"
         );
+    }
+
+    /// A control that moved is new at its new place and gone from its old one, whatever reaches it: an id,
+    /// a link, a link with no href, a shadow root. Repeats count each time.
+    #[test]
+    fn a_control_that_moved_is_shown_where_it_is_now() {
+        let nav: Vec<String> = (0..30).map(|i| format!("{i},0 a \"Nav {i}\" href=/n{i}")).collect();
+        let mut before: Vec<&str> = nav.iter().map(String::as_str).collect();
+        before.extend([
+            "9,100 a \"Shipping\" href=#shipping",
+            "9,110 a \"More\"",
+            "9,120 button#go \"Go\"",
+            "9,130 button \"Remove\"",
+            "9,130 button \"Remove\"",
+            "9,140 input type=checkbox shadow",
+        ]);
+        let mut now: Vec<&str> = nav.iter().map(String::as_str).collect();
+        now.extend([
+            "9,300 a \"Shipping\" href=#shipping",
+            "9,310 a \"More\"",
+            "9,320 button#go \"Go\"",
+            "9,130 button \"Remove\"",
+            "9,340 input type=checkbox shadow",
+        ]);
+        let body = (0..20).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+        let (last, next) = (page(&before, &body), page(&now, &body));
+        assert_eq!(
+            next.since(&last).unwrap(),
+            "{\"pageId\":\"p\"}\n\
+             CONTROLS since your last snapshot of this page (31 more as before, not repeated)\n\
+             9,300 a \"Shipping\" href=#shipping\n\
+             9,310 a \"More\"\n\
+             9,320 button#go \"Go\"\n\
+             9,340 input type=checkbox shadow\n\
+             GONE\n\
+             9,100 a \"Shipping\" href=#shipping\n\
+             9,110 a \"More\"\n\
+             9,120 button#go \"Go\"\n\
+             9,130 button \"Remove\"\n\
+             9,140 input type=checkbox shadow\n\
+             TEXT since your last snapshot of this page (20 more lines as before, not repeated):\n"
+        );
+    }
+
+    /// `find` over a snapshot answer, as [`Server::found`] shows it once the page is read.
+    fn find_in(elements: &Value, text: &str, find: &str) -> String {
+        let value = json!({ "pageId": "p", "elements": elements, "text": text });
+        Shown::read(&value, false).unwrap().holding(&said(&value), find, None)
+    }
+
+    /// A link to a section, as a contents list has one.
+    fn link(text: &str, y: u32) -> Value {
+        json!({ "tag": "a", "text": text, "href": format!("#{}", text.to_lowercase().replace(' ', "-")), "x": 1, "y": y })
+    }
+
+    /// `find` shows the controls holding it and its text lines: a heading with the lines under it, a longer
+    /// line after the nearest heading above it, and `…` for each run of lines it leaves out.
+    #[test]
+    fn find_shows_only_what_holds_it() {
+        let para = |n: &str| {
+            format!("The {n} spur closed late, and this line is long enough to be no heading at all.")
+        };
+        let body = [
+            "Contents".to_owned(),
+            "The Ashby spur".to_owned(),
+            "The Tillamook spur".to_owned(),
+            "The Ashby spur".to_owned(),
+            para("Ashby"),
+            "The Tillamook spur".to_owned(),
+            "Surveyed at 38.6 km in 1929, it climbed steadily from the junction over timber trestles."
+                .to_owned(),
+            para("Tillamook"),
+            "The Kessler spur".to_owned(),
+            para("Kessler"),
+            "A long line naming tillamook once more, under the Kessler heading, which comes with it."
+                .to_owned(),
+            para("Zigzag"),
+        ]
+        .join("\n");
+        let controls = json!([link("The Tillamook spur", 1), link("The Ashby spur", 2)]);
+        assert_eq!(
+            find_in(&controls, &body, "TILLAMOOK"),
+            format!(
+                "{{\"pageId\":\"p\"}}\n\
+                 CONTROLS holding find (1 of 2)\n\
+                 1,1 a \"The Tillamook spur\" href=#the-tillamook-spur\n\
+                 TEXT holding find (6 of 12 lines):\n\
+                 …\n\
+                 The Tillamook spur\n\
+                 …\n\
+                 The Tillamook spur\n\
+                 Surveyed at 38.6 km in 1929, it climbed steadily from the junction over timber trestles.\n\
+                 {}\n\
+                 The Kessler spur\n\
+                 …\n\
+                 A long line naming tillamook once more, under the Kessler heading, which comes with it.\n\
+                 …\n",
+                para("Tillamook")
+            )
+        );
+        assert!(
+            find_in(&controls, &body, "kessler | nowhere")
+                .contains("The Kessler spur\nThe Kessler spur closed")
+        );
+        assert!(
+            find_in(&controls, &body, "nowhere")
+                .ends_with("CONTROLS holding find (0 of 2)\nTEXT holding find (0 of 12 lines):\n")
+        );
+    }
+
+    /// A control is found by what a person reads of it, its text or its name, never by its place, id, href
+    /// or value: `120` finds the button saying it, not the controls at 120 or linking to it.
+    #[test]
+    fn find_reads_a_control_as_a_person_does() {
+        let controls = json!([
+            { "tag": "a", "id": "n120", "text": "Home", "href": "/page/120", "x": 120, "y": 120 },
+            { "tag": "input", "name": "qty", "type": "text", "value": "120", "x": 1, "y": 2 },
+            { "tag": "button", "text": "Pay 120 now", "x": 1, "y": 3 },
+        ]);
+        let found = find_in(&controls, "", "120");
+        assert!(found.contains("CONTROLS holding find (1 of 3)\n1,3 button \"Pay 120 now\"\n"), "{found}");
+        assert!(find_in(&controls, "", "QTY").contains("(1 of 3)\n1,2 input name=qty"));
+    }
+
+    /// On a listing, the rows holding a find's rare word come, and those holding only its common one are
+    /// counted, not shown: one customer's refunds out of 300 orders.
+    #[test]
+    fn find_shows_a_listings_rows_holding_its_rare_word() {
+        let status = ["Paid", "Refunded", "Shipped"];
+        let mut rows = vec!["Order  Customer  Status  Total".to_owned()];
+        let mut marta = 0;
+        for i in 0..300 {
+            let who = if i % 50 == 7 { "Marta Quist" } else { "Ola Berg" };
+            marta += usize::from(who == "Marta Quist");
+            rows.push(format!("NW-{} {who} {} ${}.95", 10_000 + i, status[i % 3], 10 + i));
+        }
+        let found = find_in(&json!([]), &rows.join("\n"), "marta quist | refunded");
+        let refunded_others = (0..300).filter(|i| i % 3 == 1 && i % 50 != 7).count();
+        assert!(
+            found.contains(&format!(
+                "TEXT holding find ({marta} of 301 lines; {refunded_others} more holding only its commoner words):\n…\nNW-10007 Marta Quist Refunded $17.95\n…\n"
+            )),
+            "{found}"
+        );
+        assert!(found.ends_with(&format!("{FIND_MORE}\n")), "{found}");
+    }
+
+    /// A word on every line still counts: the best lines come while they fit, in page order, and the rest
+    /// are counted, with how to read them.
+    #[test]
+    fn a_find_held_everywhere_is_bounded_and_counted() {
+        let body: Vec<String> = (0..400)
+            .map(|i| {
+                format!("Line {i} of the spur log, long enough that it is never taken for a heading here.")
+            })
+            .collect();
+        let found = find_in(&json!([]), &body.join("\n"), "spur");
+        let text: usize = found.lines().skip(3).map(|l| l.chars().count() + 1).sum();
+        assert!(text <= FIND_MAX + FIND_MORE.len() + 10, "{text}");
+        assert!(found.contains("Line 0 of the spur log"), "{found}");
+        assert!(found.contains(" lines; ") && found.contains(" more holding it not shown):"), "{found}");
+        assert!(found.ends_with(&format!("{FIND_MORE}\n")), "{found}");
+    }
+
+    /// A line too long to show whole is cut around what it holds, on characters, even when it is the first
+    /// and only match, and says so; a lowercase longer than its letter does not move the cut.
+    #[test]
+    fn a_huge_line_is_cut_around_what_it_holds() {
+        let line = format!("{}needle{}", "İé".repeat(1500), "ü".repeat(3000));
+        let found = find_in(&json!([]), &line, "NEEDLE");
+        let n = line.chars().count();
+        assert!(found.contains(&format!("…{}needle", "İé".repeat(LINE_MAX / 8))), "{found}");
+        assert!(found.contains(&format!("… [a line of {n} characters, cut]\n")), "{found}");
+        assert!(found.chars().count() < LINE_MAX + FIND_MORE.len() + 200, "{}", found.chars().count());
+        assert!(found.ends_with(&format!("{FIND_MORE}\n")), "{found}");
+    }
+
+    /// On an article of thirty spurs, a find of its rare and common words keeps the one spur's section
+    /// together, and any other line it shows comes under its own heading. The spur is late on the page, so
+    /// the other spurs' lines that hold only common words would fill the budget first if it came apart.
+    #[test]
+    fn find_keeps_a_section_together_and_each_line_under_its_heading() {
+        let names = [
+            "Ashby",
+            "Bramwell",
+            "Deer Creek",
+            "Elk Prairie",
+            "Fennimore",
+            "Glenrock",
+            "Ironwood",
+            "Juniper Flats",
+            "Harlow",
+            "Kessler",
+            "Larch Mountain",
+            "Millbrook",
+            "Northgate",
+            "Oakridge",
+            "Pinecrest",
+            "Quarry Hill",
+            "Riverside",
+            "Silverton",
+            "Tamarack",
+            "Vale",
+            "Willow Creek",
+            "Yamhill",
+            "Zigzag",
+            "Beaver Falls",
+            "Crescent Lake",
+            "Dunmore",
+            "Eagle Point",
+            "Tillamook",
+            "Moss Landing",
+            "Calder",
+        ];
+        let km = |i: usize| {
+            if names[i] == "Tillamook" { "38.6".to_owned() } else { format!("{}.{}", 5 + i * 2, i % 10) }
+        };
+        let closed = |i: usize| if names[i] == "Tillamook" { 1957 } else { 1931 + i };
+        let mut body = vec![
+            "Cascade Rail".to_owned(),
+            "Peak route length: 2,140 km (1929)".to_owned(),
+            "Cascade Rail built thirty spurs. This guide gives each its own section: when it opened, how long it was, and when it closed. Lengths are in kilometres.".to_owned(),
+        ];
+        body.extend(names.iter().map(|n| format!("The {n} spur")));
+        let mut controls: Vec<Value> =
+            names.iter().zip(1..).map(|(n, y)| link(&format!("The {n} spur"), y)).collect();
+        for (i, n) in names.iter().enumerate() {
+            body.push(format!("The {n} spur"));
+            body.push(format!(
+                "The {n} spur left the main line at Calder and opened in {}. Its traffic was timber.",
+                1889 + i
+            ));
+            body.push(format!(
+                "Surveyed at {} km in 1929, it climbed steadily; after the 1930s the spur was freight only.",
+                km(i)
+            ));
+            body.push(format!(
+                "The {n} spur closed in {}, when the last mill it served shut down for good.",
+                closed(i)
+            ));
+            body.push(format!("Map of the {n} spur · Photographs"));
+            controls.push(link(&format!("Map of the {n} spur"), u32::try_from(100 + i).unwrap()));
+        }
+        let found = find_in(&Value::Array(controls), &body.join("\n"), "Tillamook|spur|closed|kilomet| km");
+        let section = found.split("\nThe Tillamook spur\nThe Tillamook spur left").nth(1).unwrap();
+        let section = section.split('…').next().unwrap();
+        assert!(
+            section.contains("Surveyed at 38.6 km") && section.contains("Tillamook spur closed in 1957"),
+            "{found}"
+        );
+        // Every other survey line shown comes under its own spur's heading: the nearest short line above it.
+        let shown: Vec<&str> = found.lines().collect();
+        for (k, l) in shown.iter().enumerate() {
+            let Some(i) = (0..names.len()).find(|i| l.starts_with(&format!("Surveyed at {} km", km(*i))))
+            else {
+                continue;
+            };
+            let above = shown[..k].iter().rev().find(|h| **h != "…" && h.chars().count() <= HEADING);
+            assert_eq!(above, Some(&format!("The {} spur", names[i]).as_str()), "{found}");
+        }
+        let text: usize = found.lines().skip(3).map(|l| l.chars().count() + 1).sum();
+        assert!(text <= FIND_MAX + FIND_CONTROLS_MAX + FIND_MORE.len() + 10, "{text}");
+    }
+
+    /// `find` is refused before anything is done with what it does not go with, and taken out of what the
+    /// service is sent.
+    #[test]
+    fn find_refuses_what_it_does_not_go_with() {
+        let take = |a: Value| {
+            let Value::Object(mut a) = a else { unreachable!() };
+            take_find(Some(&mut a)).map(|f| (f, Value::Object(a)))
+        };
+        assert_eq!(
+            take(json!({ "pageId": "p", "find": "a | b" })),
+            Ok((Some("a | b".to_owned()), json!({ "pageId": "p" })))
+        );
+        assert_eq!(take(json!({ "pageId": "p" })), Ok((None, json!({ "pageId": "p" }))));
+        for refused in [
+            json!({ "find": " | " }),
+            json!({ "find": 3 }),
+            json!({ "find": "a", "textFrom": 18000 }),
+            json!({ "find": "a", "elementsFrom": 180 }),
+            json!({ "find": "a", "full": true }),
+            json!({ "find": "a", "path": "C:/s.json" }),
+            json!({ "find": "a", "snapshot": false }),
+        ] {
+            assert!(take(refused.clone()).is_err(), "{refused}");
+        }
+        assert!(take(json!({ "find": "a", "full": false, "snapshot": true })).is_ok());
+    }
+
+    /// Past [`GONE_NAMED`] controls gone, a repeat counts them and says an earlier x,y may be stale.
+    #[test]
+    fn many_controls_gone_are_counted_with_a_warning() {
+        let rows: Vec<String> = (0..40).map(|i| format!("1,{i} a \"Row {i}\" href=/r{i}")).collect();
+        let before: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let now: Vec<&str> = rows[..34].iter().map(String::as_str).collect();
+        let body = (0..20).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+        let (last, next) = (page(&before, &body), page(&now, "Line 0"));
+        assert_eq!(
+            next.since(&last).unwrap(),
+            format!(
+                "{{\"pageId\":\"p\"}}\n\
+                 CONTROLS since your last snapshot of this page (34 more as before, not repeated)\n\
+                 GONE 6 controls, not listed: {STALE}\n\
+                 TEXT since your last snapshot of this page (1 more lines as before, 19 gone, not repeated):\n"
+            )
+        );
+        let five = page(&rows[..35].iter().map(String::as_str).collect::<Vec<_>>(), &body);
+        let shown = five.since(&last).unwrap();
+        assert!(shown.contains("GONE\n1,35 a \"Row 35\" href=/r35\n"), "{shown}");
+        assert!(!shown.contains("stale"), "{shown}");
     }
 
     /// The whole snapshot when the changes are not much shorter, or the frames legend moved.
