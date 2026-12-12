@@ -10,7 +10,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   as `none-saved` (the login holds no passkey), `several-saved`, `key-counts`, `asked-late` or
   `vault-cannot-release`. README § When a site wants your passkey lists them. Before, every reason gave
   the same answer, and neither the agent nor the owner could tell a key phantab could not load from one
-  that was never saved.
+  that was never saved [80].
 
 ## 0.6.5 (2026-12-11)
 

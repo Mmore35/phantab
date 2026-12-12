@@ -237,11 +237,11 @@ pub(crate) fn choose(
         found
             .retain(|n| items[*n].get("id").and_then(Value::as_str).is_some_and(|id| account_key(id) == key));
         if found.is_empty() {
-            return Err(Outcome::of("refused"));
+            return Err(Outcome::of("refused").why("other-account"));
         }
     }
     if found.is_empty() {
-        return Err(Outcome::of("none"));
+        return Err(Outcome::of("none").why("no-login"));
     }
     found.retain(|n| urls[1..].iter().all(|u| fits_site(&items[*n], u)));
     match found.as_slice() {
@@ -376,14 +376,21 @@ mod tests {
             Ok(1),
             "a host entry for another host is not a fit"
         );
-        assert_eq!(choose(std::slice::from_ref(&host), &page, None, None), Err(Outcome::of("none")));
+        assert_eq!(
+            choose(std::slice::from_ref(&host), &page, None, None),
+            Err(Outcome::of("none").why("no-login"))
+        );
         let both = [one.clone(), two.clone()];
         assert_eq!(
             choose(&both, &page, None, None),
             Err(Outcome { count: Some(2), ..Outcome::of("ambiguous") })
         );
         assert_eq!(choose(&both, &page, Some("Home"), None), Ok(1));
-        assert_eq!(choose(&both, &page, Some("home"), None), Err(Outcome::of("none")), "names are exact");
+        assert_eq!(
+            choose(&both, &page, Some("home"), None),
+            Err(Outcome::of("none").why("no-login")),
+            "names are exact"
+        );
         // A username names its login too, case aside; an empty account or username names nothing.
         let mut one_user = one.clone();
         one_user["login"]["username"] = json!("Owner@Mail.test");
@@ -393,8 +400,12 @@ mod tests {
         assert_eq!(choose(&users, &page, Some("owner@mail.test"), None), Ok(0));
         assert_eq!(choose(&users, &page, Some("Owner@Mail.test"), None), Ok(0));
         assert_eq!(choose(&users, &page, Some("Home"), None), Ok(1));
-        assert_eq!(choose(&users, &page, Some(""), None), Err(Outcome::of("none")));
-        assert_eq!(choose(&users, &page, Some("owner@mail"), None), Err(Outcome::of("none")), "whole");
+        assert_eq!(choose(&users, &page, Some(""), None), Err(Outcome::of("none").why("no-login")));
+        assert_eq!(
+            choose(&users, &page, Some("owner@mail"), None),
+            Err(Outcome::of("none").why("no-login")),
+            "whole"
+        );
         // A name of one and a username of another: both, so still ambiguous.
         let mut named_like = users[1].clone();
         named_like["name"] = json!("owner@mail.test");
@@ -403,7 +414,10 @@ mod tests {
             Err(Outcome { count: Some(2), ..Outcome::of("ambiguous") })
         );
         assert_eq!(choose(&both, &page, None, Some(&account_key(ID1))), Ok(0));
-        assert_eq!(choose(&both, &page, None, Some("0".repeat(32).as_str())), Err(Outcome::of("refused")));
+        assert_eq!(
+            choose(&both, &page, None, Some("0".repeat(32).as_str())),
+            Err(Outcome::of("refused").why("other-account"))
+        );
         // A frame or form target on another site needs an entry of its own; one on a subdomain is the site.
         let sso = urls(&["https://site.test/login", "https://sso.test/form"]);
         assert_eq!(choose(&both, &sso, None, None), Ok(1));
@@ -448,7 +462,11 @@ mod tests {
         let mut bad_id = one.clone();
         bad_id["id"] = json!("../etc");
         for i in [trash, card, bad_id, json!("item"), json!({"type": 1})] {
-            assert_eq!(choose(std::slice::from_ref(&i), &page, None, None), Err(Outcome::of("none")), "{i}");
+            assert_eq!(
+                choose(std::slice::from_ref(&i), &page, None, None),
+                Err(Outcome::of("none").why("no-login")),
+                "{i}"
+            );
         }
         assert_eq!(choose(&[one], &[], None, None), Err(Outcome::of("refused")));
     }
@@ -478,7 +496,7 @@ mod tests {
         let sibling = item(ID1, "Sibling", &json!([{"uri": "https://www.site.test", "match": "5"}]));
         assert_eq!(
             choose(std::slice::from_ref(&sibling), &urls(&["https://site.test/login"]), None, None),
-            Err(Outcome::of("none"))
+            Err(Outcome::of("none").why("no-login"))
         );
         // A frame or form target `bw` never filtered: an entry with an unreadable setting does not cover it.
         let framed = item(

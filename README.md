@@ -326,27 +326,28 @@ or anything from your vault.
 |---|---|
 | `passkeys-off` | `guardrails` is `light` or `full`. |
 | `no-watch` | The tab runs no passkey watch (a tab you opened yourself), or the page did not answer it. |
-| `asked-late` | The page asked after it loaded, in a frame, or on a page a form sent: answering would throw the page away. |
+| `asked-late` | The page asked after it loaded, in a frame, on a page a form sent, or on an address with a `#` part: answering would throw the page away. |
 | `no-control` | Nothing waiting, and not one passkey button to press. |
 | `not-https` | The page is not on HTTPS. |
 | `page-moved` | The page changed while the sign-in was getting the key. |
 | `no-time` | The call ran out of time first. |
-| `guard` | The sign-in guard stopped this site or account. |
+| `guard` | The sign-in guard stopped this site or account, or its file could not be read. |
 | `extension-refused` | The bridge extension refused the `WebAuthn` commands (an older one, until it reloads). |
 | `reopen-failed` | Loading the page again failed or landed elsewhere. |
-| `not-asked` | The key was armed, but the page never asked for it in time. |
+| `not-asked` | The key was armed, but the page did not ask for it, or its ask did not settle, in time. |
 | `not-accepted` | The page asked, and the key did not answer it. |
-| `asked-again` | The key answered, and the site asked for a passkey again (it turned that key down). |
+| `asked-again` | After the key was offered, the site asked for a passkey again (it turned the key down, or moved on to another passkey ask). |
+| `no-login` | No login is saved for this site, or none matches the `account` named. |
 | `none-saved` | The login holds no passkey. A passkey saved as a login of its own is not in this one. |
 | `several-saved` | The login holds more than one passkey. |
 | `several-logins` | More than one login matches the site: name one with `account`. |
-| `key-type` | The passkey is not ES256 (P-256), the only kind phantab loads. |
+| `key-type` | The passkey is not marked ES256 (P-256), the only kind phantab loads. |
 | `key-counts` | The passkey keeps a count above 0: your vault keeps no count, so the site would see it go back. |
 | `key-shape` | A field of the passkey is missing or written another way. |
 | `other-site` | The passkey is for another site. |
-| `other-account` | The passkey is another account's than the one this sign-in holds. |
-| `vault-cannot-release` | No provider in the list releases passkeys (a command provider never does). |
-| `vault-locked`, `vault-busy`, `vault-refused`, `ask-first`, `vault-failed` | The vault was locked, busy, refused (a reprompt login), asks you first for this site, or failed. |
+| `other-account` | The login this sign-in already used holds no passkey for this page, or the passkey is another account's. |
+| `vault-cannot-release` | No provider this site may use releases passkeys (a command provider never does). |
+| `vault-locked`, `vault-busy`, `vault-refused`, `ask-first`, `vault-failed` | The vault was locked, busy, refused (a login that asks for the master password again, or a page it will not answer for), asks you first for this site, or failed. |
 
 ## When an agent makes an account for you
 Ask it to, and it fills in the form; phantab makes the password, saves it in your Bitwarden first, then

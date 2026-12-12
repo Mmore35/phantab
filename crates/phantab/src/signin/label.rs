@@ -51,6 +51,7 @@ pub(crate) const PASSKEY_WHY: &[&str] = &[
     "not-accepted",
     "asked-again",
     // The vault.
+    "no-login",
     "none-saved",
     "several-saved",
     "key-counts",
@@ -342,33 +343,41 @@ mod tests {
     }
 
     /// Every reason word the code gives is one the label keeps (any other would vanish from the
-    /// answer without a word), and README § When a site wants your passkey names each.
+    /// answer without a word), every listed word is given somewhere, and README § When a site wants
+    /// your passkey names each.
     #[test]
     fn every_passkey_reason_is_listed_and_documented() {
+        let with_passkey = include_str!("pipeline/with_passkey.rs");
         let sources = [
-            include_str!("pipeline/with_passkey.rs"),
+            with_passkey,
             include_str!("pipeline.rs"),
             include_str!("bitwarden/mod.rs"),
+            include_str!("bitwarden/matching.rs"),
             include_str!("source.rs"),
             include_str!("chain.rs"),
             include_str!("provider.rs"),
         ];
+        let words = |text: &'static str, open: &str| -> Vec<&'static str> {
+            text.match_indices(open)
+                .map(|(at, _)| {
+                    let rest = &text[at + open.len()..];
+                    &rest[..rest.find('"').unwrap()]
+                })
+                .collect()
+        };
         let mut used = std::collections::BTreeSet::new();
         for text in sources {
-            for open in [".why(\"", "Err(\"", "wall(\"", "=> \""] {
-                for (at, _) in text.match_indices(open) {
-                    let rest = &text[at + open.len()..];
-                    let word = &rest[..rest.find('"').unwrap()];
-                    if open.starts_with('.') || open == "wall(\"" || PASSKEY_WHY.contains(&word) {
-                        used.insert(word);
-                    }
-                }
-            }
+            used.extend(words(text, ".why(\""));
+            used.extend(words(text, "wall(\""));
         }
-        for word in &used {
-            assert!(PASSKEY_WHY.contains(word), "{word} is not in PASSKEY_WHY");
-        }
-        assert!(used.len() >= 20, "the scan found the words: {used:?}");
+        used.extend(words(with_passkey, "Ok(Err(\""));
+        // The right-hand side of every arm of `vault_why`.
+        let from = with_passkey.find("fn vault_why").unwrap();
+        let body = &with_passkey[from..from + with_passkey[from..].find("\n}\n").unwrap()];
+        used.extend(words(body, "=> \""));
+        used.remove("made-up");
+        let listed: std::collections::BTreeSet<_> = PASSKEY_WHY.iter().copied().collect();
+        assert_eq!(used, listed, "the words the code gives, and PASSKEY_WHY");
         let readme = include_str!("../../../../README.md");
         for word in PASSKEY_WHY {
             assert!(readme.contains(&format!("`{word}`")), "README does not name `{word}`");
