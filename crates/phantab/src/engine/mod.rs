@@ -25,6 +25,7 @@ mod record;
 mod recover;
 mod relay;
 mod reload;
+pub(crate) use reload::RELOADS;
 mod signin_host;
 mod steps;
 mod verify;

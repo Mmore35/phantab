@@ -49,13 +49,16 @@ pub(crate) enum Plan {
     Tried(String),
 }
 
+/// The words `staleBridge` ends with when phantab is about to reload the bridge: the one case worth
+/// waiting for (`phantab update --health`).
+pub(crate) const RELOADS: &str =
+    "phantab reloads the bridge itself once no agent page is open in this Chrome profile.";
+
 impl Plan {
     /// The words `staleBridge` ends with.
     pub(crate) fn advice(&self) -> String {
         match self {
-            Plan::Reload => {
-                "phantab reloads the bridge itself once no agent page is open in this Chrome profile.".to_owned()
-            }
+            Plan::Reload => RELOADS.to_owned(),
             Plan::OldFiles(dir) => format!(
                 "The bridge's files at {} are not this version's: `phantab update` installs them, and phantab then reloads the bridge itself.",
                 dir.display()
