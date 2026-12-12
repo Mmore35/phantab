@@ -20,7 +20,8 @@
 //! way round, Chrome's native host would start the next service from the old file the moment the old one
 //! exits, before the swap, and that service would keep running the old build.
 //!
-//! `phantab update --health` waits up to 30 s for the running service to be the installed build.
+//! `phantab update --health` waits up to 30 s for the running service to be the installed build, then
+//! up to 90 s more for a bridge the service is reloading to run it in every connected Chrome profile.
 
 mod release;
 
@@ -46,6 +47,9 @@ pub const REPOSITORY_KEY: &str = "updateRepository";
 pub const QUARANTINE_AFTER: u64 = 3;
 /// How long `--health` waits for the installed build to be the one running.
 const HEALTH_WAIT: Duration = Duration::from_secs(30);
+/// How long `--health` then waits for the service to reload a bridge running other code: its settle
+/// (20 s) and tick (15 s) in `engine/reload.rs`, with room for Chrome to reload and reconnect.
+const BRIDGE_WAIT: Duration = Duration::from_secs(90);
 
 /// Under the runtime: downloads, the rollback copy, the journal and the failure counts.
 const UPDATES: &str = "updates";
@@ -58,7 +62,7 @@ const RECORD: &str = "registration-v2.json";
 
 const USAGE: &str = "\
 Usage: phantab update            install the latest published release, handing pages over
-       phantab update --health   wait up to 30 s for the running service to be the installed build
+       phantab update --health   check that the running service and bridges are the installed build
 
 Needs the GitHub CLI (gh), signed in. Prints one JSON object; see docs/INSTALL-WINDOWS.md § Updating.
 ";
@@ -599,37 +603,93 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
     }
 }
 
-/// `phantab update --health`: exits 0 once the running service is the installed build, or when none runs
-/// (its next start runs the installed build: every start is from the installed file). Exits 1 when, after
-/// 30 s, a service still runs another build.
+/// `phantab update --health`: exits 0 once the running service, and the bridge in every Chrome profile
+/// connected to it, run the installed build, or when no service runs (its next start runs the installed
+/// build: every start is from the installed file). Exits 1 when, after 30 s, a service still runs another
+/// build, or a bridge runs other code that the service is not about to reload (it says why), or still does
+/// after 90 s more. A profile with no Chrome open is checked when it next connects.
 async fn health() -> i32 {
     let runtime = paths::runtime_dir();
     let installed = installed_version(&runtime).unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
-    let deadline = tokio::time::Instant::now() + HEALTH_WAIT;
-    let running = loop {
-        let running = match Service.call("status").await {
+    let (code, line) =
+        match healthy(&Service, &installed, HEALTH_WAIT, BRIDGE_WAIT, Duration::from_millis(500)).await {
+            Ok(line) => (0, line),
+            Err(line) => (1, line),
+        };
+    eprintln!("{line}");
+    code
+}
+
+/// [`health`]'s answer: `Ok` with what runs, or `Err` with what does not run the installed build.
+async fn healthy(
+    service: &impl Running,
+    installed: &str,
+    wait: Duration,
+    bridge_wait: Duration,
+    poll: Duration,
+) -> std::result::Result<String, String> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let status = loop {
+        let running = match service.call("status").await {
             Ok(status) => {
                 let v = status.get("version").and_then(Value::as_str).unwrap_or("an older build").to_owned();
                 if v == installed {
-                    eprintln!("The browser service runs {installed}.");
-                    return 0;
+                    break status;
                 }
                 Some(v)
             }
-            Err(e) if Service.answering().await => Some(format!("a build it cannot talk to ({e})")),
+            Err(e) if service.answering().await => Some(format!("a build it cannot talk to ({e})")),
             Err(_) => None,
         };
         if tokio::time::Instant::now() >= deadline {
-            break running;
+            return match running {
+                Some(v) => Err(format!("The browser service still runs {v}, not the installed {installed}.")),
+                None => Ok(format!(
+                    "No browser service is running; its next start runs the installed {installed}."
+                )),
+            };
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(poll).await;
     };
-    if let Some(v) = running {
-        eprintln!("The browser service still runs {v}, not the installed {installed}.");
-        return 1;
+    let deadline = tokio::time::Instant::now() + bridge_wait;
+    let mut status = status;
+    loop {
+        let stale = stale_bridges(&status);
+        if stale.is_empty() {
+            return Ok(format!("The browser service and every connected bridge run {installed}."));
+        }
+        let why = stale.join(" ");
+        // Only a bridge the service is about to reload is worth waiting for: Developer mode off, old
+        // files or a reload that did not take stay as they are until someone acts.
+        if !stale.iter().all(|s| s.ends_with(crate::engine::RELOADS))
+            || tokio::time::Instant::now() >= deadline
+        {
+            return Err(why);
+        }
+        tokio::time::sleep(poll).await;
+        status = match service.call("status").await {
+            Ok(s) => s,
+            Err(e) => {
+                return Err(format!(
+                    "The browser service stopped answering while a bridge reloaded ({e}). {why}"
+                ));
+            }
+        };
     }
-    eprintln!("No browser service is running; its next start runs the installed {installed}.");
-    0
+}
+
+/// Each `staleBridge` in a status: the default profile's, then each other profile's, named.
+fn stale_bridges(status: &Value) -> Vec<String> {
+    let mut out: Vec<String> =
+        status.get("staleBridge").and_then(Value::as_str).map(str::to_owned).into_iter().collect();
+    if let Some(Value::Object(others)) = status.get("otherProfiles") {
+        for (profile, entry) in others {
+            if let Some(text) = entry.get("staleBridge").and_then(Value::as_str) {
+                out.push(format!("Chrome profile {profile}: {text}"));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -644,6 +704,8 @@ mod tests {
         handover: std::result::Result<Value, String>,
         answering: bool,
         calls: Mutex<Vec<String>>,
+        /// Status answers to give first, in order, before `status`.
+        first: Mutex<std::collections::VecDeque<Value>>,
     }
 
     impl Fake {
@@ -653,6 +715,7 @@ mod tests {
                 handover: Ok(json!({ "handedOver": 1 })),
                 answering: true,
                 calls: Mutex::new(Vec::new()),
+                first: Mutex::new(std::collections::VecDeque::new()),
             }
         }
     }
@@ -662,7 +725,10 @@ mod tests {
         async fn call(&self, method: &str) -> Result<Value> {
             self.calls.lock().unwrap().push(method.to_owned());
             match method {
-                "status" => self.status.clone().ok_or_else(|| anyhow!("Browser service is not running.")),
+                "status" => match self.first.lock().unwrap().pop_front() {
+                    Some(v) => Ok(v),
+                    None => self.status.clone().ok_or_else(|| anyhow!("Browser service is not running.")),
+                },
                 "handover" => self.handover.clone().map_err(|e| anyhow!(e)),
                 _ => bail!("unexpected {method}"),
             }
@@ -676,6 +742,61 @@ mod tests {
 
     fn block<T>(f: impl Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// [`healthy`] with short waits.
+    fn health_of(fake: &Fake) -> std::result::Result<String, String> {
+        let ms = Duration::from_millis;
+        block(healthy(fake, "0.7.0", ms(20), ms(200), ms(1)))
+    }
+
+    fn stale(advice: &str) -> String {
+        format!("Chrome runs phantab bridge code of 0.6.2; this phantab is 0.7.0. {advice}")
+    }
+
+    #[test]
+    fn health_passes_with_no_service_and_fails_on_another_build() {
+        let none = Fake { status: None, answering: false, ..Fake::running("") };
+        assert!(health_of(&none).unwrap().starts_with("No browser service is running"));
+        let other = Fake::running("0.6.8");
+        assert_eq!(
+            health_of(&other).unwrap_err(),
+            "The browser service still runs 0.6.8, not the installed 0.7.0."
+        );
+    }
+
+    #[test]
+    fn health_passes_once_the_service_and_every_connected_bridge_run_the_installed_build() {
+        let fake = Fake::running("0.7.0");
+        assert_eq!(health_of(&fake).unwrap(), "The browser service and every connected bridge run 0.7.0.");
+    }
+
+    #[test]
+    fn health_waits_for_a_bridge_the_service_is_reloading() {
+        let fake = Fake::running("0.7.0");
+        let reloading = json!({ "version": "0.7.0", "staleBridge": stale(crate::engine::RELOADS) });
+        fake.first.lock().unwrap().extend([reloading.clone(), reloading]);
+        assert!(health_of(&fake).is_ok());
+        assert_eq!(fake.calls.lock().unwrap().len(), 3, "it asked again until the bridge was current");
+    }
+
+    #[test]
+    fn health_fails_when_a_bridge_stays_stale_or_will_not_be_reloaded() {
+        // Still stale when the wait ends.
+        let reloading = json!({ "version": "0.7.0", "staleBridge": stale(crate::engine::RELOADS) });
+        let fake = Fake { status: Some(reloading), ..Fake::running("") };
+        assert!(health_of(&fake).unwrap_err().ends_with(crate::engine::RELOADS));
+        // Developer mode off in another profile: nothing will change, so it fails at once.
+        let off = "Developer mode is off at chrome://extensions in this Chrome profile.";
+        let other =
+            json!({ "version": "0.7.0", "otherProfiles": { "Profile 4": { "staleBridge": stale(off) } } });
+        let fake = Fake { status: Some(other), ..Fake::running("") };
+        let why = health_of(&fake).unwrap_err();
+        assert!(
+            why.starts_with("Chrome profile Profile 4: Chrome runs phantab bridge code of 0.6.2"),
+            "{why}"
+        );
+        assert_eq!(fake.calls.lock().unwrap().len(), 1, "no wait for what will not change");
     }
 
     #[test]

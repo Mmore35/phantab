@@ -68,14 +68,15 @@ test('nothing outside the extension can message it', () => {
   for (const key of ['content_scripts', 'externally_connectable', 'web_accessible_resources']) {
     assert.equal(key in manifest, false, key);
   }
-  const sources = ['background.ts', 'cdp-methods.ts', 'look-quiet.js'].map(f => read(`../src/${f}`)).join('\n');
+  const sources = ['background.ts', 'cdp-methods.ts', 'look-quiet.js', 'reload.js'].map(f => read(`../src/${f}`)).join('\n');
   assert.doesNotMatch(sources, /onMessageExternal|onConnectExternal/);
 });
 
-// THREAT-MODEL SR-57: the shipped folder is first-party compiled code and the manifest, nothing else.
+// THREAT-MODEL SR-57: the shipped folder is first-party compiled code, the manifest and the reload page,
+// nothing else.
 test('the built folder holds only our compiled files, importing only each other', () => {
   const files = readdirSync(new URL('../dist/', import.meta.url)).sort();
-  assert.deepEqual(files, ['background.js', 'cdp-methods.js', 'look-quiet.js', 'manifest.json']);
+  assert.deepEqual(files, ['background.js', 'cdp-methods.js', 'look-quiet.js', 'manifest.json', 'reload.html', 'reload.js']);
   for (const js of files.filter(f => f.endsWith('.js'))) {
     const specifiers = [...read(`../dist/${js}`).matchAll(/\bimport\b[^'"]*['"]([^'"]+)['"]/g)].map(m => m[1]);
     for (const s of specifiers) assert.match(s, /^\.\/[a-z-]+\.js$/, `${js} imports ${s}`);
@@ -118,4 +119,17 @@ test('the CDP allow-list is exact names and bans the dangerous domains', () => {
   for (const m of events) assert.match(m, /^(Log|Network|Runtime|Tracing)\.[a-z][A-Za-z]+$/, m);
   for (const list of [methods, devtools, events]) assert.deepEqual([...new Set(list)].sort(), list, 'sorted, no duplicates');
   assert.equal(new Set([...methods, ...devtools, ...events]).size, quoted.length, 'a name in two parts');
+});
+
+// The page the service opens to reload the bridge (crates/phantab/src/engine/reload.rs): the same page in
+// the build, loading only our reload.js, which reloads the extension and does nothing else.
+test('reload.html loads only reload.js, which reloads the extension', () => {
+  const page = read('../dist/reload.html');
+  assert.equal(page, read('../reload.html'));
+  assert.deepEqual([...page.matchAll(/<script\b[^>]*>/g)].map(m => m[0]), ['<script type="module" src="reload.js">']);
+  assert.doesNotMatch(page, /https?:|<(link|img|iframe|style)\b/i);
+  const js = read('../dist/reload.js');
+  assert.match(js, /chrome\.runtime\.reload\(\)/);
+  assert.deepEqual([...js.matchAll(/\bchrome\.[\w.]+/g)].map(m => m[0]), ['chrome.runtime.reload']);
+  assert.doesNotMatch(js, /\bimport\b|fetch\(|postMessage|connectNative/);
 });

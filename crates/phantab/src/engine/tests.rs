@@ -136,7 +136,8 @@ impl Ext {
         ext.send(json!({ "hello": hello }));
         assert_eq!(
             welcome_rx.await.unwrap(),
-            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") })
+            json!({ "welcome": true, "events": phantab_cdp::EVENTS }),
+            "no version: a bridge that read one would reload itself, which turns it off with Developer mode off"
         );
         ext
     }
@@ -636,16 +637,20 @@ async fn status_names_a_bridge_running_code_of_another_version() {
     let e = &f.engine;
     let usual = Ext::connect_code(e.bridge(), None, ours, None, "old-worker").await;
     let work = Ext::connect_code(e.bridge(), Some("Profile 2"), ours, Some("0.6.6"), "work").await;
-    let stale = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
+    let stale = || e.status_map().get("staleBridge").and_then(Value::as_str).map(str::to_owned);
+    assert!(until_true(Duration::from_secs(2), || stale().is_some()).await);
+    let said = stale().unwrap();
     assert!(
-        stale.contains("too old to name its version")
-            && stale.contains(&format!("older than its manifest ({ours})"))
-            && stale.contains("cannot reload itself"),
-        "{stale}"
+        said.contains("too old to name its version")
+            && said.contains(&format!("older than its manifest ({ours})")),
+        "{said}"
     );
-    assert!(stale.contains("chrome://extensions"), "{stale}");
+    // The fixture's bridge folders hold no files of this version: a reload would not bring it in.
+    let ext = f.dir.path().join("extension");
+    assert!(said.contains(&format!("files at {} are not this version's", ext.display())), "{said}");
+    assert!(said.contains("`phantab update`"), "{said}");
     let theirs = e.status_map()["otherProfiles"]["Profile 2"]["staleBridge"].as_str().unwrap().to_owned();
-    assert!(theirs.contains(&format!("code of 0.6.6; this phantab is {ours}")), "{theirs}");
+    assert!(theirs.contains(&format!("code of 0.6.6; this phantab is {ours}.")), "{theirs}");
     let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
     assert!(
         log.contains(&format!(
@@ -658,18 +663,110 @@ async fn status_names_a_bridge_running_code_of_another_version() {
         "{log}"
     );
 
+    // This version's files, and Developer mode off: the owner turns it on, as a reload would turn the bridge off.
+    current_bridge_files(&ext);
+    let said = stale().unwrap();
+    assert!(
+        said.contains("Developer mode is off at chrome://extensions")
+            && said.contains("turn Developer mode on"),
+        "{said}"
+    );
+    developer_mode(f.dir.path(), "P", true);
+    let said = stale().unwrap();
+    assert!(
+        said.ends_with(
+            "phantab reloads the bridge itself once no agent page is open in this Chrome profile."
+        ),
+        "{said}"
+    );
+
     drop((usual, work));
     assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
     assert_eq!(e.status_map().get("staleBridge"), None, "a dropped link says nothing of its code");
-    // An older bridge that names no code and whose manifest is older may still reload itself (0.6.3 on):
-    // it is not sent to reload by hand at once, which drops every agent page.
-    let older = Ext::connect_code(e.bridge(), None, "0.6.5", None, "older").await;
-    let said = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
-    assert!(said.contains("manifest says 0.6.5") && said.contains("if this stays after that"), "{said}");
-    drop(older);
-    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
     let _current = Ext::connect_worker(e.bridge(), None, ours, "reloaded").await;
     assert_eq!(e.status_map().get("staleBridge"), None, "{:?}", e.status_map());
+}
+
+/// Bridge files of this version in `dir`, with the page that reloads the bridge.
+fn current_bridge_files(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), json!({ "version": env!("CARGO_PKG_VERSION") }).to_string())
+        .unwrap();
+    std::fs::write(dir.join("reload.html"), "<!doctype html>").unwrap();
+}
+
+/// Developer mode at `chrome://extensions` in profile `folder`, where Chrome keeps it (Secure Preferences).
+fn developer_mode(user_data_dir: &std::path::Path, folder: &str, on: bool) {
+    let prefs = json!({ "extensions": { "ui": { "developer_mode": on } } });
+    std::fs::write(user_data_dir.join(folder).join("Secure Preferences"), prefs.to_string()).unwrap();
+}
+
+/// The `createWindow` calls that opened the bridge's reload page.
+fn reload_pages(ext: &Ext) -> Vec<String> {
+    let prefix = format!("chrome-extension://{}/reload.html#PHANTAB-", EXTENSION_ID.as_str());
+    ext.calls()
+        .into_iter()
+        .filter(|(op, _)| op == "createWindow")
+        .filter_map(|(_, a)| a["url"].as_str().map(str::to_owned))
+        .filter(|u| u.starts_with(&prefix))
+        .collect()
+}
+
+// Chrome kept the bridge code of 0.6.2 under newer files (Chrome 158): phantab reloads it, in a hidden
+// window, only with Developer mode on, the files of this version, and nothing in the profile to lose; and
+// once an hour at most.
+#[tokio::test]
+async fn a_stale_bridge_is_reloaded_only_with_developer_mode_on_and_nothing_to_lose() {
+    let ours = env!("CARGO_PKG_VERSION");
+    let f = fixture_profiles(Recording::new(), None, None, &[], None);
+    let e = &f.engine;
+    let ext = Ext::connect_code(e.bridge(), None, ours, Some("0.6.2"), "old").await;
+    assert!(until_true(Duration::from_secs(2), || e.status_map().get("staleBridge").is_some()).await);
+    let settle = Duration::ZERO;
+
+    e.reload_stale(settle).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "files of another version");
+    current_bridge_files(&f.dir.path().join("extension"));
+    e.reload_stale(settle).await;
+    assert_eq!(
+        reload_pages(&ext),
+        Vec::<String>::new(),
+        "Developer mode off: a reload would turn the bridge off"
+    );
+    developer_mode(f.dir.path(), "P", false);
+    e.reload_stale(settle).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "Developer mode turned off");
+    developer_mode(f.dir.path(), "P", true);
+    e.reload_stale(Duration::from_secs(3600)).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "not before the link has been up a while");
+
+    let page = rec(e, "a", FIXTURE, Fields::default()).await;
+    e.reload_stale(settle).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "not while an agent page is open");
+    e.close("a", &json!({ "pageId": page.id })).await.unwrap();
+    // A closed page's window may be kept for the next open; that is something to lose too.
+    assert!(until_true(Duration::from_secs(2), || e.st().spare.is_none()).await);
+
+    e.reload_stale(settle).await;
+    let pages = reload_pages(&ext);
+    assert_eq!(pages.len(), 1, "{:?}", ext.calls());
+    let token = pages[0].split_once('#').unwrap().1.to_owned();
+    assert!(
+        f.windows.calls().iter().any(|c| matches!(c, Call::Arm(spec) if spec.token == token)),
+        "hidden at its first show: {:?}",
+        f.windows.calls()
+    );
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    assert!(log.contains("reloading the bridge: Chrome runs code of another version"), "{log}");
+
+    // Chrome that keeps the old code after the reload is not reloaded again within the hour; status says so.
+    e.reload_stale(settle).await;
+    assert_eq!(reload_pages(&ext).len(), 1);
+    let said = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
+    assert!(
+        said.contains("phantab reloaded the bridge at") && said.contains("reload \"phantab bridge\" once"),
+        "{said}"
+    );
 }
 
 #[tokio::test]

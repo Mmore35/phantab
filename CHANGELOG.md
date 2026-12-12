@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.9 (2026-12-12)
 
 ### Added
 - `find` on `browser_snapshot`, `browser_open` and `browser_act`: phantab searches up to 11 parts of the
@@ -23,6 +23,21 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   a `#id` [88].
 
 ### Fixed
+- An update reached Chrome only when the owner reloaded the bridge at chrome://extensions: Chrome kept
+  running the bridge worker of 0.6.2 under the files of 0.6.8, across its restarts, and that code
+  cannot reload itself. phantab now reloads a bridge whose code is not its version by itself, in a
+  hidden window, once no agent page is open in that profile: the bridge's new `reload.html` is a page of
+  the files on disk, so even old code can be sent to it. Chrome turns an unpacked extension off when it
+  reloads with Developer mode off, so phantab reloads it only while Developer mode is on, and no bridge
+  reloads itself any more (0.6.3 to 0.6.8 did, and turned themselves off with it off). `staleBridge`
+  says what happens next: the reload, Developer mode to turn on once, or files of another version.
+  Developer mode is read where Chrome keeps it for a profile signed in to a Google account that syncs
+  it (`account_values` in Secure Preferences), so a synced profile with it on is not taken for off [91].
+- `phantab update --health` passed while a bridge still ran old code. It now also waits up to 90 s for
+  every connected bridge to run the installed build while the service reloads it, and fails, naming the
+  profile, when one still runs other code and will not be reloaded [91].
+- An open could fail at 15 s with "Page.navigate timed out." though it had 30 s: the command that starts
+  a navigation (and a reload or Back/Forward) now has the navigation's own time [90].
 - Tests: the agent cost lane measured Chrome's start as much as phantab: a lane's Chrome had loaded
   no page, so the agent's first page waited 2 to 17 s on a busy Windows machine for Chrome to spawn
   its processes. The lane now loads one page first, as a person's running browser has. Its task app

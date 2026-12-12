@@ -443,7 +443,7 @@ fn chrome_starts_the_service_through_its_native_host_and_the_service_outlives_it
     };
     assert_eq!(
         frames.recv_timeout(Duration::from_secs(30)).ok(),
-        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") }))
+        Some(json!({ "welcome": true, "events": phantab_cdp::EVENTS }))
     );
 
     let ep = rt.wait_endpoint();

@@ -1649,8 +1649,9 @@ they apply; these are its own.
   `workflows_name_every_action_by_its_commit`). *L1 (`scripts/release.sh`, which refuses to build; also
   `scripts/check.sh`).*
   phantab status: `scripts/release.sh` refuses to build while either audit fails or cargo-audit is not installed, and `scripts/check.sh` runs both (a missing cargo-audit is a skip there, reported INCOMPLETE, exit 2). The `ci` workflow runs both through `scripts/check.sh` on a Windows and a macOS runner at every push to a PR and to main; as for SR-55, there is no weekly scheduled re-check. Both pass (cargo-audit 0.22.2, the version the Windows jobs of `ci.yml` and `release.yml` install by a pinned digest: bump it there and here together), cargo-audit with one exception in `.cargo/audit.toml`: RUSTSEC-2026-0543 (chrono is unmaintained), for the reason SR-55 gives; review by 2027-02-17. `release.sh` also refuses build settings from outside the repo (`RUSTFLAGS`, `CARGO_PROFILE_RELEASE_*`, a `[build]` or `[profile]` in a cargo config) and records `rustc -vV` and the linker's version in its build-info.
-- **SR-57** The shipped extension holds only first-party compiled code and the manifest: no
-  third-party runtime package. *L1: `dist/` file list and import check.*
+- **SR-57** The shipped extension holds only first-party compiled code, the manifest and the reload
+  page (`reload.html`, which loads only `reload.js`): no third-party runtime package. *L1: `dist/`
+  file list and import check.*
 - **SR-58** `unsafe` appears only in `phantab-window`'s OS modules, each block with `// SAFETY:`;
   every other crate root has `#![forbid(unsafe_code)]`. *L1 (`scripts/check.sh`): a check that fails
   on `unsafe` elsewhere.*

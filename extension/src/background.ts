@@ -10,8 +10,8 @@ const PROTOCOL = 1; // the service's bridge protocol (docs/ARCHITECTURE.md, Name
 // The version this code was built as: manifest.json's, a test checks they match. Chrome can keep running
 // an older copy of this worker after the files change, even across its restarts: getManifest() then names
 // a newer version than the code that runs (Chrome 158 ran the code of 0.6.2 under a manifest of 0.6.5).
-// The hello names this too, and a reload compares it, never getManifest(), so stale code shows itself.
-const CODE_VERSION = '0.6.8';
+// The hello names this too, and the service compares it, never getManifest(), so stale code shows itself.
+const CODE_VERSION = '0.6.9';
 const instance = crypto.randomUUID();
 // tabId -> a token for that attach. cleanup detaches only the attachments that existed when it began: a
 // tab Chrome detached meanwhile and the next service attached again has a new token, and is the new one's.
@@ -36,8 +36,6 @@ let handoverTimer: ReturnType<typeof setTimeout> | null = null;
 const handedOver = new Set<number>();
 // The tabs the current link attached or adopted: what a handover's end keeps.
 const fresh = new Set<number>();
-// The version of the service that last welcomed this copy: another version reloads it, once nothing is lost.
-let reloadFor: string | null = null;
 // Tabs the service detached to hand them to the owner (`detach` with `handed`, THREAT-MODEL SR-69): only
 // these can be read by lookQuiet. A tab leaves the set when it is attached again or closed.
 const handed = new Set<number>();
@@ -120,7 +118,7 @@ interface Args {
   handed?: boolean;
   window?: boolean;
 }
-interface ServiceMessage { welcome?: unknown; version?: unknown; events?: unknown; devTools?: unknown; refused?: unknown; id?: unknown; op?: string; args?: Args }
+interface ServiceMessage { welcome?: unknown; events?: unknown; devTools?: unknown; refused?: unknown; id?: unknown; op?: string; args?: Args }
 /** The CDP event params this worker reads itself; everything else is passed through untouched. */
 interface CdpParams {
   stack?: { callFrames?: { url?: string }[] };
@@ -259,7 +257,6 @@ function showWorking(): void {
   const working = attached.size + temporary.size > 0;
   chrome.action.setBadgeText({ text: working ? 'PT' : '' }).catch(() => {});
   chrome.action.setTitle({ title: working ? 'phantab: agents working, click to stop' : 'phantab bridge: no agent working' }).catch(() => {});
-  if (!working && reloadFor) maybeReload().catch(() => {}); // the last agent's work ended: now it can reload
 }
 function retry(fast = false): void {
   if (port || timer) return;
@@ -307,7 +304,6 @@ async function endHandover(): Promise<void> {
   await chrome.storage.local.remove('handover');
   for (const tabId of left) chrome.debugger.detach({ tabId }).catch(() => {});
   await cleanup(keep);
-  maybeReload().catch(() => {});
 }
 // A fresh worker inside a handover waits for it; else the windows an earlier worker recorded are orphans.
 async function startCleanup(): Promise<void> {
@@ -321,22 +317,6 @@ async function startCleanup(): Promise<void> {
   if (saved) await chrome.storage.local.remove('handover');
   await cleanup();
 }
-// Reloads this extension, so Chrome reads the files an updated phantab installed, when a service of another
-// version than this code (CODE_VERSION, not the manifest's: the manifest can be newer than the code Chrome
-// runs) welcomed it. Only with nothing to lose: a reload drops every debugger session, forgets the
-// agent windows (chrome.storage.session) and the tabs handed to their owner, whose checks lookQuiet reads.
-// Once per version (chrome.storage.local), so files that were not
-// updated never make it reload again and again.
-async function maybeReload(): Promise<void> {
-  const version = reloadFor;
-  if (!version || version === CODE_VERSION) return;
-  if (attached.size || temporary.size || handed.size || handoverUntil || Object.keys(await agentWindows()).length) return;
-  const { reloadedFor } = await chrome.storage.local.get('reloadedFor');
-  if (reloadedFor === version) return;
-  await chrome.storage.local.set({ reloadedFor: version });
-  chrome.runtime.reload();
-}
-
 async function normalWindow(): Promise<number | undefined> {
   const agents = await agentWindows();
   const usable = (w: chrome.windows.Window | null | undefined): w is chrome.windows.Window =>
@@ -696,7 +676,6 @@ async function receive(p: chrome.runtime.Port, message: ServiceMessage): Promise
     delay = 1000;
     if (port === p) welcomedAt = Date.now();
     if (port === p && !welcomed.has(p)) { welcomed.add(p); forwarded = eventList(message.events); devTools = message.devTools === true; }
-    if (port === p && typeof message.version === 'string') { reloadFor = message.version; maybeReload().catch(() => {}); }
     return;
   }
   if (message.refused) { console.warn('phantab service refused this bridge:', message.refused); delay = 20000; return; }

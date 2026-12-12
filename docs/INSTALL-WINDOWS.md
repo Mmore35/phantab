@@ -120,8 +120,10 @@ It prints one line of JSON, `state` first:
 
 A failed install puts your previous version back at once, with the same settings. If the PC stops
 partway (a crash, a power cut), the next run puts it back first. Only one update runs at a time.
-`phantab update --health` waits up to 30 s for the running service to be the installed build: exit 0
-when it is, or when none runs (its next start is the new build).
+`phantab update --health` waits up to 30 s for the running service to be the installed build, then up
+to 90 s more for every connected bridge while the service reloads it: exit 0 when all run the installed
+build, or when no service runs (its next start is the new build); exit 1, with what is still old, when
+one does not and will not be reloaded (Developer mode off, or files of another version).
 
 - **What counts toward the three failures.** The release's checks and its install: a file that is not
   what GitHub, the `.sha256` or `SHA256SUMS.txt` say, a zip holding more than its folder, or an install
