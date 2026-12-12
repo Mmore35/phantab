@@ -10,7 +10,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   no page, so the agent's first page waited 2 to 17 s on a busy Windows machine for Chrome to spawn
   its processes. The lane now loads one page first, as a person's running browser has. Its task app
   also forgot a tick on reload, so an agent that reloaded to check ticked the task again; a tick
-  now lasts the tab's session [PR].
+  now lasts the tab's session [86].
 
 ## 0.6.7 (2026-12-12)
 
