@@ -11,6 +11,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   refused. It now says which step: `webauthn-refused`, `authenticator-refused`, `key-refused`,
   `on-load-refused` or `direct-refused`, and keeps `extension-refused` for a method the extension
   does not relay. The service log keeps Chrome's own answer [82].
+- `phantab update` failed, and so did putting the old version back, when the install held clients
+  registered under different server names (a trial install under another name, say): it reinstalled
+  them all in one `phantab install`, which refuses that. It now reinstalls each name on its own with
+  `--server-name`, and puts each back the same way [83].
 
 ## 0.6.6 (2026-12-11)
 
