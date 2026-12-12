@@ -1242,7 +1242,8 @@ async fn a_typed_space_is_checked_as_a_press_of_space() {
 /// `select` on a searchable combobox (`/forms/combobox`, built the way React Select is) types the label
 /// into the one field the selector names, waits for that field's own list to settle, and clicks the one
 /// option with that name; it is done only when the field shows the label as chosen. Everything it cannot be
-/// sure of is refused with what it typed removed, and nothing ever submits the form or follows a link.
+/// sure of is refused with what it typed removed, and nothing ever submits the form or follows a link
+/// (THREAT-MODEL SR-94).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn select_chooses_in_a_searchable_combobox_only_what_it_can_prove() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };

@@ -24,8 +24,8 @@ pub const TITLE_IS: &str = include_str!("title_is.js");
 /// select can be matched by the label a person sees as well as by its value.
 pub const SELECT_OPTIONS: &str = include_str!("select_options.js");
 /// `act`'s select on a searchable combobox (`engine::combobox`): one function, its first argument the
-/// field and its second the question (`count`, `check`, `focus`, `value`, `state`, `option`, `recheck`,
-/// `point`, `evidence`). It finds an option list only through the field's own `aria-controls` or
+/// field and its second the question (`count`, `check`, `focus`, `blur`, `value`, `state`, `option`,
+/// `recheck`, `point`, `evidence`). It finds an option list only through the field's own `aria-controls` or
 /// `aria-owns`, and reads only through prototypes (THREAT-MODEL SR-34).
 pub const COMBOBOX: &str = include_str!("combobox.js");
 
