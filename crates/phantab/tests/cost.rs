@@ -375,7 +375,8 @@ fn rebuild(last: &str, changes: &str) -> Option<String> {
 /// is no longer held, and after a count of controls gone only the new ones are.
 #[test]
 fn a_snapshot_since_reads_back() {
-    let last = "{\"pageId\":\"p\"}\nCONTROLS\n0,0 a \"Nav\" href=/n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0";
+    let last =
+        "{\"pageId\":\"p\"}\nCONTROLS\n0,0 a \"Nav\" href=/n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0";
     let changes = "{\"pageId\":\"p\"}\n\
                    CONTROLS since your last snapshot of this page (1 more as before, not repeated)\n\
                    1,50 button \"Added\"\n\
