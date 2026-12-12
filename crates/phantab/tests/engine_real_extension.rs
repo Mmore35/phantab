@@ -469,6 +469,52 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
         "lane4 timings: connect {connect_ms} ms, open {open_ms} ms, snapshot {snap_ms} ms, act {act_ms} ms, show {show_ms} ms, resume {resume_ms} ms"
     );
 
+    // SR-94: a hand-off's watch reads the shown page through the built extension's `lookFor`, and wakes a
+    // `check_wait` with the category alone once a phrase is new there, never on what the owner types. The
+    // test's own CDP session stands in for the owner: it types the phrase into the card field and an editor,
+    // then adds the page's answer, as the site would after their payment.
+    let cart = fixtures.url("/handoff/cart");
+    let page = ok(&svc, "open", json!({ "url": cart })).await["pageId"].as_str().unwrap().to_owned();
+    let wake_on = json!({ "confirm": ["Payment received"], "error": ["Payment declined"] });
+    let shown = ok(&svc, "show", json!({ "pageId": page, "wakeOn": wake_on })).await;
+    assert_eq!(shown["handoffWake"]["state"], json!("watching"), "{shown}");
+    let token =
+        shown["handoffWake"]["wake"].as_str().unwrap().rsplit_once(" handoff-wait ").unwrap().1.to_owned();
+    let waiting = {
+        let (port, auth) = (svc.endpoint.port, svc.endpoint.token.clone());
+        let ask = json!({ "watch": token, "kind": "handoff" });
+        tokio::task::spawn_blocking(move || common::rpc(port, &auth, "check_wait", &ask, "l4"))
+    };
+    let target = target_of(&browser, &cart).await.expect("the cart page");
+    let owner = browser
+        .connection()
+        .send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }))
+        .await
+        .unwrap();
+    let owner = phantab_cdp::SessionId(owner["sessionId"].as_str().unwrap().to_owned());
+    let run = async |expression: &str| {
+        browser
+            .connection()
+            .send(Some(&owner), "Runtime.evaluate", json!({ "expression": expression }))
+            .await
+            .unwrap();
+    };
+    run("document.getElementById('card').value = 'Payment declined'; \
+         document.body.insertAdjacentHTML('beforeend', '<div contenteditable>Payment declined</div>')")
+    .await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(!waiting.is_finished(), "what the owner typed is not read");
+    run("document.body.insertAdjacentHTML('beforeend', '<h2>Payment declined</h2>')").await;
+    let t = Instant::now();
+    let woke =
+        tokio::time::timeout(Duration::from_secs(10), waiting).await.expect("no wake in 10 s").unwrap();
+    assert_eq!(woke["result"], json!({ "kind": "handoff", "state": "error", "pageId": page }), "{woke}");
+    eprintln!("lane4 hand-off wake: error {} ms after the page changed", ms(t));
+    let still = ok(&svc, "pages", json!({})).await;
+    assert!(still.to_string().contains("\"paused\":true"), "the owner keeps the page: {still}");
+    ok(&svc, "resume", json!({ "pageId": page, "ownerConfirmed": true })).await;
+    ok(&svc, "close", json!({ "pageId": page })).await;
+
     // A hidden page's dialogs: Chrome drew its "Leave site?" on the owner's screen with no window behind it,
     // and the close or navigation waited for an answer. The extension answers them and the agent is told.
     let opened = ok(&svc, "open", json!({ "url": fixtures.url("/engine/dialogs") })).await;

@@ -101,6 +101,9 @@ These are not guardrails. They never refuse what you ask; they keep secrets and 
   copy or ends the page (SR-78 to SR-83).
 - The service listens on loopback only, behind its bearer token; the viewer token is never returned to
   an agent.
+- A hand-off's watch (`browser_show {wakeOn}`, README) only reads the page you hold, for its agent's
+  phrases, and answers `confirm` or `error`; it changes no guardrail. Under `full`, `resume` still
+  waits for your handback after a wake, and the sensitive set still asks for your yes (SR-94).
 - An agent reaches a Chrome profile other than your usual one only if install allows it (by default
   every profile but those you leave out with `phantab install --remove-profile`) and you loaded the
   bridge's copy in that profile yourself. phantab never starts a profile where you did not. It reaches

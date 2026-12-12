@@ -62,12 +62,15 @@ struct State {
     streams: HashMap<i64, String>,
     /// tabId → what Chrome sent this extension, and what it forwarded.
     traffic: HashMap<i64, Traffic>,
-    /// Tabs detached to hand them to the owner (`detach` with `handed`): only these answer `lookQuiet`.
+    /// Tabs detached to hand them to the owner (`detach` with `handed`): only these answer `lookQuiet`
+    /// and `lookFor`.
     handed: HashSet<i64>,
 }
 
 /// The extension's own in-page read for `lookQuiet`, run here as it is.
 const LOOK_QUIET: &str = include_str!("../../../../extension/src/look-quiet.js");
+/// The extension's own in-page read for `lookFor` (a hand-off's wake, SR-94), run here as it is.
+const LOOK_FOR: &str = include_str!("../../../../extension/src/look-for.js");
 
 impl State {
     /// Ends the tab's recordings and forgets its trace's stream (`background.ts`, `stopRecording`).
@@ -624,6 +627,25 @@ impl Ext {
     /// runs it, through a session of the test's own (a test's reads are not the service's debugger).
     /// `chrome.dom.openOrClosedShadowRoot` reaches only open roots here.
     async fn look_quiet(&self, tab: i64) -> Result<Value, String> {
+        let script = LOOK_QUIET.replacen("export const lookQuiet", "const lookQuiet", 1);
+        let expression = format!(
+            "(() => {{ const chrome = {{ dom: {{ openOrClosedShadowRoot: e => e.shadowRoot }} }}; {script}; return lookQuiet(); }})()"
+        );
+        self.read_handed(tab, "lookQuiet", &expression).await
+    }
+
+    /// `lookFor`: look-for.js the same way, with the origin and phrases as its arguments. The extension's
+    /// own checks of them are its unit tests' (extension/test/handoff.test.mjs).
+    async fn look_for(&self, tab: i64, a: &Value) -> Result<Value, String> {
+        let script = LOOK_FOR.replacen("export const lookFor", "const lookFor", 1);
+        let expression =
+            format!("(() => {{ {script}; return lookFor({}, {}); }})()", a["origin"], a["phrases"]);
+        self.read_handed(tab, "lookFor", &expression).await
+    }
+
+    /// Runs `expression` in the main frame's isolated world of handed tab `tab`, as
+    /// `chrome.scripting.executeScript` does, and answers its value.
+    async fn read_handed(&self, tab: i64, op: &str, expression: &str) -> Result<Value, String> {
         if !lock(&self.state).handed.contains(&tab) {
             return Err(format!("Tab {tab} was not handed to its owner; it is read through the debugger."));
         }
@@ -636,12 +658,8 @@ impl Ext {
             let tree = self.cdp(Some(&sid), "Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].clone();
             let world = self
-                .cdp(Some(&sid), "Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": "lookQuiet" }))
+                .cdp(Some(&sid), "Page.createIsolatedWorld", json!({ "frameId": frame, "worldName": op }))
                 .await?;
-            let script = LOOK_QUIET.replacen("export const lookQuiet", "const lookQuiet", 1);
-            let expression = format!(
-                "(() => {{ const chrome = {{ dom: {{ openOrClosedShadowRoot: e => e.shadowRoot }} }}; {script}; return lookQuiet(); }})()"
-            );
             let r = self
                 .cdp(
                     Some(&sid),
@@ -650,7 +668,7 @@ impl Ext {
                 )
                 .await?;
             if let Some(e) = r.get("exceptionDetails") {
-                return Err(format!("lookQuiet failed in the page: {e}"));
+                return Err(format!("{op} failed in the page: {e}"));
             }
             Ok::<_, String>(r["result"]["value"].clone())
         }
@@ -741,6 +759,7 @@ impl Ext {
                 Ok(json!({ "removed": [], "errors": [] }))
             }
             "lookQuiet" => self.look_quiet(tab).await,
+            "lookFor" => self.look_for(tab, a).await,
             other => Err(format!("Unknown bridge operation: {other}")),
         }
     }

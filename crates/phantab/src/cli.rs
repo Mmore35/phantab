@@ -1,7 +1,8 @@
 //! `phantab <method> ['<json>']` (cli.mjs): one service call from a shell, its result on stdout.
 //! `doctor` is `status`; `sign-in-clear <host|all>` edits the guard file without the service;
-//! `check-wait <token>` is a verification hand-off's wake command; `chrome restart-quiet` restarts the
-//! owner's Chrome with the quiet-debugging flag.
+//! `check-wait <token>` is a verification hand-off's wake command, `handoff-wait <token>` a hand-off
+//! watch's (`browser_show {wakeOn}`); `chrome restart-quiet` restarts the owner's Chrome with the
+//! quiet-debugging flag.
 
 use std::time::Duration;
 
@@ -62,32 +63,47 @@ fn at_terminal() -> bool {
     std::io::IsTerminal::is_terminal(&std::io::stdin())
 }
 
-/// The longest a wake waits: a check's 15-minute expiry plus a minute. Its end has come by then.
+/// The longest a wake waits: a check's or a hand-off watch's 15-minute expiry plus a minute. Its end has
+/// come by then.
 pub(crate) const WAKE_LIMIT: Duration = Duration::from_mins(16);
 /// Service calls a wake may lose in a row (a busy machine) before it counts the service as gone.
 const WAKE_RETRIES: u32 = 3;
 
-/// `phantab check-wait <token>`: the `wake` command a verification hand-off gives its agent. It
-/// returns the moment the check ends, prints one line, and exits 0 whatever the end, since
-/// the agent's harness wakes the agent on any exit. A service that is down counts as `gone`.
+/// `phantab check-wait <token>`: the `wake` command a verification hand-off gives its agent, and
+/// `phantab handoff-wait <token>` (`handoff`), the one a hand-off's watch gives (`browser_show {wakeOn}`).
+/// It returns the moment the check or the watch ends, prints one line, and exits 0 whatever the end,
+/// since the agent's harness wakes the agent on any exit. A service that is down counts as `gone`.
 #[allow(clippy::print_stdout)] // stdout is the result
-async fn check_wait(watch: &str) -> i32 {
+async fn check_wait(watch: &str, handoff: bool) -> i32 {
+    let (label, kind, live_states): (&str, Value, &[&str]) = if handoff {
+        ("handoff", json!("handoff"), &["watching"])
+    } else {
+        ("verification", Value::Null, &["checking", "with-owner"])
+    };
     if watch.len() != 48 || !watch.bytes().all(|b| b.is_ascii_hexdigit()) {
-        eprintln!("check-wait takes the token from a verification's wake command.");
+        if handoff {
+            eprintln!("handoff-wait takes the token from a hand-off's wake command.");
+        } else {
+            eprintln!("check-wait takes the token from a verification's wake command.");
+        }
         return 1;
+    }
+    let mut ask = json!({ "watch": watch });
+    if !kind.is_null() {
+        ask["kind"] = kind;
     }
     let deadline = tokio::time::Instant::now() + WAKE_LIMIT;
     let mut lost = 0;
     let line = loop {
-        match rpc("check_wait", json!({ "watch": watch }), "operator", false).await {
+        match rpc("check_wait", ask.clone(), "operator", false).await {
             Ok(v) => {
                 lost = 0;
                 let state = v.get("state").and_then(Value::as_str).unwrap_or("gone");
-                let live = matches!(state, "checking" | "with-owner");
+                let live = live_states.contains(&state);
                 if !live || tokio::time::Instant::now() >= deadline {
                     break match v.get("pageId").and_then(Value::as_str) {
-                        Some(page) => format!("verification {state} on page {page}"),
-                        None => format!("verification {state}"),
+                        Some(page) => format!("{label} {state} on page {page}"),
+                        None => format!("{label} {state}"),
                     };
                 }
             }
@@ -95,7 +111,7 @@ async fn check_wait(watch: &str) -> i32 {
                 lost += 1;
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            Err(_) => break "verification gone: the browser service is not running".to_owned(),
+            Err(_) => break format!("{label} gone: the browser service is not running"),
         }
     };
     println!("{line}");
@@ -247,8 +263,8 @@ pub async fn run(args: &[String]) -> i32 {
         return handover().await;
     }
     // A plain token, not JSON; acts on no page, so it needs no client id.
-    if method == "check-wait" {
-        return check_wait(args.get(1).map_or("", String::as_str)).await;
+    if method == "check-wait" || method == "handoff-wait" {
+        return check_wait(args.get(1).map_or("", String::as_str), method == "handoff-wait").await;
     }
     let client = client_id();
     if client.is_none() && !CLIENTLESS.contains(&method) {

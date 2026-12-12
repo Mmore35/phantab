@@ -23,6 +23,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   guardrails on, the check reads the element it would press, in its own frame, and the frames around
   it. The click is a service method of its own, so a service from before it refuses it instead of
   clicking at x,y. Ordinary snapshots and clicks are unchanged. [95]
+- `browser_show` with `wakeOn: {confirm, error}`: the agent declares a few phrases the site shows when
+  the owner's step went through or failed, and gets a `wake` command (`phantab handoff-wait <token>`)
+  that exits with `handoff confirm` or `handoff error` the first time one shows as new on the page the
+  owner holds, or with `returned`, `closed` or `expired`. Nothing attaches, resumes or acts; only the
+  handed-over origin's readable text is read, never fields or editable content, and only the category
+  leaves. A stale phrase, its reload or a back/forward return never counts. Needs bridge 0.6.9
+  (THREAT-MODEL SR-94).
 
 ### Changed
 - A repeat snapshot compares control lines whole, place included: a control that moved shows at its
