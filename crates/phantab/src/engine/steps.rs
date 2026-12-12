@@ -13,6 +13,7 @@ use std::time::Duration;
 use phantab_cdp::{FrameId, Page};
 use serde_json::{Value, json};
 
+use super::combobox::Guard;
 use super::ops::{
     NAVIGATE_TIMEOUT, abortable, arg, arg_str, click_at, in_shadow_at, is_website, pick_option, text_to,
     type_of, unconfirmed,
@@ -23,7 +24,8 @@ use super::recover::Failed;
 use super::{Engine, PAGE_TEXT_LIMIT, cut};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::page_js::SELECT_OPTIONS;
-use crate::util::js_string;
+use crate::signin::SignInRecord as _;
+use crate::util::{js_string, truthy};
 
 /// The steps on an element, which wait for it first.
 const ON_ELEMENT: &[&str] = &["click", "fill", "select", "hover", "drag", "upload"];
@@ -133,7 +135,15 @@ impl Engine {
         let Some(frame) = ready_in(p, s, signal).await? else { return Ok(()) };
         match s.action.as_str() {
             "navigate" | "back" | "forward" | "reload" | "dialog" => self.page_step(r, p, s).await,
-            a if ON_ELEMENT.contains(&a) => element_step(p, signal, frame.as_ref(), s).await,
+            a if ON_ELEMENT.contains(&a) => {
+                // A combobox select finds the option it clicks only once it has typed, so the sensitive-set
+                // check that `confirm_first` makes of a click is made there, with what it knows here.
+                let guard = Guard {
+                    asks: self.guardrails().confirms() && !arg(s.args, "ownerConfirmed").is_some_and(truthy),
+                    signing_up: r.on_page().is_some(),
+                };
+                element_step(p, signal, frame.as_ref(), s, guard).await
+            }
             _ => point_step(p, s).await,
         }
     }
@@ -207,7 +217,13 @@ impl Engine {
     }
 }
 
-async fn element_step(p: &Page, signal: &Abort, frame: Option<&FrameId>, s: &Step<'_>) -> Result<(), Failed> {
+async fn element_step(
+    p: &Page,
+    signal: &Abort,
+    frame: Option<&FrameId>,
+    s: &Step<'_>,
+    guard: Guard,
+) -> Result<(), Failed> {
     let said = |e: EngineError| unconfirmed(e, &s.what);
     let selector = s.selector.as_str();
     match s.action.as_str() {
@@ -232,6 +248,14 @@ async fn element_step(p: &Page, signal: &Abort, frame: Option<&FrameId>, s: &Ste
             };
             let options =
                 p.eval_on_selector_in(frame, selector, SELECT_OPTIONS).await.map_err(|e| said(e.into()))?;
+            // Not a `<select>`: a searchable combobox, chosen in as a person does, or refused saying why.
+            if options.is_null() {
+                let frame = match frame {
+                    Some(f) => f.clone(),
+                    None => p.main_frame().map_err(|e| said(e.into()))?,
+                };
+                return super::combobox::choose(p, &frame, selector, v, guard, signal, &s.what).await;
+            }
             let v = pick_option(&options, v)
                 .map_err(|why| Failed::Settled(EngineError(format!("{selector}: {why}"))))?;
             p.select_in(frame, selector, &[v]).await.map_err(|e| said(e.into()))?;
