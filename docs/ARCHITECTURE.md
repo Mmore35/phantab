@@ -115,7 +115,9 @@ again.
 ### Keeping results small
 Every byte a tool returns costs the agent tokens, so the MCP surface is built to say little:
 - `browser_snapshot` gives the page as lines, not JSON, and on a repeat only what changed; `full` asks
-  for the whole page again.
+  for the whole page again. A repeat lists new and changed controls whole and only counts what went
+  away; a control with an id or a link is the same control wherever it moved, so a page that only
+  shifted reads as unchanged.
 - `browser_act` takes `then` (more actions, in order) and `snapshot` (the page after them), so a run of
   steps and its check is one call. `browser_open` takes `snapshot` (the new page, read at once).
 - Results show page ids by their first 8 characters and leave out page fields unchanged since the last
