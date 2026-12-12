@@ -115,7 +115,9 @@ again.
 ### Keeping results small
 Every byte a tool returns costs the agent tokens, so the MCP surface is built to say little:
 - `browser_snapshot` gives the page as lines, not JSON, and on a repeat only what changed; `full` asks
-  for the whole page again. `find` reads every part of the page and keeps only the controls and text
+  for the whole page again. A repeat lists new and changed controls whole and only counts what went
+  away; a control with an id or a link is the same control wherever it moved, so a page that only
+  shifted reads as unchanged. `find` reads every part of the page and keeps only the controls and text
   lines holding it, ranked: a word is worth more the fewer lines hold it, a line worth under a third
   of the best is left out, and the best lines come first up to 4,000 characters of text and 2,000 of
   controls (a short line brings the lines after it up to the next short one); such a read is
