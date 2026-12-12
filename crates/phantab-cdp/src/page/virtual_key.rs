@@ -69,6 +69,39 @@ pub fn passkey_direct_on_load(until: u128) -> String {
 /// inside a sign-in call.
 const ON_LOAD_FOR: Duration = Duration::from_secs(120);
 
+/// The step of [`Page::arm_passkey`] that failed, so a caller can say which one Chrome refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArmStep {
+    /// `WebAuthn.enable`: the tab's `WebAuthn` environment.
+    Environment,
+    /// `WebAuthn.addVirtualAuthenticator`, or an answer without its id.
+    Authenticator,
+    /// `WebAuthn.addCredential`: the key itself.
+    Key,
+    /// `Page.addScriptToEvaluateOnNewDocument` for [`passkey_direct_on_load`], or an answer without its id.
+    OnLoad,
+    /// The frame's direct mode ([`PASSKEY_DIRECT`]): the call failed, or the watch did not turn it on.
+    Direct,
+}
+
+/// Why [`Page::arm_passkey`] failed: the step, and what came back there. For every step but
+/// [`ArmStep::Direct`] that is Chrome's or the bridge's own text, which names a method and never echoes
+/// the key; [`ArmStep::Direct`] runs in the page, so its error can be the page's own text. Boxed: a
+/// `CdpError` is large.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("{step:?}: {error}")]
+pub struct ArmError {
+    /// The step that failed.
+    pub step: ArmStep,
+    /// Its error.
+    pub error: Box<CdpError>,
+}
+
+/// Tags an error with the step it came from.
+fn at<T>(step: ArmStep, r: Result<T, CdpError>) -> Result<T, ArmError> {
+    r.map_err(|error| ArmError { step, error: Box::new(error) })
+}
+
 /// What [`Page::arm_passkey`] set up, until it is removed.
 pub struct VirtualKey {
     page: Page,
@@ -101,14 +134,20 @@ async fn teardown(page: Page, frame: FrameId, authenticator: Option<String>, on_
 }
 
 impl VirtualKey {
-    async fn arm(&mut self, key: &VirtualPasskey<'_>, on_load: bool) -> Result<(), CdpError> {
-        self.page.send("WebAuthn.enable", json!({"enableUI": false})).await?;
-        let reply = self.page.send("WebAuthn.addVirtualAuthenticator", authenticator()).await?;
-        let id = reply
-            .get("authenticatorId")
-            .and_then(Value::as_str)
-            .ok_or_else(|| CdpError::Other("WebAuthn.addVirtualAuthenticator returned no id".into()))?
-            .to_owned();
+    async fn arm(&mut self, key: &VirtualPasskey<'_>, on_load: bool) -> Result<(), ArmError> {
+        at(ArmStep::Environment, self.page.send("WebAuthn.enable", json!({"enableUI": false})).await)?;
+        let reply = at(
+            ArmStep::Authenticator,
+            self.page.send("WebAuthn.addVirtualAuthenticator", authenticator()).await,
+        )?;
+        let id = at(
+            ArmStep::Authenticator,
+            reply
+                .get("authenticatorId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| CdpError::Other("WebAuthn.addVirtualAuthenticator returned no id".into())),
+        )?
+        .to_owned();
         self.authenticator = Some(id.clone());
         // `signCount: -1`: the first assertion counts 0, as a synced passkey's always does (Bitwarden
         // keeps 0); backed up and eligible, as a synced passkey is.
@@ -120,28 +159,42 @@ impl VirtualKey {
         if let Some(handle) = key.user_handle {
             credential["userHandle"] = json!(handle);
         }
-        self.page
-            .send("WebAuthn.addCredential", json!({"authenticatorId": id, "credential": credential}))
-            .await?;
+        at(
+            ArmStep::Key,
+            self.page
+                .send("WebAuthn.addCredential", json!({"authenticatorId": id, "credential": credential}))
+                .await,
+        )?;
         if on_load {
             let until =
                 SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default() + ON_LOAD_FOR;
             let source = passkey_direct_on_load(until.as_millis());
-            let reply = self
-                .page
-                .send(
-                    "Page.addScriptToEvaluateOnNewDocument",
-                    json!({"source": source, "runImmediately": false}),
-                )
-                .await?;
-            let id = reply.get("identifier").and_then(Value::as_str).ok_or_else(|| {
-                CdpError::Other("Page.addScriptToEvaluateOnNewDocument returned no id".into())
-            })?;
+            let reply = at(
+                ArmStep::OnLoad,
+                self.page
+                    .send(
+                        "Page.addScriptToEvaluateOnNewDocument",
+                        json!({"source": source, "runImmediately": false}),
+                    )
+                    .await,
+            )?;
+            let id = at(
+                ArmStep::OnLoad,
+                reply.get("identifier").and_then(Value::as_str).ok_or_else(|| {
+                    CdpError::Other("Page.addScriptToEvaluateOnNewDocument returned no id".into())
+                }),
+            )?;
             self.on_load = Some(id.to_owned());
         }
-        let on = self.page.evaluate_main(&self.frame, PASSKEY_DIRECT, vec![Arg::Value(json!(true))]).await?;
+        let on = at(
+            ArmStep::Direct,
+            self.page.evaluate_main(&self.frame, PASSKEY_DIRECT, vec![Arg::Value(json!(true))]).await,
+        )?;
         if on != json!(true) {
-            return Err(CdpError::Other("the frame's passkey watch is not running".into()));
+            return Err(ArmError {
+                step: ArmStep::Direct,
+                error: Box::new(CdpError::Other("the frame's passkey watch is not running".into())),
+            });
         }
         Ok(())
     }
@@ -177,13 +230,13 @@ impl Page {
     /// waiting to an authenticator added after it.
     ///
     /// # Errors
-    /// Any step Chrome refused, or a frame with no passkey watch running. Whatever was set up by then
-    /// is taken down before this answers.
+    /// Any step Chrome refused, or a frame with no passkey watch running, with the step it was
+    /// ([`ArmError`]). Whatever was set up by then is taken down before this answers.
     pub async fn arm_passkey(
         &self,
         frame: &FrameId,
         key: &VirtualPasskey<'_>,
-    ) -> Result<VirtualKey, CdpError> {
+    ) -> Result<VirtualKey, ArmError> {
         self.arm_passkey_with(frame, key, false).await
     }
 
@@ -197,7 +250,7 @@ impl Page {
         &self,
         frame: &FrameId,
         key: &VirtualPasskey<'_>,
-    ) -> Result<VirtualKey, CdpError> {
+    ) -> Result<VirtualKey, ArmError> {
         self.arm_passkey_with(frame, key, true).await
     }
 
@@ -206,7 +259,7 @@ impl Page {
         frame: &FrameId,
         key: &VirtualPasskey<'_>,
         on_load: bool,
-    ) -> Result<VirtualKey, CdpError> {
+    ) -> Result<VirtualKey, ArmError> {
         let mut armed = VirtualKey {
             page: self.clone(),
             frame: frame.clone(),

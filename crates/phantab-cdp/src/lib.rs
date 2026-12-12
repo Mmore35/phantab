@@ -34,8 +34,8 @@ pub use events::{DEVTOOLS_EVENTS, EVENTS, reads_devtools_event, reads_event};
 pub use handle::{Arg, JsHandle};
 pub use input::combo_keys;
 pub use page::{
-    BoundingBox, DIALOG_MESSAGE_LIMIT, Dialog, FrameId, FrameInfo, History, HistoryEntry, MEASURE_WORLD,
-    PASSKEY_DIRECT, PASSKEY_WATCH, Page, PageOptions, PasskeyAsks, VirtualKey, VirtualPasskey,
+    ArmError, ArmStep, BoundingBox, DIALOG_MESSAGE_LIMIT, Dialog, FrameId, FrameInfo, History, HistoryEntry,
+    MEASURE_WORLD, PASSKEY_DIRECT, PASSKEY_WATCH, Page, PageOptions, PasskeyAsks, VirtualKey, VirtualPasskey,
     passkey_direct_on_load,
 };
 pub use transport::{RelayFuture, RelaySendFn, RelayTransport, SessionId, Transport, TransportEvent};

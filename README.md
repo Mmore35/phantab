@@ -320,7 +320,8 @@ skips it. An older bridge extension refuses the new `WebAuthn` commands until it
 does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
 
 A passkey wall says why no saved passkey was used, in `passkey`: one fixed word, never the page's text
-or anything from your vault.
+or anything from your vault. For a step Chrome refused (the `-refused` words but `direct-refused`), the
+service log keeps Chrome's own answer.
 
 | `passkey` | Why |
 |---|---|
@@ -332,7 +333,12 @@ or anything from your vault.
 | `page-moved` | The page changed while the sign-in was getting the key. |
 | `no-time` | The call ran out of time first. |
 | `guard` | The sign-in guard stopped this site or account, or its file could not be read. |
-| `extension-refused` | The bridge extension refused the `WebAuthn` commands (an older one, until it reloads). |
+| `extension-refused` | The bridge extension does not relay the `WebAuthn` commands (an older one, until it reloads). |
+| `webauthn-refused` | Chrome refused, or did not answer, turning on the tab's `WebAuthn` environment (`WebAuthn.enable`). |
+| `authenticator-refused` | Chrome refused, or did not answer, the virtual authenticator that holds the key (`WebAuthn.addVirtualAuthenticator`). |
+| `key-refused` | Chrome refused, or did not answer, the saved passkey itself (`WebAuthn.addCredential`). |
+| `on-load-refused` | Chrome refused, or did not answer, the script that answers a request the page makes as it loads again. |
+| `direct-refused` | The page's passkey watch did not turn on the mode that sends its request to the key. |
 | `reopen-failed` | Loading the page again failed or landed elsewhere. |
 | `not-asked` | The key was armed, but the page did not ask for it, or its ask did not settle, in time. |
 | `not-accepted` | The page asked, and the key did not answer it. |

@@ -46,6 +46,11 @@ pub(crate) const PASSKEY_WHY: &[&str] = &[
     "no-time",
     "guard",
     "extension-refused",
+    "webauthn-refused",
+    "authenticator-refused",
+    "key-refused",
+    "on-load-refused",
+    "direct-refused",
     "reopen-failed",
     "not-asked",
     "not-accepted",
@@ -375,6 +380,11 @@ mod tests {
         let from = with_passkey.find("fn vault_why").unwrap();
         let body = &with_passkey[from..from + with_passkey[from..].find("\n}\n").unwrap()];
         used.extend(words(body, "=> \""));
+        // Every word of `arm_refused`.
+        let from = with_passkey.find("fn arm_refused").unwrap();
+        let body = &with_passkey[from..from + with_passkey[from..].find("\n}\n").unwrap()];
+        used.extend(words(body, "=> \""));
+        used.extend(words(body, "return \""));
         used.remove("made-up");
         let listed: std::collections::BTreeSet<_> = PASSKEY_WHY.iter().copied().collect();
         assert_eq!(used, listed, "the words the code gives, and PASSKEY_WHY");
