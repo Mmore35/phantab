@@ -62,13 +62,21 @@ impl Lane {
 
     /// `more`: the config's other settings, such as `siteLock` or `devTools`.
     async fn start_config(chrome: &PathBuf, guardrails: &str, more: &Value) -> Self {
-        Self::start_all(chrome, guardrails, more, false, &[]).await
+        Self::start_all(chrome, guardrails, more, false, &[], &[]).await
+    }
+
+    /// `full`, on a Chrome whose screen has 1.5 device pixels to a CSS pixel and whose windows are
+    /// about 1280 x 900 CSS pixels. An agent's own page is emulated at scale 1 (`recover::prepare`), so
+    /// only a tab of the owner's, attached, is pictured at the screen's scale.
+    async fn start_scaled(chrome: &PathBuf) -> Self {
+        let switches = ["--force-device-scale-factor=1.5", "--window-size=1280,1000"];
+        Self::start_all(chrome, "full", &json!({}), false, &[], &switches).await
     }
 
     /// With the developer tools on, and the service started with `env` set (test seams such as
     /// `PHANTAB_TEST_TRACE_RELOAD_MS`).
     async fn start_dev_tools_env(chrome: &PathBuf, env: &[(&str, &str)]) -> Self {
-        Self::start_all(chrome, "parity", &json!({ "devTools": true }), false, env).await
+        Self::start_all(chrome, "parity", &json!({ "devTools": true }), false, env, &[]).await
     }
 
     /// With sign-in: the service's one provider is the fixture provider (never a real vault) over
@@ -76,7 +84,7 @@ impl Lane {
     /// loopback fixture server. A sign-up saves its new login in the same file;
     /// [`Lane::provider_asked`] counts what was asked.
     async fn start_signing(chrome: &PathBuf, guardrails: &str, more: &Value) -> Self {
-        Self::start_all(chrome, guardrails, more, true, &[]).await
+        Self::start_all(chrome, guardrails, more, true, &[], &[]).await
     }
 
     async fn start_all(
@@ -85,6 +93,7 @@ impl Lane {
         more: &Value,
         signing: bool,
         env: &[(&str, &str)],
+        chrome_args: &[&str],
     ) -> Self {
         let fixtures = FixtureServer::start().unwrap();
         let rt = Runtime::new();
@@ -125,7 +134,7 @@ impl Lane {
                 .unwrap();
             rt.adopt(child)
         });
-        let browser = cdp_extension::launch_chrome(chrome).await;
+        let browser = cdp_extension::launch_chrome_with(chrome, chrome_args).await;
         let auth = format!("Bearer {}", svc.endpoint.token);
         let port = svc.endpoint.port;
         let stream = tokio::task::block_in_place(|| upgrade(port, &[("Authorization", &auth)], "/bridge").1)
@@ -1605,6 +1614,233 @@ async fn screenshots_and_snapshots_are_saved_as_files_at_the_size_asked() {
     assert!(detached.contains("detached so the site sees an ordinary tab"), "{detached}");
     assert!(!plain.exists());
     assert_eq!(scrolled().await, at);
+    lane.finish().await;
+}
+
+/// A PNG's pixels as RGB, any colour type Chrome or the mask writes.
+fn rgb_of(bytes: &[u8]) -> (u32, u32, Vec<[u8; 3]>) {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let samples = info.color_type.samples();
+    let px = buf[..info.buffer_size()]
+        .chunks(samples)
+        .map(|p| match p {
+            [g] | [g, _] => [*g, *g, *g],
+            [r, g, b, ..] => [*r, *g, *b],
+            _ => unreachable!(),
+        })
+        .collect();
+    (info.width, info.height, px)
+}
+
+/// Pixels with any trace of the magenta canaries: red and blue both clearly above green. Nothing else
+/// on the mask fixture has that hue (its greys, black, white and the cyan copy do not).
+fn magenta(px: &[[u8; 3]]) -> usize {
+    px.iter()
+        .filter(|[r, g, b]| i32::from(*r) - i32::from(*g) > 12 && i32::from(*b) - i32::from(*g) > 12)
+        .count()
+}
+
+/// Pixels of the cyan copy no selector matches.
+fn cyan(px: &[[u8; 3]]) -> usize {
+    px.iter().filter(|[r, g, b]| *r < 60 && *g > 200 && *b > 200).count()
+}
+
+/// The magenta canaries' selectors on `/engine/mask`, and how many elements each matches: three
+/// inputs and a card in each of the two frames, then one of each other kind.
+const CANARIES: [&str; 8] =
+    [".card", ".holder", "#over", "#after", ".card-in-shadow", "#slotted", "#far", ".bar-card"];
+const MATCHED: [u64; 8] = [5, 1, 1, 1, 1, 1, 1, 1];
+
+/// SR-95, L3: masks. On a page of magenta canaries made up for the test (repeated inputs holding one
+/// number, text whose shadow and outline reach past its box, overflowing text, a `::after`, an open
+/// shadow root, a slotted child, a same-site and a cross-site frame, one below the fold and one in a
+/// fixed bar), a masked picture holds not one magenta pixel: of the view, scrolled, of the full page,
+/// of one element, inline and as a file, while the unmasked picture shows them. The cyan copy of the
+/// number that no selector names is pictured as it was. A page that will not hold still (moving,
+/// replaced, moved and back between frames, animated) or cannot be measured (a filter, a frame that
+/// is not a website or is turned, a positioned `::after`, too large) is refused with no file written,
+/// an existing one left as it was, and no canary or selector in the refusal. `scale` 1 pictures an
+/// agent's page; 1.5 a tab of the owner's on a screen of that scale, attached.
+async fn masks_hide_every_match_and_nothing_else(lane: &Lane, scale: f64) {
+    let dir = tempfile::tempdir().unwrap();
+    let agents = (scale - 1.0).abs() < f64::EPSILON;
+    let open = async |variant: &str| {
+        let path = format!("/engine/mask{variant}");
+        let (a, tab) = if agents {
+            (lane.open("a", &path).await, lane.ext.last_window_tab())
+        } else {
+            (String::new(), lane.ext.open_owner_tab(&lane.fixtures.url(&path)).await)
+        };
+        assert!(
+            lane.until(Duration::from_secs(15), async || lane.ext.eval(tab, "window.framesIn").await
+                == json!(2))
+                .await,
+            "both frames load"
+        );
+        if agents {
+            return (a, tab);
+        }
+        let attached = lane.ok("attach", json!({ "tabId": tab.to_string() }), "a").await;
+        (attached["pageId"].as_str().unwrap().to_owned(), tab)
+    };
+    let (a, tab) = open("").await;
+    let dpr = lane.ext.eval(tab, "devicePixelRatio").await;
+    assert!(dpr.as_f64().is_some_and(|d| (d - scale).abs() < 1e-3), "devicePixelRatio {dpr}, not {scale}");
+    let view = async || lane.ext.eval(tab, "[innerWidth, innerHeight, devicePixelRatio]").await;
+    let usual = view().await;
+    let shot = async |page: &str, method: &str, args: Value| {
+        let mut args = args;
+        args["pageId"] = json!(page);
+        lane.call(method, args, "a").await
+    };
+    let pixels = |out: &Value| {
+        let data = out["data"].as_str().unwrap_or_else(|| panic!("no picture: {out}"));
+        rgb_of(&base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data).unwrap())
+    };
+    let all = json!(CANARIES);
+
+    // The unmasked picture shows the canaries and the copy.
+    let (w, h, plain) = pixels(&shot(&a, "screenshot", json!({ "format": "png" })).await.unwrap());
+    let copy = cyan(&plain);
+    assert!(
+        magenta(&plain) > 2000 && copy > 200,
+        "control {w}x{h}: {} magenta, {copy} cyan",
+        magenta(&plain)
+    );
+
+    // The view, inline: the same size, no magenta, the copy kept, and the counts.
+    let out = shot(&a, "screenshot_masked", json!({ "mask": all })).await.unwrap();
+    assert_eq!(out["masked"], json!(MATCHED), "{}", out["masked"]);
+    assert_eq!(out["mimeType"], json!("image/png"));
+    let (mw, mh, masked) = pixels(&out);
+    assert_eq!((mw, mh), (w, h));
+    assert_eq!(magenta(&masked), 0, "view at {scale}");
+    assert!(cyan(&masked) * 100 >= copy * 95, "the copy: {} of {copy}", cyan(&masked));
+
+    // Only what is named is hidden: with the cards alone, the other canaries stay, and so does the copy.
+    let (_, _, cards) = pixels(&shot(&a, "screenshot_masked", json!({ "mask": [".card"] })).await.unwrap());
+    assert!(magenta(&cards) > 500 && magenta(&cards) < magenta(&plain), "{}", magenta(&cards));
+    assert!(cyan(&cards) * 100 >= copy * 95);
+
+    // Scrolled to the bottom: the far canary and the fixed bar.
+    lane.ext.eval(tab, "scrollTo(0, document.body.scrollHeight)").await;
+    let (_, _, bottom) = pixels(&shot(&a, "screenshot", json!({ "format": "png" })).await.unwrap());
+    assert!(magenta(&bottom) > 100, "control at the bottom: {}", magenta(&bottom));
+    let (_, _, bottom) = pixels(&shot(&a, "screenshot_masked", json!({ "mask": all })).await.unwrap());
+    assert_eq!(magenta(&bottom), 0, "scrolled at {scale}");
+    lane.ext.eval(tab, "scrollTo(0, 0)").await;
+
+    // The full page, as a file: taller than the view, nothing magenta, the view put back.
+    let full = dir.path().join("full.png");
+    let out =
+        shot(&a, "screenshot_masked", json!({ "mask": all, "fullPage": true, "path": full })).await.unwrap();
+    assert_eq!(out["masked"], json!(MATCHED), "{out}");
+    let (fw, fh, page) = rgb_of(&std::fs::read(&full).unwrap());
+    assert!(fh > 2400 && (&out["width"], &out["height"]) == (&json!(fw), &json!(fh)), "{fw}x{fh}: {out}");
+    assert_eq!(magenta(&page), 0, "full page at {scale}");
+    // A full page is pictured at scale 1, so the copy has fewer pixels on a scaled screen, and its
+    // edges blend differently there.
+    let expected =
+        f64::from(u32::try_from(copy).unwrap()) * if agents { 0.95 } else { 0.85 / (scale * scale) };
+    let kept = f64::from(u32::try_from(cyan(&page)).unwrap());
+    assert!(kept >= expected, "the copy on the full page: {kept} of {expected}");
+    assert_eq!(view().await, usual, "the view is put back");
+
+    // One element: the section with most canaries, and a frame, each at its size.
+    for selector in ["section", "#cross"] {
+        let out = shot(&a, "screenshot_masked", json!({ "mask": all, "selector": selector })).await.unwrap();
+        let (width, height, part) = pixels(&out);
+        let size = lane
+            .ext
+            .eval(
+                tab,
+                &format!(
+                    "(r => [r.width, r.height])(document.querySelector('{selector}').getBoundingClientRect())"
+                ),
+            )
+            .await;
+        let css_side = |i: usize| size[i].as_f64().unwrap() * scale;
+        assert!(
+            (f64::from(width) - css_side(0)).abs() <= 2.0 && (f64::from(height) - css_side(1)).abs() <= 2.0,
+            "{selector}: {width}x{height} for {size}"
+        );
+        assert_eq!(magenta(&part), 0, "{selector} at {scale}");
+    }
+    // One larger than the view is refused: take the full page.
+    let tall = dir.path().join("tall.png");
+    let e = shot(&a, "screenshot_masked", json!({ "mask": all, "selector": "#tall", "path": tall }))
+        .await
+        .unwrap_err();
+    assert!(e.contains("fits in the view") && e.contains("Nothing was saved"), "{e}");
+    assert!(!tall.exists());
+
+    // Pages the mask refuses. Each leaves no new file, an existing one as it was, and names no canary
+    // or selector.
+    let kept = dir.path().join("kept.png");
+    std::fs::write(&kept, b"old").unwrap();
+    for (variant, args, said) in [
+        ("move", json!({}), "kept changing"),
+        ("replace", json!({}), "kept changing"),
+        ("flip", json!({}), "kept changing"),
+        ("slide", json!({}), "kept changing"),
+        ("filter", json!({}), "filter or reflection"),
+        ("srcdoc", json!({}), "not a website"),
+        ("pseudo", json!({}), "::before or ::after"),
+        ("turned", json!({}), "moved or turned"),
+        ("huge", json!({ "fullPage": true }), "too large to mask"),
+    ] {
+        let (b, _) = open(&format!("?v={variant}")).await;
+        let fresh = dir.path().join(format!("{variant}.png"));
+        for path in [None, Some(&fresh), Some(&kept)] {
+            let mut args = args.clone();
+            args["mask"] = all.clone();
+            if let Some(p) = path {
+                args["path"] = json!(p);
+                args["overwrite"] = json!(true);
+            }
+            let asked = Instant::now();
+            let e = shot(&b, "screenshot_masked", args).await.unwrap_err();
+            assert!(e.contains(said) && e.contains("Nothing was saved or returned"), "{variant}: {e}");
+            assert!(!e.contains("CANARY") && !CANARIES.iter().any(|c| e.contains(c)), "{variant}: {e}");
+            assert!(asked.elapsed() < Duration::from_secs(20), "{variant}: {:?}", asked.elapsed());
+        }
+        assert!(!fresh.exists(), "{variant}: no file");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old", "{variant}: the existing file is as it was");
+        assert_eq!(view().await, usual, "{variant}: the view is put back");
+    }
+    // The huge page's view is masked as any other.
+    let (b, _) = open("?v=huge").await;
+    let (_, _, huge) = pixels(&shot(&b, "screenshot_masked", json!({ "mask": all })).await.unwrap());
+    assert_eq!(magenta(&huge), 0);
+    // A frame that is not read is refused only where the picture shows it: below the fold, not for the
+    // view, but for the full page.
+    let (b, _) = open("?v=below").await;
+    let (_, _, below) = pixels(&shot(&b, "screenshot_masked", json!({ "mask": all })).await.unwrap());
+    assert_eq!(magenta(&below), 0);
+    let e = shot(&b, "screenshot_masked", json!({ "mask": all, "fullPage": true })).await.unwrap_err();
+    assert!(e.contains("not a website"), "{e}");
+    assert_eq!(view().await, usual);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn masks_hide_every_match_and_nothing_else_at_scale_1() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    masks_hide_every_match_and_nothing_else(&lane, 1.0).await;
+    lane.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn masks_hide_every_match_and_nothing_else_at_scale_1_5() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_scaled(&chrome).await;
+    masks_hide_every_match_and_nothing_else(&lane, 1.5).await;
     lane.finish().await;
 }
 

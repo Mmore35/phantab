@@ -14,6 +14,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   cut or unread is said, with how to read it. `find` with `full`, `path`, `textFrom`, `elementsFrom` or
   `snapshot` false is refused, and a find is not the last snapshot a repeat's changes are counted
   from. [89]
+- `mask` on `browser_screenshot`: up to 20 CSS selectors whose matches, in the page, its open shadow
+  roots and its website frames, are painted black before the picture is saved or answered, with the
+  matches of each counted. It hides only what the selectors match and finds no personal data. A
+  masked picture is a PNG, and it is refused with nothing saved, an existing file left as it was,
+  when a box cannot be placed for certain or the page moves while it is pictured. A service that
+  predates masks refuses the call rather than taking an unmasked picture.
 
 ### Changed
 - A repeat snapshot compares control lines whole, place included: a control that moved shows at its

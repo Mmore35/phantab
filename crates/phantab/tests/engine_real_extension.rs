@@ -178,6 +178,47 @@ async fn ok(svc: &Service, method: &str, args: Value) -> Value {
     }
 }
 
+/// SR-95, L4: a masked picture through the real bridge, of the mask fixture's canaries, a card in a
+/// cross-site (out-of-process) frame among them. The first try comes right after the page opens, when
+/// Chrome has handed back a frame drawn before the page's layout (SR-95 waits for drawn frames). Every
+/// try holds no magenta pixel; the frames load in time for one to count both frames' cards.
+async fn masked_through_the_bridge(svc: &Service, fixtures: &FixtureServer) {
+    let opened = ok(svc, "open", json!({ "url": fixtures.url("/engine/mask") })).await;
+    let page = opened["pageId"].as_str().unwrap().to_owned();
+    let canaries =
+        [".card", ".holder", "#over", "#after", ".card-in-shadow", "#slotted", "#far", ".bar-card"];
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let shot =
+            ok(svc, "screenshot_masked", json!({ "pageId": page, "format": "png", "mask": canaries })).await;
+        let png = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            shot["data"].as_str().unwrap(),
+        )
+        .unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        let magenta = buf[..info.buffer_size()]
+            .chunks(info.color_type.samples())
+            .filter(|p| {
+                p.len() >= 3
+                    && i32::from(p[0]) - i32::from(p[1]) > 12
+                    && i32::from(p[2]) - i32::from(p[1]) > 12
+            })
+            .count();
+        assert_eq!(magenta, 0, "a masked canary showed through the bridge: {}", shot["masked"]);
+        if shot["masked"] == json!([5, 1, 1, 1, 1, 1, 1, 1]) {
+            break;
+        }
+        assert!(Instant::now() < until, "both frames' cards were never counted: {}", shot["masked"]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    ok(svc, "close", json!({ "pageId": page })).await;
+}
+
 /// Chrome's own `windowState` for the window holding the page at `url`.
 async fn window_state_of(browser: &Browser, url: &str) -> String {
     let targets = browser.connection().send(None, "Target.getTargets", json!({})).await.unwrap();
@@ -453,6 +494,7 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
     let act_ms = ms(t);
     let shot = ok(&svc, "screenshot", json!({ "pageId": page })).await;
     assert!(shot["data"].as_str().unwrap().starts_with("/9j/"), "a hidden window still paints");
+    masked_through_the_bridge(&svc, &fixtures).await;
 
     let t = Instant::now();
     let shown = ok(&svc, "show", json!({ "pageId": page })).await;

@@ -236,6 +236,22 @@ usually no picture at all: phantab detaches from the tab while you have it (belo
 yourself, `browser_show` with `release: true` gives you the tab for good: it stays open as your
 ordinary tab and leaves the agent's list.
 
+A screenshot can hide parts of the page: `mask` takes up to 20 CSS selectors, and every element they
+match (in the page, its open shadow roots and each website frame the picture shows) is painted
+opaque black in the picture before it is saved or answered. The page itself is not changed, and the
+answer counts the matches of each selector without repeating it. Know what it is not:
+
+- It hides what the selectors match and nothing else. It finds no personal data: the same card
+  number shown again where no selector matches is in the picture.
+- It covers pixels only. `browser_snapshot`, and the developer tools when on, still read what a mask
+  hides; a mask is not access control.
+- It refuses, saving and answering nothing (an existing file is left as it was), whenever it cannot
+  place every box for certain: a selector that matches nothing, a page that moves while it is
+  pictured or is not being drawn, a frame in the picture that is not a website (`about:blank`, `srcdoc`) or is turned, a
+  filter or reflection, a pinch zoom, a page too large, or a `selector` element larger than the view. It promises
+  nothing on a page written to defeat it.
+- A masked picture is a PNG.
+
 `browser_act` does what a person does on a page: click, fill, select, press a key or a combination
 (`Control+A`), type, scroll, hover (a menu that opens on hover), drag (a sortable list, HTML5 drag and drop included), upload a file
 from your computer into a file input, answer the page's next dialog (`["dialog", "accept"]`, with a

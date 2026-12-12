@@ -32,6 +32,8 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("engine/hover", include_str!("../fixtures/engine/hover.html")),
     ("engine/late-data", include_str!("../fixtures/engine/late-data.html")),
     ("engine/login", include_str!("../fixtures/engine/login.html")),
+    ("engine/mask", include_str!("../fixtures/engine/mask.html")),
+    ("engine/mask-frame", include_str!("../fixtures/engine/mask-frame.html")),
     ("engine/measure", include_str!("../fixtures/engine/measure.html")),
     ("engine/moves", include_str!("../fixtures/engine/moves.html")),
     ("engine/one-frame", include_str!("../fixtures/engine/one-frame.html")),

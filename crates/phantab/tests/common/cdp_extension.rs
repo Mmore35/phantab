@@ -130,12 +130,15 @@ impl Drop for CdpExtension {
 
 /// A headless Chrome on a temporary profile (removed by `Browser::close`).
 pub async fn launch_chrome(executable: &Path) -> Arc<Browser> {
-    let options = LaunchOptions {
-        executable: executable.to_path_buf(),
-        headless: true,
-        user_data_dir: None,
-        args: vec!["--no-first-run".to_owned()],
-    };
+    launch_chrome_with(executable, &[]).await
+}
+
+/// [`launch_chrome`], with `more` switches, such as a screen's device scale.
+pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser> {
+    let mut args = vec!["--no-first-run".to_owned()];
+    args.extend(more.iter().map(|&a| a.to_owned()));
+    let options =
+        LaunchOptions { executable: executable.to_path_buf(), headless: true, user_data_dir: None, args };
     Arc::new(Browser::launch(options).await.expect("headless Chrome starts"))
 }
 

@@ -297,14 +297,29 @@ fn concurrent_tool_calls_each_get_their_own_answer() {
 /// one it cannot parse. A call
 /// whose url ends `?n=<i>` is answered after `(16 - i) * 20` ms, so answers come back in reverse.
 /// Every request is recorded as (connection, request line, whether it carried the token).
+///
+/// [`KeepingService::old`] stands in for a service from before screenshot masks instead: it knows no
+/// `screenshot_masked` and refuses it as a service refuses a method it does not know, and its
+/// `screenshot` ignores a `mask`, as one did, answering [`UNMASKED`] or writing it to `path`.
 struct KeepingService {
     port: u16,
     seen: std::sync::Arc<std::sync::Mutex<Vec<(usize, String, bool)>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// What [`KeepingService::old`]'s screenshot pictures: no mask on it.
+const UNMASKED: &[u8] = b"\x89PNG\r\n\x1a\nUNMASKED-CANARY-PIXELS";
+
 impl KeepingService {
     fn start(token: &str) -> Self {
+        Self::start_as(token, false)
+    }
+
+    fn old(token: &str) -> Self {
+        Self::start_as(token, true)
+    }
+
+    fn start_as(token: &str, old: bool) -> Self {
         use std::sync::atomic::Ordering;
 
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -322,7 +337,7 @@ impl KeepingService {
                     continue;
                 };
                 let (seen, token) = (std::sync::Arc::clone(&seen2), token.clone());
-                std::thread::spawn(move || Self::serve(conn, n, &token, &seen));
+                std::thread::spawn(move || Self::serve(conn, n, &token, &seen, old));
                 n += 1;
             }
         });
@@ -335,6 +350,7 @@ impl KeepingService {
         n: usize,
         token: &str,
         seen: &std::sync::Mutex<Vec<(usize, String, bool)>>,
+        old: bool,
     ) {
         use std::io::Read as _;
 
@@ -368,8 +384,23 @@ impl KeepingService {
             reader.read_exact(&mut body).unwrap();
             seen.lock().unwrap().push((n, request.clone(), authed));
             let target = request.split(' ').nth(1).unwrap_or_default();
+            let mut status = "200 OK";
             let answer = if let Some(nonce) = phantab::hello::nonce_of(target) {
                 json!({ "proof": phantab::hello::proof(token, &nonce).unwrap(), "keep": 120 })
+            } else if old {
+                let call: Value = serde_json::from_slice(&body).unwrap();
+                seen.lock().unwrap().push((
+                    n,
+                    format!("method {}", call["method"].as_str().unwrap_or_default()),
+                    authed,
+                ));
+                match Self::old_answer(&call) {
+                    Ok(result) => json!({ "result": result }),
+                    Err(e) => {
+                        status = "400 Bad Request";
+                        json!({ "error": e })
+                    }
+                }
             } else {
                 let call: Value = serde_json::from_slice(&body).unwrap();
                 let i = call["args"]["url"].as_str().and_then(|u| u.split_once("?n=")).map(|(_, i)| i);
@@ -389,7 +420,7 @@ impl KeepingService {
             };
             let answer = answer.to_string();
             let head = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
                 answer.len()
             );
             if out.write_all(format!("{head}{answer}").as_bytes()).is_err() {
@@ -400,6 +431,40 @@ impl KeepingService {
 
     fn seen(&self) -> Vec<(usize, String, bool)> {
         self.seen.lock().unwrap().clone()
+    }
+
+    /// The methods [`KeepingService::old`] was asked for, in order.
+    fn methods(&self) -> Vec<String> {
+        self.seen().into_iter().filter_map(|r| r.1.strip_prefix("method ").map(str::to_owned)).collect()
+    }
+
+    /// A service from before masks: `screenshot` as it was (the `mask` unread), `open` and `status`, and
+    /// any other method refused as `/rpc` refuses one it does not know.
+    fn old_answer(call: &Value) -> Result<Value, String> {
+        use base64::Engine as _;
+
+        match call["method"].as_str() {
+            Some("open") => Ok(json!({ "pageId": OPENED })),
+            Some("screenshot") => {
+                let args = &call["args"];
+                let Some(path) = args["path"].as_str() else {
+                    let data = base64::engine::general_purpose::STANDARD.encode(UNMASKED);
+                    return Ok(json!({ "data": data, "mimeType": "image/png" }));
+                };
+                let mut open = std::fs::OpenOptions::new();
+                open.write(true);
+                if args["overwrite"] == json!(true) {
+                    open.create(true).truncate(true);
+                } else {
+                    open.create_new(true);
+                }
+                let mut file =
+                    open.open(path).map_err(|e| format!("path: {path} could not be written: {e}."))?;
+                file.write_all(UNMASKED).unwrap();
+                Ok(json!({ "path": path, "bytes": UNMASKED.len(), "mimeType": "image/png" }))
+            }
+            _ => Err("Invalid method or client".to_owned()),
+        }
     }
 }
 
@@ -543,4 +608,74 @@ fn a_refused_playwright_selector_says_it_must_be_css() {
         assert!(text.contains("is not a valid selector"), "{tool}: {text}");
         assert_eq!(text.contains(hint), hinted, "{tool} {arguments}: {text}");
     }
+}
+
+/// SR-95, against a service from before masks (a new MCP server and an old service that still runs): a
+/// screenshot with a mask goes as its own method, which that service refuses before it takes anything,
+/// so no picture comes back and no file is written or replaced, whether inline, to a new path or over
+/// an existing file. The plain method, which that service would take with the mask ignored, is never
+/// tried in its place, and a screenshot without a mask still works there, inline and to a file.
+#[test]
+fn a_masked_screenshot_is_refused_by_a_service_that_predates_masks_and_never_taken_plain() {
+    use base64::Engine as _;
+
+    let rt = Runtime::new();
+    let token = "7d".repeat(32);
+    let service = KeepingService::old(&token);
+    let endpoint = rt.path().join("endpoint.json");
+    let endpoint_json = json!({
+        "port": service.port, "token": token, "pid": 1,
+        "protocol": phantab::paths::SERVICE_PROTOCOL, "source": "fake"
+    });
+    std::fs::write(&endpoint, endpoint_json.to_string()).unwrap();
+    let _unadvertise = Unadvertise(endpoint);
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("kept.png");
+    std::fs::write(&kept, b"the owner's own file").unwrap();
+    let fresh = dir.path().join("fresh.png");
+    let mut mcp = Mcp::start(&rt, &[]);
+    mcp.initialize();
+    let opened = mcp.call(2, "browser_open", &json!({ "url": "https://a.test/" }));
+    assert!(opened["isError"].is_null(), "{opened}");
+    let page = &OPENED[..8];
+    let secret = "#card[data-holder='CANARY-HOLDER']";
+    let shown = |answer: &Value| answer.to_string();
+    for (id, arguments) in [
+        (3, json!({ "pageId": page, "mask": [secret] })),
+        (4, json!({ "pageId": page, "mask": [secret], "format": "png", "fullPage": true })),
+        (5, json!({ "pageId": page, "mask": [secret], "path": fresh })),
+        (6, json!({ "pageId": page, "mask": [secret], "path": kept, "overwrite": true })),
+    ] {
+        let answer = mcp.call(id, "browser_screenshot", &arguments);
+        assert_eq!(answer["isError"], json!(true), "{id}: {answer}");
+        let content = answer["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1, "{id}: {answer}");
+        assert_eq!(
+            content[0]["text"],
+            json!(
+                "This browser service predates screenshot masks: nothing was captured or saved. Restart the browser service when its pages are drained, or take the picture without mask."
+            ),
+            "{id}"
+        );
+        assert!(!shown(&answer).contains("CANARY"), "{id}: the selector is not repeated: {answer}");
+        assert!(!shown(&answer).contains("\"image\""), "{id}: no picture: {answer}");
+    }
+    assert!(!fresh.exists(), "no new file was written");
+    assert_eq!(std::fs::read(&kept).unwrap(), b"the owner's own file", "the existing file was not replaced");
+    let methods = service.methods();
+    assert_eq!(
+        methods,
+        ["open", "screenshot_masked", "screenshot_masked", "screenshot_masked", "screenshot_masked"]
+    );
+
+    // Without a mask that service still takes the picture, inline and to a file.
+    let plain = mcp.call(7, "browser_screenshot", &json!({ "pageId": page }));
+    assert!(plain["isError"].is_null(), "{plain}");
+    assert_eq!(plain["content"][0]["type"], json!("image"), "{plain}");
+    let data = plain["content"][0]["data"].as_str().unwrap();
+    assert_eq!(base64::engine::general_purpose::STANDARD.decode(data).unwrap(), UNMASKED);
+    let saved = mcp.call(8, "browser_screenshot", &json!({ "pageId": page, "path": fresh }));
+    assert!(saved["isError"].is_null(), "{saved}");
+    assert_eq!(std::fs::read(&fresh).unwrap(), UNMASKED);
+    assert_eq!(&service.methods()[5..], ["screenshot", "screenshot"]);
 }

@@ -87,6 +87,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T97 | With `devTools` on, an injected agent saves the owner's cookies or authorization in a trace file (a request's headers, a response's `Set-Cookie`, Chrome's command line naming the profile folder), saves pictures of the page in it, or reads another Chrome stream than its own trace's. | SR-91; the URLs and page timings a trace holds are residual R23 | L1, L3 |
 | T98 | With `devTools` on, an injected agent leaves an emulation on the owner's page (a slowed CPU, an offline network, a false location or user agent), or a trace running after its page closes, so the owner's own browsing is changed or recorded. | SR-91 | L1, L3 |
 | T99 | With `devTools` on, an injected agent uses `browser_emulate`'s location to make a site read a position without the owner's permission. | SR-91 | L3 |
+| T103 | A screenshot asked to hide some elements (`mask`) shows them anyway: saved or answered before the mask is painted, by a service that predates masks and ignores the key, with a box placed wrong (a device scale, a scroll, a frame, a shadow root, an overflow or shadow past the box, a page that moved between measuring and capturing), or with an earlier file overwritten by a picture that was then refused; or the mask is used to read more of the page than its selectors' boxes. | SR-95; a value no selector matches and a page written to defeat the checks are residual R25 | L1, L3, L4 |
 | T88 | With `guardrails` `light` or `full` (phantab only), a page that wants an injected agent's payment, password change or delete to go through unasked shadows the DOM names the sensitive-set check reads (a form field named `querySelector` or `querySelectorAll`), so the check throws and an unreadable page lets the act through. | SR-77; an agent that sets `ownerConfirmed` unasked is residual R3 | L3 |
 
 ### B2 and B3: clients, local processes and the service port
@@ -985,6 +986,69 @@ its anchored words and a test where it must not fire.
   fixture's cookie and token, which the page did send), `emulation_reaches_the_page_and_clears_on_clear_and_close`,
   `a_cpu_slowdown_lengthens_the_load_and_a_trace_ends_at_its_time_limit`,
   `developer_tools_are_off_unless_set`.*
+
+- **SR-95** Screenshot masks (README § Results can be files). `browser_screenshot` with `mask`, 1 to
+  20 CSS selectors of at most 1,000 characters, paints every element they match opaque black in the
+  picture's own pixels before it is saved or answered. The page is not changed. What it is, and what
+  it is not:
+  - It hides what the selectors match, nothing else. It finds no personal data and reads no text or
+    value looking for one: a copy of a value that no selector matches is pictured (residual R25). It
+    covers pixels only: the snapshot and the developer tools still read what it hides. It is not
+    access control.
+  - What it reads: in phantab's isolated world (SR-34), the boxes and computed style of the matches
+    and their descendants, the view's scale, scroll and size, and whether a Web Animation runs; in the
+    main frame and each website frame whose box the picture shows, nothing else. No answer or refusal
+    repeats a selector or a page's words: a selector that matches nothing or does not parse is named by
+    its index, and the answer counts the matches of each (`masked`). A page handed to the owner
+    refuses a mask before anything is read.
+  - A masked picture goes to the service as its own method, `screenshot_masked`, and the plain
+    `screenshot` refuses any `mask` key, null included. A service that predates masks does not know the
+    method, so it refuses before it takes or writes anything; the MCP server says so and never sends the
+    plain method instead. A version check alone would not do: a service started between the check and
+    the call would take the picture and ignore the mask.
+  - It always captures the view, never beyond it, so a box measured in the view is a box in the
+    picture: `fullPage` emulates a view as tall as the page at a device scale of 1 for that picture
+    alone (refused first past 32,768 pixels a side or 40 million pixels), and `selector` scrolls the
+    element into view and cuts it from the painted view (refused when it does not fit). The view is put
+    back afterwards, also on a refusal.
+  - A box is the union of the match's border box, each descendant's box and text range, and the scroll
+    overflow of each that shows its overflow, padded by 2 px plus the largest shadow and outline any of
+    them draws, then placed at the device scale and clipped to its frame. What it cannot place for
+    certain refuses: a `filter` or `-webkit-box-reflect` on, above or in a match or above a frame; a
+    `::before` or `::after` that is positioned, floated or transformed; a pinch zoom; a frame in the
+    picture that is not a website (`about:blank`, `srcdoc`, `data:`, the browser's own), is moved or
+    turned by a transform, sits at a fraction or under a closed shadow root, or does not answer in 3 s;
+    more than 50 frames or 200,000 elements; a picture not the size of the view measured.
+  - It measures, captures, then measures again, with a watcher in between (DOM changes in the document
+    and its open shadow roots, scroll, resize, load, fonts, animations, and each match's box every
+    animation frame). Between the first measurement and the capture the page must draw 2 animation
+    frames, within 2 s, or the picture is refused: Chrome can hand back a frame drawn before the layout
+    it was measured in (seen in a tab just opened in a hidden window, an earlier surface tiled across
+    the view), which no measurement can tell. Only a page whose measurements agree and whose watcher
+    saw nothing is painted; a page that changes in 3 tries is refused. A page written to defeat this is
+    out of scope (R25).
+  - On any refusal nothing is saved or answered: the picture is painted before the file is written,
+    the file is written through SR-88 (an existing one is replaced only with `overwrite`, and is left
+    as it was when the mask refuses), and the decoded pixels are zeroed when dropped. A masked picture
+    is a PNG; JPEG is refused.
+  No CDP method was added. Agent pages are emulated at a device scale of 1 (`recover`), so a scale
+  other than 1 reaches only an owner's attached tab; the lane tests both. *L1: `engine::mask` tests
+  (selector bounds and index-only refusals, boxes painted at the device scale inside their frame, an
+  element cut at its place, a picture of another size or too large refused before it is decoded, two
+  measurements agreeing only when nothing moved);
+  `a_mask_goes_only_by_the_masked_method_and_is_refused_before_anything_is_taken` (`engine/tests.rs`);
+  `a_masked_screenshot_is_refused_by_a_service_that_predates_masks_and_never_taken_plain`
+  (`tests/mcp.rs`: inline, to a new file and over a kept one, with plain pictures still taken); L3:
+  `masks_hide_every_match_and_nothing_else_at_scale_1` and `_at_scale_1_5` (`engine/mask`: canaries in
+  repeated inputs, text shadow and outline, overflow, `::after`, an open shadow root, a slot, a
+  same-site and a cross-site frame, a fixed bar and below the fold, at the view, scrolled, full page and
+  one element; every pixel of canary colour gone and the copy beside it kept; an unmasked copy left
+  showing; moving, replaced, restyled and sliding elements, a filter, a `srcdoc` frame, a positioned
+  `::after`, a turned frame and a page too large each refused inline, to a new file and over a kept
+  one, with nothing written, the kept file unchanged and the view put back); L4:
+  `masked_through_the_bridge` (`engine_real_extension.rs`: the canaries masked through the real
+  extension in its hidden window, the first picture right after the page opens, no canary pixel in
+  any).*
 
 ### Verification hand-off
 - **SR-68** Phantab never solves a verification check. During a check it only reads: the CDP frame
@@ -1885,6 +1949,13 @@ These remain after every requirement holds. The README must say them in plain wo
   only the owner create `v*` tags, and publishing a draft only after reading what built it (SR-54, T101).
   The project's repository has such a ruleset since 2026-12-08: only its admins can create, move or
   delete a `v*` tag. A stolen admin token still passes it, and a fork's own repository has none of it.
+- **R25 What a screenshot mask leaves showing.** A mask hides the boxes of what its selectors match
+  (SR-95). The same value elsewhere on the page, in a closed shadow root, in a frame that is not in
+  the picture's area, or drawn by a page that changes what it draws between phantab's measurements
+  and Chrome's capture in a way the watcher does not see (a canvas, a page written to defeat it) can
+  be pictured, and so can a frame Chrome hands back from before the page drew its current layout
+  despite the frames SR-95 waits for (a Chrome bug). Choosing selectors that match every place a value shows is the caller's part; a page
+  built against the checks is outside what a mask promises.
 
 ## Out of scope
 

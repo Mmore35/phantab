@@ -92,8 +92,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "screenshot",
-            "Capture the assigned page for visual inspection: the view as JPEG unless format is png. fullPage true takes the whole page; selector takes one element, found as browser_act finds one (the main document, then each website frame, open shadow roots included); width and height set the view's size in CSS pixels for this picture alone (390 for a phone), and the view is put back afterwards. On a page handed to the owner (browser_show) the view is their window: fullPage, selector, width and height are refused there until handback, and so is the plain picture while the tab is detached for them. With path, an absolute file path, the image is saved there and the result is the path, its size in bytes and pixels, not the image; an existing file is replaced only with overwrite true, and the folder must exist. A .png path with no format saves PNG. Leave pageId out for the page your last call named.",
-            json!({ "pageId": s(), "path": s(), "overwrite": { "type": "boolean" }, "format": { "type": "string", "enum": ["png", "jpeg"] }, "fullPage": { "type": "boolean" }, "selector": s(), "width": { "type": "integer" }, "height": { "type": "integer" } }),
+            "Capture the assigned page for visual inspection: the view as JPEG unless format is png. fullPage true takes the whole page; selector takes one element, found as browser_act finds one (the main document, then each website frame, open shadow roots included); width and height set the view's size in CSS pixels for this picture alone (390 for a phone), and the view is put back afterwards. On a page handed to the owner (browser_show) the view is their window: fullPage, selector, width and height are refused there until handback, and so is the plain picture while the tab is detached for them. With path, an absolute file path, the image is saved there and the result is the path, its size in bytes and pixels, not the image; an existing file is replaced only with overwrite true, and the folder must exist. A .png path with no format saves PNG. mask, 1 to 20 CSS selectors, paints every element they match (in the main document, its open shadow roots and each website frame the picture shows) opaque black before the picture is saved or returned, and the result counts the matches of each (masked); the page itself is not changed, and the other tools still read what it hides. A mask hides only what its selectors match: it finds no personal data, and a copy of the same value that no selector matches is pictured. A masked picture is PNG, and a masked element must fit in the view. It is refused, with nothing saved or returned, when a selector matches nothing, when the boxes cannot be placed for certain (a filter or reflection, a frame that is not a website or is transformed, a pinch zoom, a page too large) or when the page moves while it is pictured; it promises nothing on a page that redraws itself to defeat it. Leave pageId out for the page your last call named.",
+            json!({ "pageId": s(), "path": s(), "overwrite": { "type": "boolean" }, "format": { "type": "string", "enum": ["png", "jpeg"] }, "fullPage": { "type": "boolean" }, "selector": s(), "width": { "type": "integer" }, "height": { "type": "integer" }, "mask": { "type": "array", "items": s(), "minItems": 1, "maxItems": 20 } }),
             &[],
         ),
         (
@@ -888,9 +888,12 @@ fn result(value: Value) -> CallToolResult {
 /// The failure of a call the service did not answer. A page opened for a sign-in (`url`) stays open,
 /// so its line comes first: the agent is told which it is.
 fn failed(name: &str, message: &str, opened_first: Option<String>) -> CallToolResult {
-    let old = message.contains("Invalid method or client")
-        && (name == "browser_sign_in" || name == "browser_sign_up");
-    let said = if !old {
+    let unknown = message.contains("Invalid method or client");
+    let old = unknown && (name == "browser_sign_in" || name == "browser_sign_up");
+    let said = if unknown && name == MASKED {
+        // SR-95: a service that predates masks does not know their method, so it took nothing.
+        "This browser service predates screenshot masks: nothing was captured or saved. Restart the browser service when its pages are drained, or take the picture without mask."
+    } else if !old {
         message
     } else if name == "browser_sign_up" {
         "This browser service predates browser_sign_up: restart the browser service when its pages are drained."
@@ -901,6 +904,41 @@ fn failed(name: &str, message: &str, opened_first: Option<String>) -> CallToolRe
         Some(line) => failure(&format!("{line}\n{said}")),
         None => failure(said),
     }
+}
+
+/// The name [`failed`] gets for a `browser_screenshot` with a `mask`, which goes to the service as the
+/// `screenshot_masked` method.
+const MASKED: &str = "browser_screenshot mask";
+
+/// Whether a call is a masked picture, the service method it goes to and the name its failure gets.
+/// SR-95: a picture with a mask goes as its own method, never as the plain one. A service that predates
+/// masks refuses that method before it takes anything, where it would take the plain one, ignore the
+/// mask and save or answer the picture unmasked.
+fn wire_of<'a>(
+    method: &'a str,
+    name: &'a str,
+    arguments: Option<&serde_json::Map<String, Value>>,
+) -> (bool, &'a str, &'a str) {
+    if method == "screenshot" && arguments.is_some_and(|a| a.contains_key("mask")) {
+        (true, "screenshot_masked", MASKED)
+    } else {
+        (false, method, name)
+    }
+}
+
+/// Whether a screenshot was saved to a file (its answer is the file, as text), and for a masked picture
+/// answered inline how many each selector matched, taken out of the answer: they go beside the image,
+/// not in it. A saved picture's answer keeps them.
+fn saved_and_counts(method: &str, masked: bool, value: &mut Value) -> (bool, Option<Value>) {
+    let saved = method == "screenshot" && value.get("data").is_none();
+    let counts = if masked && !saved { value.as_object_mut().and_then(|v| v.remove("masked")) } else { None };
+    (saved, counts)
+}
+
+/// A tool's answer, with a masked picture's counts beside it as text.
+fn with_counts(content: Value, counts: Option<Value>) -> CallToolResult {
+    let counts = counts.map(|c| json!({ "type": "text", "text": json!({ "masked": c }).to_string() }));
+    result(json!({ "content": std::iter::once(content).chain(counts).collect::<Vec<_>>() }))
 }
 
 fn failure(message: &str) -> CallToolResult {
@@ -1660,14 +1698,13 @@ impl Server {
         }
         let selector =
             arguments.as_ref().and_then(|a| a.get("selector")).and_then(Value::as_str).map(str::to_owned);
-        let args = arguments.map_or_else(|| json!({}), Value::Object);
-        match rpc(method, args, &self.client, true).await {
+        let (masked, wire, name) = wire_of(method, name, arguments.as_ref());
+        match rpc(wire, arguments.map_or_else(|| json!({}), Value::Object), &self.client, true).await {
             Ok(mut value) => {
                 if method == "status" {
                     mark_stale(&mut value, env!("CARGO_PKG_VERSION"));
                 }
-                // A screenshot saved to a file answers with the file, as text.
-                let saved = method == "screenshot" && value.get("data").is_none();
+                let (saved, counts) = saved_and_counts(method, masked, &mut value);
                 let content = if method == "screenshot" && !saved {
                     image_content(value)
                 } else if reads_on {
@@ -1698,7 +1735,7 @@ impl Server {
                     }
                     json!({ "type": "text", "text": text })
                 };
-                result(json!({ "content": [content] }))
+                with_counts(content, counts)
             }
             // browser_wait and browser_screenshot take a selector too; no other tool's failure gets the hint.
             Err(e) if matches!(method, "wait" | "screenshot") => {

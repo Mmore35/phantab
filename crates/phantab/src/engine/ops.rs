@@ -626,7 +626,13 @@ impl Engine {
     /// `screenshot(owner, {pageId, path, overwrite, format, fullPage, selector, width, height})`. The
     /// refusals come before any argument is read, so every form of it is refused alike. With `path` the
     /// image is saved there (SR-88) and the answer is the file, not the image.
-    pub(crate) async fn screenshot(&self, owner: &str, args: &Value) -> EngineResult {
+    ///
+    /// `masked` is the `screenshot_masked` method, which takes a `mask` as well (SR-95): the elements its
+    /// selectors match are painted over before the picture is saved or answered, and the answer says how
+    /// many each matched (`masked`). The plain method refuses a `mask`, so a picture asked to be masked is
+    /// never taken without; a service that predates masks does not know the masked method, and refuses
+    /// it before it takes anything.
+    pub(crate) async fn screenshot(&self, owner: &str, args: &Value, masked: bool) -> EngineResult {
         let r = self.get(&Self::page_id(args), owner, false)?;
         // An image of a page that showed a password or code back cannot be redacted.
         if self.echo_marked(&r) {
@@ -635,8 +641,15 @@ impl Engine {
         // While a sign-up's new password is on the page, no picture of it (SR-82).
         let held: Arc<dyn SignInRecord> = Arc::clone(&r) as Arc<dyn SignInRecord>;
         crate::signin::before_screenshot(self, &held).await?;
-        let shot = super::files::Shot::of(args)?;
+        let shot = if masked { super::files::Shot::masked(args)? } else { super::files::Shot::of(args)? };
         let target = super::files::Target::of(args)?;
+        // A mask is measured in the page and the view held still for it: not of the owner's window.
+        if masked && r.lock().paused {
+            return Err(EngineError(
+                "mask: the owner holds this page (browser_show); a masked picture of it is taken after handback. Nothing was captured or saved."
+                    .to_owned(),
+            ));
+        }
         // The view of a page the owner holds is his window: no picture resizes it, scrolls it or stretches
         // it, so those are refused before Chrome is asked anything.
         if let Some(named) = shot.moves_view().filter(|_| r.lock().paused) {
@@ -645,7 +658,7 @@ impl Engine {
             )));
         }
         let mime = shot.mime();
-        let data = self
+        let (data, counts) = self
             .cdp(&r, None, |page, signal| {
                 let shot = shot.clone();
                 async move {
@@ -659,7 +672,13 @@ impl Engine {
                 }
             })
             .await?;
-        let Some(target) = target else { return Ok(json!({ "data": data, "mimeType": mime })) };
+        let Some(target) = target else {
+            let mut out = json!({ "data": data, "mimeType": mime });
+            if let Some(counts) = counts {
+                out["masked"] = json!(counts);
+            }
+            return Ok(out);
+        };
         let bytes = super::files::decode(&data)?;
         let size = super::files::image_size(&bytes);
         let mut out = target.write(bytes).await?;
@@ -668,6 +687,9 @@ impl Engine {
             out.insert("height".into(), json!(height));
         }
         out.insert("mimeType".into(), json!(mime));
+        if let Some(counts) = counts {
+            out.insert("masked".into(), json!(counts));
+        }
         Ok(Value::Object(out))
     }
 
