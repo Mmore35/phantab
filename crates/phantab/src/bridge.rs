@@ -1006,7 +1006,7 @@ impl Bridge {
         if self.connected_in(&profile) {
             self.drop_link(&profile, "replaced by a newer bridge connection");
         }
-        let version = hello.get("version").and_then(Value::as_str).map(str::to_owned);
+        let version = hello.get("version").and_then(Value::as_str).map(cut_label);
         let code = hello.get("code").and_then(Value::as_str).map(cut_label);
         lock(&self.state).links.insert(
             Arc::clone(&profile),

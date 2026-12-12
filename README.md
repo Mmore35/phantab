@@ -207,8 +207,9 @@ profile, the extension and the native messaging host are set up. `phantab doctor
 and what is not. Its status names the `version` the service runs; when that is not the client's own,
 `browser_status` adds `serviceStale`, which says how to restart the service. When Chrome runs bridge
 code of another version than the service, which Chrome can keep doing under updated files even across
-its restarts, status adds `staleBridge`: the bridge reloads itself once no agent page is open, and one
-too old to do so is reloaded once at chrome://extensions.
+its restarts, status adds `staleBridge`: the bridge reloads itself once no agent page is open, and when
+the line stays after that (bridge code older than 0.6.3 cannot reload itself), reload "phantab bridge"
+once at chrome://extensions.
 
 The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
 `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`,

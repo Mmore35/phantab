@@ -638,7 +638,9 @@ async fn status_names_a_bridge_running_code_of_another_version() {
     let work = Ext::connect_code(e.bridge(), Some("Profile 2"), ours, Some("0.6.6"), "work").await;
     let stale = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
     assert!(
-        stale.contains("too old to name its version") && stale.contains(&format!("manifest says {ours}")),
+        stale.contains("too old to name its version")
+            && stale.contains(&format!("older than its manifest ({ours})"))
+            && stale.contains("cannot reload itself"),
         "{stale}"
     );
     assert!(stale.contains("chrome://extensions"), "{stale}");
@@ -657,6 +659,14 @@ async fn status_names_a_bridge_running_code_of_another_version() {
     );
 
     drop((usual, work));
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    assert_eq!(e.status_map().get("staleBridge"), None, "a dropped link says nothing of its code");
+    // An older bridge that names no code and whose manifest is older may still reload itself (0.6.3 on):
+    // it is not sent to reload by hand at once, which drops every agent page.
+    let older = Ext::connect_code(e.bridge(), None, "0.6.5", None, "older").await;
+    let said = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
+    assert!(said.contains("manifest says 0.6.5") && said.contains("if this stays after that"), "{said}");
+    drop(older);
     assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
     let _current = Ext::connect_worker(e.bridge(), None, ours, "reloaded").await;
     assert_eq!(e.status_map().get("staleBridge"), None, "{:?}", e.status_map());

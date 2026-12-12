@@ -8,8 +8,8 @@ import { lookQuiet } from './look-quiet.js';
 const HOST = 'dev.phantab.bridge';
 const PROTOCOL = 1; // the service's bridge protocol (docs/ARCHITECTURE.md, Names and constants)
 // The version this code was built as: manifest.json's, a test checks they match. Chrome can keep running
-// an older copy of this worker after the files change, even across its restarts: it then reports the new
-// manifest's version while the old code runs (seen on Chrome 158, code from 0.6.2 under files of 0.6.7).
+// an older copy of this worker after the files change, even across its restarts: getManifest() then names
+// a newer version than the code that runs (Chrome 158 ran the code of 0.6.2 under a manifest of 0.6.5).
 // The hello names this too, and a reload compares it, never getManifest(), so stale code shows itself.
 const CODE_VERSION = '0.6.7';
 const instance = crypto.randomUUID();

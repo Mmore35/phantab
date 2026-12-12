@@ -86,17 +86,24 @@ pub(crate) struct Check {
 
 /// `staleBridge`: what to do when the code Chrome runs for the bridge is not this service's version, or
 /// None when it is. Chrome can keep running an older worker under newer files, across its restarts too
-/// (Chrome 158 ran the worker of 0.6.2 under the files of 0.6.7, so passkeys were refused): the manifest's
-/// version then looks current, and only the code's own (`code`, from bridge 0.6.8) tells.
+/// (Chrome 158 ran the worker of 0.6.2 under files of 0.6.5 and then 0.6.7, so passkeys were refused): the
+/// manifest's version is then newer than the code, and only the code's own (`code`, from bridge 0.6.8)
+/// tells. A bridge that names no code and whose manifest is another version may still reload itself
+/// (0.6.3 to 0.6.7 compare the manifest), so only "if this stays" sends the owner to chrome://extensions:
+/// a reload by hand drops every agent page. One whose manifest already says this version cannot.
 pub(crate) fn stale_bridge(manifest: Option<&str>, code: Option<&str>) -> Option<String> {
+    const RELOAD: &str = "reload \"phantab bridge\" once at chrome://extensions";
     let ours = env!("CARGO_PKG_VERSION");
-    match code {
-        Some(code) if code == ours => None,
-        Some(code) => Some(format!(
-            "Chrome runs phantab bridge code of {code}; this phantab is {ours}. The bridge reloads itself once no agent page is open; if this stays, reload \"phantab bridge\" once at chrome://extensions."
+    match (code, manifest) {
+        (Some(code), _) if code == ours => None,
+        (Some(code), _) => Some(format!(
+            "Chrome runs phantab bridge code of {code}; this phantab is {ours}. The bridge reloads itself once no agent page is open; if this stays after that, {RELOAD}."
         )),
-        None => Some(format!(
-            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); this phantab is {ours}. That code cannot reload itself and a Chrome restart may keep it: reload \"phantab bridge\" once at chrome://extensions.",
+        (None, Some(manifest)) if manifest == ours => Some(format!(
+            "Chrome runs phantab bridge code older than its manifest ({manifest}), too old to name its version; this phantab is {ours}. That code cannot reload itself for this version, and a Chrome restart may keep it: {RELOAD}."
+        )),
+        (None, manifest) => Some(format!(
+            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); this phantab is {ours}. Bridges from 0.6.3 reload themselves once no agent page is open; if this stays after that, {RELOAD}.",
             manifest.unwrap_or("no version")
         )),
     }
@@ -375,6 +382,7 @@ impl Engine {
                     let at = iso_now();
                     let check = Engine::check_mut(&mut st, &profile);
                     check.verified = false;
+                    check.stale_bridge = None;
                     check.link_down = Some((at.clone(), reason.clone()));
                     st.last_disconnect = Some(in_profile(json!({ "at": at, "reason": reason }), &profile));
                     st.records.clone()
