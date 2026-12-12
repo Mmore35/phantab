@@ -89,7 +89,7 @@ pub(crate) struct Check {
 /// (Chrome 158 ran the worker of 0.6.2 under files of 0.6.5 and then 0.6.7, so passkeys were refused): the
 /// manifest's version is then newer than the code, and only the code's own (`code`, from bridge 0.6.8)
 /// tells. A bridge that names no code and whose manifest is another version may still reload itself
-/// (0.6.3 to 0.6.7 compare the manifest), so only "if this stays" sends the owner to chrome://extensions:
+/// (0.6.3 to 0.6.7 compare the manifest), so only "if this stays" sends the owner to `chrome://extensions`:
 /// a reload by hand drops every agent page. One whose manifest already says this version cannot.
 pub(crate) fn stale_bridge(manifest: Option<&str>, code: Option<&str>) -> Option<String> {
     const RELOAD: &str = "reload \"phantab bridge\" once at chrome://extensions";
