@@ -263,6 +263,15 @@ impl Mcp {
         self.call("snapshot", &json!({ "pageId": page }))
     }
 
+    /// Calls that check a fixture rather than measure phantab: left out of the report and of what the task
+    /// read, so the report's numbers stay comparable across changes. `f` starts with nothing read.
+    fn uncounted(&mut self, f: impl FnOnce(&mut Self)) {
+        let (calls, read) = (self.calls.len(), std::mem::take(&mut self.read));
+        f(self);
+        self.calls.truncate(calls);
+        self.read = read;
+    }
+
     fn begin(&mut self, task: &str) {
         task.clone_into(&mut self.task);
         self.read.clear();
@@ -550,15 +559,15 @@ async fn scripted_tasks_cost_and_keep_what_agents_need() {
         // wait reads the main document only, and the row is in a shadow root: read again instead.
         m.snap(&p);
         m.must_have_read(&["Migrate billing exports (done)"]);
-
         // An agent that reloads to check must find the tick kept, not a fresh box to tick again (the post
-        // check below counts one tick). Its own task, so the app's own numbers stay comparable.
-        m.begin("app-reload");
-        m.act(&p, json!({ "action": "reload" }));
-        m.call("wait", &json!({ "pageId": p, "selector": "#task-filter" }));
-        m.act(&p, json!({ "action": "fill", "selector": "#task-filter", "text": "billing exports" }));
-        m.snap(&p);
-        m.must_have_read(&["Migrate billing exports (done)"]);
+        // check below counts one tick). Whole, since a diff of an unchanged page would show nothing.
+        m.uncounted(|m| {
+            m.act(&p, json!({ "action": "reload" }));
+            m.call("wait", &json!({ "pageId": p, "selector": "#task-filter" }));
+            m.act(&p, json!({ "action": "fill", "selector": "#task-filter", "text": "billing exports" }));
+            m.call("snapshot", &json!({ "pageId": p, "full": true }));
+            m.must_have_read(&["Migrate billing exports (done)"]);
+        });
         m.call("close", &json!({ "pageId": p }));
 
         // A five-step checkout: two products with options, a coupon, an address, delivery, payment, review.
@@ -609,6 +618,11 @@ async fn scripted_tasks_cost_and_keep_what_agents_need() {
         m.end();
         report
     });
+    let tasks: Vec<&str> = report["tasks"].as_object().unwrap().keys().map(String::as_str).collect();
+    // "" is the status call before the first task.
+    let mut want: Vec<&str> = std::iter::once("").chain(TASKS.iter().map(|t| t.0)).collect();
+    want.sort_unstable();
+    assert_eq!(tasks, want, "the report holds the six tasks and nothing else");
 
     // End states, from what the pages sent (the task board posts after it repaints, so give it a moment).
     let end = Instant::now() + Duration::from_secs(10);
