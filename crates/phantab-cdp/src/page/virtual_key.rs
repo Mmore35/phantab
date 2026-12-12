@@ -84,20 +84,22 @@ pub enum ArmStep {
     Direct,
 }
 
-/// Why [`Page::arm_passkey`] failed: the step, and what Chrome (or the bridge) answered there. The
-/// error is Chrome's or the bridge's own text, which names a method and never echoes the key.
+/// Why [`Page::arm_passkey`] failed: the step, and what came back there. For every step but
+/// [`ArmStep::Direct`] that is Chrome's or the bridge's own text, which names a method and never echoes
+/// the key; [`ArmStep::Direct`] runs in the page, so its error can be the page's own text. Boxed: a
+/// `CdpError` is large.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("{step:?}: {error}")]
 pub struct ArmError {
     /// The step that failed.
     pub step: ArmStep,
     /// Its error.
-    pub error: CdpError,
+    pub error: Box<CdpError>,
 }
 
 /// Tags an error with the step it came from.
 fn at<T>(step: ArmStep, r: Result<T, CdpError>) -> Result<T, ArmError> {
-    r.map_err(|error| ArmError { step, error })
+    r.map_err(|error| ArmError { step, error: Box::new(error) })
 }
 
 /// What [`Page::arm_passkey`] set up, until it is removed.
@@ -191,7 +193,7 @@ impl VirtualKey {
         if on != json!(true) {
             return Err(ArmError {
                 step: ArmStep::Direct,
-                error: CdpError::Other("the frame's passkey watch is not running".into()),
+                error: Box::new(CdpError::Other("the frame's passkey watch is not running".into())),
             });
         }
         Ok(())

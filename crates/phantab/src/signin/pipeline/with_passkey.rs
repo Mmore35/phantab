@@ -315,9 +315,15 @@ async fn arm_and_press(
 }
 
 /// The wall's word for a step of arming the key that failed: `extension-refused` only for a method the
-/// bridge extension does not relay (an older one, until it reloads), otherwise the step Chrome refused.
-/// The service log keeps Chrome's own answer, which names a method and never the key (SR-93).
+/// bridge extension does not relay (an older one, until it reloads), otherwise the step that failed.
+/// The service log keeps Chrome's or the bridge's own answer, which names a method and never the key
+/// (SR-93); for direct mode, which runs in the page and so could answer with the page's text, only the
+/// step (SR-41).
 fn arm_refused(e: &ArmError) -> &'static str {
+    if e.step == ArmStep::Direct {
+        tracing::warn!("a saved passkey was not armed: the frame's direct mode did not turn on");
+        return "direct-refused";
+    }
     tracing::warn!("a saved passkey was not armed: {e}");
     if e.error.to_string().contains("CDP method not allowed: ") {
         return "extension-refused";
@@ -401,7 +407,7 @@ mod tests {
     use super::arm_refused;
 
     fn refused(step: ArmStep, error: CdpError) -> &'static str {
-        arm_refused(&ArmError { step, error })
+        arm_refused(&ArmError { step, error: Box::new(error) })
     }
 
     #[test]
@@ -412,6 +418,10 @@ mod tests {
         assert_eq!(refused(ArmStep::Key, chrome()), "key-refused");
         assert_eq!(refused(ArmStep::OnLoad, chrome()), "on-load-refused");
         assert_eq!(refused(ArmStep::Direct, chrome()), "direct-refused");
+        // Direct mode runs in the page, so what it throws is the page's: it names nothing.
+        let thrown =
+            CdpError::Evaluation { name: None, message: "CDP method not allowed: x".into(), value: None };
+        assert_eq!(refused(ArmStep::Direct, thrown), "direct-refused");
         let timed_out = CdpError::Timeout { method: "WebAuthn.addCredential".into() };
         assert_eq!(refused(ArmStep::Key, timed_out), "key-refused");
         // What the bridge says of a method off its list, as the service passes it on.
