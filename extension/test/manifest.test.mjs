@@ -122,14 +122,15 @@ test('the CDP allow-list is exact names and bans the dangerous domains', () => {
 });
 
 // The page the service opens to reload the bridge (crates/phantab/src/engine/reload.rs): the same page in
-// the build, loading only our reload.js, which reloads the extension and does nothing else.
-test('reload.html loads only reload.js, which reloads the extension', () => {
+// the build, loading only our reload.js, which reloads the extension, closes its own window and does
+// nothing else.
+test('reload.html loads only reload.js, which reloads the extension and closes its window', () => {
   const page = read('../dist/reload.html');
   assert.equal(page, read('../reload.html'));
   assert.deepEqual([...page.matchAll(/<script\b[^>]*>/g)].map(m => m[0]), ['<script type="module" src="reload.js">']);
   assert.doesNotMatch(page, /https?:|<(link|img|iframe|style)\b/i);
   const js = read('../dist/reload.js');
   assert.match(js, /chrome\.runtime\.reload\(\)/);
-  assert.deepEqual([...js.matchAll(/\bchrome\.[\w.]+/g)].map(m => m[0]), ['chrome.runtime.reload']);
+  assert.deepEqual([...js.matchAll(/\bchrome\.[\w.]+/g)].map(m => m[0]), ['chrome.windows.getCurrent', 'chrome.runtime.reload', 'chrome.windows.remove']);
   assert.doesNotMatch(js, /\bimport\b|fetch\(|postMessage|connectNative/);
 });

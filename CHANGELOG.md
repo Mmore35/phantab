@@ -37,12 +37,18 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   does not come back, and one that comes back on old code are each said as such, in `bridgeUpdate` in
   status for every profile. Developer mode that cannot be read is said as unknown, not as off.
   Developer mode is read where Chrome keeps it for a profile signed in to a Google account that syncs
-  it (`account_values` in Secure Preferences), so a synced profile with it on is not taken for off [91].
+  it (`account_values` in Secure Preferences), so a synced profile with it on is not taken for off.
+  The reload page closes its own hidden window: left to the reload, Chrome 158 shows the New Tab page
+  in it and shows the window on the owner's screen. Should the reload come first, phantab keeps the
+  window hidden and closes it once the new bridge connects. A handover refused for a bridge from before handovers asks no
+  one to reload it: it goes ahead once that profile's agent pages close [91].
 - `phantab update --health` passed while a bridge still ran old code. It now also waits up to 150 s for
   every connected bridge to run the installed build while the service reloads it, and prints JSON with
   `state` `current`, `pending` (a reload not yet made, or a Chrome closed before it) or `error` (exit 1:
   one that will not happen without someone, naming the profile), and each profile's `bridgeUpdate`. A
-  profile with no Chrome open is checked when it next connects [91].
+  profile with no Chrome open is checked when it next connects. For 30 s after the service starts, a
+  profile with no bridge yet is `connecting`, not closed, so health run just after a handover waits for
+  it instead of passing on a bridge it has not seen [91].
 - An open could fail at 15 s with "Page.navigate timed out." though it had 30 s: the command that starts
   a navigation (and a reload or Back/Forward) now has the navigation's own time [90].
 - Tests: the agent cost lane measured Chrome's start as much as phantab: a lane's Chrome had loaded
@@ -50,6 +56,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   its processes. The lane now loads one page first, as a person's running browser has. Its task app
   also forgot a tick on reload, so an agent that reloaded to check ticked the task again; a tick
   now lasts the tab's session [86].
+- Tests: lane 4 upgrades a real bridge of 0.6.2 in a disposable Chrome through the service and
+  `update --health`, with no click, the agent's work kept, and no window shown [91].
 
 ## 0.6.8 (2026-12-12)
 

@@ -887,6 +887,46 @@ async fn a_reload_is_done_when_a_new_worker_runs_this_code() {
     assert!(log.contains("bridge reloaded: Chrome runs this version's code"), "{log}");
 }
 
+/// Chrome 158 shows the New Tab page in the reload page's window, and shows the window, when the reload
+/// runs before the page closes it: the window is kept hidden from its making to the reload's end, then
+/// closed through the new bridge. A tab that shows anything else, or a reload page already closed, is
+/// left alone.
+#[tokio::test]
+async fn a_reload_window_left_with_the_new_tab_page_is_kept_hidden_then_closed() {
+    let ours = env!("CARGO_PKG_VERSION");
+    let (f, ext) = due_reload(&[]).await;
+    let e = &f.engine;
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    assert!(f.windows.calls().contains(&Call::KeepHidden { handle: NativeHandle(7), on: true }));
+    assert!(!f.windows.calls().contains(&Call::KeepHidden { handle: NativeHandle(7), on: false }));
+    drop(ext);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let answer: Handler = Box::new(|op, args| {
+        (op == "tab").then(|| Ok(json!({ "tabId": args["tabId"], "windowId": 3, "url": "chrome://newtab/" })))
+    });
+    let new = Ext::connect_handled(e.bridge(), None, ours, Some(ours), "new", Some(answer)).await;
+    let closed = || new.calls().iter().any(|(op, a)| op == "closeTab" && a["tabId"] == json!(11));
+    assert!(until_true(Duration::from_secs(2), closed).await, "{:?}", new.ops());
+    let released = || f.windows.calls().contains(&Call::KeepHidden { handle: NativeHandle(7), on: false });
+    assert!(until_true(Duration::from_secs(2), released).await, "{:?}", f.windows.calls());
+
+    // The page closed its window itself, or the tab shows something else: nothing is closed.
+    let (f, ext) = due_reload(&[]).await;
+    let e = &f.engine;
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    drop(ext);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let answer: Handler = Box::new(|op, args| {
+        (op == "tab")
+            .then(|| Ok(json!({ "tabId": args["tabId"], "windowId": 3, "url": "https://example.com/" })))
+    });
+    let new = Ext::connect_handled(e.bridge(), None, ours, Some(ours), "new", Some(answer)).await;
+    let released = || f.windows.calls().contains(&Call::KeepHidden { handle: NativeHandle(7), on: false });
+    assert!(until_true(Duration::from_secs(2), released).await, "{:?}", f.windows.calls());
+    assert!(new.ops().contains(&"tab".to_owned()), "{:?}", new.ops());
+    assert!(!new.ops().contains(&"closeTab".to_owned()), "{:?}", new.ops());
+}
+
 /// A bridge that does not connect again after its reload is said as timed out, with the link down, and
 /// what to look at; a call waits no longer than the deadline.
 #[tokio::test]
@@ -908,6 +948,17 @@ async fn a_reload_whose_bridge_never_returns_times_out() {
     // Chrome brings it back, on the old code, from the same worker: the reload never ran.
     let _old = Ext::connect_code(e.bridge(), None, env!("CARGO_PKG_VERSION"), Some("0.6.2"), "old").await;
     assert!(until_true(Duration::from_secs(2), || update_state(e) == "launchFailed").await);
+}
+
+/// Just after the service starts, a profile with no bridge is `connecting`, not `closed`: a bridge comes
+/// back within seconds of a start or a handover, and a health check then must not pass it by as closed.
+#[tokio::test(start_paused = true)]
+async fn a_profile_with_no_bridge_is_connecting_just_after_a_start_then_closed() {
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    assert_eq!(update_state(e), "connecting");
+    tokio::time::advance(super::reload::CONNECTING).await;
+    assert_eq!(update_state(e), "closed");
 }
 
 /// A reload page Chrome does not open is a launch failure, said with Chrome's reason and tried again after

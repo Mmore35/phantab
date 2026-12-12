@@ -94,8 +94,10 @@ getManifest() then names a newer version than the code. The hello names both (`v
 manifest's, and `code`, from 0.6.8); a link whose code is not the service's version, or names none, puts
 `staleBridge` in status, until the link drops, and the code's version in `phantab.log`. The engine then
 reloads the bridge itself (`engine/reload.rs`): it opens the bridge's `reload.html`, a page of the files
-on disk that calls `chrome.runtime.reload()`, in a hidden window with the `createWindow` op every bridge
-version has. Only when Developer mode is on in that profile (Secure Preferences
+on disk that calls `chrome.runtime.reload()` and then closes its own window, in a hidden window with
+the `createWindow` op every bridge version has. Left to the reload, Chrome 158 shows the New Tab page in
+that tab and shows its window, so the engine keeps the window hidden (`keep_hidden`) until the reload
+ends, then closes the tab through the new bridge if it still shows the reload page or the New Tab page. Only when Developer mode is on in that profile (Secure Preferences
 `account_values.extensions.ui.developer_mode` in a profile that syncs it, else
 `extensions.ui.developer_mode`: Chrome turns an unpacked extension off when it reloads with it off), the
 bridge's files are the service's version and hold the page, the profile holds nothing a reload would
@@ -108,7 +110,11 @@ pass, an open or attach in that profile waits for it (`use_profile`) and a hando
 other profiles go on. An open or attach holds the profile (`using`) until it returns, so a reload never
 starts under one. The reload state outlives the link's drop: a handshake from the same worker, from a
 new worker on old code, or none within 60 s are each a failure of their own, and status says them as
-`bridgeUpdate` per profile, which `phantab update --health` reads. The welcome names no version since 0.6.9, so no bridge reloads itself
+`bridgeUpdate` per profile, which `phantab update --health` reads. For `CONNECTING` (30 s) after the
+service starts, a profile with no link is `connecting`, not `closed`: a bridge connects within seconds
+of a start, and health run just after a handover must wait for it. A bridge from before handovers
+(no `handover` op) cannot pass its agent pages on, so the handover is refused until they close, and the
+next service reloads that bridge itself. The welcome names no version since 0.6.9, so no bridge reloads itself
 (0.6.3 to 0.6.8 did when it named another version, and turned themselves off with Developer mode off).
 `SERVICE_PROTOCOL` and `BRIDGE_PROTOCOL` are accepted from `MIN_SERVICE_PROTOCOL` and
 `MIN_BRIDGE_PROTOCOL` up, so the old and new halves of an update keep talking while it settles.

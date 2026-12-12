@@ -185,7 +185,7 @@ impl Engine {
                 }
                 let e = e.to_string();
                 return Err(EngineError(if e.contains("Unknown bridge operation") {
-                    "Handover refused: the phantab bridge extension is older than this service. Reload it at chrome://extensions.".to_owned()
+                    "Handover refused: the phantab bridge code Chrome runs is from before handovers, so its agent pages cannot be passed on. The handover goes ahead once they are closed, and the next service reloads the bridge itself.".to_owned()
                 } else {
                     format!("Handover refused: the extension did not take it ({e}).")
                 }));

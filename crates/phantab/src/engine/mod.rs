@@ -190,6 +190,8 @@ pub struct Engine {
     handed: std::sync::atomic::AtomicBool,
     /// Counts the ends of bridge reloads: what waits on one watches it ([`reload`]).
     reloads: tokio::sync::watch::Sender<u64>,
+    /// When this service started: a bridge connects within seconds of a start ([`reload::CONNECTING`]).
+    started: tokio::time::Instant,
     /// `phantab.log` in the runtime folder: the link's ups and downs and the calls that ran out of time.
     log: crate::event_log::EventLog,
 }
@@ -308,6 +310,7 @@ impl Engine {
             restoring: tokio::sync::watch::channel(false).0,
             handed: std::sync::atomic::AtomicBool::new(false),
             reloads: tokio::sync::watch::channel(0).0,
+            started: tokio::time::Instant::now(),
             log,
         });
         let weak = Arc::downgrade(&engine);

@@ -20,6 +20,12 @@
 //! [`Failure::TimedOut`], or [`Failure::NotReloaded`] when the old worker is still there, and a window
 //! Chrome did not open is [`Failure::Launch`]. Each is kept across the link's drop and said in status
 //! (`bridgeUpdate`), which `phantab update --health` reads.
+//!
+//! The page closes its own window after asking for the reload. When the reload runs first, Chrome 158
+//! does not close the page's tab but shows the New Tab page in it, and shows its window (lane 4's
+//! `an_old_bridge_worker_is_reloaded_to_this_version_with_no_click`). So the engine keeps the window
+//! hidden from its making to the reload's end, then closes it through the new bridge if it is still there
+//! ([`ReloadWindow`]).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -31,7 +37,7 @@ use super::{Engine, State, log_profile};
 use crate::bridge::{self, DevMode, EXTENSION_ID, Profile, USUAL};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::util::{iso_now, uuid_v4};
-use phantab_window::{HideStrategy, TOKEN_PREFIX, WindowSpec};
+use phantab_window::{HideStrategy, NativeHandle, TOKEN_PREFIX, WindowSpec};
 
 /// The page in the bridge's files that reloads it (extension/reload.html).
 pub(crate) const PAGE: &str = "reload.html";
@@ -42,6 +48,10 @@ pub(crate) const TICK: Duration = Duration::from_secs(15);
 /// How long a reload has for the bridge to connect again: the page waits a second, and Chrome starts the
 /// new worker, which connects at once.
 pub(crate) const RECONNECT: Duration = Duration::from_secs(60);
+/// How long after the service starts a profile with no bridge is said as `connecting`, not `closed`: a
+/// bridge reconnects within seconds of a start or a handover, so a health check just after one does not
+/// take a profile whose bridge is on its way back for a closed Chrome.
+pub(crate) const CONNECTING: Duration = Duration::from_secs(30);
 /// The least time before a reload whose window Chrome did not open, or that ran no reload, is tried again.
 const LAUNCH_RETRY: Duration = Duration::from_secs(60);
 /// The least time before a reload that Chrome did not take, or after which the bridge did not come back,
@@ -153,6 +163,14 @@ impl Plan {
     }
 }
 
+/// The window a reload page was opened in: its OS handle, kept hidden until the reload ends, and its tab,
+/// closed then if the page did not close it.
+#[derive(Debug, Default)]
+pub(crate) struct ReloadWindow {
+    handle: Option<NativeHandle>,
+    tab: Option<Value>,
+}
+
 /// Whether the bridge files in `dir` are this version's and hold [`PAGE`].
 fn files_current(dir: &std::path::Path) -> bool {
     let version = std::fs::read(dir.join("manifest.json"))
@@ -254,6 +272,10 @@ impl Engine {
             (_, true, None) => {
                 return json!({ "state": "current", "code": env!("CARGO_PKG_VERSION") });
             }
+            (Reload::Idle, false, _) if self.started.elapsed() < CONNECTING => {
+                let reason = "phantab started moments ago, and a bridge connects within seconds of a start.";
+                return json!({ "state": "connecting", "reason": reason });
+            }
             (Reload::Idle, false, _) => return json!({ "state": "closed" }),
         };
         let mut m = Map::new();
@@ -290,12 +312,12 @@ impl Engine {
                 log_profile(&profile)
             ));
             match self.open_reload_page(&profile).await {
-                Ok(()) => {
+                Ok(window) => {
                     if let Some(engine) = self.arc() {
                         let (profile, at) = (profile.clone(), at.clone());
                         tokio::spawn(async move {
-                            tokio::time::sleep(reconnect).await;
-                            engine.reload_expired(&profile, &at);
+                            engine.watch_reload(&profile, &at, reconnect).await;
+                            engine.close_reload_window(&profile, window).await;
                         });
                     }
                 }
@@ -347,6 +369,47 @@ impl Engine {
         if let Some(plan) = ended {
             self.log.note(&format!("bridge reload{} failed: {}", log_profile(profile), plan.advice()));
             self.reloads.send_modify(|n| *n += 1);
+        }
+    }
+
+    /// Returns when the reload of `profile` reserved at `at` ends: on a new worker's handshake, or at
+    /// `reconnect`, when [`Engine::reload_expired`] ends it.
+    async fn watch_reload(&self, profile: &Profile, at: &str, reconnect: Duration) {
+        let mut changes = self.reloads.subscribe();
+        let end = Instant::now() + reconnect;
+        loop {
+            let reloading = matches!(
+                self.st().checks.get(profile).map(|c| &c.reload),
+                Some(Reload::Reloading { at: a, .. }) if a == at
+            );
+            if !reloading {
+                return;
+            }
+            match tokio::time::timeout_at(end, changes.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => tokio::time::sleep_until(end).await,
+                Err(_) => {
+                    self.reload_expired(profile, at);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Closes the reload page's window if it is still open, its page now Chrome's New Tab page, through the
+    /// bridge that connected after the reload, and stops keeping it hidden. Only a tab that still shows the
+    /// reload page or the New Tab page is closed.
+    async fn close_reload_window(&self, profile: &Profile, window: ReloadWindow) {
+        if let Some(tab) = window.tab.filter(|_| self.bridge().connected_in(profile)) {
+            let shows = self.bridge().op_in(profile, "tab", json!({ "tabId": tab })).await.ok();
+            let url = shows.as_ref().and_then(|t| t["url"].as_str()).unwrap_or("");
+            let ours = url.starts_with("chrome://newtab") || url.contains(&format!("/{PAGE}#{TOKEN_PREFIX}"));
+            if ours && let Err(e) = self.bridge().op_in(profile, "closeTab", json!({ "tabId": tab })).await {
+                tracing::debug!(error = %e, "closing the bridge's reload window");
+            }
+        }
+        if let Some(handle) = window.handle {
+            let _ = self.windows.keep_hidden(handle, false).await;
         }
     }
 
@@ -441,8 +504,9 @@ impl Engine {
         }
     }
 
-    /// Opens [`PAGE`] in a hidden window of `profile`; the page reloads the bridge, which closes it.
-    async fn open_reload_page(&self, profile: &Profile) -> EngineResult<()> {
+    /// Opens [`PAGE`] in a hidden window of `profile`, kept hidden; the page reloads the bridge and closes
+    /// its window.
+    async fn open_reload_page(&self, profile: &Profile) -> EngineResult<ReloadWindow> {
         let token = format!("{TOKEN_PREFIX}{}", uuid_v4().map_err(|e| EngineError(e.to_string()))?);
         let spec = WindowSpec::workspace(token.clone());
         let strategy = self.strategy();
@@ -458,18 +522,32 @@ impl Engine {
             }),
         };
         let made = self.bridge().op_in(profile, "createWindow", args).await;
+        let mut window = ReloadWindow::default();
         if let Some(g) = guard.as_mut() {
-            g.settle().await;
+            window.handle = g.settle().await;
+        }
+        if let Some(handle) = window.handle
+            && let Err(e) = self.windows.keep_hidden(handle, true).await
+        {
+            tracing::debug!(error = %e, "keeping the bridge's reload window hidden");
         }
         // The page may reload the bridge before its answer comes: a dropped link is the reload, and the
         // reconnect or the deadline tells how it went.
         match made {
-            Ok(_) => Ok(()),
+            Ok(made) => {
+                window.tab = made.get("tabId").cloned().filter(|t| !t.is_null());
+                Ok(window)
+            }
             Err(e) if !self.bridge().connected_in(profile) => {
                 tracing::debug!(error = %e, "the bridge dropped while opening its reload page");
-                Ok(())
+                Ok(window)
             }
-            Err(e) => Err(e.into()),
+            Err(e) => {
+                if let Some(handle) = window.handle {
+                    let _ = self.windows.keep_hidden(handle, false).await;
+                }
+                Err(e.into())
+            }
         }
     }
 }

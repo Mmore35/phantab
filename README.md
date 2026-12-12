@@ -213,7 +213,7 @@ no agent page is open in that Chrome profile. Chrome turns an unpacked extension
 with Developer mode off, so phantab reloads it only while Developer mode is on at chrome://extensions
 in that profile; `staleBridge` says when it is off, and turning it on once is all it takes. Status also
 gives each profile's `bridgeUpdate`: `{"state","code","reason"}`, with `state` one of `current`,
-`closed`, `due`, `reloading`, `launchFailed`, `timedOut`, `stillOld`, `oldFiles`, `devModeOff` and
+`closed`, `connecting` (just after the service starts), `due`, `reloading`, `launchFailed`, `timedOut`, `stillOld`, `oldFiles`, `devModeOff` and
 `devModeUnknown`. A reload is done only when a new bridge worker connects running the service's code.
 
 The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
