@@ -337,7 +337,7 @@ or anything from your vault.
 | `not-asked` | The key was armed, but the page did not ask for it, or its ask did not settle, in time. |
 | `not-accepted` | The page asked, and the key did not answer it. |
 | `asked-again` | After the key was offered, the site asked for a passkey again (it turned the key down, or moved on to another passkey ask). |
-| `no-login` | No login is saved for this site, or none matches the `account` named. |
+| `no-login` | No login is saved for this site, or none matches the `account` named. (When this sign-in already used a login, the answer is `other-account`.) |
 | `none-saved` | The login holds no passkey. A passkey saved as a login of its own is not in this one. |
 | `several-saved` | The login holds more than one passkey. |
 | `several-logins` | More than one login matches the site: name one with `account`. |
@@ -345,7 +345,7 @@ or anything from your vault.
 | `key-counts` | The passkey keeps a count above 0: your vault keeps no count, so the site would see it go back. |
 | `key-shape` | A field of the passkey is missing or written another way. |
 | `other-site` | The passkey is for another site. |
-| `other-account` | The login this sign-in already used holds no passkey for this page, or the passkey is another account's. |
+| `other-account` | The login this sign-in already used is not saved for this page, or `account` names another login, or the passkey is another account's. |
 | `vault-cannot-release` | No provider this site may use releases passkeys (a command provider never does). |
 | `vault-locked`, `vault-busy`, `vault-refused`, `ask-first`, `vault-failed` | The vault was locked, busy, refused (a login that asks for the master password again, or a page it will not answer for), asks you first for this site, or failed. |
 
