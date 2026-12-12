@@ -845,6 +845,20 @@ impl Page {
         r.map(Some)
     }
 
+    /// [`Page::frame_element_evaluate`] on `frame`'s element, then on each enclosing frame's element out to
+    /// the main document: the first answer that is not null, or `None` (as for the main frame). For what the
+    /// frames around an element say about it, such as a payment frame's title.
+    pub async fn frame_elements_first(&self, frame: &FrameId, js: &str) -> Result<Option<Value>, CdpError> {
+        let mut current = frame.clone();
+        while let Some(parent) = self.parent_frame(&current) {
+            if let Some(said) = self.frame_element_evaluate(&current, js).await?.filter(|v| !v.is_null()) {
+                return Ok(Some(said));
+            }
+            current = parent;
+        }
+        Ok(None)
+    }
+
     /// The element scrolled into view, then its box in document coordinates, for [`Page::capture`]'s
     /// clip (puppeteer's element screenshot). `None` when it has no box.
     pub async fn element_clip(&self, el: &JsHandle) -> Result<Option<BoundingBox>, CdpError> {

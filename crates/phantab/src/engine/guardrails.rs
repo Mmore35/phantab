@@ -233,8 +233,9 @@ impl Engine {
     }
 
     /// `browser_act`'s follow: [`Self::confirm_first`] for a `click_xy` that presses the element a follow
-    /// snapshot bound, asked of that element itself in its own frame, inside the same CDP call that
-    /// then presses it, so the check and the press are about one element. `ownerConfirmed` waives
+    /// snapshot bound, asked of that element itself in its own frame, then of each `<iframe>` around it
+    /// (a frame titled `PayPal` is a payment, as a plain `click_xy` onto it is), inside the same CDP call
+    /// that then presses it, so the check and the press are about one element. `ownerConfirmed` waives
     /// only this check, never follow's own that the element is still the control the agent saw. A page
     /// that cannot answer lets the act through, as `confirm_first` does.
     ///
@@ -252,7 +253,14 @@ impl Engine {
         }
         let said =
             page.evaluate(el.frame(), SENSITIVE, vec![Arg::Value("node".into()), Arg::Handle(el)]).await;
-        confirmed(r, said.ok().and_then(|v| v.as_str().and_then(kind)))
+        let mut asked = said.ok().and_then(|v| v.as_str().and_then(kind));
+        if asked.is_none() {
+            // Each frame element is the first argument of its own call.
+            let around = format!("(el) => ({SENSITIVE})('node', el)");
+            let said = page.frame_elements_first(el.frame(), &around).await;
+            asked = said.ok().flatten().and_then(|v| v.as_str().and_then(kind));
+        }
+        confirmed(r, asked)
     }
 
     /// `back`, `forward` or `reload` onto an entry Chrome marks `form_submit` is refused ([`RESEND`]). A

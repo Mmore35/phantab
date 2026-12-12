@@ -17,8 +17,8 @@
 // called by the test, each one change: `banner` adds text above everything, `swap` trades the two rows,
 // `recycle` gives row A's node to another booking, `rerender` draws the rows again as new nodes,
 // `rebook` changes the booking around Check in, `disable`, `ariaDisable` and `toggle` change a control's
-// state, `cover` lays an overlay over the page, `spin` keeps Check in moving, `reframe` loads the frame
-// again and `many` adds 300 buttons, more than a snapshot shows. Every mousedown is counted (`downs`, the
+// state, `cover` lays an overlay over the page, `spin` keeps Check in moving, `payframe` titles the frame
+// PayPal, `reframe` loads the frame again and `many` adds 300 buttons, more than a snapshot shows. Every mousedown is counted (`downs`, the
 // frame's in `frameDowns`, and its loads in `frameLoads`), and each press says which control it reached in `#said`.
 (() => {
   const said = document.getElementById('said');
@@ -58,6 +58,7 @@
     toggle: () => { $('#remind').setAttribute('aria-pressed', 'true'); },
     cover: () => document.body.insertAdjacentHTML('beforeend', '<div id="cover" style="position:fixed;inset:0;background:#0003"></div>'),
     spin: () => { let n = 0; setInterval(() => { n = (n + 9) % 270; $('#checkin').style.marginLeft = n + 'px'; }, 4); },
+    payframe: () => { $('#frame').title = 'PayPal'; },
     reframe: () => { const f = $('#frame'); f.src = f.src; },
     many: () => { let h = ''; for (let i = 0; i < 300; i++) h += '<button>Item ' + i + '</button>'; $('#more').innerHTML = h; },
   };

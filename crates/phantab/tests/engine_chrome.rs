@@ -3118,6 +3118,17 @@ async fn a_followed_click_is_checked_on_its_element_and_reaches_into_frames() {
     let pressed = async || presses(&lane, tab).await == (0, 1, "pressed seat. ".to_owned());
     assert!(lane.until(Duration::from_secs(5), pressed).await, "{:?}", presses(&lane, tab).await);
 
+    // The frame around the control is asked about too: a frame titled PayPal is a payment.
+    let snap = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
+    let (token, seat) = (snap["followToken"].as_str().unwrap().to_owned(), point(&snap, "seat", "", 0));
+    lane.ext.eval(tab, "hooks.payframe()").await;
+    let ask = follow_at(&lane, &a, &token, seat, &none).await.unwrap_err();
+    assert!(ask.starts_with("Confirm first: this looks like a payment"), "{ask}");
+    assert_eq!(presses(&lane, tab).await.1, 1, "nothing pressed until the owner confirms");
+    follow_at(&lane, &a, &token, seat, &json!({ "ownerConfirmed": true })).await.unwrap();
+    let pressed = async || presses(&lane, tab).await.1 == 2;
+    assert!(lane.until(Duration::from_secs(5), pressed).await, "{:?}", presses(&lane, tab).await);
+
     let snap = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
     let (token, seat) = (snap["followToken"].as_str().unwrap().to_owned(), point(&snap, "seat", "", 0));
     lane.ext.eval(tab, "hooks.reframe()").await;
@@ -3125,6 +3136,6 @@ async fn a_followed_click_is_checked_on_its_element_and_reaches_into_frames() {
     assert!(lane.until(Duration::from_secs(10), reloaded).await);
     let stale = follow_at(&lane, &a, &token, seat, &none).await.unwrap_err();
     assert!(stale.contains("Nothing was pressed"), "{stale}");
-    assert_eq!(presses(&lane, tab).await.1, 1, "nothing pressed in the new frame document");
+    assert_eq!(presses(&lane, tab).await.1, 2, "nothing pressed in the new frame document");
     lane.finish().await;
 }

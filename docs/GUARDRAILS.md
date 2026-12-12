@@ -195,7 +195,9 @@ tools. The threat model's SR-90 and SR-91 have the details.
 ## Follow (`browser_act` `follow`)
 A followed click (`README.md`) is a `click_xy`, asked about as one, with one difference: the check reads
 the element follow would press, in its own frame, not whatever the main document has at the point, so a
-pay button in a website frame is asked about too (compare § Gaps). `ownerConfirmed` covers it as it
+pay button in a website frame is asked about too (compare § Gaps). Then each `<iframe>` around it is
+read as a plain click onto that frame would be, so a frame titled PayPal, Apple Pay, Google Pay or "pay
+with" is asked about whatever its button says. `ownerConfirmed` covers it as it
 covers any first step, and the check runs after follow found the control and before the press.
 
 What follow holds a control to, and where it stops with nothing pressed:
