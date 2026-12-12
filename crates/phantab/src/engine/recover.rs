@@ -142,6 +142,8 @@ impl Engine {
             st.viewers.retain(|v| v.page != id);
             r
         };
+        // A hand-off's watch ends with its page, at once (`handoff-wait` hears `closed`).
+        Self::end_wake(&r, super::handoff_wake::WakeState::Closed);
         // A trace never outlives its page (THREAT-MODEL SR-91).
         self.drop_trace(id);
         if r.is_isolated() {

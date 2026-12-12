@@ -23,6 +23,11 @@ pub const TITLE_IS: &str = include_str!("title_is.js");
 /// `act`'s select: each `[value, label]` of a `<select>`'s options, or null for any other element, so a
 /// select can be matched by the label a person sees as well as by its value.
 pub const SELECT_OPTIONS: &str = include_str!("select_options.js");
+/// `act`'s select on a searchable combobox (`engine::combobox`): one function, its first argument the
+/// field and its second the question (`count`, `check`, `focus`, `blur`, `value`, `state`, `option`,
+/// `recheck`, `point`, `evidence`). It finds an option list only through the field's own `aria-controls` or
+/// `aria-owns`, and reads only through prototypes (THREAT-MODEL SR-34).
+pub const COMBOBOX: &str = include_str!("combobox.js");
 
 /// What the main frame says about a
 /// verification check. It only reads. It counts the provider response fields by value length and never
@@ -38,6 +43,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("read_frame.js", READ_FRAME),
     ("title_is.js", TITLE_IS),
     ("select_options.js", SELECT_OPTIONS),
+    ("combobox.js", COMBOBOX),
 ];
 
 /// The hardened reads, each `(file, the plain read, phantab's text)`: reads through
@@ -134,6 +140,7 @@ pub(crate) mod tests {
         ("read_frame.js", "04af1a9563386f6db21995e880f435c0ae58a56998f4361bc7be2fb3e769588c"),
         ("title_is.js", "c39aa650861140b8f6eee917025d12e6b423ac10ebf26639a43a5dc43c3abfc9"),
         ("select_options.js", "00a830ec9a4699ccc585f0855d24b786e8e438e7760061384886436e3a6b2d1a"),
+        ("combobox.js", "9e138e3e9329e047ca8ec20894ec2226dfff5aeeddab9541710b713c27792576"),
     ];
 
     /// `(name, SHA-256)` of each `(name, body)`, after checking each body is one expression's text.

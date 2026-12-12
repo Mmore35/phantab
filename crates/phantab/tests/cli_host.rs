@@ -288,23 +288,29 @@ fn version_prints_the_build_and_starts_no_service() {
     assert!(rt.endpoint().is_none(), "--version started a service");
 }
 
-/// The wake command: `check-wait` refuses a malformed token, and otherwise exits 0 on every end, a
-/// service that is down or a token no hand-off holds included, since its exit is what wakes the agent.
-/// It starts no service of its own.
+/// The wake commands: `check-wait` and `handoff-wait` refuse a malformed token, and otherwise exit 0 on
+/// every end, a service that is down or a token no hand-off holds included, since their exit is what wakes
+/// the agent. Neither starts a service of its own.
 #[test]
 fn check_wait_ends_on_every_end_and_starts_no_service() {
     let rt = Runtime::new();
     let token = "ab".repeat(24);
     let (code, _, err) = run(&rt, &["check-wait", "abc"], &[]);
     assert_eq!((code, err.trim()), (1, "check-wait takes the token from a verification's wake command."));
+    let (code, _, err) = run(&rt, &["handoff-wait", "abc"], &[]);
+    assert_eq!((code, err.trim()), (1, "handoff-wait takes the token from a hand-off's wake command."));
     let (code, out, _) = run(&rt, &["check-wait", &token], &[]);
     assert_eq!((code, out.trim()), (0, "verification gone: the browser service is not running"));
-    assert!(rt.endpoint().is_none(), "check-wait started a service");
+    let (code, out, _) = run(&rt, &["handoff-wait", &token], &[]);
+    assert_eq!((code, out.trim()), (0, "handoff gone: the browser service is not running"));
+    assert!(rt.endpoint().is_none(), "a wake command started a service");
 
     assert_eq!(run(&rt, &["doctor"], &[]).0, 0);
     assert!(rt.endpoint().is_some());
     let (code, out, _) = run(&rt, &["check-wait", &token], &[]);
     assert_eq!((code, out.trim()), (0, "verification gone"));
+    let (code, out, _) = run(&rt, &["handoff-wait", &token], &[]);
+    assert_eq!((code, out.trim()), (0, "handoff gone"));
 }
 
 /// sec-agent-5: a plain non-interactive shell, an agent's included, has no terminal, so sign-in-clear

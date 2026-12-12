@@ -20,8 +20,10 @@ keeps it when it rewrites the file.
 
 ## The sensitive set (`light`, `full`)
 A `click`, `click_xy`, a press of Enter or Space (also as the last key of a combination such as
-`Shift+Enter`), a `type` whose text has a line break or a space (it presses Enter or Space), or a drop
-(`drag` checks its `to` element, `drag_xy` its drop point), on a control that reads as one of these:
+`Shift+Enter`), a `type` whose text has a line break or a space (it presses Enter or Space), a drop
+(`drag` checks its `to` element, `drag_xy` its drop point), or a `select` in a searchable combobox
+(the field it clicks and the option it would click, both checked before either is chosen), on a control
+that reads as one of these:
 
 - **a payment or checkout**: pay, place order, complete purchase, buy now, check out, book now, donate,
   confirm and pay; a submit button in a form with a card field (`autocomplete="cc-…"`); a PayPal, Apple
@@ -101,6 +103,9 @@ These are not guardrails. They never refuse what you ask; they keep secrets and 
   copy or ends the page (SR-78 to SR-83).
 - The service listens on loopback only, behind its bearer token; the viewer token is never returned to
   an agent.
+- A hand-off's watch (`browser_show {wakeOn}`, README) only reads the page you hold, for its agent's
+  phrases, and answers `confirm` or `error`; it changes no guardrail. Under `full`, `resume` still
+  waits for your handback after a wake, and the sensitive set still asks for your yes (SR-94).
 - An agent reaches a Chrome profile other than your usual one only if install allows it (by default
   every profile but those you leave out with `phantab install --remove-profile`) and you loaded the
   bridge's copy in that profile yourself. phantab never starts a profile where you did not. It reaches
