@@ -818,7 +818,7 @@ async fn goto_times_out() {
 
 /// A cold Chrome answered an open's `Page.navigate` itself after the per-command limit (15 s in the
 /// engine) while the open had 30 s, and the open failed with "Page.navigate timed out." (2026-12). The
-/// command that starts a navigation, a reload's too, has the navigation's time; one never answered
+/// command that starts a navigation, a reload's and a Back's too, has the navigation's time; one never answered
 /// ends at the navigation's own timeout, with its words.
 #[tokio::test]
 async fn a_navigating_command_has_the_navigation_time() {
@@ -827,7 +827,7 @@ async fn a_navigating_command_has_the_navigation_time() {
     let rig = Rig::new(handler(move |_, m, p| match (m, p["url"].as_str()) {
         ("Page.navigate", Some("https://hang/")) => Some(Reply::Hang),
         ("Page.navigate", _) => Some(Reply::Later(late, json!({"frameId": "MAIN", "loaderId": "L1"}))),
-        ("Page.reload", _) => Some(Reply::Later(late, json!({}))),
+        ("Page.reload" | "Page.navigateToHistoryEntry", _) => Some(Reply::Later(late, json!({}))),
         _ => None,
     }))
     .await;
@@ -857,6 +857,11 @@ async fn a_navigating_command_has_the_navigation_time() {
     let task = tokio::spawn(async move { page.reload(Duration::from_secs(5)).await });
     rig.settle().await;
     loaded("L2", "https://a/");
+    task.await.unwrap().unwrap();
+    let page = rig.page.clone();
+    let task = tokio::spawn(async move { page.go_to_history_entry(1, Duration::from_secs(5)).await });
+    rig.settle().await;
+    loaded("L3", "https://b/");
     task.await.unwrap().unwrap();
     let err = rig.page.goto("https://hang/", Duration::from_secs(1)).await.unwrap_err();
     assert_eq!(err, CdpError::NavigationTimeout(1000));
