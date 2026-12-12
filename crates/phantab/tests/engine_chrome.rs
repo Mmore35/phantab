@@ -1357,8 +1357,9 @@ async fn select_chooses_in_a_searchable_combobox_only_what_it_can_prove() {
     lane.finish().await;
 }
 
-/// With guardrails on, the option a combobox `select` would click is asked about as a click on it would
-/// be, before anything is chosen, and what was typed is removed; the owner's yes chooses it.
+/// With guardrails on, the field a combobox `select` clicks and the option it would click are each asked
+/// about as a click on them would be, before anything is chosen, and what was typed is removed; the
+/// owner's yes chooses it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_combobox_option_is_asked_about_as_a_click_on_it_would_be() {
     const ASK: &str = "Confirm first: this looks like a payment or checkout.";
@@ -1387,6 +1388,18 @@ async fn a_combobox_option_is_asked_about_as_a_click_on_it_would_be() {
     yes["ownerConfirmed"] = json!(true);
     lane.act("a", &page, yes).await.unwrap();
     assert_eq!(shown().await, json!(["Pay now", ""]));
+    // The field itself reads as a payment (its own name is "Donate"), though no option does: asked
+    // about before it is clicked, so nothing is typed and nothing is left to remove.
+    let gift = json!({ "action": "select", "selector": "#gift", "text": "Once" });
+    let asked = lane.act("a", &page, gift.clone()).await.unwrap_err();
+    assert!(asked.starts_with(ASK) && !asked.contains("typed"), "{asked}");
+    let gift_shown =
+        "[document.getElementById('gift-shown').innerText, document.getElementById('gift').value]";
+    assert_eq!(lane.ext.eval(tab, gift_shown).await, json!(["", ""]));
+    let mut yes = gift;
+    yes["ownerConfirmed"] = json!(true);
+    lane.act("a", &page, yes).await.unwrap();
+    assert_eq!(lane.ext.eval(tab, gift_shown).await, json!(["Once", ""]));
     assert_eq!(lane.ext.eval(tab, "window.__submits").await, json!(0));
     lane.finish().await;
 }

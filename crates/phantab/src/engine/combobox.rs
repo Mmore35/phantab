@@ -533,8 +533,8 @@ mod tests {
         assert_eq!(settle(&none, ms(2000)), Next::Refuse(Why::NoList("none".to_owned())));
     }
 
-    /// Chosen is the field emptied of the typed text and showing the label, once more than before or with
-    /// its list closed. Typed text left in the field is never a choice.
+    /// Chosen is the field emptied of the typed text and showing the label once more than just before the
+    /// click. Typed text left in the field, or a list that merely closed, is never a choice.
     #[test]
     fn chosen_needs_the_query_gone_and_the_label_shown_once_more() {
         let shown = |empty, count| Shown { stale: false, empty, count };

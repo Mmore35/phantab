@@ -32,6 +32,7 @@
   <div class="row"><label for="dupid">Source, tied to a shared id</label> <div class="w"><span class="shown" id="dupid-shown"></span><input id="dupid" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
   <div class="row"><label for="links">Next step</label> <div class="w"><span class="shown" id="links-shown"></span><input id="links" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
   <div class="row"><label for="pay">Plan</label> <div class="w"><span class="shown" id="pay-shown"></span><input id="pay" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="gift">Gift</label> <div class="w"><span class="shown" id="gift-shown"></span><input id="gift" role="combobox" aria-label="Donate" aria-expanded="false" autocomplete="off"></div></div>
   <div class="row"><label for="thief">Start date</label> <div class="w"><span class="shown" id="thief-shown"></span><input id="thief" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
   <div class="row"><label for="stale">Department</label> <div class="w"><span class="shown" id="stale-shown"></span><input id="stale" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
   <div class="row"><label for="pre">Prefilled</label> <div class="w"><span class="shown" id="pre-shown"></span><input id="pre" role="combobox" aria-expanded="false" autocomplete="off" value="typed by someone"></div></div>
@@ -115,6 +116,7 @@ combo('wrongref', ['Referral', 'Other'], { untied: true });
 combo('dupid', ['Referral', 'Other'], { listId: 'shared-list' });
 combo('links', ['Plain choice', 'Open help page', 'Send form'], { inline: true, tag: l => l === 'Open help page' ? 'a' : l === 'Send form' ? 'button' : 'div' });
 combo('pay', ['Standard', 'Pay now']);
+combo('gift', ['Monthly', 'Once']);
 combo('thief', ['Monday', 'Tuesday'], { onInput: i => { if (i.value.length >= 2) document.getElementById('notes').focus(); } });
 combo('stale', ['Sales', 'Support'], { onInput: i => { if (!i.dataset.replaced) { const n = i.cloneNode(); n.dataset.replaced = '1'; n.value = i.value; i.replaceWith(n); n.focus(); } } });
 </script>
