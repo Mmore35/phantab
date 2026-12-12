@@ -101,8 +101,9 @@ by hand on that platform at the same head still counts for a job the workflow ca
   which platform and flags you ran it with.
 
 ## Releases
-The extension's `manifest.json` version is the crate's (`Cargo.toml`): a test fails when they differ, and
-the extension reloads itself when a service of another version welcomes it. A change to
+The extension's `manifest.json` version is the crate's (`Cargo.toml`), and `CODE_VERSION` in
+`extension/src/background.ts` is the manifest's: a test fails when they differ, and the extension
+reloads itself when a service of another version than its code welcomes it. A change to
 `SERVICE_PROTOCOL` or `BRIDGE_PROTOCOL` raises the matching `MIN_*_PROTOCOL` (`paths.rs`) only when the
 older peer can no longer work, so an update's old and new halves keep talking while it settles.
 

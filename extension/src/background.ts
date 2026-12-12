@@ -7,6 +7,11 @@ import { lookQuiet } from './look-quiet.js';
 
 const HOST = 'dev.phantab.bridge';
 const PROTOCOL = 1; // the service's bridge protocol (docs/ARCHITECTURE.md, Names and constants)
+// The version this code was built as: manifest.json's, a test checks they match. Chrome can keep running
+// an older copy of this worker after the files change, even across its restarts: getManifest() then names
+// a newer version than the code that runs (Chrome 158 ran the code of 0.6.2 under a manifest of 0.6.5).
+// The hello names this too, and a reload compares it, never getManifest(), so stale code shows itself.
+const CODE_VERSION = '0.6.8';
 const instance = crypto.randomUUID();
 // tabId -> a token for that attach. cleanup detaches only the attachments that existed when it began: a
 // tab Chrome detached meanwhile and the next service attached again has a new token, and is the new one's.
@@ -278,7 +283,7 @@ function connect(): void {
     if (handoverUntil > Date.now()) { keepForHandover().catch(() => {}); retry(true); return; }
     cleanup().catch(() => {}); retry(stable);
   });
-  p.postMessage({ hello: { version: chrome.runtime.getManifest().version, protocol: PROTOCOL, instance, ...(profile ? { profile } : {}) } });
+  p.postMessage({ hello: { version: chrome.runtime.getManifest().version, code: CODE_VERSION, protocol: PROTOCOL, instance, ...(profile ? { profile } : {}) } });
 }
 
 // The link dropped inside a handover: every tab it held waits for the next service.
@@ -317,13 +322,14 @@ async function startCleanup(): Promise<void> {
   await cleanup();
 }
 // Reloads this extension, so Chrome reads the files an updated phantab installed, when a service of another
-// version welcomed it. Only with nothing to lose: a reload drops every debugger session, forgets the
+// version than this code (CODE_VERSION, not the manifest's: the manifest can be newer than the code Chrome
+// runs) welcomed it. Only with nothing to lose: a reload drops every debugger session, forgets the
 // agent windows (chrome.storage.session) and the tabs handed to their owner, whose checks lookQuiet reads.
 // Once per version (chrome.storage.local), so files that were not
 // updated never make it reload again and again.
 async function maybeReload(): Promise<void> {
   const version = reloadFor;
-  if (!version || version === chrome.runtime.getManifest().version) return;
+  if (!version || version === CODE_VERSION) return;
   if (attached.size || temporary.size || handed.size || handoverUntil || Object.keys(await agentWindows()).length) return;
   const { reloadedFor } = await chrome.storage.local.get('reloadedFor');
   if (reloadedFor === version) return;

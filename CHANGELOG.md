@@ -12,6 +12,21 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   also forgot a tick on reload, so an agent that reloaded to check ticked the task again; a tick
   now lasts the tab's session [86].
 
+## 0.6.8 (2026-12-12)
+
+### Fixed
+- Chrome can keep running an older bridge worker under the files an update installed, across its
+  restarts too: Chrome 158 ran the worker of 0.6.2, which predates the self-reload, under the files of
+  0.6.7 while its hello named the manifest's 0.6.5, so every saved passkey was refused
+  (`extension-refused`) and nothing said why. The self-reload of 0.6.3 to 0.6.7 compares the
+  manifest's version, which Chrome can report newer than the code it runs. The bridge now names the
+  version its code was built as (`code` in its hello) and reloads when that is not the service's.
+  `browser_status` says `staleBridge` while Chrome runs bridge code of another version, and
+  `phantab.log` keeps the code's version. Code from before 0.6.3 cannot reload itself: reload the
+  bridge once at chrome://extensions [85].
+- README said the service log keeps Chrome's own answer when a passkey step is refused. The service
+  writes no such line; it no longer says so [85].
+
 ## 0.6.7 (2026-12-12)
 
 ### Fixed
