@@ -72,10 +72,25 @@ test('nothing outside the extension can message it', () => {
   assert.doesNotMatch(sources, /onMessageExternal|onConnectExternal/);
 });
 
-// THREAT-MODEL SR-57: the shipped folder is first-party compiled code and the manifest, nothing else.
-test('the built folder holds only our compiled files, importing only each other', () => {
+test('Chrome gets the ghost at each declared size and the build ships only those PNGs', () => {
+  const icons = sizes => Object.fromEntries(sizes.map(size => [size, `icons/icon-${size}.png`]));
+  assert.deepEqual(manifest.icons, icons([16, 32, 48, 128]));
+  assert.deepEqual(manifest.action.default_icon, icons([16, 20, 24, 32, 40, 48]));
+  const expected = { ...manifest.icons, ...manifest.action.default_icon };
+  const files = readdirSync(new URL('../dist/icons/', import.meta.url)).sort();
+  assert.deepEqual(files.map(name => `icons/${name}`), Object.values(expected).sort());
+  for (const [size, file] of Object.entries(expected)) {
+    const png = readFileSync(new URL(`../dist/${file}`, import.meta.url));
+    assert.equal(png.toString('hex', 0, 8), '89504e470d0a1a0a', file);
+    assert.equal(png.readUInt32BE(16), Number(size), file);
+    assert.equal(png.readUInt32BE(20), Number(size), file);
+  }
+});
+
+// THREAT-MODEL SR-57: the shipped folder holds only first-party code, icons and the manifest.
+test('the built scripts import only each other', () => {
   const files = readdirSync(new URL('../dist/', import.meta.url)).sort();
-  assert.deepEqual(files, ['background.js', 'cdp-methods.js', 'look-for.js', 'look-quiet.js', 'manifest.json']);
+  assert.deepEqual(files, ['background.js', 'cdp-methods.js', 'icons', 'look-for.js', 'look-quiet.js', 'manifest.json']);
   for (const js of files.filter(f => f.endsWith('.js'))) {
     const specifiers = [...read(`../dist/${js}`).matchAll(/\bimport\b[^'"]*['"]([^'"]+)['"]/g)].map(m => m[1]);
     for (const s of specifiers) assert.match(s, /^\.\/[a-z-]+\.js$/, `${js} imports ${s}`);

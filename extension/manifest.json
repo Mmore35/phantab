@@ -8,6 +8,22 @@
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAyQcb4DQoHd5cmBcC+y9JQURuvqDCjvV2Sttx1cn6lfWlb5p7wncdIzStFirYrq7jND3dThqrBxa6gp5z9qnfK7aGmRv0qRmcevyVsIdXl5Xyebx06FmrdCDxu3AbxsC6lKs0F79KE1cGkAYjFr5/Z8L9+WMKfViSiAzm2onOXwFP6LcXLAg5lIo1QKHE/nnhiEnWiJh2fkkeir4ifrNfews4qCmwRx62VkFXi/puo7wPz4OpaHK2z9RyDNC4YED+AcykOtiVvIu4khnYisxc/Y2diK3bhc0Sk9cIR889ktmKqZpphSKJSyIQq0yqI8j6asrjF+USdlM5I6ZOit8FcQIDAQAB",
   "permissions": ["debugger", "tabs", "nativeMessaging", "alarms", "storage", "scripting"],
   "host_permissions": ["<all_urls>"],
-  "action": {"default_title": "phantab bridge: no agent working"},
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "phantab bridge: no agent working",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "20": "icons/icon-20.png",
+      "24": "icons/icon-24.png",
+      "32": "icons/icon-32.png",
+      "40": "icons/icon-40.png",
+      "48": "icons/icon-48.png"
+    }
+  },
   "background": {"service_worker": "background.js", "type": "module"}
 }

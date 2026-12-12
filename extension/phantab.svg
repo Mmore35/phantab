@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="-1 -1 66 66" fill="#00362F" role="img" aria-label="phantab perch P4">
+<path fill="#8DECA7" stroke="#00362F" stroke-width="4" stroke-linejoin="round" d="M5 45C7 26 12 8 25 8C38 8 38 25 61 19Q53 34 42 34Q46 44 33 47L6 54Z"/>
+<ellipse cx="17" cy="25" rx="3.5" ry="6.5" transform="rotate(12 17 25)"/><ellipse cx="27" cy="27" rx="3.6" ry="6.6" transform="rotate(12 27 27)"/>
+<path fill="#FFF2D8" stroke="#00362F" stroke-width="4" stroke-linejoin="round" d="M4 53V42Q4 37 9 37H22Q26 37 29 42L32 46H53Q57 46 57 50V54H4Z"/>
+<path fill="#8DECA7" stroke="#00362F" stroke-width="3.7" d="M30 45C28 35 44 34 46 42C49 48 45 51 41 49Q38 52 35 49Q30 50 30 45Z"/>
+<path fill="none" stroke="#00362F" stroke-width="1.9" stroke-linecap="round" d="M35 49L35 45M41 49L41 45"/>
+</svg>

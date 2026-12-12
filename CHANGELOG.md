@@ -6,6 +6,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Added
+- A mint ghost icon for phantab bridge in Chrome's toolbar and on the extensions page.
+- The browser handoff page shows the same icon in its header and browser tab, and its title names phantab.
 - `find` on `browser_snapshot`, `browser_open` and `browser_act`: phantab searches up to 11 parts of the
   page and answers only the controls whose text or name holds the text asked for (`a|b` for
   several, case ignored) and the text lines that do, those holding its rarer words first, up to 4,000

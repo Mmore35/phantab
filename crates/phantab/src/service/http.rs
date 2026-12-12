@@ -378,4 +378,23 @@ mod tests {
         assert!(page.contains("Return to agent"));
         assert!(page.contains("fetch('/viewer'"));
     }
+
+    // The handoff page carries the bridge's icon inline, since its CSP loads images only from `data:`.
+    // Each copy is the extension's file byte for byte; after a new icon, paste its base64 in again.
+    #[test]
+    fn viewer_shows_the_bridge_icon() {
+        use base64::Engine as _;
+        let page = std::str::from_utf8(VIEWER).unwrap();
+        let inline = |prefix: &str| {
+            let start = page.find(prefix).unwrap_or_else(|| panic!("no {prefix}")) + prefix.len();
+            let len = page[start..].find('"').unwrap();
+            base64::engine::general_purpose::STANDARD.decode(&page[start..start + len]).unwrap()
+        };
+        let favicon = "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"data:image/png;base64,";
+        assert_eq!(inline(favicon), include_bytes!("../../../../extension/icons/icon-32.png"));
+        let logo = "<img id=\"logo\" src=\"data:image/svg+xml;base64,";
+        assert_eq!(inline(logo), include_bytes!("../../../../extension/phantab.svg"));
+        assert!(page.contains("alt=\"phantab\""));
+        assert!(VIEWER_CSP.contains("img-src data:"));
+    }
 }

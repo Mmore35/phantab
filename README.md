@@ -1,5 +1,7 @@
 # phantab
 
+![phantab: Your agent keeps working. You keep browsing. A mint ghost checks off a list in one browser window while a cursor plays a record in another.](docs/images/phantab-banner.png)
+
 **A fast, lightweight MCP browser server for AI agents, using your own signed-in Chrome.**
 
 phantab lets AI agents use **your own signed-in Chrome**, in windows you never see. An agent opens a
@@ -57,7 +59,8 @@ has the test and the recorded runs, so you can run it yourself.
   `chrome.debugger`, and in any other profile where you load the bridge once. There is no copied
   profile, no exported cookies and no remote-debugging port to leave open.
 - **It stays out of your way.** Agent pages open in hidden windows. You keep using Chrome; nothing
-  steals focus. Click the toolbar badge (`PT`) and every tab is taken back from the agents at once.
+  steals focus. The mint ghost in Chrome's toolbar shows `PT` while agents work. Click it to take
+  back every tab at once.
   Chrome's "started debugging this browser" bar can be turned off at install (below).
 - **It is cheap to run.** Every byte a tool returns costs your agent tokens, so phantab returns little:
   `browser_snapshot` gives the page as plain lines, not JSON (a link's target as `href=`), and on a
