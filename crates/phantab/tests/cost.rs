@@ -263,6 +263,15 @@ impl Mcp {
         self.call("snapshot", &json!({ "pageId": page }))
     }
 
+    /// Calls that check a fixture rather than measure phantab: left out of the report and of what the task
+    /// read, so the report's numbers stay comparable across changes. `f` starts with nothing read.
+    fn uncounted(&mut self, f: impl FnOnce(&mut Self)) {
+        let (calls, read) = (self.calls.len(), std::mem::take(&mut self.read));
+        f(self);
+        self.calls.truncate(calls);
+        self.read = read;
+    }
+
     fn begin(&mut self, task: &str) {
         task.clone_into(&mut self.task);
         self.read.clear();
@@ -326,8 +335,9 @@ fn compact_snapshot(text: &str) -> Option<Value> {
 const SINCE: &str = "\nCONTROLS since your last snapshot of this page (";
 
 /// The page as an agent holds it after `changes` (mcp.rs `Shown::since`) to `last`: the new and changed
-/// controls first, so a lookup by text finds them before a line `last` showed, then `last`'s; the text
-/// lines `last` held, then the new ones. What is gone is only counted, so `last`'s lines all stay.
+/// controls first, then `last`'s less those named after `GONE`. When the gone are only counted, the agent
+/// cannot tell which of `last`'s places still hold, so it keeps only the new controls and reads the rest
+/// again. Text is what the agent has read: `last`'s lines, then the new ones.
 fn rebuild(last: &str, changes: &str) -> Option<String> {
     let (head, rest) = changes.split_once(SINCE)?;
     let (_, rest) = rest.split_once('\n')?;
@@ -335,10 +345,20 @@ fn rebuild(last: &str, changes: &str) -> Option<String> {
     let (last_controls, last_text) = last_rest
         .strip_prefix("TEXT:\n")
         .map_or_else(|| last_rest.split_once("\nTEXT:\n"), |t| Some(("", t)))?;
-    let (new, text_new) = rest.split_once("TEXT since your last snapshot of this page (")?;
+    let (listed, text_new) = rest.split_once("TEXT since your last snapshot of this page (")?;
     let (_, text_new) = text_new.split_once("):\n")?;
-    let mut controls: Vec<&str> = new.lines().collect();
-    controls.extend(last_controls.lines());
+    let mut lines = listed.lines();
+    let mut controls: Vec<&str> = lines.by_ref().take_while(|l| !l.starts_with("GONE")).collect();
+    let gone: Vec<&str> = lines.collect();
+    let counted = listed.lines().any(|l| l.starts_with("GONE ") && l.contains(" controls, not listed: "));
+    if !counted {
+        let mut kept: Vec<&str> = last_controls.lines().collect();
+        for g in gone {
+            let at = kept.iter().position(|k| *k == g)?;
+            kept.remove(at);
+        }
+        controls.extend(kept);
+    }
     let mut text: Vec<&str> = last_text.lines().filter(|l| !l.trim().is_empty()).collect();
     text.extend(text_new.lines());
     let mut out = format!("{head}\nCONTROLS\n");
@@ -351,25 +371,37 @@ fn rebuild(last: &str, changes: &str) -> Option<String> {
     Some(out)
 }
 
-/// The changes mcp.rs's `a_repeat_snapshot_shows_what_changed` shows, read back whole.
+/// The changes mcp.rs's `a_repeat_snapshot_shows_what_changed` shows, read back whole: a control named gone
+/// is no longer held, and after a count of controls gone only the new ones are.
 #[test]
 fn a_snapshot_since_reads_back() {
-    let last = "{\"pageId\":\"p\"}\nCONTROLS\n0,0 a \"Nav\" /n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0";
+    let last = "{\"pageId\":\"p\"}\nCONTROLS\n0,0 a \"Nav\" href=/n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0";
     let changes = "{\"pageId\":\"p\"}\n\
-                   CONTROLS since your last snapshot of this page (1 more as before, 1 gone, not repeated)\n\
+                   CONTROLS since your last snapshot of this page (1 more as before, not repeated)\n\
                    1,50 button \"Added\"\n\
+                   GONE\n\
+                   1,50 button \"Add\"\n\
                    TEXT since your last snapshot of this page (1 more lines as before, 1 gone, not repeated):\n\
                    Cart: 1\nThanks";
     let whole = rebuild(last, changes).unwrap();
     assert_eq!(
         whole,
-        "{\"pageId\":\"p\"}\nCONTROLS\n1,50 button \"Added\"\n0,0 a \"Nav\" /n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0\nCart: 1\nThanks"
+        "{\"pageId\":\"p\"}\nCONTROLS\n1,50 button \"Added\"\n0,0 a \"Nav\" href=/n\nTEXT:\nLine 0\nCart: 0\nCart: 1\nThanks"
     );
     assert_eq!(control(&compact_snapshot(&whole).unwrap(), "Added")["y"], 50);
+    let counted = "{\"pageId\":\"p\"}\n\
+                   CONTROLS since your last snapshot of this page (1 more as before, not repeated)\n\
+                   1,60 button \"Added\"\n\
+                   GONE 6 controls, not listed: an x,y from an earlier snapshot may be stale\n\
+                   TEXT since your last snapshot of this page (2 more lines as before, not repeated):\n";
+    let whole = rebuild(last, counted).unwrap();
+    assert_eq!(compact_snapshot(&whole).unwrap()["elements"], json!([{ "x": 1, "y": 60, "text": "Added" }]));
+    let unknown = changes.replace("GONE\n1,50 button \"Add\"", "GONE\n9,9 button \"Never\"");
+    assert_eq!(rebuild(last, &unknown), None);
     assert_eq!(rebuild(last, "{}\nCONTROLS\nTEXT:\n"), None);
 }
 
-/// One control line, `x,y tag#id name=.. "text" href flags`: its x, y and its first standalone quoted
+/// One control line, `x,y tag#id name=.. "text" href=.. flags`: its x, y and its first standalone quoted
 /// string as `text` (a quoted value inside `#..` or `name=..` is skipped whole).
 fn control_line(line: &str) -> Option<Value> {
     let (xy, mut rest) = line.split_once(' ')?;
@@ -409,10 +441,12 @@ fn a_compact_snapshot_reads_back() {
     let shown = "{\"pageId\":\"p\",\"url\":\"http://h/a\",\"title\":\"T\",\"elementsOmitted\":0}\n\
                  FRAMES f1=http://twin:9\n\
                  CONTROLS\n\
-                 3,4 a \"Home\" /a#home\n\
+                 3,4 a \"Home\" href=/a#home\n\
+                 3,8 a \"NW-1\" href=#order-NW-1\n\
+                 3,9 div#order-NW-1 \"NW-1\"\n\
                  10,20 input#email name=email type=email \"Your email\" offscreen\n\
                  1,2 button shadow f1\n\
-                 -5,6 a \"Go \\\"now\\\"\" \"https://x.test/a b\" f1 role=\"tab\"\n\
+                 -5,6 a \"Go \\\"now\\\"\" href=\"https://x.test/a b\" f1 role=\"tab\"\n\
                  TEXT:\n\
                  Line one\nLine \"two\"";
     let snap = compact_snapshot(shown).unwrap();
@@ -420,7 +454,8 @@ fn a_compact_snapshot_reads_back() {
     assert_eq!(snap["text"], "Line one\nLine \"two\"");
     assert_eq!(control(&snap, "Go \"now\"")["x"], -5);
     assert_eq!(control(&snap, "Your email")["y"], 20);
-    assert_eq!(snap["elements"][2], json!({ "x": 1, "y": 2 }));
+    assert_eq!(snap["elements"][4], json!({ "x": 1, "y": 2 }));
+    assert_eq!(control(&snap, "NW-1")["y"], 8);
     let id_quoted = compact_snapshot("{}\nCONTROLS\n7,8 a#\"a b\" name=\"c d\" \"Real\"\nTEXT:\n").unwrap();
     assert_eq!(id_quoted["elements"][0]["text"], "Real");
     assert_eq!(compact_snapshot("{}\nCONTROLS\nTEXT:\nonly text").unwrap()["text"], "only text");
@@ -557,6 +592,15 @@ async fn scripted_tasks_cost_and_keep_what_agents_need() {
         // wait reads the main document only, and the row is in a shadow root: read again instead.
         m.snap(&p);
         m.must_have_read(&["Migrate billing exports (done)"]);
+        // An agent that reloads to check must find the tick kept, not a fresh box to tick again (the post
+        // check below counts one tick). Whole, since a diff of an unchanged page would show nothing.
+        m.uncounted(|m| {
+            m.act(&p, json!({ "action": "reload" }));
+            m.call("wait", &json!({ "pageId": p, "selector": "#task-filter" }));
+            m.act(&p, json!({ "action": "fill", "selector": "#task-filter", "text": "billing exports" }));
+            m.call("snapshot", &json!({ "pageId": p, "full": true }));
+            m.must_have_read(&["Migrate billing exports (done)"]);
+        });
         m.call("close", &json!({ "pageId": p }));
 
         // A five-step checkout: two products with options, a coupon, an address, delivery, payment, review.
@@ -607,6 +651,11 @@ async fn scripted_tasks_cost_and_keep_what_agents_need() {
         m.end();
         report
     });
+    let tasks: Vec<&str> = report["tasks"].as_object().unwrap().keys().map(String::as_str).collect();
+    // "" is the status call before the first task.
+    let mut want: Vec<&str> = std::iter::once("").chain(TASKS.iter().map(|t| t.0)).collect();
+    want.sort_unstable();
+    assert_eq!(tasks, want, "the report holds the six tasks and nothing else");
 
     // End states, from what the pages sent (the task board posts after it repaints, so give it a moment).
     let end = Instant::now() + Duration::from_secs(10);
@@ -687,12 +736,14 @@ async fn hold_a_lane_for_real_agents() {
             .expect("the session cookie is set");
     }
     // A person's browser is already running when an agent opens a page in it; a Chrome started a moment ago
-    // is not: its first page spawns processes, which took 2 to 17 s on a busy Windows machine and as little
-    // as 0.2 s on the next page (climb 2026-12-12-phantab-10x-cheaper-faster, readings 006-007). One page
-    // to the fixture site, closed, so a task's time is the agent's and phantab's, not Chrome's start.
+    // is not: its first page spawns processes, which took seconds on a busy Windows machine where the next
+    // page took a fraction of one. One page to the fixture site, closed, so a task's time is the agent's and
+    // phantab's, not Chrome's start. A warm-up that fails stops the lane: a cold lane must not pass as warm.
     let warm = lane.browser.new_page().await.expect("a warm-up page");
-    let _ = warm.goto(&lane.fixtures.url("/cost/signin"), Duration::from_secs(60)).await;
-    let _ = warm.close().await;
+    warm.goto(&lane.fixtures.url("/cost/signin"), Duration::from_secs(60))
+        .await
+        .expect("the warm-up page loads");
+    warm.close().await.expect("the warm-up page closes");
     let info = json!({
         "bin": env!("CARGO_BIN_EXE_phantab"),
         "runtime": lane.rt.path(),

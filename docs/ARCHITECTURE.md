@@ -87,11 +87,18 @@ whatever was not taken back, as after any dropped link. A call that arrives mean
 to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent sees nothing but a slower
 call.
 
-The extension and the service are one version (a test holds the manifest to the crate). The welcome names
-the service's version; an extension of another version reloads itself once it holds nothing (no attached
-tab, no tab handed to its owner, no agent window, no handover), so Chrome reads the files an update
-installed. It reloads once per version, so files that were not updated do not make it reload again and
-again.
+The extension and the service are one version (a test holds the manifest to the crate, and another holds
+`CODE_VERSION` in `background.ts` to the manifest). The welcome names the service's version; an extension
+whose code is of another version reloads itself once it holds nothing (no attached tab, no tab handed to
+its owner, no agent window, no handover), so Chrome reads the files an update installed. It reloads once
+per version, so files that were not updated do not make it reload again and again. It compares its code's
+version, not the manifest's (0.6.3 to 0.6.7 compared the manifest's): Chrome can keep running an older
+worker under newer files, across its restarts too (Chrome 158 ran the worker of 0.6.2 under a manifest
+of 0.6.5), and getManifest() then names a newer version than the code. The hello names both (`version`,
+the manifest's, and `code`, from 0.6.8); a link whose code is not the service's version puts
+`staleBridge` in status, until the link drops, and the code's version in `phantab.log`. Code from before
+0.6.3 cannot reload itself, nor can a bridge whose manifest already names the service's version without
+naming its code: the owner reloads the bridge once at chrome://extensions.
 `SERVICE_PROTOCOL` and `BRIDGE_PROTOCOL` are accepted from `MIN_SERVICE_PROTOCOL` and
 `MIN_BRIDGE_PROTOCOL` up, so the old and new halves of an update keep talking while it settles.
 
@@ -115,9 +122,9 @@ again.
 ### Keeping results small
 Every byte a tool returns costs the agent tokens, so the MCP surface is built to say little:
 - `browser_snapshot` gives the page as lines, not JSON, and on a repeat only what changed; `full` asks
-  for the whole page again. A repeat lists new and changed controls whole and only counts what went
-  away; a control with an id or a link is the same control wherever it moved, so a page that only
-  shifted reads as unchanged. `find` reads every part of the page and keeps only the controls and text
+  for the whole page again. A repeat compares control lines whole, place included, so a control that
+  moved is new at its new x,y. It names up to 5 controls gone and counts more, saying an earlier x,y may
+  be stale; text lines gone are counted. A repeat that would not be much shorter is the whole page. `find` reads every part of the page and keeps only the controls and text
   lines holding it, ranked: a word is worth more the fewer lines hold it, a line worth under a third
   of the best is left out, and the best lines come first up to 4,000 characters of text and 2,000 of
   controls (a short line brings the lines after it up to the next short one); such a read is

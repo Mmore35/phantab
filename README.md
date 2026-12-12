@@ -205,7 +205,11 @@ argument is `mcp`:
 Run the installer once first (with a Claude Code config, an empty `{}` file will do), so the Chrome
 profile, the extension and the native messaging host are set up. `phantab doctor` says what is set up
 and what is not. Its status names the `version` the service runs; when that is not the client's own,
-`browser_status` adds `serviceStale`, which says how to restart the service.
+`browser_status` adds `serviceStale`, which says how to restart the service. When Chrome runs bridge
+code of another version than the service, which Chrome can keep doing under updated files even across
+its restarts, status adds `staleBridge`: the bridge reloads itself once no agent page is open, and when
+the line stays after that (bridge code older than 0.6.3 cannot reload itself), reload "phantab bridge"
+once at chrome://extensions.
 
 The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
 `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`,
@@ -324,8 +328,7 @@ skips it. An older bridge extension refuses the new `WebAuthn` commands until it
 does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
 
 A passkey wall says why no saved passkey was used, in `passkey`: one fixed word, never the page's text
-or anything from your vault. For a step Chrome refused (the `-refused` words but `direct-refused`), the
-service log keeps Chrome's own answer.
+or anything from your vault.
 
 | `passkey` | Why |
 |---|---|
@@ -337,7 +340,7 @@ service log keeps Chrome's own answer.
 | `page-moved` | The page changed while the sign-in was getting the key. |
 | `no-time` | The call ran out of time first. |
 | `guard` | The sign-in guard stopped this site or account, or its file could not be read. |
-| `extension-refused` | The bridge extension does not relay the `WebAuthn` commands (an older one, until it reloads). |
+| `extension-refused` | The bridge code Chrome runs does not relay the `WebAuthn` commands: code older than 0.6.3. `browser_status` then says `staleBridge`; reload "phantab bridge" once at chrome://extensions. |
 | `webauthn-refused` | Chrome refused, or did not answer, turning on the tab's `WebAuthn` environment (`WebAuthn.enable`). |
 | `authenticator-refused` | Chrome refused, or did not answer, the virtual authenticator that holds the key (`WebAuthn.addVirtualAuthenticator`). |
 | `key-refused` | Chrome refused, or did not answer, the saved passkey itself (`WebAuthn.addCredential`). |

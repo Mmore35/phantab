@@ -49,6 +49,13 @@ test('the manifest keeps the bridge permissions and is generic', () => {
   assert.doesNotMatch(JSON.stringify(rest), /\bhttps?:\/\//i);
 });
 
+// A reload compares this, and the hello names it: a wrong one reloads every worker once, or hides old code.
+test('the worker\'s CODE_VERSION is the manifest\'s version', () => {
+  const found = read('../src/background.ts').match(/^const CODE_VERSION = '([^']+)';$/m);
+  assert.ok(found, 'src/background.ts declares CODE_VERSION on one line');
+  assert.equal(found[1], manifest.version);
+});
+
 test('the built folder is loadable: the worker and the manifest sit side by side', () => {
   assert.deepEqual(JSON.parse(read('../dist/manifest.json')), manifest);
   assert.match(read('../dist/background.js'), /'dev\.phantab\.bridge'/);

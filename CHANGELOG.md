@@ -13,9 +13,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   page. [89]
 
 ### Changed
-- A snapshot after a step counts the controls and text lines that went away instead of listing them
-  again, and a control with an id or a link keeps its place in the diff when the page only moved it:
-  a step that changed one field now reads as one line, not the whole form. [88]
+- A repeat snapshot compares control lines whole, place included: a control that moved shows at its
+  new x,y and as gone from its old one. Up to 5 controls gone are named after `GONE`; more are counted,
+  with word that an earlier x,y may be stale and `full` shows every control where it is now. Text lines
+  gone are counted. A link's target reads `href=..`, so a link to `#part` of the page is not taken for
+  a `#id` [88].
 
 ### Fixed
 - Tests: the agent cost lane measured Chrome's start as much as phantab: a lane's Chrome had loaded
@@ -23,6 +25,21 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   its processes. The lane now loads one page first, as a person's running browser has. Its task app
   also forgot a tick on reload, so an agent that reloaded to check ticked the task again; a tick
   now lasts the tab's session [86].
+
+## 0.6.8 (2026-12-12)
+
+### Fixed
+- Chrome can keep running an older bridge worker under the files an update installed, across its
+  restarts too: Chrome 158 ran the worker of 0.6.2, which predates the self-reload, under the files of
+  0.6.7 while its hello named the manifest's 0.6.5, so every saved passkey was refused
+  (`extension-refused`) and nothing said why. The self-reload of 0.6.3 to 0.6.7 compares the
+  manifest's version, which Chrome can report newer than the code it runs. The bridge now names the
+  version its code was built as (`code` in its hello) and reloads when that is not the service's.
+  `browser_status` says `staleBridge` while Chrome runs bridge code of another version, and
+  `phantab.log` keeps the code's version. Code from before 0.6.3 cannot reload itself: reload the
+  bridge once at chrome://extensions [85].
+- README said the service log keeps Chrome's own answer when a passkey step is refused. The service
+  writes no such line; it no longer says so [85].
 
 ## 0.6.7 (2026-12-12)
 
