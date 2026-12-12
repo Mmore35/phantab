@@ -325,8 +325,9 @@ fn compact_snapshot(text: &str) -> Option<Value> {
 /// How mcp.rs's `Shown::since` starts its control lines.
 const SINCE: &str = "\nCONTROLS since your last snapshot of this page (";
 
-/// The whole snapshot that `changes` (mcp.rs `Shown::since`) makes of `last`: `last`'s controls and text
-/// lines without the gone ones, then the new ones.
+/// The page as an agent holds it after `changes` (mcp.rs `Shown::since`) to `last`: the new and changed
+/// controls first, so a lookup by text finds them before a line `last` showed, then `last`'s; the text
+/// lines `last` held, then the new ones. What is gone is only counted, so `last`'s lines all stay.
 fn rebuild(last: &str, changes: &str) -> Option<String> {
     let (head, rest) = changes.split_once(SINCE)?;
     let (_, rest) = rest.split_once('\n')?;
@@ -334,40 +335,15 @@ fn rebuild(last: &str, changes: &str) -> Option<String> {
     let (last_controls, last_text) = last_rest
         .strip_prefix("TEXT:\n")
         .map_or_else(|| last_rest.split_once("\nTEXT:\n"), |t| Some(("", t)))?;
-    let (sections, text_new) = rest.split_once("TEXT since your last snapshot of this page (")?;
+    let (new, text_new) = rest.split_once("TEXT since your last snapshot of this page (")?;
     let (_, text_new) = text_new.split_once("):\n")?;
-    let (mut new, mut gone, mut text_gone) = (Vec::new(), Vec::new(), Vec::new());
-    let mut into = &mut new;
-    for line in sections.lines() {
-        match line {
-            "GONE" => into = &mut gone,
-            "TEXT GONE" => into = &mut text_gone,
-            l => into.push(l.to_owned()),
-        }
-    }
-    let text_gone: Vec<String> =
-        text_gone.iter().map(|t| serde_json::from_str(t).ok()).collect::<Option<_>>()?;
-    let without = |lines: Vec<&str>, gone: &[String]| -> Vec<String> {
-        let mut gone = gone.to_vec();
-        lines
-            .into_iter()
-            .filter(|l| match gone.iter().position(|g| g == l) {
-                Some(i) => {
-                    gone.remove(i);
-                    false
-                }
-                None => true,
-            })
-            .map(str::to_owned)
-            .collect()
-    };
-    let mut controls = without(last_controls.lines().collect(), &gone);
-    controls.extend(new);
-    let mut text = without(last_text.lines().filter(|l| !l.trim().is_empty()).collect(), &text_gone);
-    text.extend(text_new.lines().map(str::to_owned));
+    let mut controls: Vec<&str> = new.lines().collect();
+    controls.extend(last_controls.lines());
+    let mut text: Vec<&str> = last_text.lines().filter(|l| !l.trim().is_empty()).collect();
+    text.extend(text_new.lines());
     let mut out = format!("{head}\nCONTROLS\n");
     for c in controls {
-        out.push_str(&c);
+        out.push_str(c);
         out.push('\n');
     }
     out.push_str("TEXT:\n");
@@ -380,18 +356,14 @@ fn rebuild(last: &str, changes: &str) -> Option<String> {
 fn a_snapshot_since_reads_back() {
     let last = "{\"pageId\":\"p\"}\nCONTROLS\n0,0 a \"Nav\" /n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0";
     let changes = "{\"pageId\":\"p\"}\n\
-                   CONTROLS since your last snapshot of this page (1 more as before, not repeated)\n\
+                   CONTROLS since your last snapshot of this page (1 more as before, 1 gone, not repeated)\n\
                    1,50 button \"Added\"\n\
-                   GONE\n\
-                   1,50 button \"Add\"\n\
-                   TEXT GONE\n\
-                   \"Cart: 0\"\n\
-                   TEXT since your last snapshot of this page (1 more lines as before, not repeated):\n\
+                   TEXT since your last snapshot of this page (1 more lines as before, 1 gone, not repeated):\n\
                    Cart: 1\nThanks";
     let whole = rebuild(last, changes).unwrap();
     assert_eq!(
         whole,
-        "{\"pageId\":\"p\"}\nCONTROLS\n0,0 a \"Nav\" /n\n1,50 button \"Added\"\nTEXT:\nLine 0\nCart: 1\nThanks"
+        "{\"pageId\":\"p\"}\nCONTROLS\n1,50 button \"Added\"\n0,0 a \"Nav\" /n\n1,50 button \"Add\"\nTEXT:\nLine 0\nCart: 0\nCart: 1\nThanks"
     );
     assert_eq!(control(&compact_snapshot(&whole).unwrap(), "Added")["y"], 50);
     assert_eq!(rebuild(last, "{}\nCONTROLS\nTEXT:\n"), None);

@@ -501,15 +501,17 @@ impl Shown {
     /// Only what changed since `last`, the agent's last snapshot of the same page: a repeat snapshot is
     /// mostly the same controls and text again, which the agent already holds (on the cost tasks a fifth of
     /// all snapshot text, climb 2026-11-10-phantab-2x-cheaper step 4). The head is whole; then the control
-    /// lines that are new or changed, those gone, the text lines gone (each a JSON string), and the new text
-    /// lines last, in page order. A changed line counts as gone and new. `None` when the frames legend
-    /// changed, since every `fN` would mean something else.
+    /// lines that are new or changed, and the new text lines last, in page order. What is gone is only
+    /// counted: listing it was most of a diff after a filter or a page change (climb
+    /// 2026-12-12-phantab-10x-cheaper-faster), and the agent acts on what is there. A control a selector
+    /// reaches ([`placeless`]) that only moved counts as before: its selector still finds it. `None` when the
+    /// frames legend changed, since every `fN` would mean something else.
     fn since(&self, last: &Self) -> Option<String> {
         if self.frames != last.frames {
             return None;
         }
-        let now: Vec<&str> = self.controls.iter().map(String::as_str).collect();
-        let before: Vec<&str> = last.controls.iter().map(String::as_str).collect();
+        let now: Vec<&str> = self.controls.iter().map(|c| placeless(c)).collect();
+        let before: Vec<&str> = last.controls.iter().map(|c| placeless(c)).collect();
         let (new, gone, kept) = changes(&now, &before);
         let lines = |t: &str| -> Vec<String> {
             t.lines().filter(|l| !l.trim().is_empty()).map(str::to_owned).collect()
@@ -518,34 +520,42 @@ impl Shown {
         let now_text: Vec<&str> = now_text.iter().map(String::as_str).collect();
         let before_text: Vec<&str> = before_text.iter().map(String::as_str).collect();
         let (text_new, text_gone, text_kept) = changes(&now_text, &before_text);
+        let counted = |n: usize| if n == 0 { String::new() } else { format!(", {n} gone") };
         let mut out = format!(
-            "{}{}\nCONTROLS since your last snapshot of this page ({kept} more as before, not repeated)\n",
-            self.head, self.frames
+            "{}{}\nCONTROLS since your last snapshot of this page ({kept} more as before{}, not repeated)\n",
+            self.head,
+            self.frames,
+            counted(gone.len())
         );
-        for c in new {
-            out.push_str(c);
-            out.push('\n');
+        // `new` holds keys, the whole line or the line past its place: each is shown whole, in page order.
+        let mut wanted: HashMap<&str, usize> = HashMap::new();
+        for k in new {
+            *wanted.entry(k).or_default() += 1;
         }
-        if !gone.is_empty() {
-            out.push_str("GONE\n");
-            for c in gone {
+        for (c, k) in self.controls.iter().zip(&now) {
+            if let Some(n) = wanted.get_mut(k).filter(|n| **n > 0) {
+                *n -= 1;
                 out.push_str(c);
                 out.push('\n');
             }
         }
-        if !text_gone.is_empty() {
-            out.push_str("TEXT GONE\n");
-            for t in text_gone {
-                let _ = writeln!(out, "{}", Value::String(t.to_owned()));
-            }
-        }
         let _ = writeln!(
             out,
-            "TEXT since your last snapshot of this page ({text_kept} more lines as before, not repeated):"
+            "TEXT since your last snapshot of this page ({text_kept} more lines as before{}, not repeated):",
+            counted(text_gone.len())
         );
         out.push_str(&text_new.join("\n"));
         Some(out)
     }
+}
+
+/// A control line as a diff compares it: past its `x,y` place when a selector reaches it (an id, or a
+/// link's href) and it is in no shadow root, so a control that only moved is the same control; else whole,
+/// since `click_xy` at its place is how the agent reaches it.
+fn placeless(line: &str) -> &str {
+    let Some((_, rest)) = line.split_once(' ') else { return line };
+    let tag = rest.split(' ').next().unwrap_or_default();
+    if (tag.contains('#') || tag == "a") && !line.contains(" shadow") { rest } else { line }
 }
 
 /// `now` against `before`, counting repeats: the lines of `now` that `before` lacks, in order; the lines of
@@ -2000,13 +2010,9 @@ mod tests {
         assert_eq!(
             next.since(&last).unwrap(),
             "{\"pageId\":\"p\"}\n\
-             CONTROLS since your last snapshot of this page (20 more as before, not repeated)\n\
+             CONTROLS since your last snapshot of this page (20 more as before, 1 gone, not repeated)\n\
              1,50 button \"Added\"\n\
-             GONE\n\
-             1,50 button \"Add\"\n\
-             TEXT GONE\n\
-             \"Cart: 0\"\n\
-             TEXT since your last snapshot of this page (20 more lines as before, not repeated):\n\
+             TEXT since your last snapshot of this page (20 more lines as before, 1 gone, not repeated):\n\
              Cart: 1\nThanks"
         );
         let server = Server {
@@ -2084,6 +2090,26 @@ mod tests {
         );
     }
 
+    /// A control a selector reaches that only moved is as before; one in a shadow root, which the agent
+    /// reaches at its place, is shown again where it is now.
+    #[test]
+    fn a_control_that_only_moved_is_as_before_unless_its_place_is_how_it_is_reached() {
+        let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
+        let mut before: Vec<&str> = nav.iter().map(String::as_str).collect();
+        before.extend(["9,100 a \"Shipping\" #shipping", "9,120 button#go \"Go\"", "9,140 input type=checkbox shadow"]);
+        let mut now: Vec<&str> = nav.iter().map(String::as_str).collect();
+        now.extend(["9,300 a \"Shipping\" #shipping", "9,320 button#go \"Go\"", "9,340 input type=checkbox shadow"]);
+        let body = (0..20).map(|i| format!("Line {i}")).collect::<Vec<_>>().join("\n");
+        let (last, next) = (page(&before, &body), page(&now, &body));
+        assert_eq!(
+            next.since(&last).unwrap(),
+            "{\"pageId\":\"p\"}\n\
+             CONTROLS since your last snapshot of this page (22 more as before, 1 gone, not repeated)\n\
+             9,340 input type=checkbox shadow\n\
+             TEXT since your last snapshot of this page (20 more lines as before, not repeated):\n"
+        );
+    }
+
     /// The whole snapshot when the changes are not much shorter, or the frames legend moved.
     #[test]
     fn a_snapshot_that_changed_much_is_whole() {
@@ -2104,7 +2130,7 @@ mod tests {
         let one = page(&["1,1 a \"A\""], "");
         assert_eq!(
             one.since(&same).unwrap(),
-            "{\"pageId\":\"p\"}\nCONTROLS since your last snapshot of this page (1 more as before, not repeated)\nGONE\n1,1 a \"A\"\nTEXT since your last snapshot of this page (0 more lines as before, not repeated):\n",
+            "{\"pageId\":\"p\"}\nCONTROLS since your last snapshot of this page (1 more as before, 1 gone, not repeated)\nTEXT since your last snapshot of this page (0 more lines as before, not repeated):\n",
             "a repeated line counts each time"
         );
     }
