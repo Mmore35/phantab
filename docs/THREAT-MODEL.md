@@ -218,6 +218,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T81 | A link's token leaks (chat history, a proxy log, a referrer) and drives the page. | SR-71, SR-8; the chat is residual R19 | L3 |
 | T82 | A link holder floods the page with input. | SR-8 | L1, L3 |
 | T83 | A wake token leaks (the agent's chat, the process table) and is used to read or drive the page. | SR-72: it reads only the check's state and page id, through the endpoint token's `/rpc` | L1 |
+| T102 | A hand-off's watch (`browser_show {wakeOn}`) leaks what the owner types or sees, reads a site the owner went on to, takes the page back from the owner, or is fooled by a stale, reloaded or forged phrase into waking the agent as if the step were done. | SR-94 | L1, L3 |
 
 ## Rust-specific requirements
 
@@ -1027,6 +1028,40 @@ its anchored words and a test where it must not fire.
   that reveals when a check ended, nothing more. It answers for 17 minutes after its pop-up, then is
   forgotten. It is never written to disk or into `status`. *L1: the token is not the link's, opens no
   viewer on either listener, and an unknown one answers `gone`.*
+- **SR-94** A hand-off's watch (`browser_show {pageId, wakeOn: {confirm?, error?}}`, README § Connect
+  your agent). The agent declares up front at most 8 phrases of 3 to 100 characters, plain text (no
+  control or markup characters); a refusal never echoes one, and neither does any result, log or
+  error. It is refused with `release` or `verification`, on an isolated page, off http(s), with a bridge
+  older than 0.6.9, and on a page that is already the owner's or already watched: a watch is set once,
+  as the hand-off starts, and a repeated `browser_show` neither rearms nor extends it.
+  - *What is read.* While the owner holds the tab, the extension's `lookFor` runs one script in the
+    tab's main frame, in its isolated world, about once a second (look-for.js), with no debugger
+    attached. It first compares `location.origin` with the origin the page was handed over on; on any
+    other origin it reads nothing and answers only that. On that origin it reads the main document's
+    text nodes, skipping form controls, anything editable (contenteditable, designMode), anything a
+    widget role makes a control (a text box, a list's options, a keyboard's keys), templates, scripts,
+    hidden and unrendered elements, embedded documents, shadow roots and frames, and answers one
+    boolean per phrase, the document's `timeOrigin`, how it was reached and whether the read was
+    complete. No page text leaves the page.
+  - *What counts as new.* The baseline is read right after the detach. A phrase counts only on the
+    armed origin, and only when, in the armed document, a complete read saw it absent earlier, or in a
+    document made after the arm that was not reached by reload or back/forward. A document reached by
+    reload or back/forward, or made before the arm, counts nothing. A read is complete only when the
+    document had loaded, had a body and was read whole (2,000,000 characters); an incomplete read's
+    misses are unknown. A phrase fires once successive reads of one document have shown it for 1 s; a
+    failed read, an off-origin read or a new document restarts every count; an error wins a tie.
+  - *What it answers.* The watch ends once, with one of `confirm`, `error`, `returned`, `closed` or
+    `expired` (15 minutes), through `handoff-wait`'s token: 24 CSPRNG bytes, held as SR-72 holds a
+    check's, that answers only a hand-off's watch, never a check's, and only its state and page id.
+    It does nothing to the page: no attach, resume, retry, click or navigation. The owner's handback
+    (`full`) and the sensitive set are unchanged.
+
+  A page can forge a phrase: the answer is a hint, and the agent checks the page before acting on it.
+  *L1: the phrase rules, the refusals and the matcher's stale, reload, back/forward, incomplete-read
+  and stability cases (engine tests); L3: a real page in headless Chrome wakes `handoff-wait` on a new
+  phrase and on nothing in editable content, fields, options, an on-screen keyboard, a template,
+  hidden text, a stale banner, its reload, a back/forward return or another origin, with nothing
+  attached and the owner keeping the tab (verification.rs).*
 - **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request with the owner's own
   authenticator: it counts them in an agent's page and hands the tab to the owner (or, under parity,
   answers with a passkey saved in the vault, SR-93). The counter (`PASSKEY_WATCH`) runs in the page's main

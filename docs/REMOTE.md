@@ -27,6 +27,11 @@ two minutes. So with the link the agent gets a `wake` command (`verification.wak
 `"<phantab>" check-wait <token>`): it starts it as a background command before it ends its turn, the
 command exits the moment the check ends, and the agent's harness wakes the agent to carry on. The wake token only reads the check's state; it opens no view (THREAT-MODEL SR-72).
 
+An ordinary hand-off can be watched the same way, with no remote view: `browser_show {wakeOn}` gives a
+`handoff-wait` command that exits once the page shows one of the agent's phrases as new (README §
+Connect your agent, THREAT-MODEL SR-94). A `check-wait` token never answers a hand-off's watch, nor the
+reverse.
+
 ## Setup (Tailscale)
 1. Add to `%LOCALAPPDATA%\phantab\config.json` (on a Mac,
    `~/Library/Application Support/phantab/config.json`):
