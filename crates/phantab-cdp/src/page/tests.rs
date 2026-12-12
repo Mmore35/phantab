@@ -2775,7 +2775,8 @@ async fn arm_passkey_on_load_also_starts_new_documents_in_direct_mode_until_remo
 
     // Refused at the script: what was set up comes down, and there is no script to remove.
     let rig = passkey_rig("Page.addScriptToEvaluateOnNewDocument", json!(true)).await;
-    rig.page.arm_passkey_on_load(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    let e = rig.page.arm_passkey_on_load(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    assert_eq!((e.step, e.error), (ArmStep::OnLoad, CdpError::Other("refused".into())));
     assert_eq!(
         passkey_steps(&rig)[3..],
         ["on-load add", "direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
@@ -2800,7 +2801,9 @@ async fn a_failed_arm_takes_down_what_it_set_up() {
     // A credential without a user handle is not resident.
     let key = VirtualPasskey { user_handle: None, ..KEY };
     let rig = passkey_rig("WebAuthn.addCredential", json!(true)).await;
-    rig.page.arm_passkey(&FrameId::from("MAIN"), &key).await.unwrap_err();
+    let e = rig.page.arm_passkey(&FrameId::from("MAIN"), &key).await.unwrap_err();
+    assert_eq!(format!("{e:?} {e}"), "ArmError { step: Key, error: Other(\"refused\") } Key: refused");
+    assert_eq!((e.step, e.error), (ArmStep::Key, CdpError::Other("refused".into())));
     let credential = &rig.mock.last("WebAuthn.addCredential").unwrap().1["credential"];
     assert_eq!((&credential["isResidentCredential"], credential.get("userHandle")), (&json!(false), None));
     assert_eq!(
@@ -2817,7 +2820,8 @@ async fn a_failed_arm_takes_down_what_it_set_up() {
 
     // A frame with no watch running: no direct mode, so no key either.
     let rig = passkey_rig("", json!(false)).await;
-    rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    let e = rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    assert_eq!(e.step, ArmStep::Direct);
     assert_eq!(
         passkey_steps(&rig)[3..],
         ["direct true", "direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
@@ -2825,6 +2829,16 @@ async fn a_failed_arm_takes_down_what_it_set_up() {
 
     // Refused at the environment: nothing to remove but the environment.
     let rig = passkey_rig("WebAuthn.enable", json!(true)).await;
-    rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    let e = rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    assert_eq!(e.step, ArmStep::Environment);
     assert_eq!(passkey_steps(&rig), ["WebAuthn.enable", "direct false", "WebAuthn.disable"]);
+
+    // Refused at the authenticator, or one added with no id: no key went in.
+    let rig = passkey_rig("WebAuthn.addVirtualAuthenticator", json!(true)).await;
+    let e = rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap_err();
+    assert_eq!(e.step, ArmStep::Authenticator);
+    assert_eq!(
+        passkey_steps(&rig),
+        ["WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "direct false", "WebAuthn.disable"]
+    );
 }

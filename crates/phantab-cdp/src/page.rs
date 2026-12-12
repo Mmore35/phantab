@@ -2402,7 +2402,7 @@ fn raced_script(function: &str, limit: Duration) -> (String, String) {
 }
 
 mod virtual_key;
-pub use virtual_key::{VirtualKey, VirtualPasskey, passkey_direct_on_load};
+pub use virtual_key::{ArmError, ArmStep, VirtualKey, VirtualPasskey, passkey_direct_on_load};
 
 #[cfg(test)]
 pub(crate) mod tests;

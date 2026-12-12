@@ -3,6 +3,15 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- A passkey wall said `extension-refused` whenever arming the saved passkey failed, though the bridge
+  extension relays the `WebAuthn` commands since 0.6.3: it blamed the extension for a step Chrome
+  refused. It now says which step: `webauthn-refused`, `authenticator-refused`, `key-refused`,
+  `on-load-refused` or `direct-refused`, and keeps `extension-refused` for a method the extension
+  does not relay. The service log keeps Chrome's own answer.
+
 ## 0.6.6 (2026-12-11)
 
 ### Added

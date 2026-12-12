@@ -26,7 +26,9 @@
 //! or a log. Every way out of the press removes it; a call dropped mid-way removes it from a spawned
 //! task ([`phantab_cdp::VirtualKey`]).
 
-use phantab_cdp::{ClickError, FrameId, JsHandle, Page, PasskeyAsks, VirtualKey, VirtualPasskey};
+use phantab_cdp::{
+    ArmError, ArmStep, ClickError, FrameId, JsHandle, Page, PasskeyAsks, VirtualKey, VirtualPasskey,
+};
 use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -285,18 +287,20 @@ async fn arm_and_press(
         user_handle: saved.user_handle.as_ref().map(Secret::expose),
         private_key: saved.private_key.expose(),
     };
-    // Chrome refused a step (an extension too old to allow the `WebAuthn` commands among them): the
-    // owner gives the passkey, as before.
+    // Chrome refused a step: the owner gives the passkey, as before, and the wall names the step.
     let control = match press {
         Press::Control(control) => control,
         Press::Reopen => {
-            let Ok(armed) = page.arm_passkey_on_load(main, &loaded).await else {
-                return Ok(Err("extension-refused"));
-            };
-            return Ok(Ok((armed, PasskeyAsks::default())));
+            return Ok(match page.arm_passkey_on_load(main, &loaded).await {
+                Ok(armed) => Ok((armed, PasskeyAsks::default())),
+                Err(e) => Err(arm_refused(&e)),
+            });
         }
     };
-    let Ok(armed) = page.arm_passkey(main, &loaded).await else { return Ok(Err("extension-refused")) };
+    let armed = match page.arm_passkey(main, &loaded).await {
+        Ok(armed) => armed,
+        Err(e) => return Ok(Err(arm_refused(&e))),
+    };
     match page.press_element(control).await {
         Ok(()) => {}
         Err(ClickError::NotPressed(e)) => {
@@ -308,6 +312,23 @@ async fn arm_and_press(
         }
     }
     Ok(Ok((armed, before)))
+}
+
+/// The wall's word for a step of arming the key that failed: `extension-refused` only for a method the
+/// bridge extension does not relay (an older one, until it reloads), otherwise the step Chrome refused.
+/// The service log keeps Chrome's own answer, which names a method and never the key (SR-93).
+fn arm_refused(e: &ArmError) -> &'static str {
+    tracing::warn!("a saved passkey was not armed: {e}");
+    if e.error.to_string().contains("CDP method not allowed: ") {
+        return "extension-refused";
+    }
+    match e.step {
+        ArmStep::Environment => "webauthn-refused",
+        ArmStep::Authenticator => "authenticator-refused",
+        ArmStep::Key => "key-refused",
+        ArmStep::OnLoad => "on-load-refused",
+        ArmStep::Direct => "direct-refused",
+    }
 }
 
 /// Until the page's request settles or the page moves on, then the key comes down, then what the page
@@ -370,5 +391,43 @@ async fn observe(
     match (&next.chosen, refused) {
         (Some(_), None) => Outcome::of("next-step"),
         _ => Outcome::of("submitted"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use phantab_cdp::{ArmError, ArmStep, CdpError};
+
+    use super::arm_refused;
+
+    fn refused(step: ArmStep, error: CdpError) -> &'static str {
+        arm_refused(&ArmError { step, error })
+    }
+
+    #[test]
+    fn a_refused_arm_names_its_step_and_only_an_off_list_method_names_the_extension() {
+        let chrome = || CdpError::Other("Invalid parameters".into());
+        assert_eq!(refused(ArmStep::Environment, chrome()), "webauthn-refused");
+        assert_eq!(refused(ArmStep::Authenticator, chrome()), "authenticator-refused");
+        assert_eq!(refused(ArmStep::Key, chrome()), "key-refused");
+        assert_eq!(refused(ArmStep::OnLoad, chrome()), "on-load-refused");
+        assert_eq!(refused(ArmStep::Direct, chrome()), "direct-refused");
+        let timed_out = CdpError::Timeout { method: "WebAuthn.addCredential".into() };
+        assert_eq!(refused(ArmStep::Key, timed_out), "key-refused");
+        // What the bridge says of a method off its list, as the service passes it on.
+        let off_list = |m: &str| {
+            CdpError::Other(format!(
+                "CDP method not allowed: {m}. The phantab bridge extension is older than this phantab: reload it at chrome://extensions."
+            ))
+        };
+        assert_eq!(refused(ArmStep::Key, off_list("WebAuthn.addCredential")), "extension-refused");
+        assert_eq!(refused(ArmStep::Environment, off_list("WebAuthn.enable")), "extension-refused");
+        let protocol = CdpError::Protocol {
+            method: "WebAuthn.enable".into(),
+            code: None,
+            message: "CDP method not allowed: WebAuthn.enable".into(),
+            data: None,
+        };
+        assert_eq!(refused(ArmStep::Environment, protocol), "extension-refused");
     }
 }
