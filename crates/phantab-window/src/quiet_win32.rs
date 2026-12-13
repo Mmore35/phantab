@@ -16,7 +16,7 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, FILETIME, HMODULE, WAIT_OBJECT_0};
@@ -524,10 +524,18 @@ fn com() -> Result<&'static Com> {
     })
 }
 
+/// Held for each apartment's whole life, so this module's apartments never overlap. The process's last
+/// apartment ending takes COM down for the whole process, and an apartment another thread starts meanwhile is
+/// refused `WinRT` classes (`CO_E_SERVER_STOPPING`): the shell's sync-root lookup inside `SetPath` then throws
+/// past a frame that cannot unwind, and Windows ends the process with 0xc0000409.
+static APARTMENT: Mutex<()> = Mutex::new(());
+
 /// Runs `work` in a single-threaded COM apartment on this thread, which must be one of this module's own:
-/// the apartment ends when `work` returns, after every interface it made was dropped.
+/// the apartment ends when `work` returns, after every interface it made was dropped. One apartment at a time
+/// in the process (see `APARTMENT`); `work` must not start another.
 fn in_apartment<T>(work: impl FnOnce(&Com) -> Result<T>) -> Result<T> {
     let com = com()?;
+    let _turn = APARTMENT.lock().unwrap_or_else(PoisonError::into_inner);
     // SAFETY: a null reserved pointer and valid flags; a success is paired with the CoUninitialize below on
     // this same thread.
     let hr = unsafe { (com.init)(std::ptr::null(), COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
@@ -627,31 +635,36 @@ mod tests {
     /// A shortcut at `path` to `target` with `args`, made through the same COM calls.
     fn make_shortcut(path: &Path, target: &str, args: &str) {
         in_apartment(|com| {
-            let mut raw: *mut c_void = std::ptr::null_mut();
-            // SAFETY: as in `edit_shortcut`.
-            let hr = unsafe {
-                (com.create)(
-                    &ShellLink,
-                    std::ptr::null_mut(),
-                    CLSCTX_INPROC_SERVER,
-                    &IShellLinkW::IID,
-                    &raw mut raw,
-                )
-            };
-            assert!(hr.is_ok() && !raw.is_null());
-            // SAFETY: as in `edit_shortcut`.
-            let link = unsafe { IShellLinkW::from_raw(raw) };
-            let file: IPersistFile = link.cast().unwrap();
-            let (target, args, name) = (wide(target), wide(args), wide(&path.to_string_lossy()));
-            // SAFETY: NUL-terminated strings that outlive the calls.
-            unsafe {
-                link.SetPath(PCWSTR(target.as_ptr())).unwrap();
-                link.SetArguments(PCWSTR(args.as_ptr())).unwrap();
-                file.Save(PCWSTR(name.as_ptr()), true).unwrap();
-            }
+            shortcut_in(com, path, target, args);
             Ok(())
         })
         .unwrap();
+    }
+
+    /// `make_shortcut` in an apartment this thread already runs.
+    fn shortcut_in(com: &Com, path: &Path, target: &str, args: &str) {
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        // SAFETY: as in `edit_shortcut`.
+        let hr = unsafe {
+            (com.create)(
+                &ShellLink,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IShellLinkW::IID,
+                &raw mut raw,
+            )
+        };
+        assert!(hr.is_ok() && !raw.is_null());
+        // SAFETY: as in `edit_shortcut`.
+        let link = unsafe { IShellLinkW::from_raw(raw) };
+        let file: IPersistFile = link.cast().unwrap();
+        let (target, args, name) = (wide(target), wide(args), wide(&path.to_string_lossy()));
+        // SAFETY: NUL-terminated strings that outlive the calls.
+        unsafe {
+            link.SetPath(PCWSTR(target.as_ptr())).unwrap();
+            link.SetArguments(PCWSTR(args.as_ptr())).unwrap();
+            file.Save(PCWSTR(name.as_ptr()), true).unwrap();
+        }
     }
 
     fn arguments(path: &Path) -> String {
@@ -866,5 +879,81 @@ mod tests {
         };
         assert_eq!(quit_browser(&browser).unwrap(), None);
         assert!(restart_manager().is_ok(), "rstrtmgr.dll loads from System32");
+    }
+
+    /// Tells the other process `apartments_on_several_threads_at_once_end_no_process` starts to run, and in
+    /// which scratch folder.
+    const APARTMENTS_ENV: &str = "PHANTAB_TEST_APARTMENTS_AT_ONCE";
+
+    /// Shortcuts made on several threads at once, each in an apartment of its own, as two shortcut passes of
+    /// the service (or these tests, in parallel) do. A thread whose apartment starts while another's, the
+    /// process's last, is ending is refused `WinRT` classes (`CO_E_SERVER_STOPPING`), and the shell's sync-root
+    /// lookup inside `SetPath` then throws past a frame that cannot unwind: Windows ended the whole test
+    /// process with 0xc0000409 (`STATUS_STACK_BUFFER_OVERRUN`). Run in another process, which only that ends.
+    #[test]
+    fn apartments_on_several_threads_at_once_end_no_process() {
+        // A process meets the race in its first rounds or, now and then, not at all: three of them.
+        for _ in 0..3 {
+            let dir = scratch("apartments");
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "quiet_win32::tests::apartments_child", "--test-threads=1"])
+                .env(APARTMENTS_ENV, &dir)
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(status.success(), "the process making shortcuts on several threads ended with {status}");
+        }
+    }
+
+    /// The other process of `apartments_on_several_threads_at_once_end_no_process`; does nothing in a normal
+    /// run.
+    #[test]
+    fn apartments_child() {
+        const ROUNDS: usize = 100;
+        let Some(dir) = std::env::var_os(APARTMENTS_ENV).map(PathBuf::from) else { return };
+        let chrome = fake_chrome();
+        // Each round one thread's apartment, the process's only one, ends as the other's starts to make a shortcut;
+        // the second barrier has the first wait for that shortcut, so taking turns never holds both up.
+        let (turn, back) = (
+            std::sync::Arc::new(std::sync::Barrier::new(2)),
+            std::sync::Arc::new(std::sync::Barrier::new(2)),
+        );
+        // A busy machine, as under a parallel test run: threads put off midway make the race's window wide.
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let busy: Vec<_> = (0..std::thread::available_parallelism().map_or(4, usize::from))
+            .map(|_| {
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::hint::spin_loop();
+                    }
+                })
+            })
+            .collect();
+        let ending = {
+            let (turn, back, dir, chrome) = (turn.clone(), back.clone(), dir.clone(), chrome.clone());
+            std::thread::spawn(move || {
+                for i in 0..ROUNDS {
+                    in_apartment(|com| {
+                        shortcut_in(com, &dir.join(format!("ending-{i}.lnk")), &chrome, "");
+                        turn.wait();
+                        Ok(())
+                    })
+                    .unwrap();
+                    back.wait();
+                }
+            })
+        };
+        for i in 0..ROUNDS {
+            turn.wait();
+            make_shortcut(&dir.join(format!("{i}.lnk")), &chrome, "");
+            back.wait();
+        }
+        ending.join().unwrap();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        for thread in busy {
+            thread.join().unwrap();
+        }
     }
 }
