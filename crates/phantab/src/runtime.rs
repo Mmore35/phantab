@@ -387,9 +387,10 @@ pub async fn prove(e: Endpoint, timeout: Duration) -> Option<Proven> {
 
 /// How long a client waits for a service it started to write its endpoint and prove it. A time, so a
 /// loaded machine gets the same wait whatever the endpoint file holds; 20 s is about what a start after
-/// a kill already had, and well inside `RPC_TIMEOUT` (90 s). It was 50 rounds: about 5 s with no endpoint
-/// file (a first start, a start after a shutdown), up to 25 s with a killed service's (each proof then
-/// ran its full 400 ms; a refused connect on Windows takes about 2 s). A fresh start beside nine others
+/// a kill already had on Windows, and well inside `RPC_TIMEOUT` (90 s). It was 50 rounds: about 5 s with
+/// no endpoint file (a first start, a start after a shutdown), and on Windows up to 25 s with a killed
+/// service's (each proof then ran its full 400 ms, as a refused connect there takes about 2 s; on macOS
+/// it fails at once, so that start too had about 5 s). A fresh start beside nine others
 /// on a busy 16-core Windows machine took 2.6 s, half the short wait: the likely cause of a "failed to
 /// start" seen once under load, though that failure was not reproduced (2026-12).
 pub const START_WITHIN: Duration = Duration::from_secs(20);
