@@ -18,6 +18,9 @@ pub const PRESENT: &str = include_str!("present.js");
 pub const ATTACHED: &str = include_str!("attached.js");
 /// `readFrame`: one frame's text and controls, through open shadow roots.
 pub const READ_FRAME: &str = include_str!("read_frame.js");
+/// `follow`: `browser_act`'s follow of a control a follow snapshot bound (`read_frame.js`'s `bind`): the
+/// bound element, or whether an element is still that control (`engine::follow`).
+pub const FOLLOW: &str = include_str!("follow.js");
 /// The workspace window's title check: the new window's page carries its token.
 pub const TITLE_IS: &str = include_str!("title_is.js");
 /// `act`'s select: each `[value, label]` of a `<select>`'s options, or null for any other element, so a
@@ -41,6 +44,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("present.js", PRESENT),
     ("attached.js", ATTACHED),
     ("read_frame.js", READ_FRAME),
+    ("follow.js", FOLLOW),
     ("title_is.js", TITLE_IS),
     ("select_options.js", SELECT_OPTIONS),
     ("combobox.js", COMBOBOX),
@@ -137,7 +141,8 @@ pub(crate) mod tests {
         ("actionable.js", "d7dce2882d8e53274b13862ece6d8f55622ac23696c86d8ee3b66f84697511c5"),
         ("present.js", "10aef376a543e1a0e9b3957ec0432541bfdb1b37920755c79b8febe5e714d296"),
         ("attached.js", "edfafc9a50abcc12b3d0bcbc015e178d3b25350f530a667029222c8fac9ff01c"),
-        ("read_frame.js", "04af1a9563386f6db21995e880f435c0ae58a56998f4361bc7be2fb3e769588c"),
+        ("read_frame.js", "8da0a6419cc5e7e1cdba7355cb66de7a2ee1d77d8acaea01af5bb1d76ac70946"),
+        ("follow.js", "43eaa4c0227fc6f8b7d5c99e837570e60cf235c08fcff4145c6ccd8734977042"),
         ("title_is.js", "c39aa650861140b8f6eee917025d12e6b423ac10ebf26639a43a5dc43c3abfc9"),
         ("select_options.js", "00a830ec9a4699ccc585f0855d24b786e8e438e7760061384886436e3a6b2d1a"),
         ("combobox.js", "9e138e3e9329e047ca8ec20894ec2226dfff5aeeddab9541710b713c27792576"),

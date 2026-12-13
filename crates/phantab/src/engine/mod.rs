@@ -14,6 +14,7 @@ mod combobox;
 mod devtools;
 mod echo;
 mod files;
+mod follow;
 mod guardrails;
 mod handoff_wake;
 mod handover;
@@ -788,7 +789,8 @@ impl Engine {
             EngineMethod::Tabs => self.tabs(&args).await,
             EngineMethod::Attach => self.attach(client, &args).await,
             EngineMethod::Snapshot => self.snapshot(client, &args).await,
-            EngineMethod::Act => self.act(client, &args).await,
+            EngineMethod::Act => self.act(client, &args, false).await,
+            EngineMethod::FollowClick => self.act(client, &args, true).await,
             EngineMethod::Show => self.show(client, &args).await,
             EngineMethod::Resume => self.resume(client, &args).await,
             EngineMethod::Close => self.close(client, &args).await,

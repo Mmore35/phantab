@@ -14,6 +14,16 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   cut or unread is said, with how to read it. `find` with `full`, `path`, `textFrom`, `elementsFrom` or
   `snapshot` false is refused, and a find is not the last snapshot a repeat's changes are counted
   from. [89]
+- `follow` on `browser_snapshot` and `browser_act`: a control that moved between the snapshot and the
+  click (a late banner, rows that traded places) is pressed once where it is now. `browser_snapshot`
+  `follow: true` shows the whole snapshot and answers a `followToken`; `browser_act` with that `follow`
+  and `["click_xy", x, y]` at a control it showed presses that same element, checked on its whole
+  label, what it does (a button's caption, its accessible name), its state and each row, section or
+  booking around it up to the booking. Nothing is pressed when any of them changed, the control is
+  disabled, went or was drawn again, sits beside a look-alike, is covered or keeps moving. With
+  guardrails on, the check reads the element it would press, in its own frame, and the frames around
+  it. The click is a service method of its own, so a service from before it refuses it instead of
+  clicking at x,y. Ordinary snapshots and clicks are unchanged. [95]
 - `browser_show` with `wakeOn: {confirm, error}`: the agent declares a few phrases the site shows when
   the owner's step went through or failed, and gets a `wake` command (`phantab handoff-wait <token>`)
   that exits with `handoff confirm` or `handoff error` the first time one shows as new on the page the

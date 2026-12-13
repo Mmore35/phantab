@@ -22,7 +22,9 @@ use crate::signin::SignInRecord;
 use crate::util::{js_string, truthy};
 
 /// The sensitive-set check: which of the three kinds a control is, or `null`. It returns only that
-/// word, never the page's text (SR-32).
+/// word, never the page's text (SR-32). Its arguments are how the control is found and where: `point`
+/// x, y; `focus`; a selector; or `node` and the element itself, `browser_act`'s follow
+/// ([`Engine::confirm_node`]).
 pub(super) const SENSITIVE: &str = include_str!("../page_js/sensitive.js");
 
 /// `config.json`'s `guardrails`.
@@ -240,16 +242,38 @@ impl Engine {
                 }
             })
             .await?;
-        // A form `browser_sign_up` filled (its new password is still on the page) is the sign-up the
-        // owner asked for, not a password change: that request was the owner's word for this step.
-        let signing_up = || r.on_page().is_some();
-        match asked {
-            Some(what) if what == PASSWORD_CHANGE && signing_up() => Ok(()),
-            Some(what) => Err(EngineError(format!(
-                "Confirm first: this looks like {what}. Ask the owner, and only once they approve it, repeat the same act with ownerConfirmed true."
-            ))),
-            None => Ok(()),
+        confirmed(r, asked)
+    }
+
+    /// `browser_act`'s follow: [`Self::confirm_first`] for a `click_xy` that presses the element a follow
+    /// snapshot bound, asked of that element itself in its own frame, then of each `<iframe>` around it
+    /// (a frame titled `PayPal` is a payment, as a plain `click_xy` onto it is), inside the same CDP call
+    /// that then presses it, so the check and the press are about one element. `ownerConfirmed` waives
+    /// only this check, never follow's own that the element is still the control the agent saw. A page
+    /// that cannot answer lets the act through, as `confirm_first` does.
+    ///
+    /// # Errors
+    /// The refusal.
+    pub(super) async fn confirm_node(
+        &self,
+        r: &Arc<Rec>,
+        args: &Value,
+        page: &phantab_cdp::Page,
+        el: &phantab_cdp::JsHandle,
+    ) -> EngineResult<()> {
+        if !self.guardrails().confirms() || args.get("ownerConfirmed").is_some_and(truthy) {
+            return Ok(());
         }
+        let said =
+            page.evaluate(el.frame(), SENSITIVE, vec![Arg::Value("node".into()), Arg::Handle(el)]).await;
+        let mut asked = said.ok().and_then(|v| v.as_str().and_then(kind));
+        if asked.is_none() {
+            // Each frame element is the first argument of its own call.
+            let around = format!("(el) => ({SENSITIVE})('node', el)");
+            let said = page.frame_elements_first(el.frame(), &around).await;
+            asked = said.ok().flatten().and_then(|v| v.as_str().and_then(kind));
+        }
+        confirmed(r, asked)
     }
 
     /// `back`, `forward` or `reload` onto an entry Chrome marks `form_submit` is refused ([`RESEND`]). A
@@ -267,6 +291,19 @@ impl Engine {
             Some(e) if e.transition == "form_submit" => Err(EngineError(RESEND.to_owned())),
             _ => Ok(()),
         }
+    }
+}
+
+/// The sensitive-set check's answer as an act's: the refusal for a sensitive kind. A form
+/// `browser_sign_up` filled (its new password is still on the page) is the sign-up the owner asked for,
+/// not a password change: that request was the owner's word for this step.
+fn confirmed(r: &Rec, asked: Option<&str>) -> EngineResult<()> {
+    match asked {
+        Some(what) if what == PASSWORD_CHANGE && r.on_page().is_some() => Ok(()),
+        Some(what) => Err(EngineError(format!(
+            "Confirm first: this looks like {what}. Ask the owner, and only once they approve it, repeat the same act with ownerConfirmed true."
+        ))),
+        None => Ok(()),
     }
 }
 
