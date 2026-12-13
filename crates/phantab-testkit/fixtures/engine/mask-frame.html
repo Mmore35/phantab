@@ -1,4 +1,15 @@
 <!doctype html><html><head><meta charset="utf-8"><title>Mask frame</title>
 <style>body{margin:0;background:#fff}.card{color:#f0f;font:bold 22px monospace;padding:6px}</style></head>
 <body><div class="card">FRAME-CANARY 4000</div>
-<script>parent.postMessage('mask-frame', '*');</script></body></html>
+<script>
+// Answers the page's ask with whether its card is drawn: after load, the fonts and two drawn frames.
+let drawn = false;
+addEventListener('load', () => document.fonts.ready.then(() =>
+  requestAnimationFrame(() => requestAnimationFrame(() => { drawn = true; }))));
+addEventListener('message', (e) => {
+  const d = e.data;
+  if (e.source !== parent || !d || d.kind !== 'mask-ping') return;
+  const r = document.querySelector('.card').getBoundingClientRect();
+  parent.postMessage({ kind: 'mask-frame', asking: d.asking, path: location.pathname, drawn, w: r.width, h: r.height }, e.origin);
+});
+</script></body></html>

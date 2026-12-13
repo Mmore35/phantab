@@ -1875,11 +1875,31 @@ async fn masks_hide_every_match_and_nothing_else(lane: &Lane, scale: f64) {
         } else {
             (String::new(), lane.ext.open_owner_tab(&lane.fixtures.url(&path)).await)
         };
+        // Each frame, told apart by its own window and site, says its card is drawn, on this tab's page of
+        // this variant: the page asks again on every call, so no early, repeated or late word miscounts.
+        let drawn = |s: &Value| {
+            s["page"] == json!(path)
+                && ["same", "cross"].iter().all(|f| {
+                    let f = &s["frames"][f];
+                    f["path"] == json!("/engine/mask-frame")
+                        && f["drawn"] == json!(true)
+                        && f["w"].as_f64().is_some_and(|w| w > 0.0)
+                        && f["h"].as_f64().is_some_and(|h| h > 0.0)
+                })
+        };
+        let mut last = Value::Null;
+        let ready = lane
+            .until(Duration::from_secs(15), async || {
+                last = lane
+                    .ext
+                    .eval(tab, "typeof maskFrames === 'function' ? maskFrames() : {page: location.pathname + location.search}")
+                    .await;
+                drawn(&last)
+            })
+            .await;
         assert!(
-            lane.until(Duration::from_secs(15), async || lane.ext.eval(tab, "window.framesIn").await
-                == json!(2))
-                .await,
-            "both frames load"
+            ready,
+            "both frames draw their cards: variant {variant:?}, scale {scale}, tab {tab}, last {last}"
         );
         if agents {
             return (a, tab);

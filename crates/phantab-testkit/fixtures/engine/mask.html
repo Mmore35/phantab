@@ -77,9 +77,32 @@ iframe{border:0;width:340px;height:70px;display:block;margin:4px 0}
 <div style="height:60px"></div>
 <div id="bar"><span class="bar-card">BAR-CANARY</span></div>
 <script>
-// How many frames have loaded, kept off the DOM so the count changes nothing a mask watches.
-window.framesIn = 0;
-addEventListener('message', (e) => { if (e.data === 'mask-frame') window.framesIn += 1; });
+// What each of the two frames last said of its card, by frame. The test asks with maskFrames() until
+// both have drawn theirs: each call asks the frames again, so a word sent before anyone listened, sent
+// twice or late never miscounts, and only an answer from that frame's own window and site counts. Kept
+// off the DOM, so the asking changes nothing a mask watches.
+const frameIds = ['same', 'cross'];
+const frameOrigin = {
+  same: location.origin,
+  cross: new URL(document.getElementById('cross').src, location.href).origin,
+};
+const frameSaid = { same: null, cross: null };
+const asking = Math.random().toString(36).slice(2);
+addEventListener('message', (e) => {
+  const d = e.data;
+  if (!d || d.kind !== 'mask-frame' || d.asking !== asking) return;
+  for (const id of frameIds) {
+    if (e.source === document.getElementById(id).contentWindow && e.origin === frameOrigin[id]) {
+      frameSaid[id] = { path: d.path, drawn: d.drawn, w: d.w, h: d.h };
+    }
+  }
+});
+window.maskFrames = () => {
+  for (const id of frameIds) {
+    document.getElementById(id).contentWindow?.postMessage({ kind: 'mask-ping', asking }, frameOrigin[id]);
+  }
+  return { page: location.pathname + location.search, frames: frameSaid };
+};
 document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
   '<div class="card-in-shadow" style="color:#f0f">SHADOW-CANARY</div>';
 document.getElementById('slotted').attachShadow({ mode: 'open' }).innerHTML =
