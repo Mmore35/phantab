@@ -15,6 +15,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   refused WinRT classes, and the shell's sync-root lookup threw past a frame that cannot unwind. Two
   shortcut passes at once did this, as did the `phantab-window` tests in parallel. Apartments now take
   turns [98].
+- The real-extension test lane failed at random (`EPERM` or `ENOENT` on `extension/dist`): its tests
+  ran at once and each rebuilt the extension in the one folder, whose build starts by deleting it.
+  The builds now take turns.
 
 ## 0.6.9 (2026-12-12)
 
