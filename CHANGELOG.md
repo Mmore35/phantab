@@ -18,7 +18,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Tests: the `phantab-window` case of a keeper whose wait fails (`a_failed_wait_hides_the_kept_windows`)
   showed its window from the test thread, so a test beside it that woke the keeper first had the keeper
   hide that window at its event; the wait never failed and the case timed out. The keeper now shows it
-  itself, with nothing dispatched before its next wait.
+  itself, with nothing dispatched before its next wait [99].
 
 ## 0.6.9 (2026-12-12)
 
