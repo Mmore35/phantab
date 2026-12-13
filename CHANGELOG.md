@@ -3,12 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.11 (2026-12-13)
 
 ### Added
 - Windows Setup checks the live bridge, Chrome profile and agent settings. Chrome extension options
-  show the local connection and three first tasks. Local builds prepare a download site and store draft.
-- Windows x64 users can run Phantab-Setup.exe to choose a profile, add the Chrome extension and try a first task.
+  show the local connection and three first tasks. Local builds prepare a download site and store draft [103].
+- Windows x64 users can run Phantab-Setup.exe to choose a profile, add the Chrome extension and try a first task [102].
 
 ### Fixed
 - A saved passkey now answers a request the page made after it loaded (once a button was pressed or
