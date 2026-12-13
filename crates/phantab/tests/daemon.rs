@@ -242,6 +242,7 @@ fn routes_headers_and_request_checks() {
             "agentPages",
             "lastError",
             "lastDisconnect",
+            "bridgeUpdate",
             "connectionPolicy",
             "protocol",
             "source",

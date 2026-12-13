@@ -1,6 +1,6 @@
 {
   "name": "phantab-extension",
-  "version": "0.6.8",
+  "version": "0.6.9",
   "private": true,
   "type": "module",
   "description": "phantab bridge: the Chrome MV3 extension that relays the local phantab service to chrome.debugger in your Chrome profile.",
@@ -9,7 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p . && node -e \"require('fs').copyFileSync('manifest.json','dist/manifest.json')\"",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p . && node -e \"for(const f of ['manifest.json','reload.html'])require('fs').copyFileSync(f,'dist/'+f)\"",
     "build:test": "npm run build && node scripts/build-test.mjs",
     "check": "tsc -p . --noEmit",
     "test": "npm run build && node --test \"test/*.test.mjs\""

@@ -358,6 +358,8 @@ impl Engine {
             return Ok(Value::Object(self.looked(&r, Self::describe(&r)).await));
         }
         let profile = target.profile.clone();
+        // No bridge reload starts in the profile until the page is a record (`reload`).
+        let _using = self.use_profile(&profile).await?;
         self.require_browser(&profile).await?;
         let mut timed_out = None;
         let fields = if mode == "visible" {
@@ -470,6 +472,7 @@ impl Engine {
     pub(crate) async fn attach(&self, owner: &str, args: &Value) -> EngineResult {
         let target = self.target(args)?;
         let profile = target.profile.clone();
+        let _using = self.use_profile(&profile).await?;
         self.require_browser(&profile).await?;
         let id = match arg(args, "tabId") {
             Some(Value::Number(n)) => {

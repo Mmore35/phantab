@@ -135,7 +135,51 @@ impl Drop for Chrome {
 }
 
 fn build_extension(host: &str, out: &Path) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension");
+    build_extension_from(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension"), host, out);
+}
+
+/// The bridge of release `tag`, from its own `extension/` built with this checkout's npm packages, into
+/// `out`: `None` when this clone has no such tag (a shallow one).
+fn build_released_extension(tag: &str, host: &str, work: &Path, out: &Path) -> Option<()> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let git = |args: &[&str]| {
+        Command::new("git").args(args).current_dir(&repo).stderr(Stdio::null()).output().unwrap()
+    };
+    let listed = git(&["ls-tree", "-r", "--name-only", tag, "extension"]);
+    if !listed.status.success() || listed.stdout.is_empty() {
+        return None;
+    }
+    let src = work.join(format!("extension-{tag}"));
+    for file in String::from_utf8(listed.stdout).unwrap().lines() {
+        let shown = git(&["show", &format!("{tag}:{file}")]);
+        assert!(shown.status.success(), "git show {tag}:{file}");
+        let to = src.join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(&to, shown.stdout).unwrap();
+    }
+    let dir = src.join("extension");
+    // The packages are a link to this checkout's (the same versions since 0.6.0), removed as a link.
+    let link = dir.join("node_modules");
+    let modules = repo.join("extension").join("node_modules");
+    #[cfg(windows)]
+    {
+        let mut mklink = Command::new("cmd");
+        // cmd reads a `/` in a path as a switch.
+        let native = |p: &Path| p.display().to_string().replace('/', "\\");
+        mklink.args(["/C", "mklink", "/J", &native(&link), &native(&modules)]).stdout(Stdio::null());
+        assert!(mklink.status().unwrap().success(), "mklink /J node_modules");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&modules, &link).unwrap();
+    build_extension_from(&dir, host, out);
+    #[cfg(windows)]
+    std::fs::remove_dir(&link).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(&link).unwrap();
+    Some(())
+}
+
+fn build_extension_from(dir: &Path, host: &str, out: &Path) {
     // `npm run build:test` in two steps, the path given to node itself: on Windows npm is a batch file,
     // and a path with a space (the second profile's "Profile 2") reached the build through it as
     // `^...Profile^ 2...^`, quoted by `cmd /C npm` and by `npm.cmd` alike.
@@ -146,12 +190,12 @@ fn build_extension(host: &str, out: &Path) {
     } else {
         Command::new("npm")
     };
-    let built = npm.args(["run", "build"]).current_dir(&dir).stdout(Stdio::null()).status().unwrap();
+    let built = npm.args(["run", "build"]).current_dir(dir).stdout(Stdio::null()).status().unwrap();
     assert!(built.success(), "npm run build in {}", dir.display());
     let ok = Command::new("node")
         .args(["scripts/build-test.mjs", "--host", host, "--out"])
         .arg(out)
-        .current_dir(&dir)
+        .current_dir(dir)
         .stdout(Stdio::null())
         .status()
         .unwrap()
@@ -1146,4 +1190,341 @@ async fn a_handover_keeps_two_clients_hidden_pages_in_the_next_service() {
     drop(key);
     drop(rt);
     drop(fixtures);
+}
+
+/// Turns Developer mode on in the test Chrome's profile, as its switch at `chrome://extensions` does, from
+/// a background tab of that page. Chrome keeps it where phantab reads it a few seconds later.
+async fn turn_on_developer_mode(browser: &Browser) {
+    let made = browser
+        .connection()
+        .send(None, "Target.createTarget", json!({ "url": "chrome://extensions", "background": true }))
+        .await
+        .unwrap();
+    let target = made["targetId"].as_str().unwrap().to_owned();
+    let attached = browser
+        .connection()
+        .send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }))
+        .await
+        .unwrap();
+    let session = phantab_cdp::SessionId(attached["sessionId"].as_str().unwrap().to_owned());
+    let expression = "(async () => {
+        await chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true });
+        return (await chrome.developerPrivate.getProfileConfiguration()).inDeveloperMode;
+    })()";
+    let end = Instant::now() + Duration::from_secs(15);
+    let on = loop {
+        let v = browser
+            .connection()
+            .send(
+                Some(&session),
+                "Runtime.evaluate",
+                json!({ "expression": expression, "awaitPromise": true, "returnByValue": true }),
+            )
+            .await
+            .unwrap();
+        if v["result"]["value"] == json!(true) || Instant::now() > end {
+            break v;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    assert_eq!(on["result"]["value"], json!(true), "Developer mode: {on}");
+    browser.connection().send(None, "Target.closeTarget", json!({ "targetId": target })).await.unwrap();
+}
+
+/// The usual profile's `bridgeUpdate` once `done` holds for it, within `within`.
+async fn bridge_update_until(svc: &Service, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + within;
+    loop {
+        let status = rpc(svc, "status", json!({}), "l4").await.unwrap_or(Value::Null);
+        let update = status["bridgeUpdate"].clone();
+        if done(&update) || Instant::now() > end {
+            return update;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// The upgrade Chrome 158 got wrong, end to end: the bridge worker of 0.6.2 keeps running under this
+/// version's files, an agent page open, while `phantab handover` passes the page to the next service.
+/// The page keeps working and is never reloaded under. Once it is closed, the service reloads the
+/// bridge by itself, with no click, through the files' `reload.html`, and `phantab update --health` says
+/// `current` only when the new worker's handshake names this version's code. Then an open works on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_bridge_worker_is_reloaded_to_this_version_with_no_click() {
+    let Some(chrome) = std::env::var_os("PHANTAB_TEST_CHROME").map(PathBuf::from) else { return };
+    if std::env::var("PHANTAB_TEST_REAL_EXTENSION").as_deref() != Ok("1") {
+        eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
+        return;
+    }
+    let fixtures = FixtureServer::start().unwrap();
+    let rt = Runtime::new();
+    let host = format!("{TEST_HOST_PREFIX}{}", std::process::id());
+    let ext_dir = rt.path().join("extension");
+    if build_released_extension("v0.6.2", &host, rt.path(), &ext_dir).is_none() {
+        eprintln!("lane4 old-worker skipped: this clone has no tag v0.6.2");
+        return;
+    }
+    let new_dir = rt.path().join("extension-new");
+    build_extension(&host, &new_dir);
+    let manifest = rt.path().join(format!("{host}.json"));
+    let id = phantab::bridge::EXTENSION_ID.as_str();
+    let body = json!({
+        "name": host, "description": "phantab lane-4 test host", "path": BIN, "type": "stdio",
+        "allowed_origins": [format!("chrome-extension://{id}/")],
+    });
+    std::fs::write(&manifest, body.to_string()).unwrap();
+    let user_data = rt.path().join("chrome-l4");
+    std::fs::create_dir_all(&user_data).unwrap();
+    let key = HostKey::register(&host, &manifest, &user_data);
+    rt.write_config(
+        &json!({ "profileDirectory": "Default", "userDataDir": user_data, "chromeExecutable": chrome }),
+    );
+    let mut svc = tokio::task::block_in_place(|| rt.serve());
+
+    let env = rt.command(&[]);
+    let mut cmd = Command::new(&chrome);
+    for (k, v) in env.get_envs() {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+    let child = cmd
+        .arg(format!("--user-data-dir={}", user_data.display()))
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--remote-debugging-port=0",
+            "--enable-unsafe-extension-debugging",
+            "--use-mock-keychain",
+            "--password-store=basic",
+            "--window-position=-2400,-2400",
+            "--window-size=800,600",
+            "about:blank",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut chrome_proc = Chrome { child, browser: None };
+    let port_file = user_data.join("DevToolsActivePort");
+    let end = Instant::now() + Duration::from_secs(20);
+    let ws = loop {
+        if let Ok(text) = std::fs::read_to_string(&port_file) {
+            let mut lines = text.lines();
+            if let (Some(port), Some(path)) = (lines.next(), lines.next()) {
+                break format!("ws://127.0.0.1:{port}{path}");
+            }
+        }
+        assert!(Instant::now() < end, "Chrome wrote no DevToolsActivePort");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let browser = Arc::new(Browser::connect(&ws).await.unwrap());
+    chrome_proc.browser = Some(Arc::clone(&browser));
+    turn_on_developer_mode(&browser).await;
+    browser.connection().send(None, "Extensions.loadUnpacked", json!({ "path": ext_dir })).await.unwrap();
+    let mut status = Value::Null;
+    let end = Instant::now() + Duration::from_secs(45);
+    while Instant::now() < end {
+        status = rpc(&svc, "connect", json!({}), "l4").await.unwrap_or(Value::Null);
+        if status["profileVerified"] == json!(true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(status["profileVerified"], json!(true), "{status}");
+    let update = bridge_update_until(&svc, Duration::from_secs(5), |u| u["state"] == "oldFiles").await;
+    assert_eq!(update["state"], json!("oldFiles"), "the 0.6.2 bridge, files and worker: {update}");
+    assert_eq!(update["code"], Value::Null, "0.6.2's hello names no code: {update}");
+
+    // An agent page on the old worker, with work in it.
+    let opened = ok(&svc, "open", json!({ "url": fixtures.url("/engine/basic") })).await;
+    let page = opened["pageId"].as_str().unwrap().to_owned();
+    ok(&svc, "act", json!({ "pageId": page, "action": "fill", "selector": "#name", "text": "kept work" }))
+        .await;
+    #[cfg(windows)]
+    let visible_before = phantab_window::platform().snapshot().await.unwrap().chrome_windows;
+    eprintln!("lane4 old-worker: tabs before: {}", tabs_and_windows(&browser).await);
+
+    // This version's files go in under the running worker, as an update puts them.
+    for entry in std::fs::read_dir(&new_dir).unwrap() {
+        let entry = entry.unwrap();
+        let to = ext_dir.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            let _ = std::fs::remove_dir_all(&to);
+            copy_dir(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), &to).unwrap();
+        }
+    }
+    // 0.6.2's worker cannot take a handover: the update leaves the service as it is while the page is
+    // open, and says so without asking anyone to click.
+    let out = tokio::task::block_in_place(|| rt.command(&["handover"]).output().unwrap());
+    let refused = String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success() && refused.contains("from before handovers"), "handover: {refused}");
+    assert!(!refused.contains("chrome://extensions"), "{refused}");
+
+    // Due, and held off while the agent page is open: through more than the settle and a tick.
+    let update = bridge_update_until(&svc, Duration::from_secs(40), |u| u["state"] == "due").await;
+    assert_eq!(update["state"], json!("due"), "the old worker under new files, Developer mode on: {update}");
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    let update = bridge_update_until(&svc, Duration::ZERO, |_| true).await;
+    assert_eq!(update["state"], json!("due"), "no reload under an agent page: {update}");
+    let snap = ok(&svc, "snapshot", json!({ "pageId": page })).await;
+    assert!(snap.to_string().contains("kept work"), "the page's work is kept: {snap}");
+    ok(&svc, "close", json!({ "pageId": page })).await;
+    #[cfg(windows)]
+    eprintln!("lane4 old-worker: after the old page's close: {}", new_windows(&visible_before).await);
+
+    // The next update run hands over now that nothing is open; a reload under way makes it wait a run.
+    let old_pid = svc.endpoint.pid;
+    let end = Instant::now() + Duration::from_secs(90);
+    loop {
+        let out = tokio::task::block_in_place(|| rt.command(&["handover"]).output().unwrap());
+        if out.status.success() {
+            break;
+        }
+        assert!(Instant::now() < end, "handover: {}", String::from_utf8_lossy(&out.stderr));
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    assert!(
+        tokio::task::block_in_place(|| svc.wait_exit(Duration::from_secs(10))).is_some(),
+        "the old service exited"
+    );
+    let next = tokio::task::block_in_place(|| rt.wait_endpoint());
+    assert_ne!(next.pid, old_pid, "a new service process");
+    let next = Service { child: None, endpoint: next };
+
+    // No click from here: the health check waits for the reload and the new worker's handshake.
+    let t = Instant::now();
+    let out = tokio::task::block_in_place(|| rt.command(&["update", "--health"]).output().unwrap());
+    let health_ms = ms(t);
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+    eprintln!("lane4 old-worker: update --health took {health_ms} ms: {said}");
+    #[cfg(windows)]
+    eprintln!("lane4 old-worker: after the reload: {}", new_windows(&visible_before).await);
+    eprintln!("lane4 old-worker: tabs after the reload: {}", tabs_and_windows(&browser).await);
+    assert!(
+        out.status.success(),
+        "health: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(said["state"], json!("current"), "{said}");
+    let ours = env!("CARGO_PKG_VERSION");
+    assert_eq!(said["bridges"]["Default"], json!({ "state": "current", "code": ours }), "{said}");
+
+    let opened = rpc(&next, "open", json!({ "url": fixtures.url("/engine/basic") }), "l4").await;
+    let opened = opened.unwrap_or_else(|e| {
+        let log = std::fs::read_to_string(rt.path().join("phantab.log")).unwrap_or_default();
+        let targets = String::new();
+        panic!("an open on the reloaded bridge: {e}\n--- phantab.log ---\n{log}{targets}")
+    });
+    let page = opened["pageId"].as_str().unwrap().to_owned();
+    let snap = ok(&next, "snapshot", json!({ "pageId": page })).await;
+    assert_eq!(snap["title"], json!("Browser fixture"), "an open on the reloaded bridge: {snap}");
+    ok(&next, "close", json!({ "pageId": page })).await;
+    #[cfg(windows)]
+    {
+        let shown: Vec<_> = phantab_window::platform()
+            .snapshot()
+            .await
+            .unwrap()
+            .chrome_windows
+            .into_iter()
+            .filter(|w| !visible_before.contains(w))
+            .collect();
+        // Another run of lane 4 on the same desktop shows its own Chrome's windows, so only this test's
+        // Chrome counts.
+        let shown = owned_by(&shown, chrome_proc.child.id());
+        assert!(
+            shown.is_empty(),
+            "the reload showed a window on the desktop: {}; this test's Chrome is pid {}",
+            describe_windows(&shown),
+            chrome_proc.child.id()
+        );
+    }
+
+    chrome_proc.close().await;
+    drop(next);
+    drop(svc);
+    drop(key);
+    drop(rt);
+    drop(fixtures);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+/// Each window's owning process and title, for a failure message: a window of the owner's own Chrome is
+/// not this test's.
+#[cfg(windows)]
+fn describe_windows(windows: &[phantab_window::NativeHandle]) -> String {
+    let handles: Vec<String> = windows.iter().map(|w| w.0.to_string()).collect();
+    let script = format!(
+        "Add-Type -Namespace W -Name U -MemberDefinition '[DllImport(\"user32.dll\")] public static extern int GetWindowThreadProcessId(System.IntPtr h, out int p); [DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr h, System.Text.StringBuilder s, int n);'; foreach ($h in @({})) {{ $p = 0; [void][W.U]::GetWindowThreadProcessId([System.IntPtr]$h, [ref]$p); $t = New-Object System.Text.StringBuilder 512; [void][W.U]::GetWindowText([System.IntPtr]$h, $t, 512); \"$h pid $p '$t'\" }}",
+        handles.join(",")
+    );
+    Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stdout).trim().replace("\r\n", "; "))
+}
+
+/// The windows of `windows` that process `pid` owns.
+#[cfg(windows)]
+fn owned_by(windows: &[phantab_window::NativeHandle], pid: u32) -> Vec<phantab_window::NativeHandle> {
+    if windows.is_empty() {
+        return Vec::new();
+    }
+    let handles: Vec<String> = windows.iter().map(|w| w.0.to_string()).collect();
+    let script = format!(
+        "Add-Type -Namespace W -Name U -MemberDefinition '[DllImport(\"user32.dll\")] public static extern int GetWindowThreadProcessId(System.IntPtr h, out int p);'; foreach ($h in @({})) {{ $p = 0; [void][W.U]::GetWindowThreadProcessId([System.IntPtr]$h, [ref]$p); \"$h $p\" }}",
+        handles.join(",")
+    );
+    let out = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
+    let owners = String::from_utf8_lossy(&out.stdout).into_owned();
+    // A lookup that failed would hide a shown window, so every window must have its owner.
+    assert_eq!(
+        owners.lines().filter(|l| !l.trim().is_empty()).count(),
+        windows.len(),
+        "window owners: {owners}"
+    );
+    windows.iter().copied().filter(|w| owners.lines().any(|l| l.trim() == format!("{} {pid}", w.0))).collect()
+}
+
+/// The Chrome windows on the desktop now that were not in `before`, described.
+#[cfg(windows)]
+async fn new_windows(before: &[phantab_window::NativeHandle]) -> String {
+    let now = phantab_window::platform().snapshot().await.unwrap().chrome_windows;
+    let shown: Vec<_> = now.into_iter().filter(|w| !before.contains(w)).collect();
+    if shown.is_empty() { "none".to_owned() } else { describe_windows(&shown) }
+}
+
+/// Every page target's URL with its window's id and state, for a failure message.
+async fn tabs_and_windows(browser: &Browser) -> String {
+    let targets = browser.connection().send(None, "Target.getTargets", json!({})).await.unwrap();
+    let mut out = Vec::new();
+    for t in targets["targetInfos"].as_array().unwrap() {
+        if t["type"] != "page" {
+            continue;
+        }
+        let w = browser
+            .connection()
+            .send(None, "Browser.getWindowForTarget", json!({ "targetId": t["targetId"] }))
+            .await
+            .unwrap_or(Value::Null);
+        out.push(format!("{} in window {} {}", t["url"], w["windowId"], w["bounds"]));
+    }
+    out.join("; ")
 }

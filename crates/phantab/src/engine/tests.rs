@@ -78,6 +78,18 @@ impl Ext {
         code: Option<&str>,
         instance: &str,
     ) -> Self {
+        Self::connect_handled(bridge, profile, version, code, instance, None).await
+    }
+
+    /// [`Ext::connect_code`] answering with `handler` from its first op on.
+    async fn connect_handled(
+        bridge: &Arc<Bridge>,
+        profile: Option<&str>,
+        version: &str,
+        code: Option<&str>,
+        instance: &str,
+        handler: Option<Handler>,
+    ) -> Self {
         let (ours, theirs) = tokio::io::duplex(4 * 1024 * 1024);
         bridge.accept(ours);
         let (mut rd, mut wr) = tokio::io::split(theirs);
@@ -90,7 +102,7 @@ impl Ext {
             }
         });
         let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
-        let handler: Arc<Mutex<Option<Handler>>> = Arc::default();
+        let handler: Arc<Mutex<Option<Handler>>> = Arc::new(Mutex::new(handler));
         let (welcome_tx, welcome_rx) = tokio::sync::oneshot::channel::<Value>();
         let reader = {
             let (calls, handler, out) = (Arc::clone(&calls), Arc::clone(&handler), out.clone());
@@ -136,7 +148,8 @@ impl Ext {
         ext.send(json!({ "hello": hello }));
         assert_eq!(
             welcome_rx.await.unwrap(),
-            json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") })
+            json!({ "welcome": true, "events": phantab_cdp::EVENTS }),
+            "no version: a bridge that read one would reload itself, which turns it off with Developer mode off"
         );
         ext
     }
@@ -637,16 +650,20 @@ async fn status_names_a_bridge_running_code_of_another_version() {
     let e = &f.engine;
     let usual = Ext::connect_code(e.bridge(), None, ours, None, "old-worker").await;
     let work = Ext::connect_code(e.bridge(), Some("Profile 2"), ours, Some("0.6.6"), "work").await;
-    let stale = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
+    let stale = || e.status_map().get("staleBridge").and_then(Value::as_str).map(str::to_owned);
+    assert!(until_true(Duration::from_secs(2), || stale().is_some()).await);
+    let said = stale().unwrap();
     assert!(
-        stale.contains("too old to name its version")
-            && stale.contains(&format!("older than its manifest ({ours})"))
-            && stale.contains("cannot reload itself"),
-        "{stale}"
+        said.contains("too old to name its version")
+            && said.contains(&format!("older than its manifest ({ours})")),
+        "{said}"
     );
-    assert!(stale.contains("chrome://extensions"), "{stale}");
+    // The fixture's bridge folders hold no files of this version: a reload would not bring it in.
+    let ext = f.dir.path().join("extension");
+    assert!(said.contains(&format!("files at {} are not this version's", ext.display())), "{said}");
+    assert!(said.contains("`phantab update`"), "{said}");
     let theirs = e.status_map()["otherProfiles"]["Profile 2"]["staleBridge"].as_str().unwrap().to_owned();
-    assert!(theirs.contains(&format!("code of 0.6.6; this phantab is {ours}")), "{theirs}");
+    assert!(theirs.contains(&format!("code of 0.6.6; this phantab is {ours}.")), "{theirs}");
     let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
     assert!(
         log.contains(&format!(
@@ -659,18 +676,372 @@ async fn status_names_a_bridge_running_code_of_another_version() {
         "{log}"
     );
 
+    // This version's files, and no Developer mode setting: phantab cannot tell, and says so.
+    current_bridge_files(&ext);
+    let said = stale().unwrap();
+    assert!(said.contains("phantab cannot tell whether Developer mode is on"), "{said}");
+    // Developer mode off: the owner turns it on, as a reload would turn the bridge off.
+    developer_mode(f.dir.path(), "P", false);
+    let said = stale().unwrap();
+    assert!(
+        said.contains("Developer mode is off at chrome://extensions")
+            && said.contains("turn Developer mode on"),
+        "{said}"
+    );
+    developer_mode(f.dir.path(), "P", true);
+    let said = stale().unwrap();
+    assert!(
+        said.ends_with(
+            "phantab reloads the bridge itself once no agent page is open in this Chrome profile."
+        ),
+        "{said}"
+    );
+
     drop((usual, work));
     assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
     assert_eq!(e.status_map().get("staleBridge"), None, "a dropped link says nothing of its code");
-    // An older bridge that names no code and whose manifest is older may still reload itself (0.6.3 on):
-    // it is not sent to reload by hand at once, which drops every agent page.
-    let older = Ext::connect_code(e.bridge(), None, "0.6.5", None, "older").await;
-    let said = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
-    assert!(said.contains("manifest says 0.6.5") && said.contains("if this stays after that"), "{said}");
-    drop(older);
-    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
     let _current = Ext::connect_worker(e.bridge(), None, ours, "reloaded").await;
     assert_eq!(e.status_map().get("staleBridge"), None, "{:?}", e.status_map());
+}
+
+/// Bridge files of this version in `dir`, with the page that reloads the bridge.
+fn current_bridge_files(dir: &std::path::Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("manifest.json"), json!({ "version": env!("CARGO_PKG_VERSION") }).to_string())
+        .unwrap();
+    std::fs::write(dir.join("reload.html"), "<!doctype html>").unwrap();
+}
+
+/// Developer mode at `chrome://extensions` in profile `folder`, where Chrome keeps it (Secure Preferences).
+fn developer_mode(user_data_dir: &std::path::Path, folder: &str, on: bool) {
+    let prefs = json!({ "extensions": { "ui": { "developer_mode": on } } });
+    std::fs::write(user_data_dir.join(folder).join("Secure Preferences"), prefs.to_string()).unwrap();
+}
+
+/// The `createWindow` calls that opened the bridge's reload page.
+fn reload_pages(ext: &Ext) -> Vec<String> {
+    let prefix = format!("chrome-extension://{}/reload.html#PHANTAB-", EXTENSION_ID.as_str());
+    ext.calls()
+        .into_iter()
+        .filter(|(op, _)| op == "createWindow")
+        .filter_map(|(_, a)| a["url"].as_str().map(str::to_owned))
+        .filter(|u| u.starts_with(&prefix))
+        .collect()
+}
+
+// Chrome kept the bridge code of 0.6.2 under newer files (Chrome 158): phantab reloads it, in a hidden
+// window, only with Developer mode on, the files of this version, and nothing in the profile to lose.
+#[tokio::test]
+async fn a_stale_bridge_is_reloaded_only_with_developer_mode_on_and_nothing_to_lose() {
+    let ours = env!("CARGO_PKG_VERSION");
+    let f = fixture_profiles(Recording::new(), None, None, &[], None);
+    let e = &f.engine;
+    let ext = Ext::connect_code(e.bridge(), None, ours, Some("0.6.2"), "old").await;
+    assert!(until_true(Duration::from_secs(2), || e.status_map().get("staleBridge").is_some()).await);
+    let settle = Duration::ZERO;
+    let reconnect = Duration::from_millis(300);
+
+    e.reload_stale(settle, reconnect).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "files of another version");
+    assert_eq!(update_state(e), "oldFiles");
+    current_bridge_files(&f.dir.path().join("extension"));
+    e.reload_stale(settle, reconnect).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "no Developer mode setting to read");
+    assert_eq!(update_state(e), "devModeUnknown");
+    assert!(update_reason(e).contains("have no Developer mode setting"), "{}", update_reason(e));
+    developer_mode(f.dir.path(), "P", false);
+    e.reload_stale(settle, reconnect).await;
+    assert_eq!(
+        reload_pages(&ext),
+        Vec::<String>::new(),
+        "Developer mode off: a reload would turn the bridge off"
+    );
+    assert_eq!(update_state(e), "devModeOff");
+    std::fs::write(f.dir.path().join("P").join("Secure Preferences"), "{ half written").unwrap();
+    e.reload_stale(settle, reconnect).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "Developer mode unreadable");
+    assert_eq!(update_state(e), "devModeUnknown");
+    assert!(update_reason(e).contains("does not parse"), "{}", update_reason(e));
+    developer_mode(f.dir.path(), "P", true);
+    assert_eq!(update_state(e), "due");
+    e.reload_stale(Duration::from_secs(3600), reconnect).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "not before the link has been up a while");
+
+    let page = rec(e, "a", FIXTURE, Fields::default()).await;
+    e.reload_stale(settle, reconnect).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "not while an agent page is open");
+    assert_eq!(update_state(e), "due", "still due, not failed");
+    e.close("a", &json!({ "pageId": page.id })).await.unwrap();
+    // A closed page's window may be kept for the next open; that is something to lose too.
+    assert!(until_true(Duration::from_secs(2), || e.st().spare.is_none()).await);
+
+    e.reload_stale(settle, reconnect).await;
+    let pages = reload_pages(&ext);
+    assert_eq!(pages.len(), 1, "{:?}", ext.calls());
+    let token = pages[0].split_once('#').unwrap().1.to_owned();
+    assert!(
+        f.windows.calls().iter().any(|c| matches!(c, Call::Arm(spec) if spec.token == token)),
+        "hidden at its first show: {:?}",
+        f.windows.calls()
+    );
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    assert!(log.contains("reloading the bridge: Chrome runs code of another version"), "{log}");
+
+    // While the page waits to reload the bridge (a second), status says it is reloading, never that it
+    // failed, and no second reload starts.
+    assert_eq!(update_state(e), "reloading");
+    let said = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
+    assert!(said.contains("phantab began reloading the bridge at"), "{said}");
+    e.reload_stale(settle, reconnect).await;
+    assert_eq!(reload_pages(&ext).len(), 1);
+
+    // The old worker still there at the deadline: the page ran no reload. Tried again after a minute, not
+    // an hour.
+    assert!(until_true(Duration::from_secs(3), || update_state(e) == "launchFailed").await);
+    assert!(
+        update_reason(e).contains("the bridge did not reload; it tries again in a minute"),
+        "{}",
+        update_reason(e)
+    );
+    e.reload_stale(settle, reconnect).await;
+    assert_eq!(reload_pages(&ext).len(), 1, "not again within the minute");
+}
+
+/// `bridgeUpdate.state` of the usual profile.
+fn update_state(e: &Engine) -> String {
+    e.status_map()["bridgeUpdate"]["state"].as_str().unwrap_or_default().to_owned()
+}
+
+/// `bridgeUpdate.reason` of the usual profile.
+fn update_reason(e: &Engine) -> String {
+    e.status_map()["bridgeUpdate"]["reason"].as_str().unwrap_or_default().to_owned()
+}
+
+/// A fixture whose usual profile `P` has a stale bridge (code 0.6.2, worker `old`) that is due a reload:
+/// this version's files, Developer mode on.
+async fn due_reload(others: &[&str]) -> (Fixture, Ext) {
+    let windows = Recording::new().with_arm_answer(Some(NativeHandle(7)));
+    let f = fixture_profiles(windows, None, None, others, None);
+    current_bridge_files(&f.dir.path().join("extension"));
+    developer_mode(f.dir.path(), "P", true);
+    let ext =
+        Ext::connect_code(f.engine.bridge(), None, env!("CARGO_PKG_VERSION"), Some("0.6.2"), "old").await;
+    assert!(until_true(Duration::from_secs(2), || update_state(&f.engine) == "due").await);
+    (f, ext)
+}
+
+/// The reload ends only on a handshake from a new worker: the old link dropping, or the old worker coming
+/// back, leaves it reloading; a new worker on old code is said as such; on this code it is done.
+#[tokio::test]
+async fn a_reload_ends_only_on_a_new_worker_s_handshake() {
+    let ours = env!("CARGO_PKG_VERSION");
+    let (f, ext) = due_reload(&[]).await;
+    let e = &f.engine;
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    assert_eq!(reload_pages(&ext).len(), 1);
+    assert_eq!(update_state(e), "reloading");
+
+    drop(ext);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    assert_eq!(update_state(e), "reloading", "a dropped link is not a reload done: {:?}", e.status_map());
+    assert_eq!(e.status_map().get("staleBridge"), None);
+
+    let old = Ext::connect_code(e.bridge(), None, ours, Some("0.6.2"), "old").await;
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == true).await);
+    assert_eq!(update_state(e), "reloading", "the old worker back, before its reload ran");
+
+    drop(old);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let still = Ext::connect_code(e.bridge(), None, ours, Some("0.6.2"), "new").await;
+    assert!(until_true(Duration::from_secs(2), || update_state(e) == "stillOld").await);
+    let update = e.status_map()["bridgeUpdate"].clone();
+    assert_eq!(update["code"], "0.6.2", "{update}");
+    assert!(update["reason"].as_str().unwrap().contains("Chrome still runs code of 0.6.2"), "{update}");
+    let said = e.status_map()["staleBridge"].as_str().unwrap().to_owned();
+    assert!(said.contains("reload \"phantab bridge\" once at chrome://extensions"), "{said}");
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    assert_eq!(reload_pages(&still), Vec::<String>::new(), "not again within the hour");
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    assert!(log.contains("bridge reload failed: phantab reloaded the bridge at"), "{log}");
+
+    // The owner reloads it: this version's code ends it.
+    drop(still);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let _current = Ext::connect_worker(e.bridge(), None, ours, "newer").await;
+    assert!(until_true(Duration::from_secs(2), || update_state(e) == "current").await);
+    assert_eq!(e.status_map()["bridgeUpdate"], json!({ "state": "current", "code": ours }));
+    assert_eq!(e.status_map().get("staleBridge"), None);
+}
+
+/// A new worker on this version's code ends a reload as done, and says so in the log.
+#[tokio::test]
+async fn a_reload_is_done_when_a_new_worker_runs_this_code() {
+    let ours = env!("CARGO_PKG_VERSION");
+    let (f, ext) = due_reload(&[]).await;
+    let e = &f.engine;
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    drop(ext);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let _new = Ext::connect_worker(e.bridge(), None, ours, "new").await;
+    assert!(until_true(Duration::from_secs(2), || update_state(e) == "current").await);
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    assert!(log.contains("bridge reloaded: Chrome runs this version's code"), "{log}");
+}
+
+/// Chrome 158 shows the New Tab page in the reload page's window, and shows the window, when the reload
+/// runs before the page closes it: the window is kept hidden from its making to the reload's end, then
+/// closed through the new bridge. A tab that shows anything else, or a reload page already closed, is
+/// left alone.
+#[tokio::test]
+async fn a_reload_window_left_with_the_new_tab_page_is_kept_hidden_then_closed() {
+    let ours = env!("CARGO_PKG_VERSION");
+    let (f, ext) = due_reload(&[]).await;
+    let e = &f.engine;
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    assert!(f.windows.calls().contains(&Call::KeepHidden { handle: NativeHandle(7), on: true }));
+    assert!(!f.windows.calls().contains(&Call::KeepHidden { handle: NativeHandle(7), on: false }));
+    drop(ext);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let answer: Handler = Box::new(|op, args| {
+        (op == "tab").then(|| Ok(json!({ "tabId": args["tabId"], "windowId": 3, "url": "chrome://newtab/" })))
+    });
+    let new = Ext::connect_handled(e.bridge(), None, ours, Some(ours), "new", Some(answer)).await;
+    let closed = || new.calls().iter().any(|(op, a)| op == "closeTab" && a["tabId"] == json!(11));
+    assert!(until_true(Duration::from_secs(2), closed).await, "{:?}", new.ops());
+    let released = || f.windows.calls().contains(&Call::KeepHidden { handle: NativeHandle(7), on: false });
+    assert!(until_true(Duration::from_secs(2), released).await, "{:?}", f.windows.calls());
+
+    // The page closed its window itself, or the tab shows something else: nothing is closed.
+    let (f, ext) = due_reload(&[]).await;
+    let e = &f.engine;
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    drop(ext);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let answer: Handler = Box::new(|op, args| {
+        (op == "tab")
+            .then(|| Ok(json!({ "tabId": args["tabId"], "windowId": 3, "url": "https://example.com/" })))
+    });
+    let new = Ext::connect_handled(e.bridge(), None, ours, Some(ours), "new", Some(answer)).await;
+    let released = || f.windows.calls().contains(&Call::KeepHidden { handle: NativeHandle(7), on: false });
+    assert!(until_true(Duration::from_secs(2), released).await, "{:?}", f.windows.calls());
+    assert!(new.ops().contains(&"tab".to_owned()), "{:?}", new.ops());
+    assert!(!new.ops().contains(&"closeTab".to_owned()), "{:?}", new.ops());
+}
+
+/// A bridge that does not connect again after its reload is said as timed out, with the link down, and
+/// what to look at; a call waits no longer than the deadline.
+#[tokio::test]
+async fn a_reload_whose_bridge_never_returns_times_out() {
+    let (f, ext) = due_reload(&[]).await;
+    let e = &f.engine;
+    e.reload_stale(Duration::ZERO, Duration::from_millis(300)).await;
+    drop(ext);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    assert_eq!(update_state(e), "reloading");
+    assert!(until_true(Duration::from_secs(3), || update_state(e) == "timedOut").await);
+    let reason = update_reason(e);
+    assert!(reason.contains("it has not connected again"), "{reason}");
+    assert!(e.status_map()["bridgeUpdate"]["at"].is_string());
+    // A call now is not held by the reload any more.
+    let failed = err(e.require_browser(&usual()).await);
+    assert!(failed.contains("The phantab bridge disconnected"), "{failed}");
+
+    // Chrome brings it back, on the old code, from the same worker: the reload never ran.
+    let _old = Ext::connect_code(e.bridge(), None, env!("CARGO_PKG_VERSION"), Some("0.6.2"), "old").await;
+    assert!(until_true(Duration::from_secs(2), || update_state(e) == "launchFailed").await);
+}
+
+/// Just after the service starts, a profile with no bridge is `connecting`, not `closed`: a bridge comes
+/// back within seconds of a start or a handover, and a health check then must not pass it by as closed.
+#[tokio::test(start_paused = true)]
+async fn a_profile_with_no_bridge_is_connecting_just_after_a_start_then_closed() {
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    assert_eq!(update_state(e), "connecting");
+    tokio::time::advance(super::reload::CONNECTING).await;
+    assert_eq!(update_state(e), "closed");
+}
+
+/// A reload page Chrome does not open is a launch failure, said with Chrome's reason and tried again after
+/// a minute; the profile is free at once.
+#[tokio::test]
+async fn a_reload_page_chrome_does_not_open_is_a_launch_failure() {
+    let (f, ext) = due_reload(&[]).await;
+    let e = &f.engine;
+    ext.set_handler(|op, args| {
+        (op == "createWindow" && args["url"].as_str().is_some_and(|u| u.contains("reload.html")))
+            .then(|| Err("No window could be made".to_owned()))
+    });
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    assert_eq!(update_state(e), "launchFailed");
+    let reason = update_reason(e);
+    assert!(
+        reason.contains("No window could be made") && reason.contains("tries again in a minute"),
+        "{reason}"
+    );
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    assert!(log.contains("bridge reload failed: phantab could not open the bridge's reload page"), "{log}");
+    e.open("a", &json!({ "url": "https://fixture.invalid/x" })).await.unwrap();
+}
+
+/// An open or attach in a profile and a reload there never overlap. An open that holds the profile keeps a
+/// reload from starting; an open that comes during a reload waits for the bridge's new link and runs on
+/// it; another profile is not held; a handover is refused meanwhile.
+#[tokio::test]
+async fn a_reload_and_an_open_in_one_profile_never_overlap() {
+    let ours = env!("CARGO_PKG_VERSION");
+    let (f, ext) = due_reload(&["Profile 2"]).await;
+    let e = Arc::clone(&f.engine);
+    let work = Ext::connect_as(e.bridge(), Some("Profile 2")).await;
+
+    // Open first: from before its browser check until its page is a record, no reload starts.
+    let using = e.use_profile(&usual()).await.unwrap();
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    assert_eq!(reload_pages(&ext), Vec::<String>::new(), "an open is running");
+    assert_eq!(update_state(&e), "due");
+    drop(using);
+
+    // Reload first: an open waits for it.
+    e.reload_stale(Duration::ZERO, Duration::from_secs(30)).await;
+    assert_eq!(reload_pages(&ext).len(), 1);
+    let opening = {
+        let e = Arc::clone(&e);
+        tokio::spawn(async move { e.open("a", &json!({ "url": "https://fixture.invalid/x" })).await })
+    };
+    let attaching = {
+        let e = Arc::clone(&e);
+        tokio::spawn(async move { e.attach("b", &json!({ "tabId": 40 })).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!opening.is_finished() && !attaching.is_finished(), "they wait for the reload");
+    assert_eq!(
+        ext.ops().iter().filter(|op| *op == "createWindow" || *op == "attach").count(),
+        1,
+        "only the reload page: {:?}",
+        ext.ops()
+    );
+    // Another profile is not held.
+    let theirs = e.open("c", &json!({ "url": "https://fixture.invalid/x", "profile": "work" })).await;
+    assert!(theirs.is_ok(), "{theirs:?}");
+    // Nor is a handover let through.
+    let refused = err(e.handover_out(Vec::new()).await);
+    assert!(refused.contains("the phantab bridge is reloading"), "{refused}");
+
+    // The reload drops the link and the new worker connects: the open runs on its link.
+    drop(ext);
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let tab: Handler = Box::new(|op, args| {
+        (op == "tab").then(|| Ok(json!({ "tabId": args["tabId"], "url": "https://fixture.invalid/t" })))
+    });
+    let new = Ext::connect_handled(e.bridge(), None, ours, Some(ours), "new", Some(tab)).await;
+    let opened = tokio::time::timeout(Duration::from_secs(5), opening).await.unwrap().unwrap().unwrap();
+    assert!(e.find(opened["pageId"].as_str().unwrap()).is_some());
+    tokio::time::timeout(Duration::from_secs(5), attaching).await.unwrap().unwrap().unwrap();
+    assert!(new.ops().contains(&"createWindow".to_owned()), "{:?}", new.ops());
+    assert!(new.ops().contains(&"attach".to_owned()), "{:?}", new.ops());
+    assert_eq!(update_state(&e), "current");
+    assert!(e.st().using.is_empty(), "every hold let go");
+    drop(work);
 }
 
 #[tokio::test]
@@ -2538,7 +2909,10 @@ async fn each_profile_has_its_own_link_pages_tabs_and_status_and_a_disconnect_en
     assert_eq!(status["connected"], true);
     assert_eq!(
         status["otherProfiles"],
-        json!({ "Profile 2": { "name": "Work", "connected": true, "profileVerified": true, "lastError": null } })
+        json!({ "Profile 2": {
+            "name": "Work", "connected": true, "profileVerified": true, "lastError": null,
+            "bridgeUpdate": { "state": "current", "code": env!("CARGO_PKG_VERSION") },
+        } })
     );
     let page = |v: &Value| e.find(v["pageId"].as_str().unwrap());
     let (mine, theirs) = (page(&mine).unwrap(), page(&theirs).unwrap());

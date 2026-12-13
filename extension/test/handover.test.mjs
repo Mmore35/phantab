@@ -111,55 +111,16 @@ test('outside a handover, attaching a tab another debugger holds still fails', a
   assert.match(reply.error, /already attached/);
 });
 
-test('a welcome from a service of another version reloads the extension once nothing is attached, once per version', async () => {
-  const fake = await startWorker({ windows: [{ id: 1, lastFocused: true }], tabs: [{ id: 5, windowId: 1 }] });
-  fake.port.receive({ welcome: true, version: CODE });
-  await settle();
-  assert.deepEqual(fake.callsOf('runtime.reload'), [], 'the same version');
-
-  await fake.op('attach', { tabId: 5 });
-  fake.port.receive({ welcome: true, version: '0.2.0' });
-  await settle();
-  assert.deepEqual(fake.callsOf('runtime.reload'), [], 'not while a tab is attached');
-  await fake.op('detach', { tabId: 5 });
-  await settle(20);
-  assert.equal(fake.callsOf('runtime.reload').length, 1, 'once it is idle');
-  assert.equal(fake.state.local.reloadedFor, '0.2.0');
-
-  const again = await startWorker({ local: { reloadedFor: '0.2.0' } });
-  again.port.receive({ welcome: true, version: '0.2.0' });
-  await settle();
-  assert.deepEqual(again.callsOf('runtime.reload'), [], 'files the update left as they were do not reload it again');
-});
-
-// Chrome kept running an older copy of the worker under newer files (Chrome 158, the 0.6.2 worker under the
-// files of 0.6.7, across restarts): the manifest then matches the service, and only the code is old.
-test('code older than its files reloads when a service of the files\' version welcomes it', async () => {
+// Chrome turns an unpacked extension off when it reloads with Developer mode off (Chrome 158), and only the
+// owner turns it back on. So the bridge never reloads itself: the service reloads it, through reload.html,
+// once it has read that Developer mode is on (crates/phantab/src/engine/reload.rs). Services before 0.6.9
+// still name their version in the welcome; it changes nothing.
+test('the bridge never reloads itself, whatever version welcomes it', async () => {
   const fake = await startWorker({ manifestVersion: '9.9.9' });
   assert.equal(fake.port.sent[0].hello.version, '9.9.9');
-  assert.equal(fake.port.sent[0].hello.code, CODE);
-  fake.port.receive({ welcome: true, version: '9.9.9' });
-  await settle();
-  assert.equal(fake.callsOf('runtime.reload').length, 1, 'the code is not the service\'s version');
-  assert.equal(fake.state.local.reloadedFor, '9.9.9');
-
-  const current = await startWorker({ manifestVersion: '0.1.0' });
-  current.port.receive({ welcome: true, version: CODE });
-  await settle();
-  assert.deepEqual(current.callsOf('runtime.reload'), [], 'code of the service\'s version, whatever the manifest says');
-});
-
-// A tab handed to its owner is detached, but the extension still reads its check (lookQuiet): a reload would forget it.
-test('a tab handed to its owner keeps the extension from reloading until it is taken back', async () => {
-  const fake = await startWorker({ windows: [{ id: 1, lastFocused: true }], tabs: [{ id: 5, windowId: 1 }] });
-  await fake.op('attach', { tabId: 5 });
+  assert.equal(fake.port.sent[0].hello.code, CODE, 'the hello names the code, so the service sees old code');
   fake.port.receive({ welcome: true, version: '0.2.0' });
-  await settle();
-  await fake.op('detach', { tabId: 5, handed: true });
+  fake.port.receive({ welcome: true, version: '9.9.9' });
   await settle(20);
-  assert.deepEqual(fake.callsOf('runtime.reload'), [], 'not while the owner has it');
-  await fake.op('attach', { tabId: 5 });
-  await fake.op('detach', { tabId: 5 });
-  await settle(20);
-  assert.equal(fake.callsOf('runtime.reload').length, 1, 'once it is taken back and let go');
+  assert.deepEqual(fake.callsOf('runtime.reload'), []);
 });
