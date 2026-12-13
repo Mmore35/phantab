@@ -80,19 +80,6 @@ json() {
     }' "$@" 2>/dev/null || true
 }
 
-# The client configs the record lists: its keys that are an existing .json or .toml file (the others are
-# its own entries, the native host and the binary).
-recorded_client_flags() {
-  local key
-  json "$runtime/registration-v2.json" '*keys' | while IFS= read -r key; do
-    [ -f "$key" ] || continue
-    case "$key" in
-      *.toml) printf '%s\n%s\n' --codex-config "$key" ;;
-      *.json) printf '%s\n%s\n' --claude-config "$key" ;;
-    esac
-  done
-}
-
 # ---------------------------------------------------------------------------------------------- uninstall
 if [ "$uninstall" = 1 ]; then
   [ -d "$runtime" ] || stop "phantab is not installed in $runtime."
@@ -105,9 +92,17 @@ if [ "$uninstall" = 1 ]; then
   record_keys="$(json "$runtime/registration-v2.json" '*keys')"
   if printf '%s\n' "$record_keys" | grep -qx binary; then
     [ -x "$installed" ] || stop "phantab is missing from $runtime/bin."
+    # Use the same snapshot for all client paths. A process substitution can exit
+    # during the following printf and interrupt its write on macOS Bash 3.2.
     flags=()
-    while IFS= read -r f; do flags+=("$f"); done < <(recorded_client_flags)
-    [ "${#flags[@]}" -gt 0 ] || stop "no client config is recorded in $runtime/registration-v2.json."
+    while IFS= read -r key; do
+      [ -f "$key" ] || continue
+      case "$key" in
+        *.toml) flags+=(--codex-config "$key") ;;
+        *.json) flags+=(--claude-config "$key") ;;
+      esac
+    done <<<"$record_keys"
+    [ -n "${flags[0]:-}" ] || stop "no client config is recorded in $runtime/registration-v2.json."
     say "Removing phantab from:"
     for ((i = 1; i < ${#flags[@]}; i += 2)); do say "  ${flags[$i]}"; done
     "$installed" uninstall --runtime "$runtime" "${flags[@]}" || stop "phantab uninstall failed (above)."
