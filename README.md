@@ -229,6 +229,19 @@ the lines holding its rarer words first), a heading bringing the lines under it:
 on a long page is one call and a few lines. It counts what it leaves out and says how to read it, and a
 search that stops short of the page's end says where to read on.
 
+A control can move between the snapshot that showed it and the click: a banner that loads late pushes
+a booking's Check in button down, or a list sorts itself again. To press that same control where it is
+now, read the page with `browser_snapshot` `follow: true`, which shows the whole snapshot and answers a
+`followToken`, then call `browser_act` with `follow` set to that token and `["click_xy", x, y]` at the
+control as that snapshot showed it. It is pressed once. Nothing is pressed, and the answer says why,
+when the control is gone or drawn again, its label, kind, what it does (a submit button's caption, its
+accessible name) or state changed (disabled, ticked, switched or expanded), it is disabled, the booking,
+row or section around it changed or it moved into another (it may be another booking's now), it sits
+beside a look-alike in one parent, or it is covered or will not stand still. `follow` goes with none of `find`, `path`,
+`textFrom` and `elementsFrom`. An ordinary snapshot binds nothing and costs nothing more. A service from
+before `follow` refuses it rather than click at x,y: restart the service (`browser_status` says when it
+is stale). `docs/GUARDRAILS.md` § Follow says what it checks and what it cannot.
+
 Results can be files. `browser_screenshot` takes a PNG or JPEG of the view, the full page or one
 element, at a view size of your choosing (390 wide for a phone), and with `path` saves it there and
 answers only the path and size, so an image costs the agent no tokens. `browser_snapshot` with `path`
@@ -272,6 +285,14 @@ watch is set once, when the hand-off starts), and with a bridge older than 0.6.9
 from your computer into a file input, answer the page's next dialog (`["dialog", "accept"]`, with a
 prompt's text), and go back, forward or reload. With guardrails `light` or `full`, every upload and
 every dialog accept waits for your yes (`docs/GUARDRAILS.md`).
+
+`select` takes a `<select>`, or a searchable combobox (a React Select field and its kind) by its text
+field: it types the label into that field and clicks the one option with exactly that name in the list
+the field names as its own (`aria-controls`), then checks that the field shows it as chosen. Anything it
+cannot be sure of (no such option, several, a list not tied to the field, an option that is a link or a
+submit button, a field that already holds text, the focus moving away) it refuses, removing what it
+typed. It never presses Enter, so it never sends the form. A widget it does not support is chosen with
+click and type.
 
 Developer tools are off unless `config.json` sets `"devTools": true`, which `phantab install
 --dev-tools` writes (`docs/GUARDRAILS.md` § Developer tools). Then `browser_evaluate` runs a script in

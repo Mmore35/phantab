@@ -324,6 +324,8 @@ fn origin(url: &str) -> String {
 /// One website frame's read: `None` when it has no area, `Err` when it failed or did not answer.
 struct FrameRead {
     data: Map<String, Value>,
+    /// The frame's id: where a follow snapshot's controls in it are bound ([`Bound`]).
+    id: FrameId,
     /// The frame element's box in page coordinates.
     x: f64,
     y: f64,
@@ -342,7 +344,15 @@ async fn read_frame(page: &Page, f: &FrameInfo, args: &[Value]) -> Result<Option
         Value::Object(m) => m,
         _ => Map::new(),
     };
-    Ok(Some(FrameRead { data, x: b.x, y: b.y, width: b.width, height: b.height, origin: origin(&f.url) }))
+    Ok(Some(FrameRead {
+        data,
+        id: f.id.clone(),
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
+        origin: origin(&f.url),
+    }))
 }
 
 /// `Math.round` as JavaScript does it, to an integer.
@@ -470,6 +480,52 @@ impl Part {
 /// `read_frame.js`'s arguments for a first read: the text from its start, and the first elements.
 fn first_args(values: bool, reach: u64) -> Vec<Value> {
     vec![Value::Bool(values), json!(0), Value::Null, json!(reach)]
+}
+
+/// A control a follow snapshot showed at page point (x, y), bound as the `index`th element of its
+/// frame's read (`read_frame.js`'s `bind`), for `browser_act`'s follow (`engine::follow`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Bound {
+    pub(crate) x: i64,
+    pub(crate) y: i64,
+    pub(crate) frame: FrameId,
+    pub(crate) index: u64,
+}
+
+/// The key each element of a follow snapshot's frame reads carries through [`combine`] to say where it
+/// was bound; [`take_bound`] takes it out again, so the answer is an ordinary snapshot's.
+const BOUND_AT: &str = "_at";
+
+/// Marks each element of one frame's read with where it is bound: its frame and its place in the read.
+fn mark_bound(data: &mut Map<String, Value>, frame: &FrameId) {
+    let Some(Value::Array(list)) = data.get_mut("elements") else { return };
+    for (i, e) in list.iter_mut().enumerate() {
+        if let Some(e) = e.as_object_mut() {
+            e.insert(BOUND_AT.into(), json!([frame.as_str(), i]));
+        }
+    }
+}
+
+/// A follow snapshot's answer back to an ordinary one's, and each control it shows with where that
+/// control is bound, at the x, y the answer gives it.
+pub(crate) fn take_bound(out: &mut Map<String, Value>) -> Vec<Bound> {
+    let Some(Value::Array(list)) = out.get_mut("elements") else { return Vec::new() };
+    let mut bound = Vec::new();
+    for e in list.iter_mut().filter_map(Value::as_object_mut) {
+        let Some(at) = e.remove(BOUND_AT) else { continue };
+        let at = at.as_array().map(Vec::as_slice).unwrap_or_default();
+        let (Some(frame), Some(index)) =
+            (at.first().and_then(Value::as_str), at.get(1).and_then(Value::as_u64))
+        else {
+            continue;
+        };
+        let (Some(x), Some(y)) = (e.get("x").and_then(Value::as_i64), e.get("y").and_then(Value::as_i64))
+        else {
+            continue;
+        };
+        bound.push(Bound { x, y, frame: FrameId(frame.to_owned()), index });
+    }
+    bound
 }
 
 /// Of one frame's text, the characters that lie whole in its units `skip..skip + take`, added to
@@ -664,10 +720,11 @@ pub(crate) async fn read_page(
     values: bool,
     on: Option<ReadOn>,
     echoes: &[Arc<Echo>],
+    bind: Option<&str>,
 ) -> Result<Map<String, Value>, CdpError> {
     let end = Instant::now() + NEW_DOCUMENT_WITHIN;
     loop {
-        match read_document(page, values, on, echoes).await {
+        match read_document(page, values, on, echoes, bind).await {
             Err(e) if e.is_navigating() && Instant::now() < end => {
                 tokio::time::sleep(NEW_DOCUMENT_PAUSE).await;
             }
@@ -676,12 +733,15 @@ pub(crate) async fn read_page(
     }
 }
 
-/// [`read_page`] of the document the page holds now, failing if it goes mid-read.
+/// [`read_page`] of the document the page holds now, failing if it goes mid-read. With `bind` (a
+/// follow snapshot's token; never with `on`), every frame's script binds the controls it reads under
+/// that token, and each element of the answer carries where it is bound until [`take_bound`].
 async fn read_document(
     page: &Page,
     values: bool,
     on: Option<ReadOn>,
     echoes: &[Arc<Echo>],
+    bind: Option<&str>,
 ) -> Result<Map<String, Value>, CdpError> {
     let main = page.main_frame()?;
     let all = page.frames();
@@ -691,8 +751,18 @@ async fn read_document(
     let skipped = website.len() - frames.len();
     let reach = echo::reach(echoes);
     let Some(on) = on else {
-        let asked = vec![Some(first_args(values, reach)); frames.len() + 1];
-        let (data, results) = read_frames(page, &main, frames, &asked).await?;
+        let mut args = first_args(values, reach);
+        if let Some(token) = bind {
+            args.push(Value::String(token.to_owned()));
+        }
+        let asked = vec![Some(args); frames.len() + 1];
+        let (mut data, mut results) = read_frames(page, &main, frames, &asked).await?;
+        if bind.is_some() {
+            mark_bound(&mut data, &main);
+            for f in results.iter_mut().flatten().flatten() {
+                mark_bound(&mut f.data, &f.id);
+            }
+        }
         return Ok(combine(&data, &main_origin, &results, [frames.len(), skipped], echoes));
     };
     let counting = vec![Some(Part::default().args(false, 0)); frames.len() + 1];
@@ -904,7 +974,15 @@ mod tests {
     }
 
     fn frame_at(x: f64, y: f64, width: f64, height: f64) -> FrameRead {
-        FrameRead { data: Map::new(), x, y, width, height, origin: "https://ad.example".into() }
+        FrameRead {
+            data: Map::new(),
+            id: FrameId("f".into()),
+            x,
+            y,
+            width,
+            height,
+            origin: "https://ad.example".into(),
+        }
     }
 
     #[test]
@@ -980,6 +1058,7 @@ mod tests {
             let Value::Object(data) = data else { unreachable!() };
             Some(Some(FrameRead {
                 data,
+                id: FrameId("f".into()),
                 x: 0.0,
                 y: 0.0,
                 width: 100.0,
@@ -1020,6 +1099,7 @@ mod tests {
         };
         let results = [Some(Some(FrameRead {
             data,
+            id: FrameId("f".into()),
             x: 0.0,
             y: 0.0,
             width: 100.0,
@@ -1128,7 +1208,15 @@ mod tests {
     fn ask(held: &[Held], asked: &[Option<Vec<Value>>]) -> Reads {
         let frames = held[1..].iter().zip(&asked[1..]).map(|(h, args)| {
             let data = h.answer(args.as_ref()?);
-            Some(FrameRead { data, x: 0.0, y: 0.0, width: 500.0, height: 500.0, origin: h.origin.into() })
+            Some(FrameRead {
+                data,
+                id: FrameId("f".into()),
+                x: 0.0,
+                y: 0.0,
+                width: 500.0,
+                height: 500.0,
+                origin: h.origin.into(),
+            })
         });
         (held[0].answer(asked[0].as_ref().unwrap()), frames.map(Some).collect())
     }

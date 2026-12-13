@@ -66,6 +66,10 @@ pub enum EngineMethod {
     Attach,
     Snapshot,
     Act,
+    /// `browser_act`'s follow: a `click_xy` that presses the control a follow snapshot showed there, or
+    /// nothing. A method of its own, not a key of `act`: a service from before follow refuses the
+    /// method outright, where it would ignore the key and click the bare point.
+    FollowClick,
     Show,
     Resume,
     Close,
@@ -82,7 +86,7 @@ pub enum EngineMethod {
 }
 
 impl EngineMethod {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Pages,
         Self::Connect,
         Self::Open,
@@ -90,6 +94,7 @@ impl EngineMethod {
         Self::Attach,
         Self::Snapshot,
         Self::Act,
+        Self::FollowClick,
         Self::Show,
         Self::Resume,
         Self::Close,
@@ -115,6 +120,7 @@ impl EngineMethod {
             Self::Attach => "attach",
             Self::Snapshot => "snapshot",
             Self::Act => "act",
+            Self::FollowClick => "follow_click",
             Self::Show => "show",
             Self::Resume => "resume",
             Self::Close => "close",
@@ -157,6 +163,7 @@ impl EngineMethod {
             Self::Snapshot
             | Self::Screenshot
             | Self::Act
+            | Self::FollowClick
             | Self::Evaluate
             | Self::Console
             | Self::Network

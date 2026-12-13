@@ -1,0 +1,127 @@
+<!doctype html>
+<title>Combobox fixture</title>
+<style>
+  body { font: 14px sans-serif; }
+  [hidden] { display: none !important; }
+  .row { margin: 6px 0; }
+  .w { display: inline-flex; gap: 4px; border: 1px solid #888; padding: 2px; min-width: 260px; position: relative; }
+  .shown { display: flex; gap: 4px; }
+  .chip { background: #ddd; padding: 0 4px; }
+  [role=listbox] { border: 1px solid #444; background: #fff; min-width: 260px; z-index: 10; }
+  .portal { position: absolute; }
+  .w [role=listbox] { position: absolute; top: 100%; left: 0; }
+  [role=option] { display: block; padding: 3px 6px; cursor: pointer; }
+</style>
+<!-- Searchable comboboxes built the way React Select is (an <input role=combobox> that names its list
+     with aria-controls while open, options clicked with the pointer, the chosen value shown beside the
+     emptied input), each with one twist a test needs. Every label is made up. window.__submits counts
+     the form's submissions: Enter in any of these fields would send it. -->
+<form id="f" onsubmit="event.preventDefault();window.__submits=(window.__submits||0)+1">
+  <div class="row"><label for="yn">Over eighteen?</label> <div class="w"><span class="shown" id="yn-shown"></span><input id="yn" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="src">How did you hear about us?</label> <div class="w"><span class="shown" id="src-shown"></span><input id="src" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="city">City</label> <div class="w"><span class="shown" id="city-shown"></span><input id="city" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="slow">Region</label> <div class="w"><span class="shown" id="slow-shown"></span><input id="slow" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="dup">Team</label> <div class="w"><span class="shown" id="dup-shown"></span><input id="dup" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="multi">Languages</label> <div class="w"><span class="shown" id="multi-shown"></span><input id="multi" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="deaf">Shift</label> <div class="w"><span class="shown" id="deaf-shown"></span><input id="deaf" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="hint">Remote?</label> <div class="w"><span class="hint">Yes</span><span class="shown" id="hint-shown"></span><input id="hint" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="hinted">Relocate?</label> <div class="w"><span class="hint">Yes</span><span class="shown" id="hinted-shown"></span><input id="hinted" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="keeps">Size</label> <div class="w"><span class="shown" id="keeps-shown"></span><input id="keeps" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="loose">Source, untied</label> <div class="w"><span class="shown" id="loose-shown"></span><input id="loose" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="wrongref">Source, tied to a paragraph</label> <div class="w"><span class="shown" id="wrongref-shown"></span><input id="wrongref" role="combobox" aria-expanded="false" aria-controls="elsewhere" autocomplete="off"></div></div>
+  <div class="row"><label for="dupid">Source, tied to a shared id</label> <div class="w"><span class="shown" id="dupid-shown"></span><input id="dupid" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="links">Next step</label> <div class="w"><span class="shown" id="links-shown"></span><input id="links" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="pay">Plan</label> <div class="w"><span class="shown" id="pay-shown"></span><input id="pay" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="gift">Gift</label> <div class="w"><span class="shown" id="gift-shown"></span><input id="gift" role="combobox" aria-label="Donate" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="thief">Start date</label> <div class="w"><span class="shown" id="thief-shown"></span><input id="thief" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="stale">Department</label> <div class="w"><span class="shown" id="stale-shown"></span><input id="stale" role="combobox" aria-expanded="false" autocomplete="off"></div></div>
+  <div class="row"><label for="pre">Prefilled</label> <div class="w"><span class="shown" id="pre-shown"></span><input id="pre" role="combobox" aria-expanded="false" autocomplete="off" value="typed by someone"></div></div>
+  <div class="row"><label for="card">Card</label> <input id="card" role="combobox" aria-expanded="false" autocomplete="cc-number"></div>
+  <div class="row"><label>Twins</label> <input class="twin" role="combobox" aria-expanded="false"> <input class="twin" role="combobox" aria-expanded="false"></div>
+  <div class="row"><label for="native">Native</label> <select id="native" name="native"><option value="">Pick one</option><option value="one">One</option><option value="two">Two</option></select></div>
+  <div class="row"><label for="notes">Notes</label> <textarea id="notes">keep</textarea></div>
+  <div id="plain" tabindex="0">A plain widget</div>
+  <button id="go">Send</button>
+</form>
+<p id="elsewhere">Referral</p>
+<div id="shared-list">Not a list</div>
+<div role="listbox" id="stray"><div role="option">Referral</div><div role="option">Yes</div></div>
+<script>
+window.__submits = 0;
+// window.__fb[id] counts that element's [focus, blur] events, so a test can see that select left the
+// focus where the page had it (a blur is what fires a site's validation or autosave).
+window.__fb = {};
+document.addEventListener('focusin', e => { (window.__fb[e.target.id] ||= [0, 0])[0]++; });
+document.addEventListener('focusout', e => { (window.__fb[e.target.id] ||= [0, 0])[1]++; });
+function combo(id, labels, o = {}) {
+  const input = document.getElementById(id), w = input.parentElement, shown = document.getElementById(id + '-shown');
+  const list = document.createElement('div');
+  list.setAttribute('role', 'listbox');
+  list.id = o.listId || id + '-list';
+  list.hidden = true;
+  if (o.inline) w.appendChild(list); else { list.className = 'portal'; document.body.appendChild(list); }
+  const chosen = [];
+  let timer;
+  const tie = () => { if (!o.untied) input.setAttribute('aria-controls', list.id); };
+  const place = () => { if (o.inline) return; const b = w.getBoundingClientRect(); list.style.left = (b.left + scrollX) + 'px'; list.style.top = (b.bottom + scrollY) + 'px'; };
+  const matching = () => { const q = input.value.trim().toLowerCase(); return labels.filter(l => l.toLowerCase().includes(q) && !(o.multi && chosen.includes(l))); };
+  const option = l => {
+    const el = document.createElement(o.tag?.(l) || 'div');
+    if (el.tagName === 'A') el.href = '#followed';
+    el.setAttribute('role', 'option');
+    el.textContent = l;
+    el.addEventListener('mousedown', e => e.preventDefault());
+    el.addEventListener('click', e => { if (el.tagName !== 'BUTTON' && el.tagName !== 'A') e.preventDefault(); pick(l); });
+    return el;
+  };
+  const render = () => list.replaceChildren(...matching().map(option));
+  const refresh = () => {
+    if (!o.delay) return render();
+    if (o.busy) list.setAttribute('aria-busy', 'true');
+    list.replaceChildren();
+    clearTimeout(timer);
+    timer = setTimeout(() => { list.removeAttribute('aria-busy'); render(); }, o.delay);
+  };
+  const show = () => {
+    shown.replaceChildren(...chosen.map(l => { const s = document.createElement('span'); s.className = o.multi ? 'chip' : 'value'; s.textContent = l; return s; }));
+    shown.hidden = !o.multi && input.value !== '';
+  };
+  const open = () => { place(); list.hidden = false; input.setAttribute('aria-expanded', 'true'); tie(); refresh(); };
+  const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); if (!o.untied && !o.keepTie) input.removeAttribute('aria-controls'); };
+  function pick(l) {
+    if (o.deaf) return;
+    if (o.ignores) { input.value = ''; close(); show(); return; }
+    if (o.keeps) { input.value = l; close(); return; }
+    if (o.multi) chosen.push(l); else chosen.splice(0, chosen.length, l);
+    input.value = '';
+    show();
+    if (o.multi) refresh(); else close();
+  }
+  input.addEventListener('mousedown', () => { if (list.hidden) open(); });
+  input.addEventListener('input', () => { if (list.hidden) open(); else refresh(); show(); o.onInput?.(input); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Backspace' && input.value === '' && chosen.length) { chosen.pop(); show(); }
+    if (e.key === 'Escape') close();
+  });
+  input.addEventListener('blur', () => close());
+  show();
+}
+combo('yn', ['Yes', 'No']);
+combo('src', ['Other', 'Other / not listed', 'Referral', 'Job board']);
+combo('city', ['Springfield, Beta State', 'Springfield, Gamma State', 'Shelbyville'], { delay: 400, busy: true });
+combo('slow', ['North', 'North East', 'South'], { delay: 700 });
+combo('dup', ['Same name', 'Same name', 'Other name']);
+combo('multi', ['Alpha', 'Beta', 'Gamma'], { multi: true, inline: true });
+combo('deaf', ['Early', 'Late'], { deaf: true });
+combo('hint', ['Yes', 'No'], { ignores: true });
+combo('hinted', ['Yes', 'No']);
+combo('keeps', ['Small', 'Large'], { keeps: true });
+combo('loose', ['Referral', 'Other'], { untied: true });
+combo('wrongref', ['Referral', 'Other'], { untied: true });
+combo('dupid', ['Referral', 'Other'], { listId: 'shared-list' });
+combo('links', ['Plain choice', 'Open help page', 'Send form'], { inline: true, tag: l => l === 'Open help page' ? 'a' : l === 'Send form' ? 'button' : 'div' });
+combo('pay', ['Standard', 'Pay now']);
+combo('gift', ['Monthly', 'Once']);
+combo('thief', ['Monday', 'Tuesday'], { onInput: i => { if (i.value.length >= 2) document.getElementById('notes').focus(); } });
+combo('stale', ['Sales', 'Support'], { onInput: i => { if (!i.dataset.replaced) { const n = i.cloneNode(); n.dataset.replaced = '1'; n.value = i.value; i.replaceWith(n); n.focus(); } } });
+</script>

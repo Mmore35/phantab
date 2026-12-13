@@ -42,6 +42,12 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         a.insert("steps".into(), json!({ "type": "array", "items": list }));
         a.insert("snapshot".into(), json!({ "type": "boolean" }));
         a.insert("find".into(), s());
+        // A follow snapshot's token: the first step, a click_xy, goes to the service as `follow_click`,
+        // a method a service from before it refuses, so it never becomes a plain click there.
+        a.insert(
+            "follow".into(),
+            json!({ "type": "string", "description": "A followToken: the first step, [\"click_xy\", x, y] at a control that snapshot showed, presses that control once where it is now (moved by a banner or reflow), or nothing if it changed or went." }),
+        );
         // The guardrails' owner confirmation (docs/GUARDRAILS.md) is the first action's alone: a `then`
         // step it would refuse is repeated on its own, once the owner approves that step.
         a.insert(
@@ -88,8 +94,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "snapshot",
-            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href= (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter: a control that moved is new at its new x,y, controls gone are listed after GONE (more than 5 are only counted, and then an earlier x,y may be stale), and text lines gone are counted. Every result leaves out page fields unchanged since your last one for that page; full true shows everything. find searches up to 11 parts of the page (a search cut short says where to read on) and shows only the controls whose text or name holds it and the text lines that do (case ignored; a|b for several), those holding its rarer words first, up to 4,000 characters of text and 2,000 of controls; a heading comes with the lines under it, … marks lines left out, and the matches not shown are counted. find goes with none of full, path, textFrom and elementsFrom. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
-            json!({ "pageId": s(), "find": s(), "full": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
+            "Read a page: its text and the controls a person could use, through open shadow roots and website frames. The result is one JSON line of page fields, then a line per control after CONTROLS: x,y for the click_xy action, tag#id, name=, type=, its text in quotes, a link's href= (only its #part when it goes to a place on this page), then flags; offscreen means scroll to it first. A selector reaches the main document, then each website frame (fN, frame N of the FRAMES line, or a same-site frame, which has no mark); a control marked shadow takes click_xy instead. The page text comes last, after TEXT:. framesUnread above 0 means some frames did not answer in time, so read again. framesSkipped and elementsOmitted count what the size limits left out. When the text or the controls are cut, more says where the rest starts: call again with its textFrom or elementsFrom (or both) to read on. That result is only the next part of the text or of the controls, with more again while there is more and elementsLeft counting the controls after it, and a framed control in it names its frame as frame= and the origin. Past the limit the controls are every control, then every link. With guardrails parity (the default) a text field shows what it holds as value=, except a password field or any field of a form that holds a new password, a card field, a code field or two password fields; with guardrails light or full no value is read. A ticked box or radio shows checked and a select its chosen option as selected=; text the page displays is read, including editable areas. A repeat snapshot of a page shows only the controls and text lines changed since your last one, when that is shorter: a control that moved is new at its new x,y, controls gone are listed after GONE (more than 5 are only counted, and then an earlier x,y may be stale), and text lines gone are counted. Every result leaves out page fields unchanged since your last one for that page; full true shows everything. find searches up to 11 parts of the page (a search cut short says where to read on) and shows only the controls whose text or name holds it and the text lines that do (case ignored; a|b for several), those holding its rarer words first, up to 4,000 characters of text and 2,000 of controls; a heading comes with the lines under it, … marks lines left out, and the matches not shown are counted. find goes with none of full, path, textFrom and elementsFrom. follow true shows the whole snapshot and binds its controls to its followToken, for browser_act's follow; not with find, path, textFrom or elementsFrom. With path, an absolute file path, the whole snapshot is saved there as JSON and the result is the path and its size in bytes, not the snapshot; an existing file is replaced only with overwrite true, and the folder must exist. Leave pageId out for the page your last call named.",
+            json!({ "pageId": s(), "find": s(), "full": { "type": "boolean" }, "follow": { "type": "boolean" }, "textFrom": { "type": "integer" }, "elementsFrom": { "type": "integer" }, "path": s(), "overwrite": { "type": "boolean" } }),
             &[],
         ),
         (
@@ -106,7 +112,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "act",
-            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out; find shows only what holds it, as browser_snapshot's find does), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click, a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
+            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label] (a <select>, or a searchable combobox's own text field: the label is typed and the one option of the list that field names with exactly that name is clicked, or nothing is chosen; it never presses Enter), [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out; find shows only what holds it, as browser_snapshot's find does), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click (a combobox option a select clicks too), a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
             act,
             &[],
         ),
@@ -886,6 +892,23 @@ fn mark_stale(status: &mut Value, ours: &str) {
     m.insert("serviceStale".into(), Value::String(line));
 }
 
+/// For a snapshot: whether it is a follow snapshot, whether it is shown whole, and whether it reads on.
+/// `full` is this server's own, so it is taken out. A follow snapshot is shown whole: its token binds
+/// the controls of this read, and a control left out as unchanged since the last one could be another
+/// element at the same x,y.
+fn shown(method: &str, arguments: Option<&mut serde_json::Map<String, Value>>) -> (bool, bool, bool) {
+    let Some(a) = arguments.filter(|_| method == "snapshot") else {
+        return (false, false, false);
+    };
+    let follow = a.get("follow") == Some(&Value::Bool(true));
+    let full = a.remove("full") == Some(Value::Bool(true));
+    (follow, full || follow, reads_on(Some(&*a)))
+}
+
+/// A follow sent to a service from before it: that service reads no follow snapshot's token, so nothing
+/// was bound or pressed.
+const OLD_FOLLOW: &str = "This browser service predates follow, so nothing was bound or pressed: restart the browser service when its pages are drained, then snapshot again with follow true.";
+
 fn result(value: Value) -> CallToolResult {
     serde_json::from_value(value)
         .unwrap_or_else(|e| failure(&format!("Browser service answer could not be shown: {e}")))
@@ -1227,6 +1250,9 @@ fn take_find(arguments: Option<&mut serde_json::Map<String, Value>>) -> Result<O
     if a.get("full") == Some(&Value::Bool(true)) {
         return Err("find shows only what holds it: leave full out, or find out to read the whole page.");
     }
+    if a.get("follow") == Some(&Value::Bool(true)) {
+        return Err("find shows only what holds it, and follow binds the whole snapshot: leave one out.");
+    }
     if given("path") {
         return Err("find answers here, not in a file: leave path out, or find out to save the snapshot.");
     }
@@ -1401,10 +1427,17 @@ impl Server {
             // (`with_located` fails at once on it).
             let selectors: Vec<String> =
                 ["selector", "to"].iter().filter_map(|k| step.get(*k)?.as_str().map(str::to_owned)).collect();
-            let e = match rpc("act", Value::Object(step), &self.client, true).await {
+            // A followed click is its own method, which a service from before it refuses before any
+            // mouse action: as `act`, that service would drop `follow` and click whatever is at x, y.
+            let following = step.contains_key("follow");
+            let method = if following { "follow_click" } else { "act" };
+            let e = match rpc(method, Value::Object(step), &self.client, true).await {
                 Ok(value) => {
                     lines.push(self.answer("act", value, page.clone(), false));
                     continue;
+                }
+                Err(e) if following && e.to_string().contains("Invalid method or client") => {
+                    OLD_FOLLOW.to_owned()
                 }
                 Err(e) => e.to_string(),
             };
@@ -1622,10 +1655,8 @@ impl Server {
             Ok(find) => find,
             Err(refused) => return failure(refused),
         };
-        // So is `full`.
-        let everything = method == "snapshot"
-            && arguments.as_mut().and_then(|a| a.remove("full")) == Some(Value::Bool(true));
-        let reads_on = method == "snapshot" && reads_on(arguments.as_ref());
+        // So are `full` and a snapshot's reading on ([`shown`]).
+        let (follow, everything, reads_on) = shown(method, arguments.as_mut());
         // So are `act`'s `then` and `snapshot`.
         let plan = match (method, arguments.as_mut()) {
             ("act", Some(a)) => {
@@ -1668,6 +1699,8 @@ impl Server {
             arguments.as_ref().and_then(|a| a.get("selector")).and_then(Value::as_str).map(str::to_owned);
         let args = arguments.map_or_else(|| json!({}), Value::Object);
         match rpc(method, args, &self.client, true).await {
+            // A service from before follow ignores it: its snapshot binds nothing, so it says so.
+            Ok(value) if follow && value.get("followToken").is_none() => failure(OLD_FOLLOW),
             Ok(mut value) => {
                 if method == "status" {
                     mark_stale(&mut value, env!("CARGO_PKG_VERSION"));

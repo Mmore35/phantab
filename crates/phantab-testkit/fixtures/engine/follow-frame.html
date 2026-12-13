@@ -1,0 +1,10 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Follow frame</title></head>
+<body style="margin:0;font:16px sans-serif">
+<section aria-label="Seat 12A"><p>Seat 12A, window</p><button id="seat">Confirm seat</button></section>
+<script>
+// The framed part of engine/follow: a press on Confirm seat, and every mousedown, is told to the parent, and so is each load.
+document.addEventListener('mousedown', () => parent.postMessage('down', '*'), true);
+document.getElementById('seat').addEventListener('click', () => parent.postMessage('pressed seat', '*'));
+parent.postMessage('ready', '*');
+</script>
+</body></html>
