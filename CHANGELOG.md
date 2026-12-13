@@ -9,6 +9,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A mint ghost icon for phantab bridge in Chrome's toolbar and on the extensions page [97].
 - The browser handoff page shows the same icon in its header and browser tab, and its title names phantab [97].
 
+### Fixed
+- The shortcut rewrite could end the whole process with 0xc0000409 (`STATUS_STACK_BUFFER_OVERRUN`):
+  a COM apartment that started on one thread as another thread's, the process's last, was ending was
+  refused WinRT classes, and the shell's sync-root lookup threw past a frame that cannot unwind. Two
+  shortcut passes at once did this, as did the `phantab-window` tests in parallel. Apartments now take
+  turns [98].
+
 ## 0.6.9 (2026-12-12)
 
 ### Added
