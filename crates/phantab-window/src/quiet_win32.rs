@@ -895,12 +895,26 @@ mod tests {
         // A process meets the race in its first rounds or, now and then, not at all: three of them.
         for _ in 0..3 {
             let dir = scratch("apartments");
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "quiet_win32::tests::apartments_child", "--test-threads=1"])
                 .env(APARTMENTS_ENV, &dir)
                 .stdout(std::process::Stdio::null())
-                .status()
+                .spawn()
                 .unwrap();
+            // A thread of the child that fails leaves the other waiting at a barrier: bounded, so that fails too.
+            let deadline = Instant::now() + Duration::from_secs(120);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_dir_all(&dir);
+                    panic!("the process making shortcuts on several threads did not end within 120 s");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            };
             let _ = std::fs::remove_dir_all(&dir);
             assert!(status.success(), "the process making shortcuts on several threads ended with {status}");
         }

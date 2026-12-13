@@ -49,11 +49,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   a `#id` [88].
 
 ### Fixed
-- The shortcut rewrite could end the whole process with 0xc0000409 (`STATUS_STACK_BUFFER_OVERRUN`):
-  a COM apartment that started on one thread as another thread's, the process's last, was ending was
-  refused WinRT classes, and the shell's sync-root lookup threw past a frame that cannot unwind. Two
-  shortcut passes at once did this, as did the `phantab-window` tests in parallel. Apartments now take
-  turns [98].
 - An update reached Chrome only when the owner reloaded the bridge at chrome://extensions: Chrome kept
   running the bridge worker of 0.6.2 under the files of 0.6.8, across its restarts, and that code
   cannot reload itself. phantab now reloads a bridge whose code is not its version by itself, in a
