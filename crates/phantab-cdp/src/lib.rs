@@ -26,9 +26,9 @@ pub use devtools::{
     CONSOLE_KEPT, CONSOLE_TEXT, ConsoleMessage, ConsoleRead, Evaluated, NetworkRead, REQUESTS_KEPT, Redirect,
     Request, TRACE_FULL, TraceData, clean_headers,
 };
-#[cfg(feature = "test-seams")]
-pub use dom::Unsettled;
 pub use dom::{COVERED_PREFIX, ClickError};
+#[cfg(feature = "test-seams")]
+pub use dom::{FramePlace, Unsettled};
 pub use error::CdpError;
 pub use events::{DEVTOOLS_EVENTS, EVENTS, reads_devtools_event, reads_event};
 pub use handle::{Arg, JsHandle};

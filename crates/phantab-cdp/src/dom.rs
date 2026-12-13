@@ -605,6 +605,15 @@ struct FrameOffset {
     turned: Option<String>,
 }
 
+/// [`Page::frame_content_origin`]: a frame's content box in the main frame's view, in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FramePlace {
+    pub x: f64,
+    pub y: f64,
+    /// Whether the offset is exact and the frame upright: with it false, nothing in it can be placed.
+    pub exact: bool,
+}
+
 /// Where a frame's content box sits on the page, summed over its ancestors ([`FrameOffset`] at each).
 #[derive(Debug)]
 struct Origin {
@@ -873,6 +882,18 @@ impl Page {
         let Some(b) = parse_box(&el.evaluate(JS_BOX, vec![]).await?) else { return Ok(None) };
         let Some((dx, dy)) = self.top_left_of_frame(el.frame()).await? else { return Ok(None) };
         Ok(Some(BoundingBox { x: b.x + dx, y: b.y + dy, ..b }))
+    }
+
+    /// Where `frame`'s content box sits in the main frame's view, for a screenshot's mask (the engine's
+    /// THREAT-MODEL SR-95): `(0, 0)` for the main frame, `None` when a frame element on the way is not in
+    /// the layout. `exact` is false when anything on the way makes the offset rough (a fraction, a closed
+    /// shadow root above it) or turns the frame: a box inside it then cannot be placed on the picture.
+    pub async fn frame_content_origin(&self, frame: &FrameId) -> Result<Option<FramePlace>, CdpError> {
+        Ok(self.frame_origin(frame, true).await?.map(|o| FramePlace {
+            x: o.x,
+            y: o.y,
+            exact: o.doubt.is_none() && o.turned.is_none(),
+        }))
     }
 
     /// The offset of `frame`'s content box inside the page, summed over its ancestors.

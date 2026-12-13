@@ -11,6 +11,7 @@ use base64::Engine as _;
 use phantab_cdp::{BoundingBox, Page};
 use serde_json::{Value, json};
 
+use super::mask::Mask;
 use super::read::{Abort, poll_pictured};
 use super::recover::Failed;
 use crate::engine_api::{EngineError, EngineResult};
@@ -123,6 +124,8 @@ pub(crate) struct Shot {
     selector: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    /// What is painted over before the picture leaves the engine (SR-95).
+    mask: Option<Mask>,
 }
 
 impl Shot {
@@ -130,8 +133,44 @@ impl Shot {
     /// `.png` asks for a PNG; otherwise JPEG.
     ///
     /// # Errors
-    /// An unknown format, `fullPage` with `selector`, or a size that is not a whole number from 1 to 8192.
+    /// An unknown format, `fullPage` with `selector`, a size that is not a whole number from 1 to 8192,
+    /// or a `mask`: a masked picture is asked for by its own method, which a service that predates it
+    /// refuses before it takes anything (SR-95).
     pub(crate) fn of(args: &Value) -> EngineResult<Self> {
+        if args.get("mask").is_some() {
+            return Err(EngineError(
+                "mask: a masked picture is taken by the screenshot_masked method; nothing was captured or saved."
+                    .to_owned(),
+            ));
+        }
+        Self::read(args)
+    }
+
+    /// [`Shot::of`] for the `screenshot_masked` method: `args`' `mask` ([`Mask::of`]) as well, and the
+    /// picture always a PNG. JPEG, by `format` or by a `path` ending `.jpg` or `.jpeg`, is refused: the
+    /// masks are painted on pixels this engine encodes again, and it encodes PNG only.
+    ///
+    /// # Errors
+    /// [`Shot::of`]'s, a `mask` that is missing or not 1 to 20 selectors, or JPEG.
+    pub(crate) fn masked(args: &Value) -> EngineResult<Self> {
+        let mask = Mask::of(args)?;
+        let jpeg_path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(|p| Path::new(p).extension())
+            .is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+        if args.get("format").and_then(Value::as_str) == Some("jpeg") || jpeg_path {
+            return Err(EngineError(
+                "mask: a masked picture is a PNG; give format png, or a path ending .png.".to_owned(),
+            ));
+        }
+        let mut shot = Self::read(args)?;
+        shot.png = true;
+        shot.mask = Some(mask);
+        Ok(shot)
+    }
+
+    fn read(args: &Value) -> EngineResult<Self> {
         let png = match args.get("format").filter(|v| !v.is_null()) {
             None => args
                 .get("path")
@@ -164,7 +203,7 @@ impl Shot {
                     }),
             }
         };
-        Ok(Self { png, full_page, selector, width: size("width")?, height: size("height")? })
+        Ok(Self { png, full_page, selector, width: size("width")?, height: size("height")?, mask: None })
     }
 
     /// Whether it changes the view's size.
@@ -195,22 +234,21 @@ impl Shot {
         if self.png { "image/png" } else { "image/jpeg" }
     }
 
-    /// Takes the picture, base64-encoded. A view size asked for is emulated first and the page's own put
-    /// back afterwards, whether the picture was taken or not.
-    pub(crate) async fn take(&self, page: &Page, signal: &Abort) -> Result<String, Failed> {
+    /// Takes the picture, base64-encoded, with how many elements each of the mask's selectors matched
+    /// when it has one. A view size asked for is emulated first and the page's own put back afterwards,
+    /// whether the picture was taken or not.
+    ///
+    /// A masked full page is pictured as a view emulated to the page's height (at scale 1), never as a
+    /// clip Chrome captures beyond the view ([`Mask::picture`]).
+    pub(crate) async fn take(
+        &self,
+        page: &Page,
+        signal: &Abort,
+    ) -> Result<(String, Option<Vec<u64>>), Failed> {
         let before = page.viewport();
-        if self.resizes() {
-            let usual = if let Some(size) = before {
-                size
-            } else {
-                let v = page.visual_viewport().await.map_err(Failed::from)?;
-                (round(v.width), round(v.height))
-            };
-            let size = (self.width.unwrap_or(usual.0), self.height.unwrap_or(usual.1));
-            page.set_viewport(Some(size)).await.map_err(Failed::from)?;
-        }
-        let shot = self.picture(page, signal).await;
-        if self.resizes()
+        let stretches = self.mask.is_some() && self.full_page;
+        let shot = self.stretched(page, before, stretches, signal).await;
+        if (self.resizes() || stretches)
             && let Err(e) = page.set_viewport(before).await
         {
             tracing::debug!(error = %e, "putting the view back after a screenshot failed");
@@ -218,7 +256,49 @@ impl Shot {
         shot
     }
 
-    async fn picture(&self, page: &Page, signal: &Abort) -> Result<String, Failed> {
+    /// [`Shot::take`]'s picture once the view is the size asked, and for a masked full page as tall as
+    /// the page. Whatever it emulates, the caller puts back.
+    async fn stretched(
+        &self,
+        page: &Page,
+        before: Option<(u32, u32)>,
+        stretches: bool,
+        signal: &Abort,
+    ) -> Result<(String, Option<Vec<u64>>), Failed> {
+        let mut usual = before;
+        if self.resizes() || stretches {
+            let size = if let Some(size) = usual {
+                size
+            } else {
+                let v = page.visual_viewport().await.map_err(Failed::from)?;
+                (round(v.width), round(v.height))
+            };
+            usual = Some(size);
+            if self.resizes() {
+                let size = (self.width.unwrap_or(size.0), self.height.unwrap_or(size.1));
+                usual = Some(size);
+                page.set_viewport(Some(size)).await.map_err(Failed::from)?;
+            }
+        }
+        if stretches && let Some((width, _)) = usual {
+            let whole = page.full_page().await.map_err(Failed::from)?;
+            let height = tall(whole.height);
+            super::mask::too_large(width, height)?;
+            page.set_viewport(Some((width, height))).await.map_err(Failed::from)?;
+        }
+        self.picture(page, signal).await
+    }
+
+    async fn picture(&self, page: &Page, signal: &Abort) -> Result<(String, Option<Vec<u64>>), Failed> {
+        if let Some(mask) = &self.mask {
+            // The view, emulated as tall as the page for a full page; an element is cut from it.
+            let crop = match &self.selector {
+                Some(selector) => Some(element(page, selector, signal).await?),
+                None => None,
+            };
+            let (data, counts) = mask.picture(page, crop, signal).await?;
+            return Ok((data, Some(counts)));
+        }
         let clip = if self.full_page {
             Some(page.full_page().await.map_err(Failed::from)?)
         } else if let Some(selector) = &self.selector {
@@ -227,10 +307,17 @@ impl Shot {
             None
         };
         if clip.is_none() && !self.png {
-            return super::read::capture(page, 80).await.map_err(Failed::from);
+            return super::read::capture(page, 80).await.map(|d| (d, None)).map_err(Failed::from);
         }
-        page.capture(self.png, 80, clip).await.map_err(Failed::from)
+        page.capture(self.png, 80, clip).await.map(|d| (d, None)).map_err(Failed::from)
     }
+}
+
+/// A page height in CSS pixels as a whole number of them, rounded up; one past [`round`]'s bound is
+/// kept so the mask's own limit refuses it by its size.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "clamped to 1..=u32::MAX first")]
+fn tall(height: f64) -> u32 {
+    height.ceil().clamp(1.0, f64::from(u32::MAX)) as u32
 }
 
 /// The box of the element `selector` names, as an act finds it: the main document first, then each

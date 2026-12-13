@@ -3,9 +3,15 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.10 (2026-12-13)
 
 ### Added
+- `mask` on `browser_screenshot`: up to 20 CSS selectors whose matches, in the page, its open shadow
+  roots and its website frames, are painted black before the picture is saved or answered, with the
+  matches of each counted. It hides only what the selectors match and finds no personal data. A
+  masked picture is a PNG, and it is refused with nothing saved, an existing file left as it was,
+  when a box cannot be placed for certain or the page moves while it is pictured. A service that
+  predates masks refuses the call rather than taking an unmasked picture [96].
 - A mint ghost icon for phantab bridge in Chrome's toolbar and on the extensions page [97].
 - The browser handoff page shows the same icon in its header and browser tab, and its title names phantab [97].
 
