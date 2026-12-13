@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Weak};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use parking_lot::Mutex;
@@ -142,20 +142,26 @@ pub const POPUPS_AS_TABS: &str = "(() => { const open = window.open; \
 /// A `get` request with its own `publicKey` option is relayed, so it can be asked again
 /// ([`PASSKEY_REASK`]): the method is called with a copy of the options whose `signal` also follows a
 /// controller of the watch's (`AbortSignal.any` with the page's own signal, if it gave one), and the page
-/// gets a promise of the watch's that settles as that call does. Until `reask()` is called, that is all
-/// the page can see. A call an override makes on with the same `publicKey` object (Bitwarden falls back to
-/// the method it bound) is passed through and only counted, so one request is one relay. Anything else
-/// (`create`, a signal with no `AbortSignal.any`, options whose `publicKey` is inherited) passes through
-/// as it came. The watch itself calls `WebAuthn` only from `reask()`.
+/// gets a new promise of the watch's that settles as that call does. Until `reask()` is called, the
+/// page sees the answer it would have had; an override sees a copy of the options with a combined
+/// signal, never the page's own object. A call an override makes on with the same `publicKey` object
+/// (Bitwarden falls back to the method it bound), even before the override returns, is passed through
+/// and only counted, so one request is one relay. A relay ends when the page's own signal aborts, with
+/// the page's reason, so a request the page gave up holds back no later one. Anything else (`create`, a
+/// signal with no `AbortSignal.any`, options whose `publicKey` is inherited) passes through as it came.
+/// The watch itself calls `WebAuthn` only from `reask()`.
 ///
-/// `reask()`, where exactly one relayed request is waiting, aborts the watch's controller, so a password
-/// manager's pop-up or Chrome's own dialog for it closes, and once that call settles (or after 2 s, for
-/// an override that ignores its signal) asks the browser's own `get` with the page's own options, signal
-/// included. The page's promise settles as that request does, a credential the first call still returned
-/// taken instead; a page that aborted meanwhile gets its own abort. It counts one more request, the one
-/// already waiting staying pending until the page's promise settles, and answers `1`, or `0` with nothing
-/// done. A sign-in calls it only once a virtual authenticator holds the key ([`Page::arm_passkey`]), so
-/// the request goes to it and never to the OS.
+/// `reask(until)`, with `until` a time in epoch milliseconds still ahead and exactly one relayed request
+/// waiting, aborts the watch's controller, so a password manager's pop-up or Chrome's own dialog for it
+/// closes, and once that call settles (or after 2 s, or just before `until`, for an override that ignores
+/// its signal) asks the browser's own `get` with the page's own options, signal included. Past `until`
+/// it never asks: the page gets the first call's answer, or a `NotAllowedError`. The page's promise
+/// settles as that request does, a credential the first call still returned taken instead; a page that
+/// aborted meanwhile gets its own abort. It counts one more request, the one already waiting staying
+/// pending until the page's promise settles, and answers `1`, or `0` with nothing done. `reask()` with no
+/// time only answers whether it could ask, and does nothing. A sign-in calls it only once a virtual
+/// authenticator holds the key ([`Page::arm_passkey`]), held until past `until`
+/// ([`VirtualKey::keep_until`]), so the request goes to it and never to the OS.
 ///
 /// It runs in the main world, as [`POPUPS_AS_TABS`] does and for the same reason, so the page can
 /// forge the numbers. That only makes the engine hand the tab to the owner, which `browser_show` can
@@ -171,11 +177,13 @@ pub const PASSKEY_WATCH: &str = "(() => { try { \
     const C = window.CredentialsContainer, creds = window.navigator && navigator.credentials; \
     if (!C || !creds || Object.prototype.hasOwnProperty.call(window, '__phantabPasskeys')) return; \
     const apply = Reflect.apply, P = Promise, then = P.prototype.then, toP = P.resolve; \
-    const own = Object.prototype.hasOwnProperty, assign = Object.assign, AS = window.AbortSignal; \
-    const AC = window.AbortController, any = AS && AS.any, later = window.setTimeout; \
-    const abort = AC && AC.prototype.abort; \
+    const own = Object.prototype.hasOwnProperty, assign = Object.assign, create = Object.create; \
+    const AS = window.AbortSignal, AC = window.AbortController, any = AS && AS.any; \
+    const later = window.setTimeout, abort = AC && AC.prototype.abort, D = Date, now = D.now; \
+    const ET = window.EventTarget, listen = ET && ET.prototype.addEventListener, DE = window.DOMException; \
+    const clock = () => apply(now, D, []); \
     let asked = 0, pending = 0, answered = 0, loading = 0, direct = false, next = 0; \
-    const natives = {}, raw = {}, relays = Object.create(null); \
+    const natives = {}, raw = {}, relays = create(null); \
     const counted = (args) => { try { const o = args[0]; \
     return !!o && typeof o === 'object' && 'publicKey' in o && o.mediation !== 'conditional'; } \
     catch (e) { return false; } }; \
@@ -183,20 +191,25 @@ pub const PASSKEY_WATCH: &str = "(() => { try { \
     if (name !== 'get' || !AC || typeof abort !== 'function' || !own.call(o, 'publicKey')) return null; \
     const signal = o.signal; if (signal != null && typeof any !== 'function') return null; \
     for (const k in relays) if (relays[k].key === o.publicKey) return null; \
-    const ctl = new AC(), base = assign({}, o); \
+    const ctl = new AC(), e = create(null); \
     const sig = signal != null ? apply(any, AS, [[signal, ctl.signal]]) : ctl.signal; \
-    return { key: o.publicKey, base, ctl, signal, opts: assign({}, o, { signal: sig }) }; }; \
-    const relay = (e, result) => { const early = document.readyState !== 'complete', id = next++; \
-    asked++; pending++; if (early) loading++; let res, rej; \
+    e.key = o.publicKey; e.base = assign({}, o); e.ctl = ctl; e.signal = signal; \
+    e.opts = assign({}, o, { signal: sig }); return e; }; \
+    const relay = (e, call) => { const early = document.readyState !== 'complete', id = next++; \
+    asked++; pending++; if (early) loading++; let res, rej, result; \
     const out = new P((a, b) => { res = a; rej = b; }); relays[id] = e; \
     e.finish = (ok, v) => { if (e.done) return; e.done = true; delete relays[id]; pending--; \
     if (early) loading--; if (ok && v) answered++; (ok ? res : rej)(v); }; \
-    const old = (ok, v) => { if (e.again && !(ok && v)) e.again(); else e.finish(ok, v); }; \
+    try { result = call(); } catch (x) { e.done = true; delete relays[id]; asked--; pending--; \
+    if (early) loading--; throw x; } \
+    if (e.signal != null && typeof listen === 'function') { try { apply(listen, e.signal, \
+    ['abort', () => e.finish(false, e.signal.reason), { once: true }]); } catch (x) {} } \
+    const old = (ok, v) => { if (e.again && !(ok && v)) e.again(ok, v, true); else e.finish(ok, v); }; \
     try { apply(then, apply(toP, P, [result]), [(v) => old(true, v), (x) => old(false, x)]); } \
     catch (x) { e.finish(false, x); } return out; }; \
     const watch = (fn, name) => typeof fn !== 'function' ? fn : new Proxy(fn, { apply(target, self, args) { \
     let e = null; try { if (counted(args)) e = relayed(name, args); } catch (x) { e = null; } \
-    if (e) return relay(e, apply(target, self, [e.opts])); \
+    if (e) return relay(e, () => apply(target, self, [e.opts])); \
     const result = apply(target, self, args); \
     try { if (counted(args)) { const early = document.readyState !== 'complete'; \
     asked++; pending++; if (early) loading++; let done = false; \
@@ -204,13 +217,17 @@ pub const PASSKEY_WATCH: &str = "(() => { try { \
     if (early) loading--; if (v) answered++; } }; \
     try { apply(then, result, [settle, () => settle(null)]); } catch (e) { settle(null); } } } catch (e) {} \
     return result; } }); \
-    const reask = () => { try { let e = null, n = 0; for (const k in relays) { n++; e = relays[k]; } \
-    if (n !== 1 || e.again || typeof raw.get !== 'function') return 0; let gone = false; \
-    e.again = () => { if (gone || e.done) return; gone = true; try { \
+    const reask = (until) => { try { let e = null, n = 0; for (const k in relays) { n++; e = relays[k]; } \
+    if (n !== 1 || e.again || typeof raw.get !== 'function') return 0; if (until === undefined) return 1; \
+    if (typeof until !== 'number' || !(clock() < until)) return 0; let gone = false; \
+    e.again = (ok, v, settled) => { if (gone || e.done) return; gone = true; try { \
     if (e.signal != null && e.signal.aborted) { e.finish(false, e.signal.reason); return; } \
+    if (!(clock() < until)) { e.finish(settled ? ok : false, settled ? v : \
+    (DE ? new DE('The operation either timed out or was not allowed.', 'NotAllowedError') : undefined)); return; } \
     apply(then, apply(raw.get, creds, [e.base]), [(v) => e.finish(true, v), (x) => e.finish(false, x)]); \
     } catch (x) { e.finish(false, x); } }; \
-    asked++; apply(abort, e.ctl, []); apply(later, window, [e.again, 2000]); return 1; } \
+    let wait = until - clock() - 50; if (wait > 2000) wait = 2000; if (!(wait > 0)) wait = 0; \
+    asked++; apply(abort, e.ctl, []); apply(later, window, [() => e.again(), wait]); return 1; } \
     catch (x) { return 0; } }; \
     for (const name of ['get', 'create']) { \
     const d = Object.getOwnPropertyDescriptor(C.prototype, name); \
@@ -238,7 +255,7 @@ pub const PASSKEY_DIRECT: &str = "(on) => { const w = window.__phantabPasskeys; 
 /// Asks [`PASSKEY_WATCH`]'s one relayed request again in the frame's main world, past whatever was
 /// answering it: the number asked again (`1`), `0` where there was not exactly one, or where the script
 /// is not running.
-pub const PASSKEY_REASK: &str = "() => { const w = window.__phantabPasskeys; return w && typeof w.reask === 'function' ? w.reask() : 0; }";
+pub const PASSKEY_REASK: &str = "(until) => { const w = window.__phantabPasskeys; return w && typeof w.reask === 'function' ? w.reask(until === null ? undefined : until) : 0; }";
 
 /// The frame's passkey requests so far, as [`PASSKEY_WATCH`] counts them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1485,14 +1502,28 @@ impl Page {
     }
 
     /// Asks the frame's one waiting passkey request again ([`PASSKEY_REASK`]), past a password manager's
-    /// pop-up or Chrome's own dialog: `true` once it is asked again. Arm a key first
-    /// ([`Page::arm_passkey`]): the request goes to the browser's own `WebAuthn`. Run in the main world,
-    /// a documented exception: a page that lies only changes its own sign-in's answer (SR-75).
+    /// pop-up or Chrome's own dialog: `true` once it is asked again. Only until `until`, on the page's
+    /// clock, the machine's: a call that runs later does nothing, and the page asks the browser's own
+    /// `get` only before it. Arm a key first ([`Page::arm_passkey`]) and keep it up past `until`
+    /// ([`VirtualKey::keep_until`]): the request goes to the key and never to the OS. Run in the main
+    /// world, a documented exception: a page that lies only changes its own sign-in's answer (SR-75).
     ///
     /// # Errors
     /// The page call failed.
-    pub async fn passkey_reask(&self, frame: &FrameId) -> Result<bool, CdpError> {
-        let v = self.evaluate_main(frame, PASSKEY_REASK, vec![]).await?;
+    pub async fn passkey_reask(&self, frame: &FrameId, until: SystemTime) -> Result<bool, CdpError> {
+        let until = until.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_millis();
+        let until = u64::try_from(until).unwrap_or(0);
+        let v = self.evaluate_main(frame, PASSKEY_REASK, vec![Arg::Value(json!(until))]).await?;
+        Ok(v.as_u64() == Some(1))
+    }
+
+    /// Whether [`Page::passkey_reask`] would find exactly one request it can ask again, doing nothing:
+    /// checked before a sign-in asks the vault for the key.
+    ///
+    /// # Errors
+    /// The page call failed.
+    pub async fn passkey_can_reask(&self, frame: &FrameId) -> Result<bool, CdpError> {
+        let v = self.evaluate_main(frame, PASSKEY_REASK, vec![Arg::Value(Value::Null)]).await?;
         Ok(v.as_u64() == Some(1))
     }
 

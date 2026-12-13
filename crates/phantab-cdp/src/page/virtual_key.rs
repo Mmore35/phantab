@@ -111,6 +111,8 @@ pub struct VirtualKey {
     on_load: Option<String>,
     /// Whether anything may still be up: cleared once a teardown has started.
     live: bool,
+    /// Not taken down before this: a request asked again may still reach the key until then.
+    hold: Option<SystemTime>,
 }
 
 impl fmt::Debug for VirtualKey {
@@ -122,7 +124,16 @@ impl fmt::Debug for VirtualKey {
 /// The on-load script and direct mode off first, so a request the page makes from here goes where it
 /// would have gone anyway, then the authenticator and its key, then the environment. Each step runs
 /// whatever the last answered. Chrome drops all of it with the debugging session too.
-async fn teardown(page: Page, frame: FrameId, authenticator: Option<String>, on_load: Option<String>) {
+async fn teardown(
+    page: Page,
+    frame: FrameId,
+    authenticator: Option<String>,
+    on_load: Option<String>,
+    hold: Option<SystemTime>,
+) {
+    if let Some(wait) = hold.and_then(|t| t.duration_since(SystemTime::now()).ok()) {
+        tokio::time::sleep(wait).await;
+    }
     if let Some(id) = on_load {
         let _ = page.send("Page.removeScriptToEvaluateOnNewDocument", json!({"identifier": id})).await;
     }
@@ -199,10 +210,24 @@ impl VirtualKey {
         Ok(())
     }
 
-    /// Takes down everything [`Page::arm_passkey`] set up, and waits for it.
+    /// Keeps everything up until at least `until`, however it is taken down: for a request asked again
+    /// ([`Page::passkey_reask`]), which the page may still make until its deadline.
+    pub fn keep_until(&mut self, until: SystemTime) {
+        self.hold = Some(self.hold.map_or(until, |t| t.max(until)));
+    }
+
+    /// Drops [`VirtualKey::keep_until`]'s time: the request asked again settled, or its document ended,
+    /// so nothing more can reach the key.
+    pub fn release_hold(&mut self) {
+        self.hold = None;
+    }
+
+    /// Takes down everything [`Page::arm_passkey`] set up, and waits for it, not before
+    /// [`VirtualKey::keep_until`]'s time.
     pub async fn remove(mut self) {
         self.live = false;
-        teardown(self.page.clone(), self.frame.clone(), self.authenticator.take(), self.on_load.take()).await;
+        let (authenticator, on_load) = (self.authenticator.take(), self.on_load.take());
+        teardown(self.page.clone(), self.frame.clone(), authenticator, on_load, self.hold).await;
     }
 }
 
@@ -217,6 +242,7 @@ impl Drop for VirtualKey {
                 self.frame.clone(),
                 self.authenticator.take(),
                 self.on_load.take(),
+                self.hold,
             ));
         }
     }
@@ -266,6 +292,7 @@ impl Page {
             authenticator: None,
             on_load: None,
             live: true,
+            hold: None,
         };
         match armed.arm(key, on_load).await {
             Ok(()) => Ok(armed),

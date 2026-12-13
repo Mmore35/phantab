@@ -31,6 +31,8 @@
 //! or a log. Every way out of the press removes it; a call dropped mid-way removes it from a spawned
 //! task ([`phantab_cdp::VirtualKey`]).
 
+use std::time::SystemTime;
+
 use phantab_cdp::{
     ArmError, ArmStep, ClickError, FrameId, JsHandle, Page, PasskeyAsks, VirtualKey, VirtualPasskey,
 };
@@ -78,6 +80,9 @@ enum Press<'a> {
     Reopen,
     Reask,
 }
+
+/// How long a request asked again may take to reach the browser's own `get` ([`Page::passkey_reask`]).
+const REASK_FOR_MS: u64 = 3000;
 
 /// The navigation's redirects, read in phantab's isolated world, where the page's scripts cannot
 /// change `performance`. Same-origin ones only: Chrome counts none across origins.
@@ -185,6 +190,13 @@ async fn with_control(
         Press::Reopen if top.contains('#') => Press::Reask,
         press => press,
     };
+    // Nothing the watch could ask again (a `create`, two at once, a page without `AbortSignal.any`):
+    // the owner's, before the vault is asked for anything.
+    if matches!(press, Press::Reask)
+        && !matches!(timeout(ms(1000), r.page().passkey_can_reask(main)).await, Ok(Ok(true)))
+    {
+        return Ok(Err("asked-late"));
+    }
     let reopen = matches!(press, Press::Reopen);
     let Some((url, site)) = strip(&top).ok().and_then(|url| host_of(&url).ok().map(|h| (url, h))) else {
         return Ok(Err("not-https"));
@@ -311,13 +323,18 @@ async fn arm_and_press(
             });
         }
         Press::Reask => {
-            let armed = match page.arm_passkey(main, &loaded).await {
+            let mut armed = match page.arm_passkey(main, &loaded).await {
                 Ok(armed) => armed,
                 Err(e) => return Ok(Err(arm_refused(&e))),
             };
-            // Not exactly one request the watch relayed (two waiting, a `create`, a page without
-            // `AbortSignal.any`), or no answer: nothing was asked again, and the wall is the owner's.
-            if !matches!(timeout(ms(3000), page.passkey_reask(main)).await, Ok(Ok(true))) {
+            // The page asks the browser's own `get` only before `until`, and the key stays up a second
+            // past it, however this ends: a request asked again never finds Chrome without the key, so
+            // never the OS's own dialog, even from a call that ran after this gave up on it.
+            let until = SystemTime::now() + ms(REASK_FOR_MS);
+            armed.keep_until(until + ms(1000));
+            // Not exactly one request the watch relayed any more, or no answer in time: the wall is the
+            // owner's.
+            if !matches!(timeout(ms(REASK_FOR_MS), page.passkey_reask(main, until)).await, Ok(Ok(true))) {
                 armed.remove().await;
                 return Ok(Err("asked-late"));
             }
@@ -373,7 +390,7 @@ async fn observe(
     r: &dyn SignInRecord,
     main: &FrameId,
     top: &str,
-    armed: VirtualKey,
+    mut armed: VirtualKey,
     before: PasskeyAsks,
     start: Instant,
 ) -> Outcome {
@@ -394,6 +411,10 @@ async fn observe(
             break;
         }
         sleep(ms(200)).await;
+    }
+    // The request settled or its document ended: nothing asked again can still reach the key.
+    if moved || answered.is_some() {
+        armed.release_hold();
     }
     armed.remove().await;
     if !r.is_current() {

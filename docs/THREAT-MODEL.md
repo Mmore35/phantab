@@ -1149,7 +1149,14 @@ its anchored words and a test where it must not fire.
     Chrome's dialog closes) and ask the browser's own `get` again with the page's own options and signal,
     and the page's promise takes that answer. Only where exactly one relayed request waits, never a
     `create`; a request a frame waits on, two at once, or one the watch passed through untouched stays
-    the owner's, the key taken down. The page can call `reask` itself: it only asks the browser's own
+    the owner's, the key taken down. The engine checks that the watch could ask again (`reask()` with
+    no time, which does nothing) before it asks the provider, so a request it can never ask again
+    never takes the key out of the vault. It then asks again with a deadline 3 s ahead, and the key
+    stays armed until 1 s past it (`keep_until`), whatever the outcome: past the deadline the watch
+    never calls the browser's own `get`, and the page gets the first answer or a `NotAllowedError`,
+    so the call it makes cannot outlive the key and reach Windows Hello. While a request is relayed,
+    a password manager's override sees a copy of the page's options with a combined signal, not the
+    page's own object. The page can call `reask` itself: it only asks the browser's own
     `get` again, which `CredentialsContainer.prototype.get.call` already does. To open it
     again the key is armed with a script on the tab's new documents that turns direct mode on in the
     top frame only (`passkey_direct_on_load`), which does nothing after 2 minutes, and the top page's

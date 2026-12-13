@@ -5,8 +5,9 @@
 // against its public half: challenge, origin, rpId hash, presence and verification, counter 0, signature.
 const PUBLIC = { kty: 'EC', crv: 'P-256', x: 'wO-DI0iYnA-x39dAO4AKwLnOli8dPOlhh-1icYAV1Zk', y: 'm0fvkz18MjV2_2QfAaIShvdH0zwIT9iqDkj6xzsLwkc' };
 const ID = 'cGhhbnRhYi1maXh0dXJlLWlk', USER = 'dXNlci0x';
-// docs/TESTING.md § 4 rule 9: a stand-in for a password manager's override, which never answers and
-// never reaches the browser's own WebAuthn. Only phantab's direct mode, with its authenticator armed, does.
+// docs/TESTING.md § 4 rule 8: a stand-in for a password manager's override, which never answers and
+// never reaches the browser's own WebAuthn itself. Only phantab, with its authenticator armed, does:
+// direct mode, or a re-ask that gives this stand-in up and calls the real one with the page's options.
 navigator.credentials.get = () => new Promise(() => {});
 const b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 // An ECDSA signature in DER as WebCrypto's r || s.

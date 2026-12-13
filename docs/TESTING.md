@@ -457,8 +457,11 @@ Every test, in every lane:
    aborted signal and a CDP virtual authenticator (`WebAuthn.enable`, `addVirtualAuthenticator`) set
    on the page's own session before it loads. Never send `WebAuthn.disable` while the page can still
    call it. `sign-in/passkey-site` keeps a stand-in that never answers, so only the sign-in's own
-   armed key (direct mode, after its authenticator is up) reaches the real one; its key is the fixture
-   key `phantab_testkit::sign_in::PASSKEY_KEY`, made for it alone.
+   armed key reaches the real one: direct mode, or a re-ask (`Page::passkey_reask`), which calls the
+   real `WebAuthn` with the page's own options once the stand-in has given up. Both happen only while
+   its authenticator is up; a test that reaches a re-ask keeps the key armed past the re-ask's
+   deadline (`VirtualKey::keep_until`), since after that deadline the page's call is refused, never
+   sent. Its key is the fixture key `phantab_testkit::sign_in::PASSKEY_KEY`, made for it alone.
 
 ## 5. Test kit: `crates/phantab-testkit`
 A dev-dependency of every crate with browser or service tests.

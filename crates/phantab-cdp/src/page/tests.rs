@@ -538,10 +538,15 @@ async fn passkey_reask_runs_in_the_main_world_and_is_true_only_for_one() {
         .await;
         rig.context(None, "MAIN", 7);
         rig.settle().await;
-        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN")).await.unwrap(), want, "{value}");
+        let until = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123);
+        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN"), until).await.unwrap(), want, "{value}");
         let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
         assert_eq!(p["functionDeclaration"], PASSKEY_REASK);
         assert_eq!(p["executionContextId"], 7, "the main world: {p}");
+        assert_eq!(p["arguments"][0]["value"], json!(1_700_000_000_123_u64), "the deadline, epoch ms: {p}");
+        assert_eq!(rig.page.passkey_can_reask(&FrameId::from("MAIN")).await.unwrap(), want, "{value}");
+        let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(p["arguments"][0]["value"], Value::Null, "a dry run: {p}");
         assert_eq!(rig.mock.count("Page.createIsolatedWorld"), 0);
     }
 }

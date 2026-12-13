@@ -373,7 +373,7 @@ passkey saved in your vault uses it, for that site and that one sign-in, and tak
 straight after. Your vault unlock stands in for Windows Hello or Touch ID there (`docs/THREAT-MODEL.md`
 SR-93). A request the page made as it loaded is answered by loading the page once more. One it made
 later, or on a page a form sent, is asked again where it is, past the pop-up that was waiting for you
-(Bitwarden's or Chrome's own closes), so the page signs in without loading again. A request inside a
+(phantab asks that pop-up to close), so the page signs in without loading again. A request inside a
 frame is yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
 `guardrails` at `light` or `full`) it shows you the page at once, and the agent tells you in one line.
 Confirm it in the pop-up (Bitwarden, Windows Hello or Touch ID); the page hides itself again once the site has
