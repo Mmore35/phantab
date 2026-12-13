@@ -289,7 +289,8 @@ answer counts the matches of each selector without repeating it. Know what it is
 - It refuses, saving and answering nothing (an existing file is left as it was), whenever it cannot
   place every box for certain: a selector that matches nothing, a page that moves while it is
   pictured or is not being drawn, a frame in the picture that is not a website (`about:blank`,
-  `srcdoc`) or is turned, a filter or reflection, a shadow turned in 3D, a list marker of its own
+  `srcdoc`) or is turned, a filter or reflection, a shadow drawn at a scale no style shows (turned in
+  3D, in an SVG, or on a `::before` or `::after` with a zoom of its own), a list marker of its own
   outside its item, a pinch zoom, a page too large, or a `selector` element larger than the view. It promises nothing on a page written to defeat it.
 - A masked picture is a PNG.
 

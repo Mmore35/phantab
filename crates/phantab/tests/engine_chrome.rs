@@ -1834,19 +1834,32 @@ fn cyan(px: &[[u8; 3]]) -> usize {
 
 /// The magenta canaries' selectors on `/engine/mask`, and how many elements each matches: three
 /// inputs and a card in each of the two frames, then one of each other kind.
-const CANARIES: [&str; 9] =
-    [".card", ".holder", "#over", "#after", ".card-in-shadow", "#slotted", "#far", ".bar-card", ".grown"];
-const MATCHED: [u64; 9] = [5, 1, 1, 1, 1, 1, 1, 1, 1];
+const CANARIES: [&str; 10] = [
+    ".card",
+    ".holder",
+    "#over",
+    "#after",
+    ".card-in-shadow",
+    "#slotted",
+    "#far",
+    ".bar-card",
+    ".grown",
+    ".initial",
+];
+const MATCHED: [u64; 10] = [5, 1, 1, 1, 1, 1, 1, 1, 1, 1];
 
 /// SR-95, L3: masks. On a page of magenta canaries made up for the test (repeated inputs holding one
-/// number, text whose shadow and outline reach past its box, overflowing text, a `::after`, an open
-/// shadow root, a slotted child, a same-site and a cross-site frame, a shadow a zoom and a scale draw
-/// three times as far, one below the fold and one in a fixed bar), a masked picture holds not one magenta pixel: of the view, scrolled, of the full page,
+/// number, text whose shadow and outline reach past its box with an SVG icon in it, overflowing text,
+/// a `::after`, an open shadow root, a slotted child, a same-site and a cross-site frame, a
+/// `::first-letter` with a shadow of its own, a shadow a zoom and a scale draw three times as far, one
+/// below the fold and one in a fixed bar; an unmasked SVG chart with a shadowed label beside them), a
+/// masked picture holds not one magenta pixel: of the view, scrolled, of the full page,
 /// of one element, inline and as a file, while the unmasked picture shows them. The cyan copy of the
 /// number that no selector names is pictured as it was. A page that will not hold still (moving,
 /// replaced, moved and back between frames, animated) or cannot be measured (a filter, a frame that
 /// is not a website or is turned, a positioned `::after`, an outside list marker of its own, a shadow
-/// turned in 3D, too large) is refused with no file written,
+/// turned in 3D, in an SVG's `foreignObject` or on a zoomed `::after`, too large) is refused with no
+/// file written and no picture returned (one that is reports the magenta it shows),
 /// an existing one left as it was, and no canary or selector in the refusal. `scale` 1 pictures an
 /// agent's page; 1.5 a tab of the owner's on a screen of that scale, attached.
 async fn masks_hide_every_match_and_nothing_else(lane: &Lane, scale: f64) {
@@ -1977,6 +1990,8 @@ async fn masks_hide_every_match_and_nothing_else(lane: &Lane, scale: f64) {
         ("turned", json!({}), "moved or turned"),
         ("marker", json!({}), "marker of its own"),
         ("tilted", json!({}), "turned in 3D"),
+        ("svg", json!({}), "in an SVG"),
+        ("zoomed", json!({}), "zoom of its own"),
         ("huge", json!({ "fullPage": true }), "too large to mask"),
     ] {
         let (b, _) = open(&format!("?v={variant}")).await;
@@ -1989,7 +2004,16 @@ async fn masks_hide_every_match_and_nothing_else(lane: &Lane, scale: f64) {
                 args["overwrite"] = json!(true);
             }
             let asked = Instant::now();
-            let e = shot(&b, "screenshot_masked", args).await.unwrap_err();
+            let e = match shot(&b, "screenshot_masked", args).await {
+                Ok(out) => {
+                    let shown = path.map_or_else(
+                        || magenta(&pixels(&out).2),
+                        |p| magenta(&rgb_of(&std::fs::read(p).unwrap()).2),
+                    );
+                    panic!("{variant}: pictured with {shown} magenta pixels: {}", out["masked"]);
+                }
+                Err(e) => e,
+            };
             assert!(e.contains(said) && e.contains("Nothing was saved or returned"), "{variant}: {e}");
             assert!(!e.contains("CANARY") && !CANARIES.iter().any(|c| e.contains(c)), "{variant}: {e}");
             assert!(asked.elapsed() < Duration::from_secs(20), "{variant}: {:?}", asked.elapsed());

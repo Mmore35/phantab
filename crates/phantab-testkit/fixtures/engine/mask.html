@@ -24,22 +24,31 @@ iframe{border:0;width:340px;height:70px;display:block;margin:4px 0}
 .grown{display:inline-block;transform:scale(1.5);transform-origin:0 0;color:#f0f;font-size:11px;text-shadow:0 18px 0 #f0f}
 #far.listed{display:list-item;list-style:"MARKER " outside;margin-left:120px}
 .zoomed.tilted .grown{transform:rotateX(20deg)}
+.initial{color:#f0f;font:bold 16px sans-serif;margin:4px 16px}
+.initial::first-letter{font-size:30px;text-shadow:0 34px 0 #f0f}
+#chart{display:block;margin:0 16px}
+#chart .label{font:8px sans-serif;color:#555;text-shadow:0 1px 0 #bbb}
+#far.inside{font-size:8px;padding:0;text-shadow:0 10px 0 #f0f}
+#after.big::after{zoom:2;font-size:11px;text-shadow:0 30px 0 #f0f}
 </style></head>
 <body>
 <!-- Screenshot masks (the engine's THREAT-MODEL SR-95). Canaries are magenta (#f0f): three .card
-     inputs holding the same made-up number, a .holder whose shadow and outline reach past its box, an
-     #over that overflows its width, an #after whose ::after adds text, a .card-in-shadow in an open
-     shadow root, a #slotted host whose light child its slot shows, a .card in a same-site and in a
-     cross-site frame, a .grown below a 2400 px #tall whose shadow its zoomed holder and its own scale
-     draw three times as far, a #far below it and a .bar-card in a bar fixed to the view. The
-     cyan .k is the same number that no selector matches: a mask leaves it pictured. The spinner turns
-     on its own, away from every canary. ?v= picks a page that will not hold still or cannot be
-     measured: move, replace, flip, slide, filter, srcdoc, pseudo, turned, marker, tilted, huge; below puts the srcdoc
-     frame under the fold, where a picture of the view does not show it. -->
+     inputs holding the same made-up number, a .holder whose shadow and outline reach past its box (and
+     an SVG icon in it, which inherits a text shadow it never draws), an #over that overflows its
+     width, an #after whose ::after adds text, a .card-in-shadow in an open shadow root, a #slotted
+     host whose light child its slot shows, a .card in a same-site and in a cross-site frame, an
+     .initial whose ::first-letter draws a shadow of its own, a .grown below a 2400 px #tall whose
+     shadow its zoomed holder and its own scale draw three times as far, a #far below it and a
+     .bar-card in a bar fixed to the view. The cyan .k is the same number that no selector matches: a
+     mask leaves it pictured; nor does the grey #chart, an SVG with a shadowed HTML label, refuse a mask
+     that names nothing in it. The spinner turns on its own, away from every canary. ?v= picks a page
+     that will not hold still or cannot be measured: move, replace, flip, slide, filter, srcdoc, pseudo,
+     turned, marker, tilted, svg, zoomed, huge; below puts the srcdoc frame under the fold, where a
+     picture of the view does not show it. -->
 <div id="spin"></div>
 <section>
   <input class="card" value="4000 1234 5678 9010">
-  <p>Billing <span class="holder">HOLDER-CANARY</span></p>
+  <p>Billing <span class="holder">HOLDER-CANARY <svg width="14" height="14" viewBox="0 0 7 7"><rect width="7" height="7" fill="#888"/></svg></span></p>
   <div id="over">OVERFLOW-CANARY-OVERFLOW-CANARY</div>
   <p><span id="after">Note</span></p>
   <input class="card" value="4000 1234 5678 9010">
@@ -51,6 +60,8 @@ iframe{border:0;width:340px;height:70px;display:block;margin:4px 0}
   <div id="mover"><input class="card" value="4000 1234 5678 9010"></div>
   <div id="extra"></div>
 </section>
+<p class="initial">INITIAL-CANARY</p>
+<svg id="chart" width="300" height="60" viewBox="0 0 100 20"><foreignObject width="100" height="20"><div xmlns="http://www.w3.org/1999/xhtml" class="label">Chart label</div></foreignObject></svg>
 <div id="tall"></div>
 <div class="zoomed"><span class="grown">GROWN-CANARY</span></div>
 <div id="far">FAR-CANARY</div>
@@ -109,6 +120,15 @@ if (v === 'move') {
 } else if (v === 'tilted') {
   // The .grown canary turned in 3D, so how far its shadow reaches is not known.
   document.querySelector('.zoomed').classList.add('tilted');
+} else if (v === 'svg') {
+  // #far moved into the chart's foreignObject: the SVG's viewBox draws it, and its shadow, three times
+  // as large, which no style shows.
+  const far = document.getElementById('far');
+  far.classList.add('inside');
+  document.querySelector('#chart foreignObject').append(far);
+} else if (v === 'zoomed') {
+  // An ::after whose own zoom draws its shadow twice as far as its style says.
+  document.getElementById('after').classList.add('big');
 } else if (v === 'below') {
   const f = document.createElement('iframe');
   f.srcdoc = '<p>inline frame</p>';

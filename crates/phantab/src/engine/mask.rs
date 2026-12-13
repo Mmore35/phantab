@@ -62,8 +62,10 @@ const DRAW_TIMEOUT: Duration = Duration::from_secs(2);
 /// element draws past it), padded by 2 px plus the largest shadow and outline any of them draws, as
 /// large as the `zoom`, transforms and `scale` on it and above it draw them. What could draw a match
 /// where none of that reaches refuses: a `filter` or `-webkit-box-reflect` on it, above it or in it; a
-/// `::before` or `::after` that is positioned, floated or transformed; a shadow or outline turned in 3D;
-/// a list marker outside its item that is not a plain bullet or number. A selector
+/// `::before` or `::after` that is positioned, floated or transformed; a shadow or outline drawn at a
+/// scale no style shows (turned in 3D, in or on an `<svg>`, on a `::before` or `::after` with a zoom
+/// of its own); a list marker outside its item that is not a plain bullet or number. The shadows of a
+/// `::first-letter` and `::first-line` are counted too. A selector
 /// that does not parse refuses by its index; the page's own words for it are never returned, nor is
 /// any text or value. Everything goes through the prototypes: markup such as <img name=...> shadows a
 /// document's own properties, even in the isolated world.
@@ -108,8 +110,13 @@ const MEASURE: &str = r"(selectors, phase) => {
   }
   // How far a shadow or an outline reaches past a box: every px length in it, added (more than enough).
   const lengths = (v) => { let n = 0; for (const m of v.matchAll(/(-?[\d.]+(?:e[-+]?\d+)?)px/g)) n += Math.abs(Number(m[1])); return n; };
-  const reach = (s) => Math.max(lengths(read(s, 'box-shadow')), lengths(read(s, 'text-shadow'))) +
-    (none(s, 'outline-style') ? 0 : px(s, 'outline-width') + Math.abs(px(s, 'outline-offset')));
+  const outlined = (s) => none(s, 'outline-style') ? 0 : px(s, 'outline-width') + Math.abs(px(s, 'outline-offset'));
+  const reach = (s) => Math.max(lengths(read(s, 'box-shadow')), lengths(read(s, 'text-shadow'))) + outlined(s);
+  // In an <svg> only text draws a text shadow and only the <svg> itself a box shadow: an icon in a
+  // shadowed button inherits a text shadow it never draws.
+  const reachOf = (n, s) => !(n instanceof SVGElement) ? reach(s) :
+    Math.max(n instanceof SVGSVGElement ? lengths(read(s, 'box-shadow')) : 0,
+      n instanceof SVGTextContentElement ? lengths(read(s, 'text-shadow')) : 0) + outlined(s);
   const copies = (s) => !none(s, 'filter') || !none(s, '-webkit-box-reflect');
   const up = (n) => n instanceof ShadowRoot ? hostOf.call(n) : ((n instanceof Element && slotOf.call(n)) || parentOf.call(n));
   // How much an element's own zoom, transform and scale draw it larger, never taken below 1 (more than
@@ -129,7 +136,8 @@ const MEASURE: &str = r"(selectors, phase) => {
     if (read(s, 'rotate').trim().split(/\s+/).length > 1 || read(s, 'translate').trim().split(/\s+/).length > 2) return Infinity;
     return Number.isNaN(k) ? Infinity : k;
   };
-  // How much `n` and everything above it draw what `n` draws larger.
+  // How much `n` and everything above it draw what `n` draws larger. An <svg> draws what is in it at
+  // the scale of its viewBox, which no style shows (HTML in a <foreignObject> included): not known.
   const grown = new Map();
   const magnified = (n) => {
     const path = [];
@@ -140,7 +148,8 @@ const MEASURE: &str = r"(selectors, phase) => {
       path.push(a);
     }
     for (let i = path.length - 1; i >= 0; i--) {
-      if (path[i] instanceof Element) k *= own(getComputedStyle(path[i]));
+      if (path[i] instanceof SVGElement) k = Infinity;
+      else if (path[i] instanceof Element) k *= own(getComputedStyle(path[i]));
       grown.set(path[i], k);
     }
     return k;
@@ -188,8 +197,10 @@ const MEASURE: &str = r"(selectors, phase) => {
       near.add(n);
       const s = getComputedStyle(n);
       if (copies(s)) refuse = refuse || 'filter';
-      pad = Math.max(pad, drawn(reach(s), n));
+      pad = Math.max(pad, drawn(reachOf(n, s), n));
       if (marked(s, getComputedStyle(n, '::marker'))) refuse = refuse || 'marker';
+      // Its first letter and first line draw its text with a shadow of their own.
+      for (const p of ['::first-letter', '::first-line']) pad = Math.max(pad, drawn(reachOf(n, getComputedStyle(n, p)), n));
       if (rectsOf.call(n).length) {
         const q = rectOf.call(n);
         add(q.left, q.top, q.right, q.bottom);
@@ -201,7 +212,10 @@ const MEASURE: &str = r"(selectors, phase) => {
       for (const p of ['::before', '::after', '::marker']) {
         const ps = getComputedStyle(n, p);
         if (['', 'none', 'normal'].includes(read(ps, 'content'))) continue;
-        pad = Math.max(pad, drawn(reach(ps), n));
+        const r = reach(ps);
+        // A zoom of its own draws its shadow larger than its style says: how much larger is not counted.
+        if (r > 0 && factor(read(ps, 'zoom')) > 1) refuse = refuse || 'scaled';
+        pad = Math.max(pad, drawn(r, n));
         if (copies(ps)) refuse = refuse || 'filter';
         if (p !== '::marker' && (['absolute', 'fixed'].includes(read(ps, 'position')) || !none(ps, 'float') ||
             ['transform', 'translate', 'rotate', 'scale', 'offset-path'].some((k) => !none(ps, k)))) refuse = refuse || 'pseudo';
@@ -551,7 +565,7 @@ impl Mask {
                 "mask: a ::before or ::after of a masked element is positioned, floated or transformed out of its box.",
             )),
             Some("scaled") => Err(refused(
-                "mask: a masked element with a shadow or outline is turned in 3D, so how far they reach cannot be known.",
+                "mask: a shadow or outline of a masked element is drawn at a scale that cannot be known: turned in 3D, in an SVG, or on a ::before or ::after with a zoom of its own.",
             )),
             Some("marker") => Err(refused(
                 "mask: a masked list item draws a marker of its own outside its box (custom text, symbols or an image).",
