@@ -521,6 +521,32 @@ async fn passkey_asks_reads_the_main_world_and_takes_only_four_numbers() {
 }
 
 #[tokio::test]
+async fn passkey_reask_runs_in_the_main_world_and_is_true_only_for_one() {
+    for (value, want) in [
+        (json!(1), true),
+        (json!(0), false),
+        (json!(2), false),
+        (json!("1"), false),
+        (json!(true), false),
+        (Value::Null, false),
+    ] {
+        let reply = value.clone();
+        let rig = Rig::new(handler(move |_, m, _| {
+            (m == "Runtime.callFunctionOn")
+                .then(|| Reply::Ok(json!({"result": {"type": "object", "value": reply.clone()}})))
+        }))
+        .await;
+        rig.context(None, "MAIN", 7);
+        rig.settle().await;
+        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN")).await.unwrap(), want, "{value}");
+        let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(p["functionDeclaration"], PASSKEY_REASK);
+        assert_eq!(p["executionContextId"], 7, "the main world: {p}");
+        assert_eq!(rig.mock.count("Page.createIsolatedWorld"), 0);
+    }
+}
+
+#[tokio::test]
 async fn oopif_session_is_initialised_and_owns_its_frame() {
     let rig = Rig::new(oopif_handler()).await;
     rig.event(None, "Page.frameAttached", json!({"frameId": "OOP", "parentFrameId": "MAIN"}));

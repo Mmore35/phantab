@@ -948,9 +948,11 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     });
 
     case!("a passkey asked after the username step is a passkey wall, not next-step", async {
+        // Asked after the page loaded: the request would be asked again with a saved key, and the vault
+        // releases none here.
         cx.fx.reset();
         let r = cx.open_watched("passkey-ask").await;
-        assert_eq!(cx.sign(&r).await, passkey_wall("asked-late"));
+        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
         assert_eq!(cx.requests()[0]["want"], json!(["username"]));
         assert_eq!(cx.posts().len(), 0, "the page asked for the passkey instead of posting");
         cx.lane.close(&r).await;
@@ -1058,27 +1060,39 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     });
 
     // Opened again only where a GET shows the same page and the request is the page's own, made as it
-    // loaded: otherwise the reload would throw the page's state or request away.
+    // loaded. Any other request the main document waits on is asked again where it is, past the
+    // stand-in: a reload would throw the page's state away or send its form again.
     let post_to = "(to)=>{ const f = document.createElement('form'); f.method = 'post'; f.action = to; \
         document.body.append(f); f.submit(); return true; }";
     let submit = |to: &str| format!("()=>({post_to})({})", json!(to));
     case!(
-        "a passkey request the page made after it loaded is the owner's: no reload, nothing asked",
+        "a passkey request the page made after it loaded is asked again with the saved key, no reload",
         async {
             cx.fx.reset();
             cx.control(&saved(PASSKEY_USER, 0));
             let r = cx.lane.open_counted("a", &key_site).await;
             r.wait_loaded("/sign-in/passkey-site").await;
-            // The page's own button, pressed as the agent would: its request waits on the stand-in.
-            r.eval_main("()=>{ window.kept = 1; document.querySelector('button').click(); return true; }")
-                .await;
-            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("asked-late"));
-            assert_eq!(cx.requests().len(), 0);
+            // The page's own button, pressed as the agent would: its request waits on the stand-in. Only
+            // this document marks the session as it checks the answer; a document opened again would not.
+            let pressed = "()=>{ const verify = crypto.subtle.verify.bind(crypto.subtle); \
+            crypto.subtle.verify = (...a) => { sessionStorage.setItem('kept', '1'); return verify(...a); }; \
+            document.querySelector('button').click(); return true; }";
+            r.eval_main(pressed).await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
             assert_eq!(
-                r.eval_main("()=>window.kept ?? null").await,
-                json!(1),
-                "the page was not opened again"
+                r.eval_main(said).await,
+                json!(["/sign-in/landed", null]),
+                "the page took the assertion"
             );
+            assert_eq!(
+                r.eval_main("()=>sessionStorage.getItem('kept')").await,
+                json!("1"),
+                "the pressed document itself checked the answer: it was not opened again"
+            );
+            let asked = cx.requests();
+            assert_eq!(asked.len(), 1);
+            assert_eq!((&asked[0]["want"], &asked[0]["urls"]), (&json!(["passkey"]), &json!([key_site])));
+            assert_eq!(cx.posts().len(), 0);
             cx.lane.close(&r).await;
         }
     );
@@ -1116,14 +1130,15 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         }
     );
 
-    case!("a passkey page a form's POST showed is not opened again, even when it asks as it loads", async {
+    case!("a passkey page a form's POST showed is asked again where it is, never opened again", async {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));
         let r = cx.lane.open_counted("a", &key_site).await;
         r.eval_main(&submit("/post/topasskey?onload=1")).await;
         r.wait_loaded("/post/topasskey").await;
-        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("asked-late"));
-        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        assert_eq!(cx.requests().len(), 1);
         assert_eq!(cx.posts().len(), 1, "the form was sent once, and its page never loaded again");
         cx.lane.close(&r).await;
     });

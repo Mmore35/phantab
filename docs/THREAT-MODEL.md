@@ -1083,7 +1083,8 @@ its anchored words and a test where it must not fire.
 - **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request with the owner's own
   authenticator: it counts them in an agent's page and hands the tab to the owner (or, under parity,
   answers with a passkey saved in the vault, SR-93). The counter (`PASSKEY_WATCH`) runs in the page's main
-  world, passes every call through unchanged (except in SR-93's direct mode) and keeps four integers
+  world, passes every call through unchanged (except in SR-93's direct mode and its relay of a `get`
+  request, which the page sees only once a sign-in asks that request again) and keeps four integers
   (asked, waiting, answered, and waiting since the page loaded), never what was asked or answered;
   only those four leave the page, checked as non-negative integers. A page can forge or
   hide them: forging only shows its tab to the owner (as `browser_show` does), and hiding leaves the
@@ -1137,13 +1138,19 @@ its anchored words and a test where it must not fire.
     fails takes down what was set up and hands the wall over. A request the page makes after that
     reaches the owner's own authenticators, which answer only with the owner's action.
   - *A request already waiting.* Chrome does not move a request already made to a new authenticator,
-    so phantab cannot answer it in place. Only a request the main document made as it loaded (the
-    watch counts those apart, per frame) is opened again, and only where a GET shows the same page:
-    the current history entry was not a form's POST, or a redirect brought it (POST, then 302 or 303;
-    a 307 or 308 reads the same and is opened again with a GET too, which may show the step before).
-    A request made after load (the page's own button, a step it took), one a frame made, a page a
-    form's POST showed and a URL with a fragment are the owner's: a reload would throw the page's
-    state away or send nothing it could act on. To open it
+    so phantab makes it again. A request the main document made as it loaded (the watch counts those
+    apart, per frame) is opened again, where a GET shows the same page: the current history entry was
+    not a form's POST, or a redirect brought it (POST, then 302 or 303; a 307 or 308 reads the same and
+    is opened again with a GET too, which may show the step before). Any other request the main
+    document waits on (made after load, on a page a form's POST showed, or at a URL with a fragment) is
+    asked again in place (`reask`): the watch relays each `get` request with its own `publicKey`, the
+    call going on with a copy of the page's options whose signal also follows the watch's controller;
+    once the key is armed, the engine has the watch abort that call (a password manager's pop-up or
+    Chrome's dialog closes) and ask the browser's own `get` again with the page's own options and signal,
+    and the page's promise takes that answer. Only where exactly one relayed request waits, never a
+    `create`; a request a frame waits on, two at once, or one the watch passed through untouched stays
+    the owner's, the key taken down. The page can call `reask` itself: it only asks the browser's own
+    `get` again, which `CredentialsContainer.prototype.get.call` already does. To open it
     again the key is armed with a script on the tab's new documents that turns direct mode on in the
     top frame only (`passkey_direct_on_load`), which does nothing after 2 minutes, and the top page's
     own URL is loaded again with a GET, outside the tab's queue: a form's post is never sent again. The
@@ -1159,12 +1166,14 @@ its anchored words and a test where it must not fire.
   - The counts that say whether the request was answered are the page's main world's, so it can forge
     them; that changes only what its own sign-in reports.
   *L1: the protocol's shape, Bitwarden's read of `fido2Credentials`, the `rpId` rule, the allow-list's
-  `WebAuthn` commands; L2: on a real tab, an armed key answers past an override that never does, on the
+  `WebAuthn` commands; L2: on a real tab, a request waiting on an override that never answers is asked
+  again past it once a key is armed, an armed key answers past such an override, on the
   next document too, and once removed the environment and direct mode are off, the next document too;
   L3: a fixture site that checks the assertion against the fixture key signs in, a site it turns down
   and a counting key hand the wall over, a key for another site never loads, passkeys off asks
   nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
-  303, while one made after load, one a frame made as it loaded, a page a POST showed and a reload that
+  303; one made after load (a pressed button) and one on a page a POST showed sign in when asked again,
+  the page not loaded again and the form not sent again; one a frame made as it loaded and a reload that
   lands elsewhere hand the wall over.*
 
 ### Sign-in and credentials

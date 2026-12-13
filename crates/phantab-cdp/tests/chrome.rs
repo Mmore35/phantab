@@ -1287,8 +1287,9 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
     page.close().await.unwrap();
 }
 
-/// THREAT-MODEL SR-93's arm and removal on a real tab. An armed key answers the main frame's request
-/// past a password manager's override that never answers (direct mode), and with the on-load script
+/// THREAT-MODEL SR-93's arm and removal on a real tab. A request already waiting on a password manager's
+/// override that never answers is asked again past it once a key is armed (`reask`). An armed key answers
+/// the main frame's request past such an override (direct mode), and with the on-load script
 /// also on the tab's next document; once removed, the `WebAuthn` environment is off, direct mode is off
 /// and the next document starts without it. The key is a fresh P-256 key the page's `WebCrypto` makes, for
 /// `localhost` (an IP address cannot be an `rpId`). A safety authenticator is added before anything can
@@ -1323,6 +1324,30 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
         let main = page.main_frame().unwrap();
         page.evaluate_main(&main, ask, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap()
     };
+
+    // A request the page is already waiting on, through an override that never answers, made before
+    // anything was armed: asked again past it once the key is armed, and the page's own promise gets the
+    // key's answer. Nothing reaches Chrome's own `WebAuthn` before the key's authenticator is there.
+    let waiting = "(id) => { navigator.credentials.get = () => new Promise(() => {}); \
+        const raw = Uint8Array.from(atob(id), (c) => c.charCodeAt(0)); \
+        window.got = navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: 'localhost', \
+          allowCredentials: [{ type: 'public-key', id: raw }], userVerification: 'required', timeout: 10000 } }) \
+          .then((c) => c.id, (e) => e.name); return true; }";
+    page.evaluate_main(&main, waiting, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap();
+    let waited = page.passkey_asks(&main).await.unwrap();
+    assert_eq!(waited, Some(PasskeyAsks { asked: 1, pending: 1, answered: 0, loading: 0 }));
+    let armed = page.arm_passkey(&main, &key).await.unwrap();
+    assert!(page.passkey_reask(&main).await.unwrap(), "the waiting request was asked again");
+    assert!(!page.passkey_reask(&main).await.unwrap(), "and only once");
+    let got = "() => Promise.race([window.got, new Promise((r) => setTimeout(() => r('waiting'), 6000))])";
+    assert_eq!(
+        page.evaluate_main(&main, got, vec![]).await.unwrap(),
+        json!(id),
+        "the page got the key's answer"
+    );
+    let asks = page.passkey_asks(&main).await.unwrap();
+    assert_eq!(asks, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
+    armed.remove().await;
 
     let armed = page.arm_passkey_on_load(&main, &key).await.unwrap();
     assert_eq!(asked().await, json!(id), "the armed key answered past the override");

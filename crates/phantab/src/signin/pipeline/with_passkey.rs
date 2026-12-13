@@ -3,23 +3,28 @@
 //! before, the tab the owner's, with a fixed word for why the saved passkey was not used
 //! ([`super::super::label::PASSKEY_WHY`]): the answer's `passkey`.
 //!
-//! One call: the page's passkey watch running in its main frame → a request the page made on its own
-//! as it loaded and is waiting on (as GitHub's two-factor page does), on a page a GET shows again, or
-//! else, with no request waiting, the one passkey control in the main document ([`PASSKEY_CONTROL`]) →
-//! the top URL secure and Chrome's frame tree on it → the guard → the provider, for `want: ["passkey"]`
-//! and that URL alone → the key's `rpId` the page's site or above it → in the queue, the page unchanged,
-//! the send recorded, the key armed on this tab ([`Page::arm_passkey`]) and the control pressed, or, for
-//! a waiting request, the key armed for the page's next documents too ([`Page::arm_passkey_on_load`])
-//! → after the queue, the page opened again at its address with a GET, which has to land there: the
-//! waiting request cannot move to a key armed after it, and the new document asks again → until the
-//! page's request settles or the page moves on, then the key taken down whatever happened → what the
-//! page asks next.
+//! One call: the page's passkey watch running in its main frame → a request the main document is
+//! waiting on, or else, with no request waiting, the one passkey control in the main document
+//! ([`PASSKEY_CONTROL`]) → the top URL secure and Chrome's frame tree on it → the guard → the provider,
+//! for `want: ["passkey"]` and that URL alone → the key's `rpId` the page's site or above it → in the
+//! queue, the page unchanged, the send recorded, then one of three:
+//! - no request waiting: the key armed on this tab ([`Page::arm_passkey`]) and the control pressed;
+//! - a request the page made on its own as it loaded (as GitHub's two-factor page does), on a page a GET
+//!   shows again: the key armed for the page's next documents too ([`Page::arm_passkey_on_load`]), and
+//!   after the queue the page opened again at its address with a GET, which has to land there. The
+//!   new document asks again;
+//! - any other request the main document is waiting on (one made after it loaded, as a page asks once
+//!   its button is pressed or a step is sent, or on a page a form's POST showed): the key armed and the
+//!   request asked again where it is ([`Page::passkey_reask`]), which closes whatever pop-up was
+//!   answering it. A waiting request cannot move to a key armed after it; asked again, it is new.
 //!
-//! Anything that stops it before the key is armed or the page opened again (no watch, a request
-//! waiting that the page did not make as it loaded, a page a form's POST showed, no key, two, a key
-//! for another site, another account's, a page not on HTTPS, the guard, no time left) leaves the wall
-//! to the owner, as before: never a refusal the hand-off would not have been. So does a reload that
-//! fails or lands elsewhere. A page that ended meanwhile, or one the owner took (`browser_show`), says
+//! → until the page's request settles or the page moves on, then the key taken down whatever happened
+//! → what the page asks next.
+//!
+//! Anything that stops it before the key is armed or the request asked again (no watch, a request a frame
+//! is waiting on, one the watch did not relay, no key, two, a key for another site, another account's, a
+//! page not on HTTPS, the guard, no time left) leaves the wall to the owner, as before: never a refusal
+//! the hand-off would not have been. So does a reload that fails or lands elsewhere. A page that ended meanwhile, or one the owner took (`browser_show`), says
 //! so instead, as a fill's queue does: there is no wall left to hand over.
 //!
 //! The key goes only to Chrome, as the `WebAuthn` commands' parameters, never into the page, a result
@@ -66,11 +71,12 @@ fn vault_why(o: &Outcome) -> &'static str {
     }
 }
 
-/// How the armed key is asked for: the page's one passkey control pressed, or the page opened again
-/// because it asked as it loaded.
+/// How the armed key is asked for: the page's one passkey control pressed, the page opened again
+/// because it asked as it loaded, or the request it is waiting on asked again.
 enum Press<'a> {
     Control(&'a JsHandle),
     Reopen,
+    Reask,
 }
 
 /// The navigation's redirects, read in phantab's isolated world, where the page's scripts cannot
@@ -107,9 +113,8 @@ async fn reloadable(page: &Page, main: &FrameId) -> bool {
 }
 
 /// Signs in on a passkey wall with the provider's saved passkey for the page's site, or `Err(why)` to
-/// hand the wall to the owner: passkeys off, no watch in the main frame, a request waiting that is not one
-/// to open again, no request waiting and no single passkey control, or no passkey the provider would
-/// release.
+/// hand the wall to the owner: passkeys off, no watch in the main frame, a request a frame is waiting
+/// on, no request waiting and no single passkey control, or no passkey the provider would release.
 pub(super) async fn sign_in(
     host: &dyn Host,
     r: &dyn SignInRecord,
@@ -130,14 +135,21 @@ pub(super) async fn sign_in(
         return Ok(Err("no-watch"));
     };
     if asks.pending > 0 {
-        // Only a request the main document made on its own as it loaded is made again by opening the
-        // page again. One a frame made (only the main frame goes direct, and a frame's own load may
-        // follow a step the agent took in it), or one made after a press (the agent's, or a page's
-        // later step), would be thrown away, and the page shown again at its start.
-        if own.pending < asks.pending || own.loading < own.pending || !reloadable(&page, &main).await {
+        // A frame's request stays the owner's: only the main frame's is asked again, and a frame's own
+        // load may follow a step the agent took in it.
+        if own.pending < asks.pending {
             return Ok(Err("asked-late"));
         }
-        return Box::pin(with_control(host, r, args, start, &main, Press::Reopen)).await;
+        // A request the main document made on its own as it loaded, on a page a GET shows again, is made
+        // again by opening the page again, as the page would on any visit. Any other is asked again where
+        // it is: opening the page again would throw away its state (a press, a later step) or post a form
+        // again.
+        let press = if own.loading == own.pending && reloadable(&page, &main).await {
+            Press::Reopen
+        } else {
+            Press::Reask
+        };
+        return Box::pin(with_control(host, r, args, start, &main, press)).await;
     }
     let found = timeout(ms(3000), page.evaluate_handle(&main, PASSKEY_CONTROL, vec![])).await;
     let Some(control) = found.ok().and_then(Result::ok) else { return Ok(Err("no-control")) };
@@ -167,11 +179,13 @@ async fn with_control(
     if !matches!(secure(&top, allow_loopback), Ok(true)) {
         return Ok(Err("not-https"));
     }
-    // A GET of an address with a fragment may only move within the document, which asks nothing again.
+    // A GET of an address with a fragment may only move within the document, which asks nothing again:
+    // its request is asked again where it is.
+    let press = match press {
+        Press::Reopen if top.contains('#') => Press::Reask,
+        press => press,
+    };
     let reopen = matches!(press, Press::Reopen);
-    if reopen && top.contains('#') {
-        return Ok(Err("asked-late"));
-    }
     let Some((url, site)) = strip(&top).ok().and_then(|url| host_of(&url).ok().map(|h| (url, h))) else {
         return Ok(Err("not-https"));
     };
@@ -247,8 +261,8 @@ async fn with_control(
 
 /// The queued part, as a fill and click are: the page unchanged since it was read, the send recorded
 /// (a passkey is no password, so it does not count towards the limit), the key armed, the control
-/// pressed. The armed key and the page's passkey counts before the press, once the press may have gone;
-/// `Err(why)` for the owner's wall, nothing armed.
+/// pressed or the waiting request asked again. The armed key and the page's passkey counts before the
+/// press, once the press may have gone; `Err(why)` for the owner's wall, nothing armed.
 #[expect(clippy::too_many_arguments, reason = "what the call learned, as `Asked` carries for a fill")]
 async fn arm_and_press(
     host: &dyn Host,
@@ -295,6 +309,19 @@ async fn arm_and_press(
                 Ok(armed) => Ok((armed, PasskeyAsks::default())),
                 Err(e) => Err(arm_refused(&e)),
             });
+        }
+        Press::Reask => {
+            let armed = match page.arm_passkey(main, &loaded).await {
+                Ok(armed) => armed,
+                Err(e) => return Ok(Err(arm_refused(&e))),
+            };
+            // Not exactly one request the watch relayed (two waiting, a `create`, a page without
+            // `AbortSignal.any`), or no answer: nothing was asked again, and the wall is the owner's.
+            if !matches!(timeout(ms(3000), page.passkey_reask(main)).await, Ok(Ok(true))) {
+                armed.remove().await;
+                return Ok(Err("asked-late"));
+            }
+            return Ok(Ok((armed, before)));
         }
     };
     let armed = match page.arm_passkey(main, &loaded).await {
