@@ -443,8 +443,12 @@ impl Ext {
                 + &tab.to_string()
                 + ".");
         }
-        let a =
-            self.cdp(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await?;
+        // Separate time in Chrome from time waiting for the bridge to deliver the reply.
+        lock(&self.state).timeline.push((Instant::now(), format!("attach {tab} sent to Chrome")));
+        let answer =
+            self.cdp(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await;
+        lock(&self.state).timeline.push((Instant::now(), format!("attach {tab} answered by Chrome")));
+        let a = answer?;
         let root = SessionId::new(a["sessionId"].as_str().ok_or("attach answered without a sessionId")?);
         let mut events = self.browser.connection().take_events(&root);
         let me = self.clone();

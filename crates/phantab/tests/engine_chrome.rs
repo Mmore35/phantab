@@ -166,7 +166,20 @@ impl Lane {
     async fn ok(&self, method: &str, args: Value, client: &str) -> Value {
         match self.call(method, args.clone(), client).await {
             Ok(v) => v,
-            Err(e) => panic!("{method} {args} for {client}: {e}"),
+            Err(e) => {
+                // A bridge timeout alone cannot tell us whether Chrome saw the request.
+                // Keep just the last operations and their ages, without command parameters.
+                let mut recent: Vec<_> = self
+                    .ext
+                    .timeline()
+                    .into_iter()
+                    .rev()
+                    .take(12)
+                    .map(|(at, op)| (at.elapsed(), op))
+                    .collect();
+                recent.reverse();
+                panic!("{method} {args} for {client}: {e}; recent bridge operations (age, name): {recent:?}");
+            }
         }
     }
 
