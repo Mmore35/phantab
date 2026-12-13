@@ -386,14 +386,15 @@ pub async fn prove(e: Endpoint, timeout: Duration) -> Option<Proven> {
 }
 
 /// How long a client waits for a service it started to write its endpoint and prove it. A time, so a
-/// loaded machine gets the same wait whatever the endpoint file holds: the longest the old wait ever
-/// gave, so no start waits less than before. It was 50 rounds of a 100 ms sleep and a proof of at most
+/// loaded machine gets the same wait whatever the endpoint file holds: about the longest the old wait
+/// ever gave, so no start waits much less than before. It was 50 rounds of a 100 ms sleep and a proof of at most
 /// 400 ms: about 5 s with no endpoint file (a first start, a start after a shutdown), and on Windows up
 /// to 25 s with a killed service's (each proof then ran its full 400 ms, as a refused connect there
 /// takes about 2 s; on macOS it fails at once, so that start too had about 5 s). A fresh start beside
 /// nine others on a busy 16-core Windows machine took 2.6 s, half the short wait: the likely cause of a
 /// "failed to start" seen once under load, though that failure was not reproduced (2026-12). A service
-/// that cannot start is reported only after it.
+/// that cannot start is reported only after it, or about twice it for a call a handover refused, which
+/// starts the service again within `HANDOVER_RETRY_FOR`.
 pub(crate) const START_WITHIN: Duration = Duration::from_secs(25);
 // A lost read sent again starts the service within the same `RPC_TIMEOUT`, so the start must leave room.
 const _: () = assert!(START_WITHIN.as_secs() * 2 < RPC_TIMEOUT.as_secs());

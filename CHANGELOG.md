@@ -6,11 +6,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Fixed
-- A client now waits up to 25 s for the browser service it starts, however its last run ended: as
-  long as it ever waited on Windows after a crash. It could wait as little as 5 s (on a first start,
-  after a clean stop, and on macOS after a crash), so a loaded machine could report "Browser service
-  failed to start" for a service still coming up. A service that cannot start is now reported after
-  25 s, not about 5 s [105].
+- A client now waits up to 25 s for the browser service it starts, however its last run ended:
+  about as long as it ever waited, on Windows after a crash. It could wait as little as 5 s (on a
+  first start, after a clean stop, and on macOS after a crash), so a loaded machine could report
+  "Browser service failed to start" for a service still coming up. A service that cannot start is
+  now reported after 25 s, not about 5 s; for a call refused by a service handing over, after about
+  50 s, not 35 s [105].
 
 ## 0.6.11 (2026-12-13)
 
