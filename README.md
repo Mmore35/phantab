@@ -231,9 +231,10 @@ a booking's Check in button down, or a list sorts itself again. To press that sa
 now, read the page with `browser_snapshot` `follow: true`, which shows the whole snapshot and answers a
 `followToken`, then call `browser_act` with `follow` set to that token and `["click_xy", x, y]` at the
 control as that snapshot showed it. It is pressed once. Nothing is pressed, and the answer says why,
-when the control is gone or drawn again, its label, kind or state changed (disabled, ticked or switched),
-the row or section around it changed (it may be another booking's now), it sits beside a look-alike in
-one parent, or it is covered or will not stand still. `follow` goes with none of `find`, `path`,
+when the control is gone or drawn again, its label, kind, what it does (a submit button's caption, its
+accessible name) or state changed (disabled, ticked, switched or expanded), it is disabled, the booking,
+row or section around it changed or it moved into another (it may be another booking's now), it sits
+beside a look-alike in one parent, or it is covered or will not stand still. `follow` goes with none of `find`, `path`,
 `textFrom` and `elementsFrom`. An ordinary snapshot binds nothing and costs nothing more. A service from
 before `follow` refuses it rather than click at x,y: restart the service (`browser_status` says when it
 is stale). `docs/GUARDRAILS.md` § Follow says what it checks and what it cannot.

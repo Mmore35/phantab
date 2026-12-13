@@ -10,14 +10,21 @@
 <div id="pair"><button>Add</button><button>Add</button></div>
 <section aria-label="Checkout"><p>Total 120.00</p><button id="pay">Pay now</button></section>
 <fieldset><legend>Reminders</legend><button id="remind" type="button" aria-pressed="false">Remind me</button></fieldset>
+<div id="bookings">
+<article id="art-a"><h2>Booking A</h2><form id="art-form" onsubmit="return false">Actions <button id="board" type="button">Board</button></form></article>
+<article id="art-z"><h2>Booking Z</h2><p>Waitlist</p></article>
+</div>
+<p><input id="go" type="submit" value="Check in"> <button id="named" aria-label="Arrive for booking A">Arrive</button> <button id="off" disabled>Later</button> <button id="ariaoff" aria-disabled="true">Soon</button> <button id="details" aria-expanded="false">Details</button></p>
 <div id="more"></div>
 <p id="said"></p>
 <script>
 // browser_act's follow, against a page that changes between the snapshot and the click. `hooks` are
 // called by the test, each one change: `banner` adds text above everything, `swap` trades the two rows,
 // `recycle` gives row A's node to another booking, `rerender` draws the rows again as new nodes,
-// `rebook` changes the booking around Check in, `disable`, `ariaDisable` and `toggle` change a control's
-// state, `cover` lays an overlay over the page, `spin` keeps Check in moving, `payframe` titles the frame
+// `rebook` changes the booking around Check in, `rename` renames the booking around Board, `regroup` moves
+// Board's form into another booking, `shuffle` moves Board's booking after another, `recaption` and
+// `relabel` change what a submit input and a named button do, `disable`, `ariaDisable`, `toggle` and
+// `expand` change a control's state, `cover` lays an overlay over the page, `spin` keeps Check in moving, `payframe` titles the frame
 // PayPal, `reframe` loads the frame again and `many` adds 300 buttons, more than a snapshot shows. Every mousedown is counted (`downs`, the
 // frame's in `frameDowns`, and its loads in `frameLoads`), and each press says which control it reached in `#said`.
 (() => {
@@ -30,7 +37,7 @@
     if (typeof e.data === 'string' && e.data.startsWith('pressed ')) said.textContent += e.data + '. ';
   });
   document.addEventListener('click', (e) => {
-    const b = e.target.closest('button');
+    const b = e.target.closest('button,input');
     if (!b) return;
     const row = b.closest('li');
     said.textContent += 'pressed ' + (b.id || (row ? 'cancel ' + row.dataset.id : b.textContent)) + '. ';
@@ -56,6 +63,12 @@
     disable: () => { $('#checkin').disabled = true; },
     ariaDisable: () => { $('#checkin').setAttribute('aria-disabled', 'true'); },
     toggle: () => { $('#remind').setAttribute('aria-pressed', 'true'); },
+    rename: () => { $('#art-a h2').textContent = 'Booking B'; },
+    regroup: () => { $('#art-z').append($('#art-form')); },
+    shuffle: () => { $('#bookings').append($('#art-a')); },
+    recaption: () => { $('#go').value = 'Cancel booking'; },
+    relabel: () => { $('#named').setAttribute('aria-label', 'Arrive for booking B'); },
+    expand: () => { $('#details').setAttribute('aria-expanded', 'true'); },
     cover: () => document.body.insertAdjacentHTML('beforeend', '<div id="cover" style="position:fixed;inset:0;background:#0003"></div>'),
     spin: () => { let n = 0; setInterval(() => { n = (n + 9) % 270; $('#checkin').style.marginLeft = n + 'px'; }, 4); },
     payframe: () => { $('#frame').title = 'PayPal'; },

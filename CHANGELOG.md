@@ -18,8 +18,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   click (a late banner, rows that traded places) is pressed once where it is now. `browser_snapshot`
   `follow: true` shows the whole snapshot and answers a `followToken`; `browser_act` with that `follow`
   and `["click_xy", x, y]` at a control it showed presses that same element, checked on its whole
-  label, its state and the row or section around it. Nothing is pressed when any of them changed, the
-  control went or was drawn again, sits beside a look-alike, is covered or keeps moving. With
+  label, what it does (a button's caption, its accessible name), its state and each row, section or
+  booking around it up to the booking. Nothing is pressed when any of them changed, the control is
+  disabled, went or was drawn again, sits beside a look-alike, is covered or keeps moving. With
   guardrails on, the check reads the element it would press, in its own frame, and the frames around
   it. The click is a service method of its own, so a service from before it refuses it instead of
   clicking at x,y. Ordinary snapshots and clicks are unchanged. [95]

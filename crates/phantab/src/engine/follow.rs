@@ -90,10 +90,15 @@ fn why(reason: &str, x: i64, y: i64) -> String {
     let after = "Take a new snapshot with follow true to see the page as it is now.";
     match reason {
         "gone" => format!("{what} is gone from the page (removed or drawn again). {NOTHING} {after}"),
-        "changed" => format!("{what} changed (its label, name, id, type or link). {NOTHING} {after}"),
+        "changed" => format!(
+            "{what} changed (its label, name, id, type or link, a button's caption or its accessible name). {NOTHING} {after}"
+        ),
+        "disabled" => {
+            format!("{what} is disabled, so a press would not do what the snapshot showed. {NOTHING} {after}")
+        }
         "state" => format!("{what} is now disabled, or it was switched on or off. {NOTHING} {after}"),
         "item" => format!(
-            "{what} is no longer in the same item: the row or card around it changed, so it may now be another one's. {NOTHING} {after}"
+            "{what} is no longer in the same item: the row, card or booking around it changed or it moved into another, so it may now be another one's. {NOTHING} {after}"
         ),
         "ambiguous" => format!(
             "{what} sits beside a look-alike in one parent, so follow cannot tell them apart. {NOTHING} Use a selector."
@@ -290,7 +295,7 @@ mod tests {
 
     #[test]
     fn every_stop_says_nothing_was_pressed() {
-        for reason in ["gone", "changed", "state", "item", "ambiguous", "unbound"] {
+        for reason in ["gone", "changed", "state", "disabled", "item", "ambiguous", "unbound"] {
             assert!(why(reason, 3, 4).contains(NOTHING), "{reason}");
             assert!(why(reason, 3, 4).starts_with("follow:"), "{reason}");
         }

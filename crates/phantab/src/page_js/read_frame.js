@@ -27,33 +27,38 @@
     const tag=tagOf.call(el);
     return {tag:tag.toLowerCase(),id:idOf.call(el)||undefined,name:attr.call(el,'name')||undefined,type:attr.call(el,'type')||undefined,text:((tag==='TEXTAREA'?'':inner(el))||attr.call(el,'aria-label')||attr.call(el,'placeholder')||'').slice(0,160),href:tag==='A'?el.href:undefined,...(el instanceof HTMLInputElement&&get(HTMLInputElement.prototype,'checked').call(el)?{checked:true}:{}),...(el instanceof HTMLSelectElement?{selected:Array.prototype.map.call(get(HTMLSelectElement.prototype,'selectedOptions').call(el),o=>get(HTMLOptionElement.prototype,'label').call(o)).join(', ')}:{}),...(values===true?shown(el):{}),x,y,...(inShadow?{inShadow:true}:{}),...(x<0||y<0||x>=innerWidth||y>=innerHeight?{offscreen:true}:{})};
   });
-  // phantab: a follow snapshot (browser_snapshot follow true) binds each control it answers to the element itself, under bind, its token, for browser_act's follow (follow.js). Bound in this isolated world, which the page cannot see and which ends with its document: the last 8 tokens, each control by its place in elements. A control's identity is its whole fingerprint (never the 160 characters shown), its state (disabled, checked, pressed, selected) and its item, whose whole text must not change. A control with look-alikes (the same tag, type and label) has as its item the largest element around it that holds none of them, so of three "Book" buttons each one's item is its own row, however deep the button sits in it; one with a look-alike in its own parent has no item, so it is bound as ambiguous and never followed. A one-off control's item is the nearest element around it that reads as an item (a list item, row, article, section, fieldset, form, dialog, or one of several siblings of one class) and has text besides the control's own, so a banner above its section leaves it alone; with none, the whole body. Each item's text is read once per snapshot.
+  // phantab: a follow snapshot (browser_snapshot follow true) binds each control it answers to the element itself, under bind, its token, for browser_act's follow (follow.js). Bound in this isolated world, which the page cannot see and which ends with its document: the last 8 tokens, each control by its place in elements. A control's identity is its whole fingerprint (never the 160 characters shown): its visible label, and apart from it what it does, a button-like input's caption (its value; never a text field's) and its aria-label and aria-labelledby names; its state (disabled, checked, pressed, selected, expanded); and its items, whose whole text must not change. A control with look-alikes (the same tag, type, label and caption) has as its item the largest element around it that holds none of them, so of three "Book" buttons each one's item is its own row, however deep the button sits in it; one with a look-alike in its own parent has no item, so it is bound as ambiguous and never followed. A one-off control's items are the elements around it that read as an item (a list item, row, article, section, fieldset, form, dialog, or one of several siblings of one class) and have text besides the control's own, from the nearest out to the first that reads as a record (a list item, row, article, or one of several siblings of one class), else to the first section or dialog, else the nearest alone: so a generic form inside a booking holds the booking too, and the booking's change or the form's move to another stops it, while a banner outside the booking leaves it alone and no page-wide text is bound. With none, the whole body. Each item's text is read once per snapshot.
   if(typeof bind==='string'){
     const up=get(Node.prototype,'parentNode'),hostOf=get(ShadowRoot.prototype,'host'),rootOf=Node.prototype.getRootNode,top=get(Document.prototype,'documentElement').call(document),matches=Element.prototype.matches;
     const parent=n=>{const p=up.call(n);return p instanceof ShadowRoot?hostOf.call(p):p;};
     const label=el=>(tagOf.call(el)==='TEXTAREA'?'':inner(el))||attr.call(el,'aria-label')||attr.call(el,'placeholder')||'';
-    const fp=el=>{const tag=tagOf.call(el);return JSON.stringify([tag,idOf.call(el)||'',attr.call(el,'name')||'',attr.call(el,'type')||'',label(el),tag==='A'?el.href:'',rootOf.call(el)!==document]);};
-    const state=el=>JSON.stringify([matches.call(el,':disabled'),el instanceof HTMLInputElement&&get(HTMLInputElement.prototype,'checked').call(el),...['aria-disabled','aria-checked','aria-pressed','aria-selected'].map(k=>attr.call(el,k))]);
-    const key=el=>JSON.stringify([tagOf.call(el),attr.call(el,'type')||'',label(el)]);
+    const caption=el=>el instanceof HTMLInputElement&&['submit','button','reset','image'].includes(get(HTMLInputElement.prototype,'type').call(el))?[get(HTMLInputElement.prototype,'value').call(el),attr.call(el,'alt')||'']:'';
+    const aria=el=>{const ids=(attr.call(el,'aria-labelledby')||'').split(/\s+/).filter(Boolean),root=rootOf.call(el),byId=root instanceof Document?Document.prototype.getElementById:DocumentFragment.prototype.getElementById;return [attr.call(el,'aria-label'),...ids.map(i=>{const n=byId.call(root,i);return n?get(Node.prototype,'textContent').call(n):null;})];};
+    const fp=el=>{const tag=tagOf.call(el);return JSON.stringify([tag,idOf.call(el)||'',attr.call(el,'name')||'',attr.call(el,'type')||'',label(el),caption(el),aria(el),tag==='A'?el.href:'',rootOf.call(el)!==document]);};
+    const off=el=>matches.call(el,':disabled')||attr.call(el,'aria-disabled')==='true';
+    const state=el=>JSON.stringify([matches.call(el,':disabled'),el instanceof HTMLInputElement&&get(HTMLInputElement.prototype,'checked').call(el),...['aria-disabled','aria-checked','aria-pressed','aria-selected','aria-expanded'].map(k=>attr.call(el,k))]);
+    const key=el=>JSON.stringify([tagOf.call(el),attr.call(el,'type')||'',label(el),caption(el)]);
     const itemText=n=>n instanceof HTMLElement?inner(n):get(Node.prototype,'textContent').call(n);
     const within=(item,el)=>{for(let n=parent(el);n;n=parent(n))if(n===item)return true;return false;};
     const texts=new Map(),textOf=n=>{if(!texts.has(n))texts.set(n,itemText(n));return texts.get(n);};
     const ITEM=['LI','TR','ARTICLE','SECTION','FIELDSET','FORM','DIALOG','DETAILS'],ROLE=['row','listitem','article','region','group','dialog','form'];
     const kin=n=>{const cls=attr.call(n,'class'),p=up.call(n);if(!cls||!p)return false;for(const c of get(p instanceof Element?Element.prototype:DocumentFragment.prototype,'children').call(p))if(c!==n&&tagOf.call(c)===tagOf.call(n)&&attr.call(c,'class')===cls)return true;return false;};
     const itemish=n=>ITEM.includes(tagOf.call(n))||ROLE.includes(attr.call(n,'role'))||kin(n);
+    const record=n=>['LI','TR','ARTICLE'].includes(tagOf.call(n))||['row','listitem','article'].includes(attr.call(n,'role'))||kin(n),part=n=>['SECTION','DIALOG','DETAILS'].includes(tagOf.call(n))||['region','dialog'].includes(attr.call(n,'role'));
     const body=doc('body');
-    const local=el=>{const own=label(el).trim();for(let n=parent(el);n&&n!==body&&n!==top;n=parent(n))if(itemish(n)&&(textOf(n)||'').trim()!==own)return n;return body;};
+    const local=el=>{const own=label(el).trim(),seen=[];for(let n=parent(el);n&&n!==body&&n!==top;n=parent(n))if(itemish(n)&&(textOf(n)||'').trim()!==own)seen.push(n);if(!seen.length)return [body];let end=seen.findIndex(record);if(end<0)end=seen.findIndex(part);return seen.slice(0,end<0?1:end+1);};
     const groups=new Map();for(const f of found){const k=key(f.el);if(!groups.has(k))groups.set(k,[]);groups.get(k).push(f.el);}
     const counts=new Map();
     const countsOf=k=>{if(counts.has(k))return counts.get(k);const c=new Map();for(const t of groups.get(k))for(let n=parent(t);n&&n!==top;n=parent(n))c.set(n,(c.get(n)||0)+1);counts.set(k,c);return c;};
     const entries=kept.map(({el})=>{
       const k=key(el);let item=null;
-      if(groups.get(k).length<2)item=local(el);else{const c=countsOf(k);for(let n=parent(el);n&&n!==top&&(c.get(n)||0)<2;n=parent(n))item=n;}
+      if(groups.get(k).length<2)return {el,fp:fp(el),state:state(el),items:local(el).map(n=>({n,text:textOf(n)}))};
+      const c=countsOf(k);for(let n=parent(el);n&&n!==top&&(c.get(n)||0)<2;n=parent(n))item=n;
       if(!item||!within(item,el))return {el,why:'ambiguous'};
-      return {el,fp:fp(el),state:state(el),item,text:textOf(item)};
+      return {el,fp:fp(el),state:state(el),items:[{n:item,text:textOf(item)}]};
     });
     const R=globalThis.__phantabFollow||(globalThis.__phantabFollow={tokens:new Map()});
-    Object.assign(R,{fp,state,itemText,within});
+    Object.assign(R,{fp,state,off,itemText,within});
     R.tokens.delete(bind);R.tokens.set(bind,entries);
     while(R.tokens.size>8)R.tokens.delete(R.tokens.keys().next().value);
   }

@@ -3264,6 +3264,58 @@ async fn a_followed_click_presses_the_control_it_showed_where_it_is_now_or_nothi
     lane.finish().await;
 }
 
+/// `browser_act`'s follow holds a one-off control to every item around it up to its booking, not only the
+/// nearest: a generic form inside a booking keeps its text when the booking is renamed or the form moves
+/// to another booking, and either stops it, while a banner outside the booking or the whole booking moving
+/// among others does not. A submit input's caption and a button's `aria-label` are what it does, apart
+/// from its visible text; a control disabled when read is still not pressed; and `aria-expanded` is state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followed_click_holds_its_booking_its_action_and_an_enabled_state() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    let none = json!({});
+
+    for hook in ["banner", "shuffle"] {
+        let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+        let board = point(&snap, "board", "", 0);
+        lane.ext.eval(tab, &format!("hooks.{hook}()")).await;
+        follow_at(&lane, &a, &token, board, &none).await.unwrap_or_else(|e| panic!("{hook}: {e}"));
+        assert_eq!(presses(&lane, tab).await, (1, 0, "pressed board. ".to_owned()), "{hook}");
+    }
+
+    let item = "no longer in the same item";
+    let changed = "changed (its label, name, id, type or link";
+    let mut wrong = Vec::new();
+    for (hook, id, said) in [
+        ("rename", "board", item),
+        ("regroup", "board", item),
+        ("recaption", "go", changed),
+        ("relabel", "named", changed),
+        ("", "off", "is disabled"),
+        ("", "ariaoff", "is disabled"),
+        ("expand", "details", "now disabled, or it was switched on or off"),
+    ] {
+        let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+        let at = point(&snap, id, "", 0);
+        if !hook.is_empty() {
+            lane.ext.eval(tab, &format!("hooks.{hook}()")).await;
+        }
+        // Every case runs before any assertion, so one run says each that went wrong.
+        let stopped = follow_at(&lane, &a, &token, at, &none).await;
+        let pressed = presses(&lane, tab).await;
+        match stopped {
+            Err(e)
+                if e.contains(said)
+                    && e.contains("Nothing was pressed")
+                    && pressed == (0, 0, String::new()) => {}
+            other => wrong.push(format!("{hook} {id}: {other:?}, presses {pressed:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    lane.finish().await;
+}
+
 /// With guardrails full a followed click on a pay button asks first, on the element it would press, and
 /// presses it once after the owner's yes; and a control in a website frame is followed when a banner
 /// moves its frame, but not once the frame holds a new document.

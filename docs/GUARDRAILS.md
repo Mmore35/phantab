@@ -212,14 +212,23 @@ What follow holds a control to, and where it stops with nothing pressed:
   frame that loaded a new document, or a page that navigated, has nothing bound. A matching label alone
   is never enough.
 - **Its whole fingerprint and state.** Tag, id, name, type, whole label (never the 160 characters a
-  snapshot shows), a link's target and whether it is in a shadow root; disabled or `aria-disabled`,
-  checked, `aria-checked`, `aria-pressed` and `aria-selected`. Any change stops it.
-- **Its item.** For a control with look-alikes (the same tag, type and label), the largest element
-  around it that holds none of them, such as its own row however deep it sits; for a one-off control,
-  the nearest list item, row, article, section, fieldset, form, dialog, or one of several siblings of
-  one class, that has text besides the control's own, so a banner above its section leaves it alone;
-  else the whole page. The item's whole text must be unchanged, so a row reused for another booking
-  stops it. A control with a look-alike in its own parent has no item and is never followed.
+  snapshot shows), and apart from the label what it does: a submit, button, reset or image input's
+  caption (its value; a text field's value is never read for this), its `aria-label` and the text its
+  `aria-labelledby` names; a link's target and whether it is in a shadow root; disabled or
+  `aria-disabled`, checked, `aria-checked`, `aria-pressed`, `aria-selected` and `aria-expanded`. Any
+  change stops it, even on the same node, and so does a control disabled at the press, even one that
+  was already disabled when read.
+- **Its items.** For a control with look-alikes (the same tag, type, label and caption), the largest
+  element around it that holds none of them, such as its own row however deep it sits. For a one-off
+  control, each list item, row, article, section, fieldset, form, dialog, or one of several siblings of
+  one class around it that has text besides the control's own, from the nearest out to the first that
+  is a record (list item, row, article, or one of several siblings of one class), else to the first
+  section or dialog, else the nearest alone; with none, the whole page. So a generic form inside a
+  booking holds the booking too: renaming the booking, or moving the form into another, stops it, while
+  a banner outside the booking, or the whole booking moving among others, does not. No text past that
+  booking or section is bound. Each item's whole text must be unchanged and still hold the control, so a
+  row reused for another booking stops it. A control with a look-alike in its own parent has no item and
+  is never followed.
 - **That snapshot, that point.** The token is the agent's own, for the page's current document, and the
   x,y must be exactly one control's in that snapshot: a point from another read, or a control the size
   limits left out, is refused. The last 8 tokens of a page are kept; an older one still means what its
