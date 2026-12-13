@@ -2888,12 +2888,21 @@ async fn a_removal_whose_caller_is_cancelled_still_finishes() {
     let second = rig.page.arm_passkey(&main, &KEY).await.unwrap();
     let cancelled = tokio::time::timeout(Duration::from_millis(50), first.remove()).await;
     assert!(cancelled.is_err(), "the removal was still waiting on the script");
-    // The first key's teardown still finishes and counts itself out, so the second is the last.
-    second.remove().await;
+    // The first key's teardown still finishes and counts itself out (its authenticator only: the
+    // second key is still up), so the second key's teardown is the last.
     let mock = rig.mock.clone();
-    wait_for(|| mock.count("WebAuthn.disable") == 1).await;
-    assert_eq!(rig.mock.count("WebAuthn.removeVirtualAuthenticator"), 2);
-    assert_eq!(passkey_steps(&rig).last().map(String::as_str), Some("WebAuthn.disable"));
+    wait_for(|| mock.count("WebAuthn.removeVirtualAuthenticator") == 1).await;
+    assert_eq!(rig.mock.count("WebAuthn.disable"), 0);
+    second.remove().await;
+    assert_eq!(
+        passkey_steps(&rig)[passkey_steps(&rig).len() - 4..],
+        [
+            "WebAuthn.removeVirtualAuthenticator",
+            "direct false",
+            "WebAuthn.removeVirtualAuthenticator",
+            "WebAuthn.disable"
+        ]
+    );
 }
 
 #[tokio::test]

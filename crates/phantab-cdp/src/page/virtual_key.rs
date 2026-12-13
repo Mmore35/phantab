@@ -233,14 +233,19 @@ impl VirtualKey {
     /// be the last.
     pub async fn remove(mut self) {
         self.live = false;
-        let _ = tokio::spawn(teardown(
+        let tearing = tokio::spawn(teardown(
             self.page.clone(),
             self.frame.clone(),
             self.authenticator.take(),
             self.on_load.take(),
             std::mem::take(&mut self.counted),
-        ))
-        .await;
+        ));
+        if let Err(e) = tearing.await {
+            // A panic in the teardown still reaches the caller, as it did when it ran inline.
+            if e.is_panic() {
+                std::panic::resume_unwind(e.into_panic());
+            }
+        }
     }
 }
 
