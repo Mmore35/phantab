@@ -1009,7 +1009,7 @@ async fn done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back()
 /// A passkey request is the owner's to give: a sign-in that meets one hands the tab to him
 /// at once, with no grace, the agent's writes on the page wait, Done is refused while the request is
 /// open, and the page's answer hands it back. The fixture's passkey pop-up is a stand-in that never
-/// calls the browser's own `WebAuthn` (docs/TESTING.md § 4 rule 9).
+/// calls the browser's own `WebAuthn` (docs/TESTING.md § 4 rule 8).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_passkey_request_goes_to_the_owner_at_once_and_its_answer_hands_the_page_back() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };

@@ -521,6 +521,63 @@ async fn passkey_asks_reads_the_main_world_and_takes_only_four_numbers() {
 }
 
 #[tokio::test]
+async fn passkey_reask_runs_in_the_main_world_and_asks_only_in_its_last_step() {
+    for (value, want) in [
+        (json!(1), Reasked::Asked),
+        (json!(0), Reasked::No),
+        (json!(2), Reasked::No),
+        (json!("1"), Reasked::No),
+        (json!(true), Reasked::No),
+        (Value::Null, Reasked::No),
+    ] {
+        let reply = value.clone();
+        let rig = Rig::new(handler(move |_, m, _| {
+            (m == "Runtime.callFunctionOn")
+                .then(|| Reply::Ok(json!({"result": {"type": "object", "value": reply.clone()}})))
+        }))
+        .await;
+        rig.context(None, "MAIN", 7);
+        rig.settle().await;
+        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN")).await, want, "{value}");
+        let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(p["functionDeclaration"], PASSKEY_REASK);
+        assert_eq!(p["executionContextId"], 7, "the main world: {p}");
+        // The page gives the request up first; only once it has is the last step, the asking, sent.
+        let last = if want == Reasked::Asked { "ask" } else { "abort" };
+        assert_eq!(p["arguments"][0]["value"], json!(last), "{value}: {p}");
+        let can = rig.page.passkey_can_reask(&FrameId::from("MAIN")).await.unwrap();
+        assert_eq!(can, value == json!(1), "{value}");
+        let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(p["arguments"][0]["value"], Value::Null, "a dry run: {p}");
+        assert_eq!(rig.mock.count("Page.createIsolatedWorld"), 0);
+    }
+    // The last step's answer lost: the page is asked whether it asked, which it answers only once that
+    // step has run; one that never says is waited out past the time the page refuses it after.
+    for (asked, want) in [(Some(1), Reasked::Asked), (Some(0), Reasked::No), (None, Reasked::Unsure)] {
+        let rig = Rig::new(handler(move |_, m, p| {
+            (m == "Runtime.callFunctionOn").then(|| match (p["arguments"][0]["value"].as_str(), asked) {
+                (Some("ask"), _) | (Some("asked"), None) => Reply::Err(CdpError::Other("lost".into())),
+                (Some("asked"), Some(n)) => Reply::Ok(json!({"result": {"type": "number", "value": n}})),
+                _ => Reply::Ok(json!({"result": {"type": "number", "value": 1}})),
+            })
+        }))
+        .await;
+        rig.context(None, "MAIN", 7);
+        rig.settle().await;
+        let started = tokio::time::Instant::now();
+        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN")).await, want, "{asked:?}");
+        let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(p["arguments"][0]["value"], "asked", "{asked:?}: {p}");
+        if asked.is_none() {
+            assert!(
+                started.elapsed() >= REASK_WITHIN + std::time::Duration::from_secs(1),
+                "waited 1 s past the page's own limit"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn oopif_session_is_initialised_and_owns_its_frame() {
     let rig = Rig::new(oopif_handler()).await;
     rig.event(None, "Page.frameAttached", json!({"frameId": "OOP", "parentFrameId": "MAIN"}));
@@ -2785,6 +2842,67 @@ async fn arm_passkey_loads_one_credential_and_remove_takes_it_all_down() {
     );
     rig.settle().await;
     assert_eq!(passkey_steps(&rig).len(), 7, "removed once");
+}
+
+#[tokio::test]
+async fn a_key_taken_down_under_a_later_one_leaves_the_tabs_environment_up() {
+    // Chrome keeps one `WebAuthn` environment per tab: the first key's teardown takes only its own
+    // authenticator, and only the last key's turns direct mode and the environment off.
+    let rig = passkey_rig("", json!(true)).await;
+    let main = FrameId::from("MAIN");
+    let first = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    let second = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    assert_eq!(passkey_steps(&rig).len(), 8);
+    first.remove().await;
+    assert_eq!(passkey_steps(&rig)[8..], ["WebAuthn.removeVirtualAuthenticator"]);
+    second.remove().await;
+    assert_eq!(
+        passkey_steps(&rig)[9..],
+        ["direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+    // The count is back to none: a new key on the tab is the last one again.
+    let third = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    third.remove().await;
+    assert_eq!(passkey_steps(&rig).last().map(String::as_str), Some("WebAuthn.disable"));
+}
+
+#[tokio::test]
+async fn a_removal_whose_caller_is_cancelled_still_finishes() {
+    // The on-load script's removal answers late, so the caller is cancelled before the count drops.
+    let rig = Rig::new(handler(|_, m, p| match m {
+        "WebAuthn.addVirtualAuthenticator" => Some(Reply::Ok(json!({"authenticatorId": "A1"}))),
+        "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
+            Some(Reply::Ok(json!({"identifier": "S9"})))
+        }
+        "Page.removeScriptToEvaluateOnNewDocument" => {
+            Some(Reply::Later(Duration::from_millis(300), json!({})))
+        }
+        "Runtime.callFunctionOn" => Some(Reply::Ok(json!({"result": {"type": "boolean", "value": true}}))),
+        _ => None,
+    }))
+    .await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    let main = FrameId::from("MAIN");
+    let first = rig.page.arm_passkey_on_load(&main, &KEY).await.unwrap();
+    let second = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    let cancelled = tokio::time::timeout(Duration::from_millis(50), first.remove()).await;
+    assert!(cancelled.is_err(), "the removal was still waiting on the script");
+    // The first key's teardown still finishes and counts itself out (its authenticator only: the
+    // second key is still up), so the second key's teardown is the last.
+    let mock = rig.mock.clone();
+    wait_for(|| mock.count("WebAuthn.removeVirtualAuthenticator") == 1).await;
+    assert_eq!(rig.mock.count("WebAuthn.disable"), 0);
+    second.remove().await;
+    assert_eq!(
+        passkey_steps(&rig)[passkey_steps(&rig).len() - 4..],
+        [
+            "WebAuthn.removeVirtualAuthenticator",
+            "direct false",
+            "WebAuthn.removeVirtualAuthenticator",
+            "WebAuthn.disable"
+        ]
+    );
 }
 
 #[tokio::test]

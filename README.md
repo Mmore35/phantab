@@ -399,9 +399,10 @@ page, so once its own response field is filled the sign-in goes on.
 With `guardrails` at `parity` (the default), a sign-in that meets a passkey request and finds that
 passkey saved in your vault uses it, for that site and that one sign-in, and takes it out of Chrome again
 straight after. Your vault unlock stands in for Windows Hello or Touch ID there (`docs/THREAT-MODEL.md`
-SR-93). A request the page made as it loaded is answered by loading the page once more; one it made
-later, or on a page a form sent, cannot be answered without throwing the page away, so that one is
-yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
+SR-93). A request the page made as it loaded is answered by loading the page once more. One it made
+later, or on a page a form sent, is asked again where it is, past the pop-up that was waiting for you
+(phantab asks that pop-up to close), so the page signs in without loading again. A request inside a
+frame is yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
 `guardrails` at `light` or `full`) it shows you the page at once, and the agent tells you in one line.
 Confirm it in the pop-up (Bitwarden, Windows Hello or Touch ID); the page hides itself again once the site has
 its answer, and the agent goes on. Only a passkey saved in your vault is ever used for you: Windows
@@ -420,7 +421,7 @@ or anything from your vault.
 |---|---|
 | `passkeys-off` | `guardrails` is `light` or `full`. |
 | `no-watch` | The tab runs no passkey watch (a tab you opened yourself), or the page did not answer it. |
-| `asked-late` | The page asked after it loaded, in a frame, on a page a form sent, or on an address with a `#` part: answering would throw the page away. |
+| `asked-late` | A frame of the page is waiting on the request, or the request could not be asked again: two at once, one to make a passkey, or a page that asks in a way the passkey watch passes through untouched. |
 | `no-control` | Nothing waiting, and not one passkey button to press. |
 | `not-https` | The page is not on HTTPS. |
 | `page-moved` | The page changed while the sign-in was getting the key. |

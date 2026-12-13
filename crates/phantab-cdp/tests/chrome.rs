@@ -1287,8 +1287,9 @@ async fn passkeys(browser: &Browser, fx: &Fixtures) {
     page.close().await.unwrap();
 }
 
-/// THREAT-MODEL SR-93's arm and removal on a real tab. An armed key answers the main frame's request
-/// past a password manager's override that never answers (direct mode), and with the on-load script
+/// THREAT-MODEL SR-93's arm and removal on a real tab. A request already waiting on a password manager's
+/// override that never answers is asked again past it once a key is armed (`reask`). An armed key answers
+/// the main frame's request past such an override (direct mode), and with the on-load script
 /// also on the tab's next document; once removed, the `WebAuthn` environment is off, direct mode is off
 /// and the next document starts without it. The key is a fresh P-256 key the page's `WebCrypto` makes, for
 /// `localhost` (an IP address cannot be an `rpId`). A safety authenticator is added before anything can
@@ -1324,6 +1325,44 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
         page.evaluate_main(&main, ask, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap()
     };
 
+    // A request the page is already waiting on, through an override that never answers, made before
+    // anything was armed: asked again past it once the key is armed, and the page's own promise gets the
+    // key's answer. Nothing reaches Chrome's own `WebAuthn` before the key's authenticator is there.
+    let waiting = "(id) => { navigator.credentials.get = () => new Promise(() => {}); \
+        const raw = Uint8Array.from(atob(id), (c) => c.charCodeAt(0)); \
+        window.got = navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: 'localhost', \
+          allowCredentials: [{ type: 'public-key', id: raw }], userVerification: 'required', timeout: 10000 } }) \
+          .then((c) => c.id, (e) => e.name); return true; }";
+    page.evaluate_main(&main, waiting, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap();
+    let waited = page.passkey_asks(&main).await.unwrap();
+    assert_eq!(waited, Some(PasskeyAsks { asked: 1, pending: 1, answered: 0, loading: 0 }));
+    let armed = page.arm_passkey(&main, &key).await.unwrap();
+    assert!(page.passkey_can_reask(&main).await.unwrap(), "the request waits to be asked again");
+    let step = async |s: &str| {
+        page.evaluate_main(&main, phantab_cdp::PASSKEY_REASK, vec![phantab_cdp::Arg::Value(json!(s))])
+            .await
+            .unwrap()
+    };
+    assert_eq!(step("abort").await, json!(1), "the waiting request was given up");
+    assert_eq!(step("abort").await, json!(0), "and only once");
+    // Past the 2 s a deaf override is given, the page has asked nothing by itself: only the last step,
+    // sent while the key is armed, reaches the browser's own `get`.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let peek = "() => Promise.race([window.got, new Promise((r) => setTimeout(() => r('waiting'), 100))])";
+    assert_eq!(page.evaluate_main(&main, peek, vec![]).await.unwrap(), json!("waiting"));
+    assert_eq!(step("ask").await, json!(1), "the waiting request was asked again");
+    assert_eq!(step("ask").await, json!(0), "and only once");
+    let got = "() => Promise.race([window.got, new Promise((r) => setTimeout(() => r('waiting'), 6000))])";
+    assert_eq!(
+        page.evaluate_main(&main, got, vec![]).await.unwrap(),
+        json!(id),
+        "the page got the key's answer"
+    );
+    let asks = page.passkey_asks(&main).await.unwrap();
+    assert_eq!(asks, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
+    armed.remove().await;
+    reask_closing(&page, &main, &key).await;
+
     let armed = page.arm_passkey_on_load(&main, &key).await.unwrap();
     assert_eq!(asked().await, json!(id), "the armed key answered past the override");
     page.goto(&site, NAV).await.unwrap();
@@ -1353,6 +1392,41 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
         "the key is gone"
     );
     page.close().await.unwrap();
+}
+
+/// An override that closes its pop-up once its request is aborted, its request made before a key is
+/// armed (as a sign-in finds it: once a key is armed, direct mode sends a new request past the override
+/// to the key, with nothing left waiting), then asked again under the armed key as soon as it has
+/// closed, well before the 2 s a deaf one is given.
+async fn reask_closing(
+    page: &phantab_cdp::Page,
+    main: &phantab_cdp::FrameId,
+    key: &phantab_cdp::VirtualPasskey<'_>,
+) {
+    let id = key.credential_id;
+    let closing = "(id) => { navigator.credentials.get = (o) => new Promise((res, rej) => \
+        o.signal.addEventListener('abort', () => rej(new DOMException('closed', 'AbortError')))); \
+        const raw = Uint8Array.from(atob(id), (c) => c.charCodeAt(0)); \
+        window.got = navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: 'localhost', \
+          allowCredentials: [{ type: 'public-key', id: raw }], userVerification: 'required', timeout: 10000 } }) \
+          .then((c) => c.id, (e) => e.name); return true; }";
+    page.evaluate_main(main, closing, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap();
+    let armed = page.arm_passkey(main, key).await.unwrap();
+    assert!(page.passkey_can_reask(main).await.unwrap(), "the request waits to be asked again");
+    assert_eq!(
+        page.passkey_reask(main).await,
+        phantab_cdp::Reasked::Asked,
+        "the closing override's request was asked again"
+    );
+    let quick = "() => Promise.race([window.got, new Promise((r) => setTimeout(() => r('waiting'), 1500))])";
+    assert_eq!(
+        page.evaluate_main(main, quick, vec![]).await.unwrap(),
+        json!(id),
+        "answered without the 2 s wait"
+    );
+    let asks = page.passkey_asks(main).await.unwrap();
+    assert_eq!(asks, Some(PasskeyAsks { asked: 4, pending: 0, answered: 2, loading: 0 }));
+    armed.remove().await;
 }
 
 async fn closing(browser: &Browser) {
