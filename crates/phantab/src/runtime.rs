@@ -393,11 +393,13 @@ pub async fn prove(e: Endpoint, timeout: Duration) -> Option<Proven> {
 /// connect there takes about 2 s; on macOS it fails at once, so that start too had about 5 s). A fresh
 /// start beside nine others on a busy 16-core Windows machine took 2.6 s, half the short wait: the
 /// likely cause of a "failed to start" seen once under load, though that failure was not reproduced
-/// (2026-12). A service that cannot start is reported only after it, or up to about twice it for a
-/// call a handover refused, which starts the service again within `HANDOVER_RETRY_FOR`. Windows Setup
-/// waits longer than this for its `doctor` (`scripts/windows-bundle/Setup.cs`).
+/// (2026-12). A service that cannot start is reported only after it (and a proof or two), or after a
+/// little over twice it, about 55 s, for a call a handover refused: that call can start the service
+/// again just before `HANDOVER_RETRY_FOR` runs out. Windows Setup waits longer than this for its
+/// `doctor` (`scripts/windows-bundle/Setup.cs`).
 pub(crate) const START_WITHIN: Duration = Duration::from_secs(25);
-// A lost read sent again starts the service within the same `RPC_TIMEOUT`, so the start must leave room.
+// A lost read sent again starts the service within the same `RPC_TIMEOUT`, which does not cut the start
+// short: a start that waits its whole `START_WITHIN` must leave the read at least as long again.
 const _: () = assert!(START_WITHIN.as_secs() * 2 < RPC_TIMEOUT.as_secs());
 
 /// A proven connection to the running service, starting the service first when allowed. An endpoint
