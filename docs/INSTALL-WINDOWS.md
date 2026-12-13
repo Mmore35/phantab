@@ -5,6 +5,25 @@ Everything below runs as you: no admin, nothing outside your user folder and HKC
 `docs/SECURITY-AUDIT-2026-11.md` says what a security audit found, what stays open, and which
 settings it recommends.
 
+## Guided setup for Windows x64
+
+Open Chrome once and have Claude Code or Codex ready. Download **Phantab-Setup.exe** from the
+[latest release](https://github.com/Mmore35/phantab/releases/latest). If it is missing, use the ZIP
+instructions below. Setup is unsigned. Check the download against the release page as in section 1,
+using the filename Phantab-Setup.exe. If your organization blocks it, ask your administrator.
+
+1. Open Setup and choose your usual Chrome profile. Agents can act as you on signed-in sites.
+   Setup registers the native host for your Windows user, configures Claude Code and adds Codex
+   if its config already exists. The embedded installer checks the files before installing them.
+2. Follow the Chrome step in that profile. Chrome requires you to load the extension yourself.
+   Only load it in profiles you want agents to use.
+3. Restart your agent, send the sample request and check for both a Phantab tool call and the
+   title **Example Domain**. Click **It worked** for example tasks. Setup cannot see your chat.
+
+Reopening Setup continues at the Chrome step for an existing installation. If the extension is
+already there, check that it is enabled. Use section 5 for updates and section 3 for removal
+(the uninstall script is in the ZIP). Setup does not update or change an existing binding.
+
 ## 1. Get the zip
 You need `phantab-windows-x64-bundle.zip` (about 7 MB) and its hash. Both are on each release's page
 on GitHub (`Mmore35/phantab` → Releases): the page lists a `sha256:` value beside each file. Write

@@ -3,6 +3,11 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- Windows x64 users can run Phantab-Setup.exe to choose a profile, add the Chrome extension and try a first task.
+
 ## 0.6.10 (2026-12-13)
 
 ### Added
