@@ -3,6 +3,16 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.10 (unreleased)
+
+### Added
+- `mask` on `browser_screenshot`: up to 20 CSS selectors whose matches, in the page, its open shadow
+  roots and its website frames, are painted black before the picture is saved or answered, with the
+  matches of each counted. It hides only what the selectors match and finds no personal data. A
+  masked picture is a PNG, and it is refused with nothing saved, an existing file left as it was,
+  when a box cannot be placed for certain or the page moves while it is pictured. A service that
+  predates masks refuses the call rather than taking an unmasked picture.
+
 ## 0.6.9 (2026-12-12)
 
 ### Added
@@ -40,12 +50,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   removed; an option click the widget does not show as taken is an error. It never presses Enter.
   Under guardrails `light` or `full` the field and the option are each asked about as a click on them
   would be [94].
-- `mask` on `browser_screenshot`: up to 20 CSS selectors whose matches, in the page, its open shadow
-  roots and its website frames, are painted black before the picture is saved or answered, with the
-  matches of each counted. It hides only what the selectors match and finds no personal data. A
-  masked picture is a PNG, and it is refused with nothing saved, an existing file left as it was,
-  when a box cannot be placed for certain or the page moves while it is pictured. A service that
-  predates masks refuses the call rather than taking an unmasked picture.
 
 ### Changed
 - A repeat snapshot compares control lines whole, place included: a control that moved shows at its
