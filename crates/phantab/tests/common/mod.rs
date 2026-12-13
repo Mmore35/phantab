@@ -339,8 +339,7 @@ pub fn hello_dev_tools(io: &mut (impl std::io::Read + std::io::Write), instance:
     io.flush().unwrap();
     let welcome = read_frame(io).expect("a welcome");
     let on = welcome.get("devTools") == Some(&json!(true));
-    let mut expected =
-        json!({ "welcome": true, "events": phantab_cdp::EVENTS, "version": env!("CARGO_PKG_VERSION") });
+    let mut expected = json!({ "welcome": true, "events": phantab_cdp::EVENTS });
     if on {
         expected["devTools"] = json!(true);
     }

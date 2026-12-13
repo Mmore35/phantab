@@ -120,8 +120,16 @@ It prints one line of JSON, `state` first:
 
 A failed install puts your previous version back at once, with the same settings. If the PC stops
 partway (a crash, a power cut), the next run puts it back first. Only one update runs at a time.
-`phantab update --health` waits up to 30 s for the running service to be the installed build: exit 0
-when it is, or when none runs (its next start is the new build).
+`phantab update --health` waits up to 30 s for the running service to be the installed build, then up
+to 150 s more for every connected bridge while the service reloads it, and prints one JSON object:
+`state`, `reason`, and each Chrome profile's `bridgeUpdate` under `bridges`. A reloaded bridge counts
+only once its new worker connects and names the installed build.
+
+| `state` | Meaning | Exit |
+|---|---|---|
+| `current` | The service and every connected bridge run the installed build, or no service runs (its next start is the new build). A profile with no Chrome open is checked when it next connects (`deferred`); one whose bridge has not connected in the 30 s after the service started is waited for first. | 0 |
+| `pending` | A reload the service makes by itself has not happened yet: an agent page is open in that profile, the reload is under way, or its Chrome closed first. Run it again later. | 0 |
+| `error` | A service of another build, or a bridge that will not run the installed build without someone: the reload page did not open, the bridge did not reload or came back on old code, Developer mode is off or cannot be read, or its files are of another version. `reason` names the profile and says what to do. | 1 |
 
 - **What counts toward the three failures.** The release's checks and its install: a file that is not
   what GitHub, the `.sha256` or `SHA256SUMS.txt` say, a zip holding more than its folder, or an install

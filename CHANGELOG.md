@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.9 (2026-12-12)
 
 ### Added
 - A mint ghost icon for phantab bridge in Chrome's toolbar and on the extensions page.
@@ -51,6 +51,34 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   a `#id` [88].
 
 ### Fixed
+- An update reached Chrome only when the owner reloaded the bridge at chrome://extensions: Chrome kept
+  running the bridge worker of 0.6.2 under the files of 0.6.8, across its restarts, and that code
+  cannot reload itself. phantab now reloads a bridge whose code is not its version by itself, in a
+  hidden window, once no agent page is open in that profile: the bridge's new `reload.html` is a page of
+  the files on disk, so even old code can be sent to it. Chrome turns an unpacked extension off when it
+  reloads with Developer mode off, so phantab reloads it only while Developer mode is on, and no bridge
+  reloads itself any more (0.6.3 to 0.6.8 did, and turned themselves off with it off). `staleBridge`
+  says what happens next: the reload, Developer mode to turn on once, or files of another version.
+  An open or attach in that profile waits for a reload under way, and a reload never starts under one;
+  other profiles are not held up. A reload counts as done only when a new bridge worker connects
+  running this version's code; a reload page Chrome does not open, a bridge that does not reload or
+  does not come back, and one that comes back on old code are each said as such, in `bridgeUpdate` in
+  status for every profile. Developer mode that cannot be read is said as unknown, not as off.
+  Developer mode is read where Chrome keeps it for a profile signed in to a Google account that syncs
+  it (`account_values` in Secure Preferences), so a synced profile with it on is not taken for off.
+  The reload page closes its own hidden window: left to the reload, Chrome 158 shows the New Tab page
+  in it and shows the window on the owner's screen. Should the reload come first, phantab keeps the
+  window hidden and closes it once the new bridge connects. A handover refused for a bridge from before handovers asks no
+  one to reload it: it goes ahead once that profile's agent pages close [91].
+- `phantab update --health` passed while a bridge still ran old code. It now also waits up to 150 s for
+  every connected bridge to run the installed build while the service reloads it, and prints JSON with
+  `state` `current`, `pending` (a reload not yet made, or a Chrome closed before it) or `error` (exit 1:
+  one that will not happen without someone, naming the profile), and each profile's `bridgeUpdate`. A
+  profile with no Chrome open is checked when it next connects. For 30 s after the service starts, a
+  profile with no bridge yet is `connecting`, not closed, so health run just after a handover waits for
+  it instead of passing on a bridge it has not seen [91].
+- An open could fail at 15 s with "Page.navigate timed out." though it had 30 s: the command that starts
+  a navigation (and a reload or Back/Forward) now has the navigation's own time [90].
 - Tests: the agent cost lane measured Chrome's start as much as phantab: a lane's Chrome had loaded
   no page, so the agent's first page waited 2 to 17 s on a busy Windows machine for Chrome to spawn
   its processes. The lane now loads one page first, as a person's running browser has. Its task app
@@ -59,6 +87,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Tests: the `phantab-cdp` case of a closed connection failing a command still waiting
   (`transport_close_fails_pending_and_later_sends`) gave that command 300 ms, so on a loaded machine
   the command timed out before the close reached it and the case failed; it now gives it 60 s [92].
+- Tests: lane 4 upgrades a real bridge of 0.6.2 in a disposable Chrome through the service and
+  `update --health`, with no click, the agent's work kept, and no window shown [91].
 
 ## 0.6.8 (2026-12-12)
 

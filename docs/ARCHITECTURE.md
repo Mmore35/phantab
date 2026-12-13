@@ -88,17 +88,34 @@ to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent s
 call.
 
 The extension and the service are one version (a test holds the manifest to the crate, and another holds
-`CODE_VERSION` in `background.ts` to the manifest). The welcome names the service's version; an extension
-whose code is of another version reloads itself once it holds nothing (no attached tab, no tab handed to
-its owner, no agent window, no handover), so Chrome reads the files an update installed. It reloads once
-per version, so files that were not updated do not make it reload again and again. It compares its code's
-version, not the manifest's (0.6.3 to 0.6.7 compared the manifest's): Chrome can keep running an older
-worker under newer files, across its restarts too (Chrome 158 ran the worker of 0.6.2 under a manifest
-of 0.6.5), and getManifest() then names a newer version than the code. The hello names both (`version`,
-the manifest's, and `code`, from 0.6.8); a link whose code is not the service's version puts
-`staleBridge` in status, until the link drops, and the code's version in `phantab.log`. Code from before
-0.6.3 cannot reload itself, nor can a bridge whose manifest already names the service's version without
-naming its code: the owner reloads the bridge once at chrome://extensions.
+`CODE_VERSION` in `background.ts` to the manifest). Chrome can keep running an older worker under newer
+files, across its restarts too (Chrome 158 ran the worker of 0.6.2 under the files of 0.6.8), and
+getManifest() then names a newer version than the code. The hello names both (`version`, the
+manifest's, and `code`, from 0.6.8); a link whose code is not the service's version, or names none, puts
+`staleBridge` in status, until the link drops, and the code's version in `phantab.log`. The engine then
+reloads the bridge itself (`engine/reload.rs`): it opens the bridge's `reload.html`, a page of the files
+on disk that calls `chrome.runtime.reload()` and then closes its own window, in a hidden window with
+the `createWindow` op every bridge version has. Left to the reload, Chrome 158 shows the New Tab page in
+that tab and shows its window, so the engine keeps the window hidden (`keep_hidden`) until the reload
+ends, then closes the tab through the new bridge if it still shows the reload page or the New Tab page. Only when Developer mode is on in that profile (Secure Preferences
+`account_values.extensions.ui.developer_mode` in a profile that syncs it, else
+`extensions.ui.developer_mode`: Chrome turns an unpacked extension off when it reloads with it off), the
+bridge's files are the service's version and hold the page, the profile holds nothing a reload would
+lose (no agent page, none being opened, no kept window, no handover), the link has been up 20 s, and no
+reload failed in the last hour (a page Chrome did not open, a minute). Developer mode is read as on,
+off, not set (Chrome reads that as off, so no reload) or unreadable, and the last two are said as
+unknown, never as off. The check that the profile is idle and the mark that it is reloading are one
+step under the state lock; from then until a new worker's handshake names the service's code, or 60 s
+pass, an open or attach in that profile waits for it (`use_profile`) and a handover is refused, while
+other profiles go on. An open or attach holds the profile (`using`) until it returns, so a reload never
+starts under one. The reload state outlives the link's drop: a handshake from the same worker, from a
+new worker on old code, or none within 60 s are each a failure of their own, and status says them as
+`bridgeUpdate` per profile, which `phantab update --health` reads. For `CONNECTING` (30 s) after the
+service starts, a profile with no link is `connecting`, not `closed`: a bridge connects within seconds
+of a start, and health run just after a handover must wait for it. A bridge from before handovers
+(no `handover` op) cannot pass its agent pages on, so the handover is refused until they close, and the
+next service reloads that bridge itself. The welcome names no version since 0.6.9, so no bridge reloads itself
+(0.6.3 to 0.6.8 did when it named another version, and turned themselves off with Developer mode off).
 `SERVICE_PROTOCOL` and `BRIDGE_PROTOCOL` are accepted from `MIN_SERVICE_PROTOCOL` and
 `MIN_BRIDGE_PROTOCOL` up, so the old and new halves of an update keep talking while it settles.
 

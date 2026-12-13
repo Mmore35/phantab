@@ -20,7 +20,9 @@
 //! way round, Chrome's native host would start the next service from the old file the moment the old one
 //! exits, before the swap, and that service would keep running the old build.
 //!
-//! `phantab update --health` waits up to 30 s for the running service to be the installed build.
+//! `phantab update --health` waits up to 30 s for the running service to be the installed build, then
+//! up to 150 s more for a bridge the service is reloading to run it in every connected Chrome profile,
+//! and prints `{"state":"current"|"pending"|"error","reason","bridges"}`: see [`health`].
 
 mod release;
 
@@ -46,6 +48,9 @@ pub const REPOSITORY_KEY: &str = "updateRepository";
 pub const QUARANTINE_AFTER: u64 = 3;
 /// How long `--health` waits for the installed build to be the one running.
 const HEALTH_WAIT: Duration = Duration::from_secs(30);
+/// How long `--health` then waits for the service to reload a bridge running other code: its settle
+/// (20 s), tick (15 s) and reconnect deadline (60 s) in `engine/reload.rs`, with room to spare.
+const BRIDGE_WAIT: Duration = Duration::from_secs(150);
 
 /// Under the runtime: downloads, the rollback copy, the journal and the failure counts.
 const UPDATES: &str = "updates";
@@ -58,7 +63,7 @@ const RECORD: &str = "registration-v2.json";
 
 const USAGE: &str = "\
 Usage: phantab update            install the latest published release, handing pages over
-       phantab update --health   wait up to 30 s for the running service to be the installed build
+       phantab update --health   check that the running service and bridges are the installed build
 
 Needs the GitHub CLI (gh), signed in. Prints one JSON object; see docs/INSTALL-WINDOWS.md § Updating.
 ";
@@ -599,37 +604,184 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
     }
 }
 
-/// `phantab update --health`: exits 0 once the running service is the installed build, or when none runs
-/// (its next start runs the installed build: every start is from the installed file). Exits 1 when, after
-/// 30 s, a service still runs another build.
+/// `phantab update --health`: prints one JSON object, `state` and `reason`, with each Chrome profile's
+/// `bridgeUpdate` under `bridges`, and says `reason` on stderr.
+/// - `current` (exit 0): the running service runs the installed build, and so does every bridge connected
+///   to it: a bridge it was reloading counts only once its new worker's handshake names this code. Or no
+///   service runs: its next start runs the installed build, as every start is from the installed file. A
+///   profile with no Chrome open is checked when it next connects (`deferred` names it); one `connecting`
+///   just after the service's start is asked about again until it connects or is closed.
+/// - `pending` (exit 0): a bridge the service reloads by itself has not yet (an agent page is open in its
+///   profile, or the reload is under way), or its Chrome closed before it did. Asking again later settles it.
+/// - `error` (exit 1): a service on another build after 30 s, or a bridge that will not run this code
+///   without someone: a reload that failed, Developer mode off or unknown, old files.
+#[allow(clippy::print_stdout)] // stdout is the result
 async fn health() -> i32 {
     let runtime = paths::runtime_dir();
     let installed = installed_version(&runtime).unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_owned());
-    let deadline = tokio::time::Instant::now() + HEALTH_WAIT;
-    let running = loop {
-        let running = match Service.call("status").await {
+    let answer = healthy(&Service, &installed, HEALTH_WAIT, BRIDGE_WAIT, Duration::from_millis(500)).await;
+    eprintln!("{}", answer["reason"].as_str().unwrap_or_default());
+    println!("{answer}");
+    i32::from(answer["state"] == "error")
+}
+
+/// [`health`]'s answer.
+async fn healthy(
+    service: &impl Running,
+    installed: &str,
+    wait: Duration,
+    bridge_wait: Duration,
+    poll: Duration,
+) -> Value {
+    let answer = |state: &str, reason: String, bridges: Option<&Value>| {
+        let mut a = json!({ "state": state, "reason": reason, "version": installed });
+        if let Some(b) = bridges {
+            a["bridges"] = b.clone();
+        }
+        a
+    };
+    let mut status = match service_status(service, installed, wait, poll).await {
+        Ok(status) => status,
+        Err((state, reason)) => return answer(state, reason, None),
+    };
+    let deadline = tokio::time::Instant::now() + bridge_wait;
+    // The profiles seen running other code: each counts only once a handshake names this code.
+    let mut watched: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    loop {
+        let bridges = bridge_updates(&status);
+        let (mut failed, mut waiting, mut gone, mut deferred) = (vec![], vec![], vec![], vec![]);
+        let mut connecting = false;
+        for (profile, update) in bridges.as_object().into_iter().flatten() {
+            let said = bridge_said(&status, profile, update);
+            match update.get("state").and_then(Value::as_str).unwrap_or("current") {
+                "current" => {}
+                "closed" if watched.contains(profile) => gone.push(said),
+                "closed" => deferred.push(profile.clone()),
+                // Its bridge may be on its way back after the service's start: asked again until it
+                // connects or the service says closed.
+                "connecting" => {
+                    connecting = true;
+                    deferred.push(profile.clone());
+                }
+                "due" | "reloading" => {
+                    watched.insert(profile.clone());
+                    waiting.push(said);
+                }
+                _ => failed.push(said),
+            }
+        }
+        if !failed.is_empty() {
+            return answer("error", failed.join(" "), Some(&bridges));
+        }
+        if waiting.is_empty() && !(connecting && tokio::time::Instant::now() < deadline) {
+            if !gone.is_empty() {
+                let why = format!(
+                    "{} Its Chrome closed before the bridge was reloaded; it is reloaded when it next connects.",
+                    gone.join(" ")
+                );
+                return answer("pending", why, Some(&bridges));
+            }
+            let said = format!("The browser service and every connected bridge run {installed}.");
+            if deferred.is_empty() {
+                return answer("current", said, Some(&bridges));
+            }
+            let later = format!(
+                "{said} Chrome profile {} has no Chrome open: it is checked when it next connects.",
+                deferred.join(", ")
+            );
+            let mut a = answer("current", later, Some(&bridges));
+            a["deferred"] = json!(deferred);
+            return a;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return answer("pending", waiting.join(" "), Some(&bridges));
+        }
+        tokio::time::sleep(poll).await;
+        status = match service.call("status").await {
+            Ok(s) => s,
+            Err(e) => {
+                return answer(
+                    "error",
+                    format!(
+                        "The browser service stopped answering while a bridge reloaded ({e}). {}",
+                        waiting.join(" ")
+                    ),
+                    Some(&bridges),
+                );
+            }
+        };
+    }
+}
+
+/// The running service's status once it runs `installed`, within `wait`; else [`healthy`]'s state and
+/// reason: no service is `current`, another build an `error`.
+async fn service_status(
+    service: &impl Running,
+    installed: &str,
+    wait: Duration,
+    poll: Duration,
+) -> std::result::Result<Value, (&'static str, String)> {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        let running = match service.call("status").await {
             Ok(status) => {
                 let v = status.get("version").and_then(Value::as_str).unwrap_or("an older build").to_owned();
                 if v == installed {
-                    eprintln!("The browser service runs {installed}.");
-                    return 0;
+                    return Ok(status);
                 }
                 Some(v)
             }
-            Err(e) if Service.answering().await => Some(format!("a build it cannot talk to ({e})")),
+            Err(e) if service.answering().await => Some(format!("a build it cannot talk to ({e})")),
             Err(_) => None,
         };
         if tokio::time::Instant::now() >= deadline {
-            break running;
+            return Err(match running {
+                Some(v) => {
+                    ("error", format!("The browser service still runs {v}, not the installed {installed}."))
+                }
+                None => (
+                    "current",
+                    format!("No browser service is running; its next start runs the installed {installed}."),
+                ),
+            });
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    };
-    if let Some(v) = running {
-        eprintln!("The browser service still runs {v}, not the installed {installed}.");
-        return 1;
+        tokio::time::sleep(poll).await;
     }
-    eprintln!("No browser service is running; its next start runs the installed {installed}.");
-    0
+}
+
+/// Each profile's `bridgeUpdate` in a status, by its folder: the usual profile's under `profile` (its
+/// folder) or `default`. A service with none says nothing of its bridges, and has none here.
+fn bridge_updates(status: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    if let Some(u) = status.get("bridgeUpdate") {
+        let usual = status.get("profile").and_then(Value::as_str).unwrap_or("default");
+        out.insert(usual.to_owned(), u.clone());
+    }
+    if let Some(Value::Object(others)) = status.get("otherProfiles") {
+        for (profile, entry) in others {
+            if let Some(u) = entry.get("bridgeUpdate") {
+                out.insert(profile.clone(), u.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// What a status says of `profile`'s bridge: its `staleBridge` while connected, else `update`'s reason,
+/// named as Chrome profile `profile`.
+fn bridge_said(status: &Value, profile: &str, update: &Value) -> String {
+    let usual = status.get("profile").and_then(Value::as_str).unwrap_or("default") == profile
+        && status.get("bridgeUpdate").is_some();
+    let stale = if usual {
+        status.get("staleBridge")
+    } else {
+        status.get("otherProfiles").and_then(|o| o.get(profile)).and_then(|e| e.get("staleBridge"))
+    };
+    let text = stale
+        .or_else(|| update.get("reason"))
+        .and_then(Value::as_str)
+        .unwrap_or("Its bridge does not run this version.");
+    format!("Chrome profile {profile}: {text}")
 }
 
 #[cfg(test)]
@@ -644,6 +796,8 @@ mod tests {
         handover: std::result::Result<Value, String>,
         answering: bool,
         calls: Mutex<Vec<String>>,
+        /// Status answers to give first, in order, before `status`.
+        first: Mutex<std::collections::VecDeque<Value>>,
     }
 
     impl Fake {
@@ -653,6 +807,7 @@ mod tests {
                 handover: Ok(json!({ "handedOver": 1 })),
                 answering: true,
                 calls: Mutex::new(Vec::new()),
+                first: Mutex::new(std::collections::VecDeque::new()),
             }
         }
     }
@@ -662,7 +817,10 @@ mod tests {
         async fn call(&self, method: &str) -> Result<Value> {
             self.calls.lock().unwrap().push(method.to_owned());
             match method {
-                "status" => self.status.clone().ok_or_else(|| anyhow!("Browser service is not running.")),
+                "status" => match self.first.lock().unwrap().pop_front() {
+                    Some(v) => Ok(v),
+                    None => self.status.clone().ok_or_else(|| anyhow!("Browser service is not running.")),
+                },
                 "handover" => self.handover.clone().map_err(|e| anyhow!(e)),
                 _ => bail!("unexpected {method}"),
             }
@@ -676,6 +834,124 @@ mod tests {
 
     fn block<T>(f: impl Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+
+    /// [`healthy`] with short waits.
+    fn health_of(fake: &Fake) -> Value {
+        let ms = Duration::from_millis;
+        block(healthy(fake, "0.7.0", ms(20), ms(200), ms(1)))
+    }
+
+    /// A status of the installed 0.7.0 whose usual profile `P`'s bridge is `update`.
+    fn with_bridge(update: &Value) -> Value {
+        json!({ "version": "0.7.0", "profile": "P", "bridgeUpdate": update })
+    }
+
+    fn state(update: &str) -> Value {
+        json!({ "state": update, "reason": format!("why {update}") })
+    }
+
+    #[test]
+    fn health_passes_with_no_service_and_fails_on_another_build() {
+        let none = Fake { status: None, answering: false, ..Fake::running("") };
+        let answer = health_of(&none);
+        assert_eq!(answer["state"], "current");
+        assert!(answer["reason"].as_str().unwrap().starts_with("No browser service is running"));
+        let other = Fake::running("0.6.8");
+        assert_eq!(
+            health_of(&other),
+            json!({
+                "state": "error", "version": "0.7.0",
+                "reason": "The browser service still runs 0.6.8, not the installed 0.7.0.",
+            })
+        );
+    }
+
+    #[test]
+    fn health_passes_once_the_service_and_every_connected_bridge_run_the_installed_build() {
+        let fake = Fake::running("0.7.0");
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current");
+        assert_eq!(answer["reason"], "The browser service and every connected bridge run 0.7.0.");
+        let current = json!({ "state": "current", "code": "0.7.0" });
+        let fake = Fake { status: Some(with_bridge(&current)), ..Fake::running("") };
+        assert_eq!(health_of(&fake)["bridges"], json!({ "P": current }));
+    }
+
+    /// A bridge being reloaded is waited for through the link's drop, which says nothing of its code, and
+    /// counts only once it is current: never on a poll where it is closed, and a failure is not reported
+    /// before the reload has ended.
+    #[test]
+    fn health_waits_for_a_bridge_the_service_is_reloading_until_its_new_handshake() {
+        let fake = Fake::running("0.7.0");
+        fake.first.lock().unwrap().extend([
+            with_bridge(&state("due")),
+            with_bridge(&state("reloading")),
+            with_bridge(&state("reloading")),
+            with_bridge(&json!({ "state": "current", "code": "0.7.0" })),
+        ]);
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current", "{answer}");
+        assert_eq!(fake.calls.lock().unwrap().len(), 4, "it asked again until the bridge was current");
+
+        // The link down with no reconnect: its Chrome closed before the reload. Not proven, so pending.
+        let fake = Fake::running("0.7.0");
+        fake.first.lock().unwrap().extend([with_bridge(&state("reloading")), with_bridge(&state("closed"))]);
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "pending", "{answer}");
+    }
+
+    #[test]
+    fn health_is_pending_while_a_reload_waits_for_an_agent_page() {
+        let fake = Fake { status: Some(with_bridge(&state("due"))), ..Fake::running("") };
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "pending", "{answer}");
+        assert_eq!(answer["reason"], "Chrome profile P: why due");
+    }
+
+    /// What will not change without someone fails at once, each failure by name; a closed profile never
+    /// seen running other code is left for its next connect.
+    #[test]
+    fn health_fails_on_what_will_not_change_by_itself_and_defers_closed_profiles() {
+        for failed in ["launchFailed", "timedOut", "stillOld", "oldFiles", "devModeOff", "devModeUnknown"] {
+            let fake = Fake { status: Some(with_bridge(&state(failed))), ..Fake::running("") };
+            let answer = health_of(&fake);
+            assert_eq!(answer["state"], "error", "{failed}: {answer}");
+            assert_eq!(answer["reason"], format!("Chrome profile P: why {failed}"));
+            assert_eq!(fake.calls.lock().unwrap().len(), 1, "no wait for what will not change");
+        }
+        let stale = "Chrome runs phantab bridge code of 0.6.2; this phantab is 0.7.0. Developer mode is off.";
+        let other = json!({
+            "version": "0.7.0", "profile": "P", "bridgeUpdate": { "state": "closed" },
+            "otherProfiles": { "Profile 4": { "staleBridge": stale, "bridgeUpdate": state("devModeOff") } },
+        });
+        let fake = Fake { status: Some(other), ..Fake::running("") };
+        assert_eq!(health_of(&fake)["reason"], format!("Chrome profile Profile 4: {stale}"));
+
+        // Just after a start or a handover, a profile whose bridge has not connected yet is asked again,
+        // and counted only once it connects, or is closed.
+        let fake = Fake::running("0.7.0");
+        fake.first.lock().unwrap().extend([
+            with_bridge(&state("connecting")),
+            with_bridge(&state("connecting")),
+            with_bridge(&state("due")),
+            with_bridge(&state("stillOld")),
+        ]);
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "error", "a bridge that connected after the start is checked: {answer}");
+        let fake = Fake::running("0.7.0");
+        fake.first.lock().unwrap().extend([with_bridge(&state("connecting")), with_bridge(&state("closed"))]);
+        let answer = health_of(&fake);
+        assert_eq!((answer["state"].clone(), answer["deferred"].clone()), (json!("current"), json!(["P"])));
+
+        let closed = json!({
+            "version": "0.7.0", "profile": "P", "bridgeUpdate": { "state": "current", "code": "0.7.0" },
+            "otherProfiles": { "Profile 4": { "bridgeUpdate": { "state": "closed" } } },
+        });
+        let fake = Fake { status: Some(closed), ..Fake::running("") };
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current", "{answer}");
+        assert_eq!(answer["deferred"], json!(["Profile 4"]));
     }
 
     #[test]
