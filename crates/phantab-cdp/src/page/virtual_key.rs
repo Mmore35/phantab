@@ -216,8 +216,9 @@ impl VirtualKey {
         self.hold = Some(self.hold.map_or(until, |t| t.max(until)));
     }
 
-    /// Drops [`VirtualKey::keep_until`]'s time: the request asked again settled, or its document ended,
-    /// so nothing more can reach the key.
+    /// Drops [`VirtualKey::keep_until`]'s time, for a caller that knows no request asked again can still
+    /// call the browser's own `get`: it settled, the watch scheduled none, or the tab is gone. A page that
+    /// only changed its URL may be the same document, still able to call it.
     pub fn release_hold(&mut self) {
         self.hold = None;
     }

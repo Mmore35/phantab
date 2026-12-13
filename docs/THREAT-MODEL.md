@@ -1152,7 +1152,8 @@ its anchored words and a test where it must not fire.
     the owner's, the key taken down. The engine checks that the watch could ask again (`reask()` with
     no time, which does nothing) before it asks the provider, so a request it can never ask again
     never takes the key out of the vault. It then asks again with a deadline 3 s ahead, and the key
-    stays armed until 1 s past it (`keep_until`), whatever the outcome: past the deadline the watch
+    stays armed until 1 s past it (`keep_until`) unless the request has settled, the watch asked nothing
+    or the tab is gone (a URL change within the document keeps the hold): past the deadline the watch
     never calls the browser's own `get`, and the page gets the first answer or a `NotAllowedError`,
     so the call it makes cannot outlive the key and reach Windows Hello. While a request is relayed,
     a password manager's override sees a copy of the page's options with a combined signal, not the

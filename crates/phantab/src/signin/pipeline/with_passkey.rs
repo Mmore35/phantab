@@ -328,17 +328,22 @@ async fn arm_and_press(
                 Err(e) => return Ok(Err(arm_refused(&e))),
             };
             // The page asks the browser's own `get` only before `until`, and the key stays up a second
-            // past it, however this ends: a request asked again never finds Chrome without the key, so
-            // never the OS's own dialog, even from a call that ran after this gave up on it.
+            // past it unless the request is known to be over: a request asked again never finds Chrome
+            // without the key, so never the OS's own dialog, even from a call that ran after this gave
+            // up on it.
             let until = SystemTime::now() + ms(REASK_FOR_MS);
             armed.keep_until(until + ms(1000));
             // Not exactly one request the watch relayed any more, or no answer in time: the wall is the
-            // owner's.
-            if !matches!(timeout(ms(REASK_FOR_MS), page.passkey_reask(main, until)).await, Ok(Ok(true))) {
-                armed.remove().await;
-                return Ok(Err("asked-late"));
+            // owner's. A plain `false` means the watch scheduled nothing (its object is frozen, so the
+            // page cannot forge that answer), and the key need not wait; a timeout or an error might
+            // have, so it keeps its hold.
+            match timeout(ms(REASK_FOR_MS), page.passkey_reask(main, until)).await {
+                Ok(Ok(true)) => return Ok(Ok((armed, before))),
+                Ok(Ok(false)) => armed.release_hold(),
+                _ => {}
             }
-            return Ok(Ok((armed, before)));
+            armed.remove().await;
+            return Ok(Err("asked-late"));
         }
     };
     let armed = match page.arm_passkey(main, &loaded).await {
@@ -397,9 +402,13 @@ async fn observe(
     let t = host.options().times();
     let page = r.page();
     let end = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
-    let (mut moved, mut answered) = (false, None);
+    let (mut moved, mut gone, mut answered) = (false, false, None);
     while Instant::now() < end && r.is_current() {
-        if r.detached() || !on(&page, main, top) {
+        if r.detached() {
+            (moved, gone) = (true, true);
+            break;
+        }
+        if !on(&page, main, top) {
             moved = true;
             break;
         }
@@ -412,8 +421,10 @@ async fn observe(
         }
         sleep(ms(200)).await;
     }
-    // The request settled or its document ended: nothing asked again can still reach the key.
-    if moved || answered.is_some() {
+    // The request settled or the tab is gone: nothing asked again can still reach the key. A page
+    // that only moved may be the same document (`pushState`), where a request asked again can still
+    // call the browser's own `get` until its deadline, so the key keeps its hold.
+    if gone || answered.is_some() {
         armed.release_hold();
     }
     armed.remove().await;
