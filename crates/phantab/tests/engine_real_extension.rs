@@ -1383,6 +1383,9 @@ async fn an_old_bridge_worker_is_reloaded_to_this_version_with_no_click() {
             .into_iter()
             .filter(|w| !visible_before.contains(w))
             .collect();
+        // Another run of lane 4 on the same desktop shows its own Chrome's windows, so only this test's
+        // Chrome counts.
+        let shown = owned_by(&shown, chrome_proc.child.id());
         assert!(
             shown.is_empty(),
             "the reload showed a window on the desktop: {}; this test's Chrome is pid {}",
@@ -1424,6 +1427,28 @@ fn describe_windows(windows: &[phantab_window::NativeHandle]) -> String {
         .args(["-NoProfile", "-Command", &script])
         .output()
         .map_or_else(|e| e.to_string(), |o| String::from_utf8_lossy(&o.stdout).trim().replace("\r\n", "; "))
+}
+
+/// The windows of `windows` that process `pid` owns.
+#[cfg(windows)]
+fn owned_by(windows: &[phantab_window::NativeHandle], pid: u32) -> Vec<phantab_window::NativeHandle> {
+    if windows.is_empty() {
+        return Vec::new();
+    }
+    let handles: Vec<String> = windows.iter().map(|w| w.0.to_string()).collect();
+    let script = format!(
+        "Add-Type -Namespace W -Name U -MemberDefinition '[DllImport(\"user32.dll\")] public static extern int GetWindowThreadProcessId(System.IntPtr h, out int p);'; foreach ($h in @({})) {{ $p = 0; [void][W.U]::GetWindowThreadProcessId([System.IntPtr]$h, [ref]$p); \"$h $p\" }}",
+        handles.join(",")
+    );
+    let out = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
+    let owners = String::from_utf8_lossy(&out.stdout).into_owned();
+    // A lookup that failed would hide a shown window, so every window must have its owner.
+    assert_eq!(
+        owners.lines().filter(|l| !l.trim().is_empty()).count(),
+        windows.len(),
+        "window owners: {owners}"
+    );
+    windows.iter().copied().filter(|w| owners.lines().any(|l| l.trim() == format!("{} {pid}", w.0))).collect()
 }
 
 /// The Chrome windows on the desktop now that were not in `before`, described.
