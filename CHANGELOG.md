@@ -10,8 +10,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   about as long as it ever waited, on Windows after a crash. It could wait as little as 5 s (on a
   first start, after a clean stop, and on macOS after a crash), so a loaded machine could report
   "Browser service failed to start" for a service still coming up. A service that cannot start is
-  now reported after 25 s, not about 5 s; for a call refused by a service handing over, after about
-  50 s, not 35 s [105].
+  now reported after 25 s, not as little as 5 s; for a call refused by a service handing over, after
+  up to about 55 s, not 35 s. Windows Setup's connection check waits 35 s for it, not 15 s, so it
+  reports a service that did not respond rather than one that was slow [105].
 
 ## 0.6.11 (2026-12-13)
 

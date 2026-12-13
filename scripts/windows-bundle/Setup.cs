@@ -103,7 +103,9 @@ public static class Bundle
         {
             var output = process.StandardOutput.ReadToEndAsync();
             var errors = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(15000))
+            // Longer than a client's wait for the service it starts (`runtime::START_WITHIN`, 25 s), so
+            // a service that cannot start is reported as one, not as slow.
+            if (!process.WaitForExit(35000))
             {
                 process.Kill();
                 return "The service took too long. Wait a moment and check again.";
