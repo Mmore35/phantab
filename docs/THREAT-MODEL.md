@@ -1125,8 +1125,8 @@ its anchored words and a test where it must not fire.
   forgotten. It is never written to disk or into `status`. *L1: the token is not the link's, opens no
   viewer on either listener, and an unknown one answers `gone`.*
 - **SR-94** A hand-off's watch (`browser_show {pageId, wakeOn: {confirm?, error?}}`, README § Connect
-  your agent). The agent declares up front at most 8 phrases of 3 to 100 characters, plain text (no
-  control or markup characters); a refusal never echoes one, and neither does any result, log or
+  your agent). The agent declares up front at most 8 phrases of 3 to 100 characters, plain text
+  (control characters are refused); a refusal never echoes one, and neither does any result, log or
   error. It is refused with `release` or `verification`, on an isolated page, off http(s), with a bridge
   older than 0.6.9, and on a page that is already the owner's or already watched: a watch is set once,
   as the hand-off starts, and a repeated `browser_show` neither rearms nor extends it.
