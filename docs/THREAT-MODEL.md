@@ -1151,12 +1151,17 @@ its anchored words and a test where it must not fire.
     `create`; a request a frame waits on, two at once, or one the watch passed through untouched stays
     the owner's, the key taken down. The engine checks that the watch could ask again (`reask()` with
     no time, which does nothing) before it asks the provider, so a request it can never ask again
-    never takes the key out of the vault. It then asks again with a deadline 3 s ahead, and the key
-    stays armed until 1 s past it (`keep_until`) unless the request has settled, the watch asked nothing
-    or the tab is gone (a URL change within the document keeps the hold): past the deadline the watch
-    never calls the browser's own `get`, and the page gets the first answer or a `NotAllowedError`,
-    so the call it makes cannot outlive the key and reach Windows Hello. While a request is relayed,
-    a password manager's override sees a copy of the page's options with a combined signal, not the
+    never takes the key out of the vault. It then asks again in steps, each its own call while the key
+    is armed: `abort` gives the first call up, `ready` says it settled, and `ask` calls the browser's
+    own `get`, inside that call and nowhere else. No timer or callback of the watch calls it, so
+    nothing the page runs later (once a `browser_show` or `hand_to_owner` has detached the engine and
+    the key with it) reaches Windows Hello. The watch takes `ask` only within 4 s of `abort`, by
+    `performance.now`, which a clock change does not move; past that, or with no `ask` by then, the
+    page gets the first answer or a `NotAllowedError`. When `ask` answered, the key stays armed for
+    the rest of the sign-in; when it answered nothing, it is taken down at once; when its answer was
+    lost, the key stays up 1 s past those 4 s, counted from before `abort` came back, and is then
+    taken down. While a request is relayed, a password manager's override sees a copy of the page's
+    options (its own, inherited and non-enumerable members kept) with a combined signal, not the
     page's own object. The page can call `reask` itself: it only asks the browser's own
     `get` again, which `CredentialsContainer.prototype.get.call` already does. To open it
     again the key is armed with a script on the tab's new documents that turns direct mode on in the

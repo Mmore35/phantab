@@ -521,14 +521,14 @@ async fn passkey_asks_reads_the_main_world_and_takes_only_four_numbers() {
 }
 
 #[tokio::test]
-async fn passkey_reask_runs_in_the_main_world_and_is_true_only_for_one() {
+async fn passkey_reask_runs_in_the_main_world_and_asks_only_in_its_last_step() {
     for (value, want) in [
-        (json!(1), true),
-        (json!(0), false),
-        (json!(2), false),
-        (json!("1"), false),
-        (json!(true), false),
-        (Value::Null, false),
+        (json!(1), Reasked::Asked),
+        (json!(0), Reasked::No),
+        (json!(2), Reasked::No),
+        (json!("1"), Reasked::No),
+        (json!(true), Reasked::No),
+        (Value::Null, Reasked::No),
     ] {
         let reply = value.clone();
         let rig = Rig::new(handler(move |_, m, _| {
@@ -538,17 +538,37 @@ async fn passkey_reask_runs_in_the_main_world_and_is_true_only_for_one() {
         .await;
         rig.context(None, "MAIN", 7);
         rig.settle().await;
-        let until = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123);
-        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN"), until).await.unwrap(), want, "{value}");
+        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN")).await, want, "{value}");
         let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
         assert_eq!(p["functionDeclaration"], PASSKEY_REASK);
         assert_eq!(p["executionContextId"], 7, "the main world: {p}");
-        assert_eq!(p["arguments"][0]["value"], json!(1_700_000_000_123_u64), "the deadline, epoch ms: {p}");
-        assert_eq!(rig.page.passkey_can_reask(&FrameId::from("MAIN")).await.unwrap(), want, "{value}");
+        // The page gives the request up first; only once it has is the last step, the asking, sent.
+        let last = if want == Reasked::Asked { "ask" } else { "abort" };
+        assert_eq!(p["arguments"][0]["value"], json!(last), "{value}: {p}");
+        let can = rig.page.passkey_can_reask(&FrameId::from("MAIN")).await.unwrap();
+        assert_eq!(can, value == json!(1), "{value}");
         let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
         assert_eq!(p["arguments"][0]["value"], Value::Null, "a dry run: {p}");
         assert_eq!(rig.mock.count("Page.createIsolatedWorld"), 0);
     }
+    // The last step's answer lost: the page may still ask, so the key has to stay up past the time the
+    // page refuses it after.
+    let rig = Rig::new(handler(|_, m, p| {
+        (m == "Runtime.callFunctionOn").then(|| {
+            if p["arguments"][0]["value"] == "ask" {
+                Reply::Err(CdpError::Other("lost".into()))
+            } else {
+                Reply::Ok(json!({"result": {"type": "object", "value": 1}}))
+            }
+        })
+    }))
+    .await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    let Reasked::Unsure(until) = rig.page.passkey_reask(&FrameId::from("MAIN")).await else {
+        panic!("a lost last step is not known to have asked nothing")
+    };
+    assert!(until >= tokio::time::Instant::now() + REASK_WITHIN, "kept up past the page's own limit");
 }
 
 #[tokio::test]

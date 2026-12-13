@@ -24,17 +24,16 @@
 //! Anything that stops it before the key is armed or the request asked again (no watch, a request a frame
 //! is waiting on, one the watch did not relay, no key, two, a key for another site, another account's, a
 //! page not on HTTPS, the guard, no time left) leaves the wall to the owner, as before: never a refusal
-//! the hand-off would not have been. So does a reload that fails or lands elsewhere. A page that ended meanwhile, or one the owner took (`browser_show`), says
-//! so instead, as a fill's queue does: there is no wall left to hand over.
+//! the hand-off would not have been. So does a reload that fails or lands elsewhere. A page that ended
+//! meanwhile, or one the owner took (`browser_show`), says so instead, as a fill's queue does: there is
+//! no wall left to hand over.
 //!
 //! The key goes only to Chrome, as the `WebAuthn` commands' parameters, never into the page, a result
 //! or a log. Every way out of the press removes it; a call dropped mid-way removes it from a spawned
 //! task ([`phantab_cdp::VirtualKey`]).
 
-use std::time::SystemTime;
-
 use phantab_cdp::{
-    ArmError, ArmStep, ClickError, FrameId, JsHandle, Page, PasskeyAsks, VirtualKey, VirtualPasskey,
+    ArmError, ArmStep, ClickError, FrameId, JsHandle, Page, PasskeyAsks, Reasked, VirtualKey, VirtualPasskey,
 };
 use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout};
@@ -80,9 +79,6 @@ enum Press<'a> {
     Reopen,
     Reask,
 }
-
-/// How long a request asked again may take to reach the browser's own `get` ([`Page::passkey_reask`]).
-const REASK_FOR_MS: u64 = 3000;
 
 /// The navigation's redirects, read in phantab's isolated world, where the page's scripts cannot
 /// change `performance`. Same-origin ones only: Chrome counts none across origins.
@@ -323,26 +319,25 @@ async fn arm_and_press(
             });
         }
         Press::Reask => {
-            let mut armed = match page.arm_passkey(main, &loaded).await {
+            let armed = match page.arm_passkey(main, &loaded).await {
                 Ok(armed) => armed,
                 Err(e) => return Ok(Err(arm_refused(&e))),
             };
-            // The page asks the browser's own `get` only before `until`, and the key stays up a second
-            // past it unless the request is known to be over: a request asked again never finds Chrome
-            // without the key, so never the OS's own dialog, even from a call that ran after this gave
-            // up on it.
-            let until = SystemTime::now() + ms(REASK_FOR_MS);
-            armed.keep_until(until + ms(1000));
-            // Not exactly one request the watch relayed any more, or no answer in time: the wall is the
-            // owner's. A plain `false` means the watch scheduled nothing (its object is frozen, so the
-            // page cannot forge that answer), and the key need not wait; a timeout or an error might
-            // have, so it keeps its hold.
-            match timeout(ms(REASK_FOR_MS), page.passkey_reask(main, until)).await {
-                Ok(Ok(true)) => return Ok(Ok((armed, before))),
-                Ok(Ok(false)) => armed.release_hold(),
-                _ => {}
+            // The page gives up the request it waits on, and asks the browser's own `get` again only
+            // inside this call's last step, with the key armed: nothing left in the page reaches Chrome's
+            // own WebAuthn later, so never the OS's own dialog. Not asked again: the wall is the owner's.
+            match page.passkey_reask(main).await {
+                Reasked::Asked => return Ok(Ok((armed, before))),
+                Reasked::No => armed.remove().await,
+                // The last step may still run in the page, until a time the page refuses it after: the
+                // key stays up until then, off the service's queue.
+                Reasked::Unsure(until) => {
+                    tokio::spawn(async move {
+                        tokio::time::sleep_until(until).await;
+                        armed.remove().await;
+                    });
+                }
             }
-            armed.remove().await;
             return Ok(Err("asked-late"));
         }
     };
@@ -395,20 +390,16 @@ async fn observe(
     r: &dyn SignInRecord,
     main: &FrameId,
     top: &str,
-    mut armed: VirtualKey,
+    armed: VirtualKey,
     before: PasskeyAsks,
     start: Instant,
 ) -> Outcome {
     let t = host.options().times();
     let page = r.page();
     let end = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
-    let (mut moved, mut gone, mut answered) = (false, false, None);
+    let (mut moved, mut answered) = (false, None);
     while Instant::now() < end && r.is_current() {
-        if r.detached() {
-            (moved, gone) = (true, true);
-            break;
-        }
-        if !on(&page, main, top) {
+        if r.detached() || !on(&page, main, top) {
             moved = true;
             break;
         }
@@ -420,12 +411,6 @@ async fn observe(
             break;
         }
         sleep(ms(200)).await;
-    }
-    // The request settled or the tab is gone: nothing asked again can still reach the key. A page
-    // that only moved may be the same document (`pushState`), where a request asked again can still
-    // call the browser's own `get` until its deadline, so the key keeps its hold.
-    if gone || answered.is_some() {
-        armed.release_hold();
     }
     armed.remove().await;
     if !r.is_current() {

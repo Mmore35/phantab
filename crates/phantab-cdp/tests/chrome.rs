@@ -1336,14 +1336,22 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
     page.evaluate_main(&main, waiting, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap();
     let waited = page.passkey_asks(&main).await.unwrap();
     assert_eq!(waited, Some(PasskeyAsks { asked: 1, pending: 1, answered: 0, loading: 0 }));
-    let mut armed = page.arm_passkey(&main, &key).await.unwrap();
-    let soon = || std::time::SystemTime::now() + Duration::from_secs(3);
-    armed.keep_until(soon() + Duration::from_secs(1));
-    let past = std::time::SystemTime::now() - Duration::from_secs(1);
-    assert!(!page.passkey_reask(&main, past).await.unwrap(), "past its deadline nothing is asked again");
-    assert!(page.passkey_can_reask(&main).await.unwrap(), "the request still waits to be asked again");
-    assert!(page.passkey_reask(&main, soon()).await.unwrap(), "the waiting request was asked again");
-    assert!(!page.passkey_reask(&main, soon()).await.unwrap(), "and only once");
+    let armed = page.arm_passkey(&main, &key).await.unwrap();
+    assert!(page.passkey_can_reask(&main).await.unwrap(), "the request waits to be asked again");
+    let step = async |s: &str| {
+        page.evaluate_main(&main, phantab_cdp::PASSKEY_REASK, vec![phantab_cdp::Arg::Value(json!(s))])
+            .await
+            .unwrap()
+    };
+    assert_eq!(step("abort").await, json!(1), "the waiting request was given up");
+    assert_eq!(step("abort").await, json!(0), "and only once");
+    // Past the 2 s a deaf override is given, the page has asked nothing by itself: only the last step,
+    // sent while the key is armed, reaches the browser's own `get`.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let peek = "() => Promise.race([window.got, new Promise((r) => setTimeout(() => r('waiting'), 100))])";
+    assert_eq!(page.evaluate_main(&main, peek, vec![]).await.unwrap(), json!("waiting"));
+    assert_eq!(step("ask").await, json!(1), "the waiting request was asked again");
+    assert_eq!(step("ask").await, json!(0), "and only once");
     let got = "() => Promise.race([window.got, new Promise((r) => setTimeout(() => r('waiting'), 6000))])";
     assert_eq!(
         page.evaluate_main(&main, got, vec![]).await.unwrap(),
@@ -1352,28 +1360,7 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
     );
     let asks = page.passkey_asks(&main).await.unwrap();
     assert_eq!(asks, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
-    // An override that closes its pop-up once its request is aborted: asked again as soon as it has,
-    // well before the 2 s a deaf one is given.
-    let closing = "(id) => { navigator.credentials.get = (o) => new Promise((res, rej) => \
-        o.signal.addEventListener('abort', () => rej(new DOMException('closed', 'AbortError')))); \
-        const raw = Uint8Array.from(atob(id), (c) => c.charCodeAt(0)); \
-        window.got = navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: 'localhost', \
-          allowCredentials: [{ type: 'public-key', id: raw }], userVerification: 'required', timeout: 10000 } }) \
-          .then((c) => c.id, (e) => e.name); return true; }";
-    page.evaluate_main(&main, closing, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap();
-    armed.keep_until(soon() + Duration::from_secs(1));
-    assert!(
-        page.passkey_reask(&main, soon()).await.unwrap(),
-        "the closing override's request was asked again"
-    );
-    let quick = "() => Promise.race([window.got, new Promise((r) => setTimeout(() => r('waiting'), 1500))])";
-    assert_eq!(
-        page.evaluate_main(&main, quick, vec![]).await.unwrap(),
-        json!(id),
-        "answered without the 2 s wait"
-    );
-    let asks = page.passkey_asks(&main).await.unwrap();
-    assert_eq!(asks, Some(PasskeyAsks { asked: 4, pending: 0, answered: 2, loading: 0 }));
+    reask_closing(&page, &main, id).await;
     armed.remove().await;
 
     let armed = page.arm_passkey_on_load(&main, &key).await.unwrap();
@@ -1405,6 +1392,31 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
         "the key is gone"
     );
     page.close().await.unwrap();
+}
+
+/// An override that closes its pop-up once its request is aborted, under an armed key: asked again as
+/// soon as it has, well before the 2 s a deaf one is given.
+async fn reask_closing(page: &phantab_cdp::Page, main: &phantab_cdp::FrameId, id: &str) {
+    let closing = "(id) => { navigator.credentials.get = (o) => new Promise((res, rej) => \
+        o.signal.addEventListener('abort', () => rej(new DOMException('closed', 'AbortError')))); \
+        const raw = Uint8Array.from(atob(id), (c) => c.charCodeAt(0)); \
+        window.got = navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32), rpId: 'localhost', \
+          allowCredentials: [{ type: 'public-key', id: raw }], userVerification: 'required', timeout: 10000 } }) \
+          .then((c) => c.id, (e) => e.name); return true; }";
+    page.evaluate_main(main, closing, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap();
+    assert_eq!(
+        page.passkey_reask(main).await,
+        phantab_cdp::Reasked::Asked,
+        "the closing override's request was asked again"
+    );
+    let quick = "() => Promise.race([window.got, new Promise((r) => setTimeout(() => r('waiting'), 1500))])";
+    assert_eq!(
+        page.evaluate_main(main, quick, vec![]).await.unwrap(),
+        json!(id),
+        "answered without the 2 s wait"
+    );
+    let asks = page.passkey_asks(main).await.unwrap();
+    assert_eq!(asks, Some(PasskeyAsks { asked: 4, pending: 0, answered: 2, loading: 0 }));
 }
 
 async fn closing(browser: &Browser) {
