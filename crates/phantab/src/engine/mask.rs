@@ -203,7 +203,9 @@ const MEASURE: &str = r"(selectors, phase) => {
       near.add(n);
       const s = getComputedStyle(n);
       if (copies(s)) refuse = refuse || 'filter';
-      pad = Math.max(pad, drawn(reachOf(n, s), n));
+      // A first letter or line above the match draws whatever text this draws too: its ::before and
+      // ::after, a closed shadow root's, a field's value. Not an SVG's, which only its text holds.
+      pad = Math.max(pad, drawn(Math.max(reachOf(n, s), n instanceof SVGElement ? 0 : above), n));
       if (marked(s, getComputedStyle(n, '::marker'))) refuse = refuse || 'marker';
       // Its first letter and first line draw its text with a shadow of their own.
       for (const p of ['::first-letter', '::first-line']) pad = Math.max(pad, drawn(reachOf(n, getComputedStyle(n, p)), n));
@@ -218,7 +220,7 @@ const MEASURE: &str = r"(selectors, phase) => {
       for (const p of ['::before', '::after', '::marker']) {
         const ps = getComputedStyle(n, p);
         if (['', 'none', 'normal'].includes(read(ps, 'content'))) continue;
-        const r = reach(ps);
+        const r = Math.max(reach(ps), above);
         // A zoom of its own draws its shadow larger than its style says: how much larger is not counted.
         if (r > 0 && factor(read(ps, 'zoom')) > 1) refuse = refuse || 'scaled';
         pad = Math.max(pad, drawn(r, n));

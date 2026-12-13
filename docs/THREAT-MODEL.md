@@ -1070,9 +1070,8 @@ its anchored words and a test where it must not fire.
   (`tests/mcp.rs`: inline, to a new file and over a kept one, with plain pictures still taken); L3:
   `masks_hide_every_match_and_nothing_else_at_scale_1` and `_at_scale_1_5` (`engine/mask`: canaries in
   repeated inputs, text shadow and outline with an SVG icon inside, a text shadow a zoom and a scale
-  draw three times as far, a `::first-letter` shadow, a span its paragraph's `::first-line` shadows,
-  overflow, `::after`, an open shadow root, a
-  slot, a same-site and a cross-site frame, a fixed bar and below the fold, beside an unmasked SVG
+  draw three times as far, a `::first-letter` shadow, a span and a `::before` its paragraph's
+  `::first-line` shadows, overflow, `::after`, an open shadow root, a slot, a same-site and a cross-site frame, a fixed bar and below the fold, beside an unmasked SVG
   chart with a shadowed label, at the view, scrolled, full page and
   one element; every pixel of canary colour gone and the copy beside it kept; an unmasked copy left
   showing; moving, replaced, restyled and sliding elements, a filter, a `srcdoc` frame, a positioned

@@ -240,6 +240,7 @@ async fn masked_through_the_bridge(svc: &Service, fixtures: &FixtureServer) {
         ".bar-card",
         ".initial",
         ".first",
+        ".gen",
     ];
     let until = Instant::now() + Duration::from_secs(15);
     loop {
@@ -264,7 +265,7 @@ async fn masked_through_the_bridge(svc: &Service, fixtures: &FixtureServer) {
             })
             .count();
         assert_eq!(magenta, 0, "a masked canary showed through the bridge: {}", shot["masked"]);
-        if shot["masked"] == json!([5, 1, 1, 1, 1, 1, 1, 1, 1, 1]) {
+        if shot["masked"] == json!([5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]) {
             break;
         }
         assert!(Instant::now() < until, "both frames' cards were never counted: {}", shot["masked"]);

@@ -1834,7 +1834,7 @@ fn cyan(px: &[[u8; 3]]) -> usize {
 
 /// The magenta canaries' selectors on `/engine/mask`, and how many elements each matches: three
 /// inputs and a card in each of the two frames, then one of each other kind.
-const CANARIES: [&str; 11] = [
+const CANARIES: [&str; 12] = [
     ".card",
     ".holder",
     "#over",
@@ -1846,14 +1846,15 @@ const CANARIES: [&str; 11] = [
     ".grown",
     ".initial",
     ".first",
+    ".gen",
 ];
-const MATCHED: [u64; 11] = [5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+const MATCHED: [u64; 12] = [5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
 
 /// SR-95, L3: masks. On a page of magenta canaries made up for the test (repeated inputs holding one
 /// number, text whose shadow and outline reach past its box with an SVG icon in it, overflowing text,
 /// a `::after`, an open shadow root, a slotted child, a same-site and a cross-site frame, a
-/// `::first-letter` with a shadow of its own, a span its paragraph's `::first-line` shadows, a shadow
-/// a zoom and a scale draw three times as far, one below the fold and one in a fixed bar; an unmasked
+/// `::first-letter` with a shadow of its own, a span and a `::before` its paragraph's `::first-line`
+/// shadows, a shadow a zoom and a scale draw three times as far, one below the fold and one in a fixed bar; an unmasked
 /// SVG chart with a shadowed label beside them), a
 /// masked picture holds not one magenta pixel: of the view, scrolled, of the full page,
 /// of one element, inline and as a file, while the unmasked picture shows them. The cyan copy of the
