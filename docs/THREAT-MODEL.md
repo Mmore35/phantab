@@ -1032,7 +1032,8 @@ its anchored words and a test where it must not fire.
     back afterwards, also on a refusal.
   - A box is the union of the match's border box, each descendant's box and text range, and the scroll
     overflow of each that shows its overflow, padded by 2 px plus the largest shadow and outline any of
-    them draws (their `::before`, `::after`, `::first-letter` and `::first-line` included), each
+    them draws (their `::before`, `::after`, `::first-letter` and `::first-line` included, and the
+    `::first-letter` and `::first-line` of each element above the match, which draw its text), each
     multiplied by how much the `zoom`, transforms and `scale` on it and above it draw it
     larger (never by less than 1), then placed at the device scale and clipped to its frame. What it
     cannot place for certain refuses: a `filter` or `-webkit-box-reflect` on, above or in a match or
@@ -1069,7 +1070,8 @@ its anchored words and a test where it must not fire.
   (`tests/mcp.rs`: inline, to a new file and over a kept one, with plain pictures still taken); L3:
   `masks_hide_every_match_and_nothing_else_at_scale_1` and `_at_scale_1_5` (`engine/mask`: canaries in
   repeated inputs, text shadow and outline with an SVG icon inside, a text shadow a zoom and a scale
-  draw three times as far, a `::first-letter` shadow, overflow, `::after`, an open shadow root, a
+  draw three times as far, a `::first-letter` shadow, a span its paragraph's `::first-line` shadows,
+  overflow, `::after`, an open shadow root, a
   slot, a same-site and a cross-site frame, a fixed bar and below the fold, beside an unmasked SVG
   chart with a shadowed label, at the view, scrolled, full page and
   one element; every pixel of canary colour gone and the copy beside it kept; an unmasked copy left

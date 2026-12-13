@@ -65,7 +65,8 @@ const DRAW_TIMEOUT: Duration = Duration::from_secs(2);
 /// `::before` or `::after` that is positioned, floated or transformed; a shadow or outline drawn at a
 /// scale no style shows (turned in 3D, in or on an `<svg>`, on a `::before` or `::after` with a zoom
 /// of its own); a list marker outside its item that is not a plain bullet or number. The shadows of a
-/// `::first-letter` and `::first-line` are counted too. A selector
+/// `::first-letter` and `::first-line` are counted too, those of the elements above a match included,
+/// since they draw the match's text. A selector
 /// that does not parse refuses by its index; the page's own words for it are never returned, nor is
 /// any text or value. Everything goes through the prototypes: markup such as <img name=...> shadows a
 /// document's own properties, even in the isolated world.
@@ -170,11 +171,15 @@ const MEASURE: &str = r"(selectors, phase) => {
   const near = new Set();
   const boxes = [];
   for (const el of matches) {
+    // An ancestor's first letter and first line draw the text in them, the match's included: their
+    // shadows reach from that text.
+    let above = 0;
     for (let a = up(el); a; a = up(a)) {
       if (++seen > MOST) return {refuse: 'large'};
       if (!(a instanceof Element)) continue;
       near.add(a);
       if (copies(getComputedStyle(a))) refuse = refuse || 'filter';
+      for (const p of ['::first-letter', '::first-line']) above = Math.max(above, reachOf(a, getComputedStyle(a, p)));
     }
     let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity, pad = 0;
     const add = (x0, y0, x1, y1) => {
@@ -191,6 +196,7 @@ const MEASURE: &str = r"(selectors, phase) => {
         const range = Document.prototype.createRange.call(document);
         Range.prototype.selectNodeContents.call(range, n);
         for (const q of Range.prototype.getClientRects.call(range)) add(q.left, q.top, q.right, q.bottom);
+        if (above > 0) pad = Math.max(pad, drawn(above, n));
         continue;
       }
       if (!(n instanceof Element)) continue;

@@ -185,8 +185,18 @@ async fn ok(svc: &Service, method: &str, args: Value) -> Value {
 async fn masked_through_the_bridge(svc: &Service, fixtures: &FixtureServer) {
     let opened = ok(svc, "open", json!({ "url": fixtures.url("/engine/mask") })).await;
     let page = opened["pageId"].as_str().unwrap().to_owned();
-    let canaries =
-        [".card", ".holder", "#over", "#after", ".card-in-shadow", "#slotted", "#far", ".bar-card"];
+    let canaries = [
+        ".card",
+        ".holder",
+        "#over",
+        "#after",
+        ".card-in-shadow",
+        "#slotted",
+        "#far",
+        ".bar-card",
+        ".initial",
+        ".first",
+    ];
     let until = Instant::now() + Duration::from_secs(15);
     loop {
         let shot =
@@ -210,7 +220,7 @@ async fn masked_through_the_bridge(svc: &Service, fixtures: &FixtureServer) {
             })
             .count();
         assert_eq!(magenta, 0, "a masked canary showed through the bridge: {}", shot["masked"]);
-        if shot["masked"] == json!([5, 1, 1, 1, 1, 1, 1, 1]) {
+        if shot["masked"] == json!([5, 1, 1, 1, 1, 1, 1, 1, 1, 1]) {
             break;
         }
         assert!(Instant::now() < until, "both frames' cards were never counted: {}", shot["masked"]);
