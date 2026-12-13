@@ -326,18 +326,11 @@ async fn arm_and_press(
             // The page gives up the request it waits on, and asks the browser's own `get` again only
             // inside this call's last step, with the key armed: nothing left in the page reaches Chrome's
             // own WebAuthn later, so never the OS's own dialog. Not asked again: the wall is the owner's.
-            match page.passkey_reask(main).await {
-                Reasked::Asked => return Ok(Ok((armed, before))),
-                Reasked::No => armed.remove().await,
-                // The last step may still run in the page, until a time the page refuses it after: the
-                // key stays up until then, off the service's queue.
-                Reasked::Unsure(until) => {
-                    tokio::spawn(async move {
-                        tokio::time::sleep_until(until).await;
-                        armed.remove().await;
-                    });
-                }
+            // `Unsure`: the page did not say, and can no longer ask; whatever it asked has had the key.
+            if page.passkey_reask(main).await == Reasked::Asked {
+                return Ok(Ok((armed, before)));
             }
+            armed.remove().await;
             return Ok(Err("asked-late"));
         }
     };

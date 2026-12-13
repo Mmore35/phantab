@@ -158,12 +158,15 @@ pub const POPUPS_AS_TABS: &str = "(() => { const open = window.open; \
 /// request, the one already waiting staying pending until the page's promise settles. `reask('ready')`
 /// answers whether that first call has settled. `reask('ask')` asks the browser's own `get` with the
 /// page's own options, signal included, then and there, and the page's promise settles as that request
-/// does; a credential the first call still returned is taken instead. It asks only within `WITHIN`
-/// (4 s, by `performance.now`, which a clock change does not move) of the abort; past that, or once
-/// the page aborted, it asks nothing and the page gets the first call's answer, a `NotAllowedError`, or
-/// its own abort. A timer answers the page the same way if no `ask` comes within `WITHIN`. A sign-in
-/// runs these steps only while a virtual authenticator holds the key ([`Page::arm_passkey`],
-/// [`Page::passkey_reask`]), so the request goes to it and never to the OS.
+/// does; a credential the first call still returned is taken instead, and then `ready` answers `1`
+/// and `ask` asks nothing. It asks only within `WITHIN` (4 s, by `performance.now`, which a clock
+/// change does not move) of the abort; past that it asks nothing and the page gets the first call's
+/// answer if it resolved, else a `NotAllowedError` (never the watch's own abort), and once the page
+/// aborted, the page's own reason. A timer answers the page the same way if no `ask` comes within
+/// `WITHIN`. `reask('asked')` answers whether the last request given up was asked again, so an engine
+/// that lost `ask`'s answer can still learn it. A sign-in runs these steps only while a virtual
+/// authenticator holds the key ([`Page::arm_passkey`], [`Page::passkey_reask`]), so the request goes to
+/// it and never to the OS.
 ///
 /// It runs in the main world, as [`POPUPS_AS_TABS`] does and for the same reason, so the page can
 /// forge the numbers. That only makes the engine hand the tab to the owner, which `browser_show` can
@@ -187,7 +190,7 @@ pub const PASSKEY_WATCH: &str = "(() => { try { \
     const ET = window.EventTarget, listen = ET && ET.prototype.addEventListener, DE = window.DOMException; \
     const clock = () => apply(pnow, perf, []), WITHIN = 4000; \
     const refused = () => DE ? new DE('The operation either timed out or was not allowed.', 'NotAllowedError') : undefined; \
-    let asked = 0, pending = 0, answered = 0, loading = 0, direct = false, next = 0; \
+    let asked = 0, pending = 0, answered = 0, loading = 0, direct = false, next = 0, held = null; \
     const natives = {}, raw = {}, relays = create(null); \
     const counted = (args) => { try { const o = args[0]; \
     return !!o && typeof o === 'object' && 'publicKey' in o && o.mediation !== 'conditional'; } \
@@ -222,20 +225,25 @@ pub const PASSKEY_WATCH: &str = "(() => { try { \
     if (early) loading--; if (v) answered++; } }; \
     try { apply(then, result, [settle, () => settle(null)]); } catch (e) { settle(null); } } } catch (e) {} \
     return result; } }); \
-    const reask = (step) => { let e = null; try { let n = 0; for (const k in relays) { n++; e = relays[k]; } \
+    const gave = (e) => { e.again = 3; const f = e.first; \
+    if (f && f[0]) e.finish(true, f[1]); else e.finish(false, refused()); }; \
+    const reask = (step) => { let e = null; try { \
+    if (step === 'asked') return held && held.again === 2 ? 1 : 0; \
+    if (held && held.done && (step === 'ready' || step === 'ask')) return step === 'ready' ? 1 : 0; \
+    let n = 0; for (const k in relays) { n++; e = relays[k]; } \
     if (n !== 1) return 0; if (step === undefined) return !e.again && typeof raw.get === 'function' \
     && typeof pnow === 'function' ? 1 : 0; \
     if (step === 'abort') { if (e.again || typeof raw.get !== 'function' || typeof pnow !== 'function') return 0; \
-    e.again = 1; e.at = clock(); asked++; apply(abort, e.ctl, []); \
-    apply(later, window, [() => { if (e.again !== 1) return; e.again = 3; \
-    e.finish(e.first ? e.first[0] : false, e.first ? e.first[1] : refused()); }, WITHIN]); return 1; } \
+    e.again = 1; e.at = clock(); held = e; asked++; apply(abort, e.ctl, []); \
+    apply(later, window, [() => { if (e.again === 1) gave(e); }, WITHIN]); return 1; } \
     if (step === 'ready') return e.again === 1 && e.first ? 1 : 0; \
-    if (step !== 'ask' || e.again !== 1) return 0; e.again = 2; \
-    if (!(clock() - e.at < WITHIN)) { e.finish(e.first ? e.first[0] : false, e.first ? e.first[1] : refused()); \
-    return 0; } \
-    if (e.signal != null && e.signal.aborted) { e.finish(false, e.signal.reason); return 0; } \
-    let asking; try { asking = apply(raw.get, creds, [e.page]); } catch (x) { e.finish(false, x); return 0; } \
-    apply(then, apply(toP, P, [asking]), [(v) => e.finish(true, v), (x) => e.finish(false, x)]); return 1; } \
+    if (step !== 'ask' || e.again !== 1) return 0; \
+    if (!(clock() - e.at < WITHIN)) { gave(e); return 0; } \
+    if (e.signal != null && e.signal.aborted) { e.again = 3; e.finish(false, e.signal.reason); return 0; } \
+    e.again = 2; let asking; try { asking = apply(raw.get, creds, [e.page]); } \
+    catch (x) { e.again = 3; e.finish(false, x); return 0; } \
+    try { apply(then, apply(toP, P, [asking]), [(v) => e.finish(true, v), (x) => e.finish(false, x)]); } \
+    catch (x) { e.finish(false, x); } return 1; } \
     catch (x) { return 0; } }; \
     for (const name of ['get', 'create']) { \
     const d = Object.getOwnPropertyDescriptor(C.prototype, name); \
@@ -266,9 +274,9 @@ pub enum Reasked {
     Asked,
     /// Nothing was asked, and nothing can be: the page answers its request itself.
     No,
-    /// The last step's answer did not come back: the page may still ask the browser's own `get`, up to
-    /// this time and never after it.
-    Unsure(Instant),
+    /// The page did not say whether it asked, and its time to ask has passed: it may have asked while
+    /// the call ran, and can no longer.
+    Unsure,
 }
 
 /// Reads [`PASSKEY_WATCH`]'s numbers in the frame's main world: `{asked, pending, answered, loading}`, or
@@ -891,6 +899,10 @@ pub(crate) struct Inner {
     mouse: Mutex<Mouse>,
     /// The emulated viewport [`Page::set_viewport`] last set, `None` while none is.
     viewport: Mutex<Option<(u32, u32)>>,
+    /// How many keys [`Page::arm_passkey`] has up on this tab. Chrome keeps one `WebAuthn` environment
+    /// for the tab, so only the last key's teardown turns it off; held across that and across a new
+    /// key's start, so the two never interleave (`virtual_key`).
+    pub(crate) passkeys: tokio::sync::Mutex<usize>,
     /// Test builds only: how many click checks fell back to the box rule, by reason
     /// (`Page::strict_fallbacks`).
     #[cfg(feature = "test-seams")]
@@ -1375,6 +1387,7 @@ impl Page {
             keyboard: Mutex::new(Keyboard::default()),
             mouse: Mutex::new(Mouse::default()),
             viewport: Mutex::new(None),
+            passkeys: tokio::sync::Mutex::new(0),
             #[cfg(feature = "test-seams")]
             strict_fallbacks: Default::default(),
         });
@@ -1530,10 +1543,12 @@ impl Page {
     /// Asks the frame's one waiting passkey request again ([`PASSKEY_REASK`]), past a password manager's
     /// pop-up or Chrome's own dialog. The page gives that request up (its pop-up closes), and once that
     /// call settles, or after 2 s, asks the browser's own `get` with the page's own options, in this
-    /// call's last step and nowhere else: nothing the page runs later reaches it. Arm a key first
-    /// ([`Page::arm_passkey`]) and keep it up until this returns, longer for [`Reasked::Unsure`]: the
-    /// request goes to the key and never to the OS. Run in the main world, a documented exception: a page
-    /// that lies only changes its own sign-in's answer (SR-75).
+    /// call's last step and nowhere else: nothing the page runs once this returns reaches it. When that
+    /// step's answer is lost, this asks the page whether it asked, until one answers or the page's own
+    /// time to ask has passed. Arm a key first ([`Page::arm_passkey`]) and keep it up until this
+    /// returns, and while a request it asked runs: the request goes to the key and never to the OS. Run
+    /// in the main world, a documented exception: a page that lies only changes its own sign-in's answer
+    /// (SR-75).
     pub async fn passkey_reask(&self, frame: &FrameId) -> Reasked {
         let step = |s: &'static str| async move {
             let v = timeout(REASK_STEP, self.evaluate_main(frame, PASSKEY_REASK, vec![Arg::Value(json!(s))]))
@@ -1553,11 +1568,20 @@ impl Page {
         while Instant::now() < settle && step("ready").await != Some(true) {
             sleep(Duration::from_millis(100)).await;
         }
-        match step("ask").await {
-            Some(true) => Reasked::Asked,
-            Some(false) => Reasked::No,
-            None => Reasked::Unsure(until),
+        if let Some(asked) = step("ask").await {
+            return if asked { Reasked::Asked } else { Reasked::No };
         }
+        // The answer was lost, and the step may not have run yet. The page runs these calls in the
+        // order they were sent, so any later answer comes after it; past `until` the page refuses it
+        // anyway. Either way nothing in the page asks once this returns.
+        while Instant::now() < until {
+            match step("asked").await {
+                Some(true) => return Reasked::Asked,
+                Some(false) => return Reasked::No,
+                None => sleep(Duration::from_millis(100)).await,
+            }
+        }
+        Reasked::Unsure
     }
 
     /// Whether [`Page::passkey_reask`] would find exactly one request it can ask again, doing nothing:

@@ -1227,18 +1227,23 @@ its anchored words and a test where it must not fire.
     Chrome's dialog closes) and ask the browser's own `get` again with the page's own options and signal,
     and the page's promise takes that answer. Only where exactly one relayed request waits, never a
     `create`; a request a frame waits on, two at once, or one the watch passed through untouched stays
-    the owner's, the key taken down. The engine checks that the watch could ask again (`reask()` with
-    no time, which does nothing) before it asks the provider, so a request it can never ask again
+    the owner's, and no key is armed for it. The engine checks that the watch could ask again (`reask()`,
+    a dry run that does nothing) before it asks the provider, so a request it can never ask again
     never takes the key out of the vault. It then asks again in steps, each its own call while the key
-    is armed: `abort` gives the first call up, `ready` says it settled, and `ask` calls the browser's
-    own `get`, inside that call and nowhere else. No timer or callback of the watch calls it, so
-    nothing the page runs later (once a `browser_show` or `hand_to_owner` has detached the engine and
-    the key with it) reaches Windows Hello. The watch takes `ask` only within 4 s of `abort`, by
-    `performance.now`, which a clock change does not move; past that, or with no `ask` by then, the
-    page gets the first answer or a `NotAllowedError`. When `ask` answered, the key stays armed for
-    the rest of the sign-in; when it answered nothing, it is taken down at once; when its answer was
-    lost, the key stays up 1 s past those 4 s, counted from before `abort` came back, and is then
-    taken down. While a request is relayed, a password manager's override sees a copy of the page's
+    is armed, all on the tab's queue: `abort` gives the first call up, `ready` says it settled, and
+    `ask` calls the browser's own `get`, inside that call and nowhere else. No timer or callback of the
+    watch calls it. The watch takes `ask` only within 4 s of `abort`, by `performance.now`, which a
+    clock change does not move; past that, or with no `ask` by then, the page gets the first call's
+    answer if it had one, else a `NotAllowedError` (never the watch's own abort). When `ask`'s answer is
+    lost, the engine asks the page `asked` until it answers, which the page does only after running
+    any `ask` sent before it, or until 1 s past those 4 s, counted from before `abort` came back: after
+    that the page can no longer ask. So once the steps return, nothing the page runs reaches the
+    browser's own `get` from the watch: a `browser_show` or `hand_to_owner` that detaches the engine
+    later finds nothing waiting to ask. When `ask` asked, the key stays armed for the rest of the
+    sign-in; otherwise it is taken down at once, before the queue moves on. Chrome keeps one `WebAuthn`
+    environment per tab, so a key's teardown turns direct mode and the environment off only when it is
+    the tab's last key; a key still up from a sign-in a cancelled call left behind never takes a later
+    one's down. While a request is relayed, a password manager's override sees a copy of the page's
     options (its own, inherited and non-enumerable members kept) with a combined signal, not the
     page's own object. The page can call `reask` itself: it only asks the browser's own
     `get` again, which `CredentialsContainer.prototype.get.call` already does. To open it
