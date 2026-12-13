@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-public static class Bundle
+public static partial class Bundle
 {
     public static string Local { get { return Environment.GetEnvironmentVariable("LOCALAPPDATA"); } }
     public static string Runtime { get { return Path.Combine(Local, "phantab"); } }
@@ -92,29 +92,7 @@ public static class Bundle
         return string.Join(" and ", found);
     }
 
-    public static string Diagnose()
-    {
-        var start = new ProcessStartInfo(Path.Combine(Runtime, @"bin\phantab.exe"), "doctor") {
-            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
-            RedirectStandardError = true, WorkingDirectory = Runtime
-        };
-        start.EnvironmentVariables["PHANTAB_RUNTIME"] = Runtime;
-        using (var process = Process.Start(start))
-        {
-            var output = process.StandardOutput.ReadToEndAsync();
-            var errors = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(15000))
-            {
-                process.Kill();
-                return "The service took too long. Wait a moment and check again.";
-            }
-            if (process.ExitCode != 0)
-                return "The local service did not respond. Restart your agent and check again.";
-            if (!String.IsNullOrWhiteSpace(errors.Result))
-                return "Phantab could not verify the installation. Check the Windows repair instructions before continuing.";
-            return Connection(output.Result, ExistingProfile());
-        }
-    }
+    public static string Diagnose() { return Connection(Doctor(), ExistingProfile()); }
 
     public static void Install(string profile, string testKey)
     {
@@ -154,7 +132,7 @@ public static class Bundle
     }
 }
 
-public sealed class Setup : Form
+public sealed partial class Setup : Form
 {
     readonly Color ink = Color.FromArgb(0, 54, 47);
     readonly Color mint = Color.FromArgb(141, 236, 167);
@@ -234,7 +212,7 @@ public sealed class Setup : Form
                     !File.Exists(Path.Combine(Bundle.Runtime, @"extension\manifest.json")) ||
                     !File.Exists(Path.Combine(Bundle.Runtime, @"bin\phantab.exe")))
                     throw new Exception("An existing installation needs attention. Check the installation guide before reinstalling.");
-                Chrome();
+                Dashboard();
                 return;
             }
             if (profiles.Count == 0)
@@ -291,6 +269,7 @@ public sealed class Setup : Form
         CopyRow("chrome://extensions", 159);
         LabelAt("2. Turn on Developer mode, then choose Load unpacked. Paste this folder into the folder box and click Select Folder.", 220, 54);
         CopyRow(Path.Combine(Bundle.Runtime, "extension"), 278);
+        ActionAt("Control center", 36, 357, 210, Dashboard);
         ActionAt("Check connection", 340, 357, 250, CheckConnection, true);
     }
 
@@ -341,6 +320,7 @@ public sealed class Setup : Form
         CopyRow("Use Phantab to summarize [URL] and cite key quotes.", 201);
         LabelAt("Research a purchase", 258, 26, 11, true);
         CopyRow("Use Phantab to find the return policy for [URL].", 287);
+        ActionAt("Control center", 36, 357, 210, Dashboard);
         ActionAt("Close setup", 377, 357, 213, Close, true);
     }
 }

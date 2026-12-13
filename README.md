@@ -10,6 +10,10 @@ you (a check, a passkey, a decision), you take it over, then hand it back.
 
 **Get started** · [Windows setup](docs/INSTALL-WINDOWS.md) · [Mac installation](docs/INSTALL-MAC.md)
 
+In builds with Control Center, reopen Windows Setup to check the Chrome profile, configured agents,
+permissions and updates or connect Bitwarden. Apple silicon builds with Phantab Setup include a
+native profile picker and connection check. The download page offers the ZIP when Setup is unavailable.
+
 It is one small native program, `phantab`, written in Rust, plus a Chrome extension. Any MCP client can
 use it: Claude Code, Codex, or anything else that speaks the Model Context Protocol over stdio. Agents
 use it to browse, read pages, fill forms, click through web apps and pull data from sites that need a

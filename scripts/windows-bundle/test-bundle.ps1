@@ -168,6 +168,23 @@ try {
         $refused = $false
         try { $bundle::Install('Profile 7', $scratchKey) } catch { $refused = $true }
         Check ($refused -and $bundle::ExistingProfile() -eq 'Default') 'setup preserves an existing binding'
+        $info = $bundle::Activity('{"version":"0.6.11","agentPages":3,"lastError":"do not show"}')
+        Check ($info -like '*0.6.11*3' -and $info -notlike '*do not show*') 'control center shows version and activity only'
+        Check ($bundle::Permissions() -like '*parity*off') 'control center shows permission defaults'
+        Check ($bundle::VaultStatus() -eq 'No password manager configured') 'a new installation has no provider'
+        $provider = '{"providers":[{"source":"bitwarden","pin":"ok","lock":"unlocked"}]}'
+        Check ($bundle::VaultState($provider) -eq 'Bitwarden is unlocked') 'only a verified and unlocked vault shows as ready'
+        Check ($bundle::VaultState($provider.Replace('ok','changed')) -like '*changed*') 'a changed provider needs review'
+        $bw = Join-Path $userHome 'Test Tool/bw.exe'
+        New-Item -ItemType Directory -Path (Split-Path $bw) | Out-Null
+        # A file to register, never launched or connected. No real password manager is used.
+        Set-Content -LiteralPath $bw -Value 'fixture' -Encoding Ascii
+        $bundle::AddBitwarden($bw, $scratchKey)
+        $settings = Get-Content -LiteralPath (Join-Path $runtime 'config.json') -Raw | ConvertFrom-Json
+        Check ($settings.signInProviders[0].bitwarden.bw -eq $bw) 'the provider path survives spaces and JSON quoting'
+        $refused = $false
+        try { $bundle::AddBitwarden($bw, $scratchKey) } catch { $refused = $true }
+        Check $refused 'guided setup never replaces an existing provider'
         Invoke-Clm $script '-Uninstall -RemoveFiles'
         Check ($LASTEXITCODE -eq 0 -and !(Test-Path $runtime)) 'setup install can be removed'
     }

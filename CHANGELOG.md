@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- Windows Setup reopens as a control center with diagnostics, updates and optional Bitwarden setup.
+- Native Apple silicon Setup packages the existing Mac installer with profile selection and a first task.
+- Store draft tooling checks the assigned extension ID against the dashboard public key and local host.
+
 ## 0.6.11 (2026-12-13)
 
 ### Added

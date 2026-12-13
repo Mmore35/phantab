@@ -7,12 +7,15 @@ export function render(template, release) {
   if (!/^v\d+\.\d+\.\d+$/.test(version) || release.draft || release.prerelease)
     throw Error('Expected a published stable release');
   const setup = release.assets.some(a => a.name === 'Phantab-Setup.exe');
+  const macSetup = release.assets.some(a => a.name === 'Phantab-Setup-macos-arm64.zip');
   const platforms = [
     [setup ? 'Phantab-Setup.exe' : 'phantab-windows-x64-bundle.zip',
       setup ? 'Windows x64 · Setup' : 'Windows x64 · ZIP',
       setup ? 'Open Phantab Setup and choose your Chrome profile. Follow the prompts.'
         : 'Extract all files. Open PowerShell in the extracted phantab-windows-x64 folder. Run <code>powershell -NoProfile -ExecutionPolicy Bypass -File .&#92;install.ps1</code>.'],
-    ['phantab-macos-arm64-bundle.zip', 'Mac · Apple silicon ZIP',
+    [macSetup ? 'Phantab-Setup-macos-arm64.zip' : 'phantab-macos-arm64-bundle.zip',
+      macSetup ? 'Mac · Apple silicon Setup' : 'Mac · Apple silicon ZIP',
+      macSetup ? 'Unzip the file, open Phantab Setup and choose your Chrome profile. Follow the prompts.' :
       'Unzip the download. Open Terminal in the phantab-macos-arm64 folder and run <code>bash install.sh</code>.'],
   ];
   let links = '', instructions = '';
