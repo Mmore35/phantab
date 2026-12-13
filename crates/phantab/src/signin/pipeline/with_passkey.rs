@@ -325,10 +325,20 @@ async fn arm_and_press(
             };
             // The page gives up the request it waits on, and asks the browser's own `get` again only
             // inside this call's last step, with the key armed: nothing left in the page reaches Chrome's
-            // own WebAuthn later, so never the OS's own dialog. Not asked again: the wall is the owner's.
-            // `Unsure`: the page did not say, and can no longer ask; whatever it asked has had the key.
-            if page.passkey_reask(main).await == Reasked::Asked {
-                return Ok(Ok((armed, before)));
+            // own WebAuthn later, so never the OS's own dialog.
+            match page.passkey_reask(main).await {
+                // `Unsure`: the page did not say, and can no longer ask; whatever it asked has had the
+                // key. Either way the page's request settles, and what it shows next is the answer.
+                Reasked::Asked | Reasked::Unsure => return Ok(Ok((armed, before))),
+                // Not asked again, but the page's request was answered meanwhile (the first call gave it
+                // a credential): the page is signing in, and handing it over would be a wall it is not.
+                Reasked::No
+                    if passkey::read(&page).await.is_some_and(|now| now.answered > before.answered) =>
+                {
+                    return Ok(Ok((armed, before)));
+                }
+                // Not asked again: the wall is the owner's.
+                Reasked::No => {}
             }
             armed.remove().await;
             return Ok(Err("asked-late"));

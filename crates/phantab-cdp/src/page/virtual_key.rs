@@ -112,8 +112,33 @@ pub struct VirtualKey {
     on_load: Option<String>,
     /// Whether anything may still be up: cleared once a teardown has started.
     live: bool,
-    /// Whether it is counted in the tab's count of armed keys (`Inner::passkeys`).
-    counted: bool,
+    /// Its place in the tab's count of armed keys (`Inner::passkeys`), once it has one.
+    counted: Option<Counted>,
+}
+
+/// A key's place in its tab's count of armed keys (`Inner::passkeys`). The teardown gives it back under
+/// the count's lock. One that never runs (no runtime left to run it, as at shutdown) or is dropped
+/// before that step gives it back as it drops, when the lock is free, so the count never keeps a key
+/// that is gone and a later key's teardown is still the last.
+struct Counted(Option<Page>);
+
+impl Counted {
+    /// Gives the place back under the count's lock; the number of keys left.
+    fn give_back(mut self, keys: &mut usize) -> usize {
+        self.0 = None;
+        *keys = keys.saturating_sub(1);
+        *keys
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        if let Some(page) = self.0.take()
+            && let Ok(mut keys) = page.inner.passkeys.try_lock()
+        {
+            *keys = keys.saturating_sub(1);
+        }
+    }
 }
 
 impl fmt::Debug for VirtualKey {
@@ -136,17 +161,14 @@ async fn teardown(
     frame: FrameId,
     authenticator: Option<String>,
     on_load: Option<String>,
-    counted: bool,
+    counted: Option<Counted>,
 ) {
     if let Some(id) = on_load {
         let _ = page.send("Page.removeScriptToEvaluateOnNewDocument", json!({"identifier": id})).await;
     }
-    if !counted {
-        return;
-    }
+    let Some(counted) = counted else { return };
     let mut keys = page.inner.passkeys.lock().await;
-    *keys = keys.saturating_sub(1);
-    let last = *keys == 0;
+    let last = counted.give_back(&mut keys) == 0;
     if last {
         let _ = page.evaluate_main(&frame, PASSKEY_DIRECT, vec![Arg::Value(json!(false))]).await;
     }
@@ -162,7 +184,7 @@ async fn teardown(
 impl VirtualKey {
     async fn arm(&mut self, key: &VirtualPasskey<'_>, on_load: bool) -> Result<(), ArmError> {
         *self.page.inner.passkeys.lock().await += 1;
-        self.counted = true;
+        self.counted = Some(Counted(Some(self.page.clone())));
         at(ArmStep::Environment, self.page.send("WebAuthn.enable", json!({"enableUI": false})).await)?;
         let reply = at(
             ArmStep::Authenticator,
@@ -238,7 +260,7 @@ impl VirtualKey {
             self.frame.clone(),
             self.authenticator.take(),
             self.on_load.take(),
-            std::mem::take(&mut self.counted),
+            self.counted.take(),
         ));
         if let Err(e) = tearing.await {
             // A panic in the teardown still reaches the caller, as it did when it ran inline.
@@ -260,9 +282,11 @@ impl Drop for VirtualKey {
                 self.frame.clone(),
                 self.authenticator.take(),
                 self.on_load.take(),
-                std::mem::take(&mut self.counted),
+                self.counted.take(),
             ));
         }
+        // With no runtime nothing more can be sent, and Chrome drops the rest with the session; `counted`
+        // still gives the key's place back as it drops.
     }
 }
 
@@ -310,7 +334,7 @@ impl Page {
             authenticator: None,
             on_load: None,
             live: true,
-            counted: false,
+            counted: None,
         };
         match armed.arm(key, on_load).await {
             Ok(()) => Ok(armed),

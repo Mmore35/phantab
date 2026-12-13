@@ -1059,6 +1059,31 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    case!("a passkey request made as a page with a fragment loaded is asked again where it is", async {
+        // A GET of an address with a fragment may only move within the document, which asks nothing
+        // again: opened again, the sign-in would wait for a request that never comes. The request is
+        // asked again where it is instead, and the document that made it checks the answer.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?onload=1#step")).await;
+        let mark = "()=>{ const verify = crypto.subtle.verify.bind(crypto.subtle); \
+            crypto.subtle.verify = (...a) => { sessionStorage.setItem('kept', '1'); return verify(...a); }; \
+            return true; }";
+        r.eval_main(mark).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        assert_eq!(
+            r.eval_main("()=>sessionStorage.getItem('kept')").await,
+            json!("1"),
+            "the document that asked checked the answer itself"
+        );
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!((&asked[0]["want"], &asked[0]["urls"]), (&json!(["passkey"]), &json!([key_site])));
+        assert_eq!(cx.posts().len(), 0);
+        cx.lane.close(&r).await;
+    });
+
     // Opened again only where a GET shows the same page and the request is the page's own, made as it
     // loaded. Any other request the main document waits on is asked again where it is, past the
     // stand-in: a reload would throw the page's state away or send its form again.
@@ -1092,6 +1117,37 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             let asked = cx.requests();
             assert_eq!(asked.len(), 1);
             assert_eq!((&asked[0]["want"], &asked[0]["urls"]), (&json!(["passkey"]), &json!([key_site])));
+            assert_eq!(cx.posts().len(), 0);
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
+        "a passkey request its stand-in answers as the re-ask closes it signs in, not handed over",
+        async {
+            // The stand-in answers with the browser's own `get`, to the armed key, once the re-ask gives
+            // it up: the page's request is answered before the re-ask's last step, which then asks nothing.
+            // The page is signing in, so the answer is what it shows next, never `asked-late`.
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let r = cx.lane.open_counted("a", &format!("{key_site}?answers=1")).await;
+            r.wait_loaded("/sign-in/passkey-site").await;
+            let pressed = "()=>{ const verify = crypto.subtle.verify.bind(crypto.subtle); \
+            crypto.subtle.verify = (...a) => { sessionStorage.setItem('kept', '1'); return verify(...a); }; \
+            document.querySelector('button').click(); return true; }";
+            r.eval_main(pressed).await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+            assert_eq!(
+                r.eval_main(said).await,
+                json!(["/sign-in/landed", null]),
+                "the page took the assertion"
+            );
+            assert_eq!(
+                r.eval_main("()=>sessionStorage.getItem('kept')").await,
+                json!("1"),
+                "the pressed document took its stand-in's answer"
+            );
+            assert_eq!(cx.requests().len(), 1);
             assert_eq!(cx.posts().len(), 0);
             cx.lane.close(&r).await;
         }

@@ -1240,11 +1240,15 @@ its anchored words and a test where it must not fire.
     any `ask` sent before it, or until 1 s past those 4 s, counted from before `abort` came back: after
     that the page can no longer ask. So once the steps return, nothing the page runs reaches the
     browser's own `get` from the watch: a `browser_show` or `hand_to_owner` that detaches the engine
-    later finds nothing waiting to ask. When `ask` asked, the key stays armed for the rest of the
-    sign-in; otherwise it is taken down at once, before the queue moves on. Chrome keeps one `WebAuthn`
+    later finds nothing waiting to ask. When `ask` asked, when the engine cannot tell (its answers lost
+    until the page could no longer ask), or when the page's request was answered meanwhile with a
+    credential (the first call's), the key stays armed for the rest of the sign-in, and what the page
+    shows next is the answer: the page may be signing in. Otherwise it is taken down at once, before the
+    queue moves on. Chrome keeps one `WebAuthn`
     environment per tab, so a key's teardown turns direct mode and the environment off only when it is
     the tab's last key; a key still up from a sign-in a cancelled call left behind never takes a later
-    one's down. While a request is relayed, a password manager's override sees a copy of the page's
+    one's down, and one dropped where no teardown can run (no runtime left, as at shutdown) still gives
+    its place in the tab's count back. While a request is relayed, a password manager's override sees a copy of the page's
     options (its own, inherited and non-enumerable members kept) with a combined signal, not the
     page's own object. The page can call `reask` itself: it only asks the browser's own
     `get` again, which `CredentialsContainer.prototype.get.call` already does. To open it
@@ -1269,7 +1273,8 @@ its anchored words and a test where it must not fire.
   L3: a fixture site that checks the assertion against the fixture key signs in, a site it turns down
   and a counting key hand the wall over, a key for another site never loads, passkeys off asks
   nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
-  303; one made after load (a pressed button) and one on a page a POST showed sign in when asked again,
+  303; one made after load (a pressed button), one on a page a POST showed and one made as a page whose
+  address has a fragment loaded sign in when asked again,
   the page not loaded again and the form not sent again; one a frame made as it loaded and a reload that
   lands elsewhere hand the wall over.*
 

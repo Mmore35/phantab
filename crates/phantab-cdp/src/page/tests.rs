@@ -2867,6 +2867,24 @@ async fn a_key_taken_down_under_a_later_one_leaves_the_tabs_environment_up() {
 }
 
 #[tokio::test]
+async fn a_key_dropped_with_no_runtime_gives_its_place_in_the_count_back() {
+    // Dropped where no runtime can run its teardown (as at shutdown): nothing is sent for it, and a
+    // later key's teardown is still the tab's last.
+    let rig = passkey_rig("", json!(true)).await;
+    let main = FrameId::from("MAIN");
+    let first = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    let second = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    std::thread::spawn(move || drop(first)).join().unwrap();
+    rig.settle().await;
+    assert_eq!(passkey_steps(&rig).len(), 8, "no runtime, nothing sent");
+    second.remove().await;
+    assert_eq!(
+        passkey_steps(&rig)[8..],
+        ["direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+}
+
+#[tokio::test]
 async fn a_removal_whose_caller_is_cancelled_still_finishes() {
     // The on-load script's removal answers late, so the caller is cancelled before the count drops.
     let rig = Rig::new(handler(|_, m, p| match m {
