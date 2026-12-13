@@ -326,7 +326,18 @@ async fn arm_and_press(
             // The page gives up the request it waits on, and asks the browser's own `get` again only
             // inside this call's last step, with the key armed: nothing left in the page reaches Chrome's
             // own WebAuthn later, so never the OS's own dialog.
-            match page.passkey_reask(main).await {
+            let reasked = page.passkey_reask(main).await;
+            if reasked != Reasked::Asked && (r.paused() || !r.is_current()) {
+                // The owner took the page, or it ended, while it was asked again: say so, as before the
+                // press, rather than read a page that is no longer the sign-in's.
+                armed.remove().await;
+                return Err(if r.paused() {
+                    Outcome::of("owner-has-page")
+                } else {
+                    Outcome::with("failed", "page-ended")
+                });
+            }
+            match reasked {
                 // `Unsure`: the page did not say, and can no longer ask; whatever it asked has had the
                 // key. Either way the page's request settles, and what it shows next is the answer.
                 Reasked::Asked | Reasked::Unsure => return Ok(Ok((armed, before))),
@@ -335,8 +346,7 @@ async fn arm_and_press(
                 // A page that took the credential has usually left the document by now, whose counts
                 // went with it; `observe` then reports it as moved, with the key taken down first.
                 Reasked::No
-                    if r.detached()
-                        || !on(&page, main, top)
+                    if !on(&page, main, top)
                         || passkey::read(&page).await.is_some_and(|now| now.answered > before.answered) =>
                 {
                     return Ok(Ok((armed, before)));

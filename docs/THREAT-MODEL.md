@@ -1166,7 +1166,8 @@ its anchored words and a test where it must not fire.
   (asked, waiting, answered, and waiting since the page loaded), never what was asked or answered;
   only those four leave the page, checked as non-negative integers. A page can forge or
   hide them: forging only shows its tab to the owner (as `browser_show` does) or keeps an armed key
-  for the rest of its own sign-in (SR-93), and hiding leaves the sign-in as it was before. A passkey wall on a page that shows a control signing in another way
+  for the rest of its own sign-in (SR-93), and hiding leaves the sign-in as it was before. A passkey
+  wall on a page that shows a control signing in another way
   (`otherWay`, signin_find.js) is not handed over: the answer adds `anotherWay: true` and a literal
   `next`, never the page's words (SR-39). A page can forge that control too; it only keeps its own tab
   from the owner, as a page that never asked for a passkey does. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits
@@ -1243,8 +1244,9 @@ its anchored words and a test where it must not fire.
     later finds nothing waiting to ask. When `ask` asked, when the engine cannot tell (its answers lost
     until the page could no longer ask), or when the page's request was answered meanwhile with a
     credential (the first call's) or the page left its document meanwhile, the key stays armed for the
-    rest of the sign-in, and what the page shows next is the answer: the page may be signing in.
-    Otherwise it is taken down at once, before the queue moves on. Chrome keeps one `WebAuthn`
+    rest of the sign-in, and what the page shows next is the answer: the page may be signing in. A page
+    the owner took or that ended meanwhile says so instead. Otherwise the key is taken down at once,
+    before the queue moves on. Chrome keeps one `WebAuthn`
     environment per tab, so a key's teardown turns direct mode and the environment off only when it is
     the tab's last key; a key still up from a sign-in a cancelled call left behind never takes a later
     one's down. One dropped where no teardown can run (no runtime left, as at shutdown) gives its place
@@ -1277,8 +1279,7 @@ its anchored words and a test where it must not fire.
   nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
   303; one made after load (a pressed button), one on a page a POST showed and one made as a page whose
   address has a fragment loaded sign in when asked again, and so does one a stand-in answers itself
-  as the re-ask closes it,
-  the page not loaded again and the form not sent again; one a frame made as it loaded and a reload that
+  as the re-ask closes it, the page not loaded again and the form not sent again; one a frame made as it loaded and a reload that
   lands elsewhere hand the wall over.*
 
 ### Sign-in and credentials
