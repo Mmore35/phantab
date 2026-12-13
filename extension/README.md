@@ -5,13 +5,23 @@ profile through `chrome.debugger`, without Chrome's remote-debugging approval pr
 the native messaging host `dev.phantab.bridge` (the `phantab` binary in host mode), which pipes its
 messages to the service. Nothing in it is reachable from web pages.
 
-While any agent is attached, the toolbar badge reads `PT` and the title says
+![phantab bridge](icons/icon-32.png) The mint ghost marks the bridge in Chrome's toolbar and on the
+extensions page. While any agent is attached, the toolbar badge reads `PT` and the title says
 "phantab: agents working, click to stop". Clicking it takes every tab from the agents at once, the
 same as Cancel on Chrome's debugging bar; a hidden agent window already closing finishes its close
 quietly, its sessions kept only for that. This is the owner's sign that agents are working, whether
 or not Chrome shows its bar.
 
 How it fits with the rest of phantab: `docs/ARCHITECTURE.md`.
+
+## Icon
+
+The source artwork is [phantab.svg](phantab.svg). Chrome uses the checked-in PNGs in `icons/`.
+Render the toolbar sizes with the original viewBox and use `-10 -10 84 84` for the padded
+128 px export. The build copies the files referenced by the manifest.
+The handoff page (`crates/phantab/assets/viewer.html`) embeds `icon-32.png` and `phantab.svg` as
+base64 because its CSP allows images only from `data:`. After an icon change, paste the new base64 there
+too. `viewer_shows_the_bridge_icon` fails until the copies match.
 
 ## Extension ID
 

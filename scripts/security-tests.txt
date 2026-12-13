@@ -52,7 +52,8 @@ all lib engine::tests::a_changed_extension_file_refuses_the_browser_at_once
 # The extension itself: what it may be asked, and by whom (SR-18, SR-20, SR-34).
 all ext:manifest the manifest keeps the bridge permissions and is generic
 all ext:manifest nothing outside the extension can message it
-all ext:manifest the built folder holds only our compiled files, importing only each other
+all ext:manifest the built scripts import only each other
+all ext:manifest Chrome gets the ghost at each declared size and the build ships only those PNGs
 all ext:manifest the CDP allow-list is exact names and bans the dangerous domains
 all ext:ops an unknown op, or one only on the prototype, is an error
 all ext:ops send refuses every CDP method outside the allow-list, before chrome.debugger sees it
