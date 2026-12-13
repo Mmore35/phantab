@@ -1165,8 +1165,8 @@ its anchored words and a test where it must not fire.
   request, which the page sees only once a sign-in asks that request again) and keeps four integers
   (asked, waiting, answered, and waiting since the page loaded), never what was asked or answered;
   only those four leave the page, checked as non-negative integers. A page can forge or
-  hide them: forging only shows its tab to the owner (as `browser_show` does), and hiding leaves the
-  sign-in as it was before. A passkey wall on a page that shows a control signing in another way
+  hide them: forging only shows its tab to the owner (as `browser_show` does) or keeps an armed key
+  for the rest of its own sign-in (SR-93), and hiding leaves the sign-in as it was before. A passkey wall on a page that shows a control signing in another way
   (`otherWay`, signin_find.js) is not handed over: the answer adds `anotherWay: true` and a literal
   `next`, never the page's words (SR-39). A page can forge that control too; it only keeps its own tab
   from the owner, as a page that never asked for a passkey does. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits
@@ -1242,13 +1242,14 @@ its anchored words and a test where it must not fire.
     browser's own `get` from the watch: a `browser_show` or `hand_to_owner` that detaches the engine
     later finds nothing waiting to ask. When `ask` asked, when the engine cannot tell (its answers lost
     until the page could no longer ask), or when the page's request was answered meanwhile with a
-    credential (the first call's), the key stays armed for the rest of the sign-in, and what the page
-    shows next is the answer: the page may be signing in. Otherwise it is taken down at once, before the
-    queue moves on. Chrome keeps one `WebAuthn`
+    credential (the first call's) or the page left its document meanwhile, the key stays armed for the
+    rest of the sign-in, and what the page shows next is the answer: the page may be signing in.
+    Otherwise it is taken down at once, before the queue moves on. Chrome keeps one `WebAuthn`
     environment per tab, so a key's teardown turns direct mode and the environment off only when it is
     the tab's last key; a key still up from a sign-in a cancelled call left behind never takes a later
-    one's down, and one dropped where no teardown can run (no runtime left, as at shutdown) still gives
-    its place in the tab's count back. While a request is relayed, a password manager's override sees a copy of the page's
+    one's down. One dropped where no teardown can run (no runtime left, as at shutdown) gives its place
+    in the tab's count back as it drops, unless shutdown cut off another key's teardown while it held
+    the count. While a request is relayed, a password manager's override sees a copy of the page's
     options (its own, inherited and non-enumerable members kept) with a combined signal, not the
     page's own object. The page can call `reask` itself: it only asks the browser's own
     `get` again, which `CredentialsContainer.prototype.get.call` already does. To open it
@@ -1265,7 +1266,8 @@ its anchored words and a test where it must not fire.
     owner's vault unlock is the verification, possibly long before this sign-in. A site that requires
     verification gets that yes. This is why `light` and `full` leave passkeys to the owner.
   - The counts that say whether the request was answered are the page's main world's, so it can forge
-    them; that changes only what its own sign-in reports.
+    them; that changes only what its own sign-in reports, and whether a key stays armed for the rest
+    of it, which the page can already have by letting the re-ask ask.
   *L1: the protocol's shape, Bitwarden's read of `fido2Credentials`, the `rpId` rule, the allow-list's
   `WebAuthn` commands; L2: on a real tab, a request waiting on an override that never answers is asked
   again past it once a key is armed, an armed key answers past such an override, on the
@@ -1274,7 +1276,8 @@ its anchored words and a test where it must not fire.
   and a counting key hand the wall over, a key for another site never loads, passkeys off asks
   nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
   303; one made after load (a pressed button), one on a page a POST showed and one made as a page whose
-  address has a fragment loaded sign in when asked again,
+  address has a fragment loaded sign in when asked again, and so does one a stand-in answers itself
+  as the re-ask closes it,
   the page not loaded again and the form not sent again; one a frame made as it loaded and a reload that
   lands elsewhere hand the wall over.*
 

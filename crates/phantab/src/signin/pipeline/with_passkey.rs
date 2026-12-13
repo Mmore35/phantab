@@ -332,8 +332,12 @@ async fn arm_and_press(
                 Reasked::Asked | Reasked::Unsure => return Ok(Ok((armed, before))),
                 // Not asked again, but the page's request was answered meanwhile (the first call gave it
                 // a credential): the page is signing in, and handing it over would be a wall it is not.
+                // A page that took the credential has usually left the document by now, whose counts
+                // went with it; `observe` then reports it as moved, with the key taken down first.
                 Reasked::No
-                    if passkey::read(&page).await.is_some_and(|now| now.answered > before.answered) =>
+                    if r.detached()
+                        || !on(&page, main, top)
+                        || passkey::read(&page).await.is_some_and(|now| now.answered > before.answered) =>
                 {
                     return Ok(Ok((armed, before)));
                 }

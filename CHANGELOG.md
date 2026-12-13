@@ -8,7 +8,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Fixed
 - A passkey sign-in whose page was answered by its password manager while phantab asked again no longer
   hands the page over as `asked-late`: the key stays armed and what the page shows next is the answer [107].
-- A passkey key dropped as phantab shuts down gives its place in the tab's count of armed keys back [107].
 
 ## 0.6.11 (2026-12-13)
 

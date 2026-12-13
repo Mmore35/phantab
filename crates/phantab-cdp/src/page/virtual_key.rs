@@ -117,9 +117,10 @@ pub struct VirtualKey {
 }
 
 /// A key's place in its tab's count of armed keys (`Inner::passkeys`). The teardown gives it back under
-/// the count's lock. One that never runs (no runtime left to run it, as at shutdown) or is dropped
-/// before that step gives it back as it drops, when the lock is free, so the count never keeps a key
-/// that is gone and a later key's teardown is still the last.
+/// the count's lock, and a teardown waits for that lock, so only shutdown cuts one off before it. One
+/// that never runs (no runtime left to run it) or is cut off before that step gives the place back as
+/// it drops, when the lock is free. With the lock held (another key's teardown cut off by shutdown too)
+/// the place is lost, when nothing can arm a key again anyway.
 struct Counted(Option<Page>);
 
 impl Counted {
