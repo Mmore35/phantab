@@ -3,6 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- A mint ghost icon for phantab bridge in Chrome's toolbar and on the extensions page [97].
+- The browser handoff page shows the same icon in its header and browser tab, and its title names phantab [97].
+
 ## 0.6.9 (2026-12-12)
 
 ### Added
