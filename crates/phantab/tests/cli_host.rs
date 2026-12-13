@@ -105,8 +105,9 @@ fn cli_calls_start_the_service_and_need_a_client_for_page_work() {
 }
 
 /// A service slow to come up, as on a loaded machine, is waited for to the client's start budget
-/// (`runtime::START_WITHIN`). 7 s is past the old wait when no endpoint file is left, about 5 s, which
-/// failed `mcp::a_service_restart_is_transparent_to_an_mcp_session` under load (2026-12).
+/// (`runtime::START_WITHIN`). 7 s is past the old wait when no endpoint file is left, about 5 s, the
+/// likely cause of one "failed to start" in `mcp::a_service_restart_is_transparent_to_an_mcp_session`
+/// under load (2026-12).
 #[test]
 fn a_slow_service_start_is_waited_for() {
     let rt = Runtime::new();

@@ -385,11 +385,13 @@ pub async fn prove(e: Endpoint, timeout: Duration) -> Option<Proven> {
     tokio::time::timeout(timeout, exchange).await.ok().flatten()
 }
 
-/// How long a client waits for a service it started to write its endpoint and prove it. It was 50
-/// rounds rather than a time, so its length hung on the endpoint file: about 5 s with none (a first
-/// start, a start after a shutdown), up to 25 s with a killed service's (each round's proof then ran its
-/// full 400 ms: a refused connect on Windows takes about 2 s). A fresh start beside nine others on a
-/// busy 16-core Windows machine took 2.6 s, half the short wait, and a heavier load ran it out (2026-12).
+/// How long a client waits for a service it started to write its endpoint and prove it. A time, so a
+/// loaded machine gets the same wait whatever the endpoint file holds; 20 s is about what a start after
+/// a kill already had, and well inside `RPC_TIMEOUT` (90 s). It was 50 rounds: about 5 s with no endpoint
+/// file (a first start, a start after a shutdown), up to 25 s with a killed service's (each proof then
+/// ran its full 400 ms; a refused connect on Windows takes about 2 s). A fresh start beside nine others
+/// on a busy 16-core Windows machine took 2.6 s, half the short wait: the likely cause of a "failed to
+/// start" seen once under load, though that failure was not reproduced (2026-12).
 pub const START_WITHIN: Duration = Duration::from_secs(20);
 
 /// A proven connection to the running service, starting the service first when allowed. An endpoint
