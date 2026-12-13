@@ -3,6 +3,14 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## 0.6.11 (unreleased)
+
+### Fixed
+- A saved passkey now answers a request the page made after it loaded (once a button was pressed or
+  a step sent) or on a page a form sent: the sign-in asks that request again where it is, past the
+  pop-up that was waiting, instead of handing the wall over as `asked-late`. The page is not loaded
+  again and no form is sent again. A request inside a frame is still the owner's [100].
+
 ## 0.6.10 (2026-12-13)
 
 ### Added
@@ -16,11 +24,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The browser handoff page shows the same icon in its header and browser tab, and its title names phantab [97].
 
 ### Fixed
-- A saved passkey now answers a request the page made after it loaded (once a button was pressed or
-  a step sent) or on a page a form sent: the sign-in asks that request
-  again where it is, past the pop-up that was waiting, instead of handing the wall over as
-  `asked-late`. The page is not loaded again and no form is sent again. A request inside a frame is
-  still the owner's [100].
 - The shortcut rewrite could end the whole process with 0xc0000409 (`STATUS_STACK_BUFFER_OVERRUN`):
   a COM apartment that started on one thread as another thread's, the process's last, was ending was
   refused WinRT classes, and the shell's sync-root lookup threw past a frame that cannot unwind. Two
