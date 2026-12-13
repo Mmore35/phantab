@@ -74,6 +74,10 @@ pub enum EngineMethod {
     Resume,
     Close,
     Screenshot,
+    /// `screenshot` with `mask` (THREAT-MODEL SR-95), a method of its own on the wire: a service that
+    /// predates masks does not know it and refuses the call before anything is captured, where its
+    /// `screenshot` would drop the unknown `mask` and save or answer the picture unmasked.
+    ScreenshotMasked,
     Wait,
     SignIn,
     SignUp,
@@ -86,7 +90,7 @@ pub enum EngineMethod {
 }
 
 impl EngineMethod {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Pages,
         Self::Connect,
         Self::Open,
@@ -99,6 +103,7 @@ impl EngineMethod {
         Self::Resume,
         Self::Close,
         Self::Screenshot,
+        Self::ScreenshotMasked,
         Self::Wait,
         Self::SignIn,
         Self::SignUp,
@@ -125,6 +130,7 @@ impl EngineMethod {
             Self::Resume => "resume",
             Self::Close => "close",
             Self::Screenshot => "screenshot",
+            Self::ScreenshotMasked => "screenshot_masked",
             Self::Wait => "wait",
             Self::SignIn => "sign_in",
             Self::SignUp => "sign_up",
@@ -162,6 +168,7 @@ impl EngineMethod {
             Self::Wait | Self::SignIn | Self::SignUp => None,
             Self::Snapshot
             | Self::Screenshot
+            | Self::ScreenshotMasked
             | Self::Act
             | Self::FollowClick
             | Self::Evaluate

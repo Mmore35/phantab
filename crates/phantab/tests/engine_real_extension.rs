@@ -180,6 +180,11 @@ fn build_released_extension(tag: &str, host: &str, work: &Path, out: &Path) -> O
 }
 
 fn build_extension_from(dir: &Path, host: &str, out: &Path) {
+    // The lane's tests run in parallel, and `npm run build` starts by deleting `dist/`, which another
+    // test's build may be writing or copying from: builds take turns. A failed build leaves the lock
+    // poisoned; the next one still runs.
+    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = BUILD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     // `npm run build:test` in two steps, the path given to node itself: on Windows npm is a batch file,
     // and a path with a space (the second profile's "Profile 2") reached the build through it as
     // `^...Profile^ 2...^`, quoted by `cmd /C npm` and by `npm.cmd` alike.
@@ -220,6 +225,58 @@ async fn ok(svc: &Service, method: &str, args: Value) -> Value {
         Ok(v) => v,
         Err(e) => panic!("{method} {args}: {e}"),
     }
+}
+
+/// SR-95, L4: a masked picture through the real bridge, of the mask fixture's canaries, a card in a
+/// cross-site (out-of-process) frame among them. The first try comes right after the page opens, when
+/// Chrome has handed back a frame drawn before the page's layout (SR-95 waits for drawn frames). Every
+/// try holds no magenta pixel; the frames load in time for one to count both frames' cards.
+async fn masked_through_the_bridge(svc: &Service, fixtures: &FixtureServer) {
+    let opened = ok(svc, "open", json!({ "url": fixtures.url("/engine/mask") })).await;
+    let page = opened["pageId"].as_str().unwrap().to_owned();
+    let canaries = [
+        ".card",
+        ".holder",
+        "#over",
+        "#after",
+        ".card-in-shadow",
+        "#slotted",
+        "#far",
+        ".bar-card",
+        ".initial",
+        ".first",
+        ".gen",
+    ];
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let shot =
+            ok(svc, "screenshot_masked", json!({ "pageId": page, "format": "png", "mask": canaries })).await;
+        let png = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            shot["data"].as_str().unwrap(),
+        )
+        .unwrap();
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        let magenta = buf[..info.buffer_size()]
+            .chunks(info.color_type.samples())
+            .filter(|p| {
+                p.len() >= 3
+                    && i32::from(p[0]) - i32::from(p[1]) > 12
+                    && i32::from(p[2]) - i32::from(p[1]) > 12
+            })
+            .count();
+        assert_eq!(magenta, 0, "a masked canary showed through the bridge: {}", shot["masked"]);
+        if shot["masked"] == json!([5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]) {
+            break;
+        }
+        assert!(Instant::now() < until, "both frames' cards were never counted: {}", shot["masked"]);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    ok(svc, "close", json!({ "pageId": page })).await;
 }
 
 /// Chrome's own `windowState` for the window holding the page at `url`.
@@ -370,6 +427,42 @@ async fn extension_view(browser: &Browser) -> String {
     }
 }
 
+/// The lane's tests run in parallel and each builds the extension in the one `extension/` folder, whose
+/// `npm run build` first deletes `dist/`: one build deleting it while another wrote or copied it failed
+/// with `EPERM ... rm 'extension\dist'` on Windows. Builds at once must each give a whole test build.
+/// Needs no Chrome, only npm, so it runs with `PHANTAB_TEST_REAL_EXTENSION=1` alone.
+#[test]
+fn the_lanes_tests_can_build_the_extension_at_the_same_time() {
+    if std::env::var("PHANTAB_TEST_REAL_EXTENSION").as_deref() != Ok("1") {
+        eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
+        return;
+    }
+    let work = phantab_testkit::TempDir::new("phantab-l4-build").unwrap();
+    for round in 0..3 {
+        let builds: Vec<_> = (0..4u64)
+            .map(|i| {
+                let host = format!("{TEST_HOST_PREFIX}{}_{round}_{i}", std::process::id());
+                let out = work.path().join(format!("extension-{round}-{i}"));
+                let (h, o) = (host.clone(), out.clone());
+                // Not a wait for a state: the starts are spread so one build's delete of `dist/` lands
+                // while another is still writing or copying it, as the lane's own tests' starts are.
+                let start = Duration::from_millis(250 * i);
+                let build = std::thread::spawn(move || {
+                    std::thread::sleep(start);
+                    build_extension(&h, &o);
+                });
+                (host, out, build)
+            })
+            .collect();
+        for (host, out, build) in builds {
+            assert!(build.join().is_ok(), "the build for {host} failed");
+            let worker = std::fs::read_to_string(out.join("background.js")).unwrap();
+            assert!(worker.contains(&host), "{} talks to {host}", out.display());
+            assert!(out.join("manifest.json").is_file(), "{} has its manifest", out.display());
+        }
+    }
+}
+
 fn ms(t: Instant) -> u128 {
     t.elapsed().as_millis()
 }
@@ -497,6 +590,7 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
     let act_ms = ms(t);
     let shot = ok(&svc, "screenshot", json!({ "pageId": page })).await;
     assert!(shot["data"].as_str().unwrap().starts_with("/9j/"), "a hidden window still paints");
+    masked_through_the_bridge(&svc, &fixtures).await;
 
     let t = Instant::now();
     let shown = ok(&svc, "show", json!({ "pageId": page })).await;

@@ -692,7 +692,7 @@ mod tests {
         for m in ["status", "heartbeat", "wait", "sign_in", "sign_up", "check_wait"] {
             assert_eq!(turn(m), None, "{m}");
         }
-        for m in ["snapshot", "screenshot", "act"] {
+        for m in ["snapshot", "screenshot", "screenshot_masked", "act"] {
             assert_eq!(turn(m), on("p1"), "{m}");
         }
         for m in ["pages", "connect", "tabs", "disconnect"] {

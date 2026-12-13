@@ -1150,7 +1150,7 @@ async fn a_held_page_refuses_a_picture_that_moves_its_view() {
         (json!({ "width": 390, "height": 844 }), "width and height"),
     ] {
         args["pageId"] = json!(r.id);
-        let refused = err(e.screenshot("a", &args).await);
+        let refused = err(e.screenshot("a", &args, false).await);
         assert_eq!(
             refused,
             format!(
@@ -1158,9 +1158,66 @@ async fn a_held_page_refuses_a_picture_that_moves_its_view() {
             )
         );
     }
+    // SR-95: a masked picture of a held page is refused too, even of the plain view, and saves nothing.
+    for args in [
+        json!({ "pageId": r.id, "mask": ["#a"] }),
+        json!({ "pageId": r.id, "mask": ["#a"], "path": dir.path().join("m.png") }),
+    ] {
+        let refused = err(e.screenshot("a", &args, true).await);
+        assert!(
+            refused.starts_with("mask: the owner holds this page")
+                && refused.ends_with("Nothing was captured or saved."),
+            "{refused}"
+        );
+    }
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing was written");
-    let plain = e.screenshot("a", &json!({ "pageId": r.id })).await;
+    let plain = e.screenshot("a", &json!({ "pageId": r.id }), false).await;
     assert!(plain.as_ref().err().is_none_or(|m| !m.0.contains("owner holds")), "{plain:?}");
+}
+
+/// SR-95: the plain method refuses a `mask` and the masked one needs one, so a picture asked to be masked
+/// is never taken without it; neither names the selectors given; a masked picture is a PNG.
+#[tokio::test]
+async fn a_mask_goes_only_by_the_masked_method_and_is_refused_before_anything_is_taken() {
+    let f = fixture_with(Recording::new(), None, None);
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, Fields::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("kept.png");
+    std::fs::write(&kept, b"before").unwrap();
+    let canary = "[value='CANARY-4417']";
+    for (args, masked, told) in [
+        (
+            json!({ "mask": [canary] }),
+            false,
+            "mask: a masked picture is taken by the screenshot_masked method",
+        ),
+        (
+            json!({ "mask": null, "path": kept, "overwrite": true }),
+            false,
+            "mask: a masked picture is taken by the screenshot_masked method",
+        ),
+        (json!({ "path": kept, "overwrite": true }), true, "mask: give 1 to 20 CSS selectors"),
+        (
+            json!({ "mask": [canary, ""], "path": kept, "overwrite": true }),
+            true,
+            "mask[1]: give a CSS selector",
+        ),
+        (json!({ "mask": [canary], "format": "jpeg" }), true, "mask: a masked picture is a PNG"),
+        (
+            json!({ "mask": [canary], "path": dir.path().join("a.JPG") }),
+            true,
+            "mask: a masked picture is a PNG",
+        ),
+    ] {
+        let mut args = args;
+        args["pageId"] = json!(r.id);
+        let refused = err(e.screenshot("a", &args, masked).await);
+        assert!(refused.starts_with(told), "{refused}");
+        assert!(!refused.contains("CANARY"), "{refused}");
+    }
+    assert_eq!(std::fs::read(&kept).unwrap(), b"before", "the file was left as it was");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing else was written");
 }
 
 /// Below `guardrails: full` the agent's own word is enough to take a page back from the owner or to
@@ -3150,6 +3207,10 @@ async fn after_an_echo_every_answer_is_redacted_and_the_tab_refuses_screenshots_
             let shot = PageService::call(e.as_ref(), EngineMethod::Screenshot, form.clone(), "a").await;
             assert_eq!(err(shot), echo::SCREENSHOT_REFUSED, "{mode}: {form}");
         }
+        // A masked picture as well (SR-95): a mask does not make an echoed page safe to picture.
+        let masked = json!({ "pageId": r.id, "mask": ["#name"], "path": dir.path().join("masked.png") });
+        let shot = PageService::call(e.as_ref(), EngineMethod::ScreenshotMasked, masked, "a").await;
+        assert_eq!(err(shot), echo::SCREENSHOT_REFUSED, "{mode}: masked");
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "{mode}: nothing was written");
         // A snapshot saved to a file is redacted as its answer is.
         let saved = dir.path().join("snapshot.json");

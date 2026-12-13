@@ -19,6 +19,7 @@ mod guardrails;
 mod handoff_wake;
 mod handover;
 mod marks;
+mod mask;
 mod measure;
 mod ops;
 mod profiles;
@@ -749,7 +750,7 @@ impl PageService for Engine {
     /// Every answer passes [`Engine::redacted`].
     async fn call(&self, method: EngineMethod, args: Value, client: &str) -> EngineResult {
         let result = self.call_raw(method, args, client).await;
-        self.redacted(result, method == EngineMethod::Screenshot)
+        self.redacted(result, matches!(method, EngineMethod::Screenshot | EngineMethod::ScreenshotMasked))
     }
 
     async fn ready(&self, method: EngineMethod, args: &Value) -> EngineResult<()> {
@@ -850,7 +851,8 @@ impl Engine {
             EngineMethod::Show => self.show(client, &args).await,
             EngineMethod::Resume => self.resume(client, &args).await,
             EngineMethod::Close => self.close(client, &args).await,
-            EngineMethod::Screenshot => self.screenshot(client, &args).await,
+            EngineMethod::Screenshot => self.screenshot(client, &args, false).await,
+            EngineMethod::ScreenshotMasked => self.screenshot(client, &args, true).await,
             EngineMethod::Wait => self.wait(client, &args).await,
             EngineMethod::SignIn => crate::signin::sign_in(self, client, &args).await,
             EngineMethod::SignUp => crate::signin::sign_up(self, client, &args).await,

@@ -64,6 +64,9 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 # extension_files (SR-74): a planted name is shown with each character that shows nothing or changes the
 # text around it escaped, picked by Unicode property. The 2.x idna_adapter already brings, with its compiled data (one copy of each in the lock).
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+# screenshot mask (THREAT-MODEL SR-95): decode Chrome's PNG, paint the masks, encode it again. A masked
+# picture is PNG only: the pure-Rust JPEG encoder is under the IJG licence, which deny.toml does not allow.
+png = "0.18"
 
 [target.'cfg(unix)'.dependencies]
 # extension_files (SR-74): O_NOFOLLOW and O_NONBLOCK, whose values differ between macOS and Linux.
