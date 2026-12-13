@@ -98,11 +98,15 @@ pub(crate) struct RecState {
     pub pointer_held: Option<(f64, f64)>,
     /// The verification check on the page: live, or ended and not yet reported (`super::verify`).
     pub verification: Option<Verification>,
+    /// The live watch of a hand-off armed with `wakeOn` (`super::handoff_wake`); taken when it ends.
+    pub wake: Option<super::handoff_wake::Armed>,
     /// When this page last popped a check up for the owner by itself (the per-page rate limit).
     pub verify_history: VecDeque<Instant>,
     /// What `browser_emulate` set on the page, as the page list shows it (THREAT-MODEL SR-91); empty
     /// when none. A re-attach starts a new debugging session, which has none.
     pub emulation: serde_json::Map<String, Value>,
+    /// The last follow snapshots' tokens and what each bound (`super::follow`).
+    pub follows: VecDeque<super::follow::Follow>,
 }
 
 /// What kind of verification check a page shows.
@@ -280,8 +284,10 @@ impl Rec {
                 viewer_moves: VecDeque::new(),
                 pointer_held: None,
                 verification: None,
+                wake: None,
                 verify_history: VecDeque::new(),
                 emulation: serde_json::Map::new(),
+                follows: VecDeque::new(),
             }),
         }
     }

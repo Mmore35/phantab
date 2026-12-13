@@ -9,7 +9,7 @@ use phantab_cdp::{BoundingBox, Browser, CdpError, LaunchOptions, Page, PageOptio
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page};
+use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page, take_bound};
 use super::record::{Fields, Rec};
 use super::recover::Failed;
 use super::{Engine, PAGE_TEXT_LIMIT, cut};
@@ -550,8 +550,16 @@ impl Engine {
         };
         let on = ReadOn { text: from("textFrom")?, elements: from("elementsFrom")? };
         let on = (on != ReadOn::default()).then_some(on);
+        let follow = super::follow::wanted(args)?;
         let r = self.get(&Self::page_id(args), owner, false)?;
         let target = super::files::Target::of(args)?;
+        // A follow snapshot binds the controls of the whole answer the agent reads, and only those.
+        if follow && (on.is_some() || target.is_some()) {
+            return Err(EngineError(
+                "snapshot: follow binds the whole snapshot you read: leave textFrom, elementsFrom and path out.".to_owned(),
+            ));
+        }
+        let token = follow.then(super::follow::new_token).transpose()?;
         let held: Arc<dyn SignInRecord> = Arc::clone(&r) as Arc<dyn SignInRecord>;
         let new_password = crate::signin::sweep_sign_up(self, &held).await?;
         let values = self.guardrails() == super::guardrails::Guardrails::Parity
@@ -561,13 +569,18 @@ impl Engine {
         // The text is redacted here, before it is cut to a part: a value that lies across the cut is
         // no longer whole in the answer, where every other string is redacted.
         let echoes = self.echoes();
-        let data = self
+        let mut data = self
             .cdp(&r, None, |page, _| {
-                let echoes = echoes.clone();
-                async move { read_page(&page, values, on, &echoes).await.map_err(Failed::from) }
+                let (echoes, token) = (echoes.clone(), token.clone());
+                async move { read_page(&page, values, on, &echoes, token.as_deref()).await.map_err(Failed::from) }
             })
             .await?;
         let mut out = Self::describe_reporting(&r);
+        if let Some(token) = token {
+            let bound = take_bound(&mut data);
+            Self::keep_follow(&r, token.clone(), owner, bound);
+            out.insert("followToken".into(), Value::String(token));
+        }
         out.extend(data);
         let out = Value::Object(self.looked(&r, out).await);
         let Some(target) = target else { return Ok(out) };
@@ -722,19 +735,27 @@ impl Engine {
     }
 
     /// `act(owner, {pageId, action, selector, text, url, key, x, y, deltaY, to, toX, toY, files, answer})`.
-    pub(crate) async fn act(&self, owner: &str, args: &Value) -> EngineResult {
+    /// `follow_click` (`following`) is the same call with `follow`, a follow snapshot's token, for a
+    /// click at x, y only (`super::follow`); `act` refuses `follow`.
+    pub(crate) async fn act(&self, owner: &str, args: &Value, following: bool) -> EngineResult {
         let r = self.get(&Self::page_id(args), owner, true)?;
         self.lock_site(&r, None)?;
         self.sweep_sign_up(&r).await?;
         let action = act_action(args)?;
+        let follow = super::follow::token_of(args, &action, following)?;
         super::steps::check_args(&action, args)?;
         let what =
             if action == "press" { format!("press {}", js_string(arg(args, "key"))) } else { action.clone() };
-        if let Err(e) = self.confirm_first(&r, args, &action).await {
+        // A follow is guarded on the element it presses, inside its own CDP call (`follow_click`).
+        if follow.is_none()
+            && let Err(e) = self.confirm_first(&r, args, &action).await
+        {
             return Err(self.explain(&r, e).await);
         }
-        let acted = self
-            .cdp(&r, Some(&action), |p, signal| {
+        let acted = if let Some(token) = &follow {
+            self.follow_click(&r, owner, args, token).await
+        } else {
+            self.cdp(&r, Some(&action), |p, signal| {
                 let step = super::steps::Step {
                     args,
                     action: action.clone(),
@@ -744,7 +765,8 @@ impl Engine {
                 let r = Arc::clone(&r);
                 async move { self.run_step(&r, &p, &signal, &step).await }
             })
-            .await;
+            .await
+        };
         // The action may have put the new password somewhere else (a copy, a reveal): swept again first,
         // so a page that leaked it is ended whatever the action answered.
         self.sweep_sign_up(&r).await?;
@@ -766,6 +788,8 @@ impl Engine {
     /// `show(owner, {pageId})`.
     pub(crate) async fn show(&self, owner: &str, args: &Value) -> EngineResult {
         let r = self.get(&Self::page_id(args), owner, false)?;
+        // A watch is refused before anything is shown (`handoff_wake`); without `wakeOn`, nothing changes.
+        let wake = self.wake_on_refusal(&r, args)?;
         if arg(args, "verification").is_some_and(truthy) {
             return self.show_check(&r).await;
         }
@@ -815,7 +839,14 @@ impl Engine {
             Ok(v) => {
                 // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
                 self.hand_to_owner(&r).await;
-                Ok(Self::handoff_now(&r, v))
+                let mut out = Self::handoff_now(&r, v);
+                if let (Some(wake), Value::Object(_)) = (wake, &out) {
+                    let field = self.arm_wake(&r, wake).await;
+                    if let Value::Object(m) = &mut out {
+                        m.insert("handoffWake".into(), field);
+                    }
+                }
+                Ok(out)
             }
             Err(e) => {
                 let window_id = {
@@ -1024,6 +1055,8 @@ impl Engine {
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
             (s.viewer_token.take(), s.tab_id, s.detached.is_some(), handed, s.page.clone(), viewer_tab)
         };
+        // The owner gave the page back: a hand-off's watch ends now, before the re-attach.
+        Self::end_wake(r, super::handoff_wake::WakeState::Returned);
         if let Some(token) = token {
             self.st().viewers.retain(|v| v.token != token);
         }

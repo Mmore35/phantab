@@ -625,7 +625,10 @@ async fn hanging_command_times_out() {
 
 #[tokio::test]
 async fn transport_close_fails_pending_and_later_sends() {
-    let rig = Rig::new(handler(|_, m, _| (m == "Slow.method").then_some(Reply::Hang))).await;
+    // The case is about the close, not the command limit: with the rig's 300 ms of real time, a
+    // loaded machine could take longer than that to reach the close, and the send timed out first.
+    let opts = PageOptions { protocol_timeout: Duration::from_secs(60), ..quick_options() };
+    let rig = Rig::with_options(handler(|_, m, _| (m == "Slow.method").then_some(Reply::Hang)), opts).await;
     let page = rig.page.clone();
     let pending = tokio::spawn(async move { page.send("Slow.method", json!({})).await });
     rig.settle().await;

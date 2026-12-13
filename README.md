@@ -230,6 +230,19 @@ the lines holding its rarer words first), a heading bringing the lines under it:
 on a long page is one call and a few lines. It counts what it leaves out and says how to read it, and a
 search that stops short of the page's end says where to read on.
 
+A control can move between the snapshot that showed it and the click: a banner that loads late pushes
+a booking's Check in button down, or a list sorts itself again. To press that same control where it is
+now, read the page with `browser_snapshot` `follow: true`, which shows the whole snapshot and answers a
+`followToken`, then call `browser_act` with `follow` set to that token and `["click_xy", x, y]` at the
+control as that snapshot showed it. It is pressed once. Nothing is pressed, and the answer says why,
+when the control is gone or drawn again, its label, kind, what it does (a submit button's caption, its
+accessible name) or state changed (disabled, ticked, switched or expanded), it is disabled, the booking,
+row or section around it changed or it moved into another (it may be another booking's now), it sits
+beside a look-alike in one parent, or it is covered or will not stand still. `follow` goes with none of `find`, `path`,
+`textFrom` and `elementsFrom`. An ordinary snapshot binds nothing and costs nothing more. A service from
+before `follow` refuses it rather than click at x,y: restart the service (`browser_status` says when it
+is stale). `docs/GUARDRAILS.md` § Follow says what it checks and what it cannot.
+
 Results can be files. `browser_screenshot` takes a PNG or JPEG of the view, the full page or one
 element, at a view size of your choosing (390 wide for a phone), and with `path` saves it there and
 answers only the path and size, so an image costs the agent no tokens. `browser_snapshot` with `path`
@@ -240,11 +253,47 @@ usually no picture at all: phantab detaches from the tab while you have it (belo
 yourself, `browser_show` with `release: true` gives you the tab for good: it stays open as your
 ordinary tab and leaves the agent's list.
 
+When the agent hands you a page for a step only you can take (paying, confirming), it can ask to be
+woken when you are done, with no button to press: `browser_show` with `wakeOn: {confirm: [...], error:
+[...]}`, up to 8 plain phrases the site shows when that step went through or failed ("Order placed",
+"Card declined"). While you have the tab, phantab reads it about once a second, through the extension
+and with nothing attached, and answers a `wake` command (`"<phantab>" handoff-wait <token>`, which the
+agent starts in the background) the first time one of those phrases shows as something new, steady for
+a second: `handoff confirm` or `handoff error`, never which phrase or any page text. The agent then
+checks the page itself and carries on. You keep the tab: nothing attaches, resumes, retries or clicks,
+and every guardrail holds (`full` still waits for your handback). The watch also ends, with that
+answer, when you hand the page back (`returned`), close it (`closed`) or after 15 minutes (`expired`).
+What counts as new, and what is never read:
+- only the page's own origin, the one it was handed to you on: a page anywhere else is not read;
+- only text a person reads: never what you type (fields, anything editable, an on-screen keyboard),
+  options, buttons, templates or hidden text. Shadow DOM and frames are not read, so a site that shows
+  its answer there wakes nothing;
+- a phrase already on the page when it was handed over does not count while it stays, nor does one
+  that shows again after a reload or a Back/Forward return, nor one that flickers for under a second.
+  A new page the site loads on that origin counts from its first read, so a phrase that page shows is
+  taken as new;
+- a read of a page that has not finished loading, or that is too large to read whole, is taken as
+  not knowing whether a phrase is gone, never as proof.
+
+The answer is a hint, not proof: a page can show a phrase that is not true, so the agent checks before
+it acts. Clients that run the `wake` command in the background and wake on its exit (Claude Code does)
+are woken; others see the answer only when they next run it. `wakeOn` is refused with `release` or
+`verification`, on an isolated page, on a page that is not http(s), on a page you already hold (a
+watch is set once, when the hand-off starts), and with a bridge older than 0.6.9.
+
 `browser_act` does what a person does on a page: click, fill, select, press a key or a combination
 (`Control+A`), type, scroll, hover (a menu that opens on hover), drag (a sortable list, HTML5 drag and drop included), upload a file
 from your computer into a file input, answer the page's next dialog (`["dialog", "accept"]`, with a
 prompt's text), and go back, forward or reload. With guardrails `light` or `full`, every upload and
 every dialog accept waits for your yes (`docs/GUARDRAILS.md`).
+
+`select` takes a `<select>`, or a searchable combobox (a React Select field and its kind) by its text
+field: it types the label into that field and clicks the one option with exactly that name in the list
+the field names as its own (`aria-controls`), then checks that the field shows it as chosen. Anything it
+cannot be sure of (no such option, several, a list not tied to the field, an option that is a link or a
+submit button, a field that already holds text, the focus moving away) it refuses, removing what it
+typed. It never presses Enter, so it never sends the form. A widget it does not support is chosen with
+click and type.
 
 Developer tools are off unless `config.json` sets `"devTools": true`, which `phantab install
 --dev-tools` writes (`docs/GUARDRAILS.md` § Developer tools). Then `browser_evaluate` runs a script in

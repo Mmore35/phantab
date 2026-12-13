@@ -10,10 +10,13 @@
 //!
 //! Error texts are part of the interface agents read: change them only on purpose.
 
+mod combobox;
 mod devtools;
 mod echo;
 mod files;
+mod follow;
 mod guardrails;
+mod handoff_wake;
 mod handover;
 mod marks;
 mod measure;
@@ -123,8 +126,8 @@ pub(crate) struct State {
     origins: Vec<((Profile, String), Vec<String>)>,
     /// Live view tokens.
     viewers: Vec<Viewer>,
-    /// Wake tokens of verification hand-offs (`check_wait`), kept a while past their check's end so a
-    /// waiter that looks just after it still learns how it ended.
+    /// Wake tokens of verification hand-offs and of hand-offs' watches (`check_wait`), kept a while past
+    /// their end so a waiter that looks just after it still learns how it ended.
     watches: Vec<Watch>,
     /// Verification pop-ups per site in the last hour (`verify`'s rate limit).
     verify_sites: Vec<(String, std::collections::VecDeque<tokio::time::Instant>)>,
@@ -163,14 +166,28 @@ pub(crate) struct Viewer {
     pub remote: bool,
 }
 
-/// A verification hand-off's wake token: read-only, it tells `check_wait` the check's state and page id
-/// and opens nothing (THREAT-MODEL SR-72).
+/// A wake token: read-only, it tells `check_wait` its hand-off's state and page id and opens nothing. A
+/// verification hand-off's (THREAT-MODEL SR-72) or a hand-off's watch (`browser_show {wakeOn}`, SR-94).
 #[derive(Debug)]
 pub(crate) struct Watch {
     pub token: String,
     pub page: String,
     pub made: tokio::time::Instant,
-    pub state: tokio::sync::watch::Receiver<record::CheckState>,
+    pub state: Watched,
+}
+
+/// What a wake token watches.
+#[derive(Debug, Clone)]
+pub(crate) enum Watched {
+    Check(tokio::sync::watch::Receiver<record::CheckState>),
+    Handoff(tokio::sync::watch::Receiver<handoff_wake::WakeState>),
+}
+
+impl Watch {
+    /// Still answering: made less than [`verify::WATCH_KEEP`] ago.
+    pub(crate) fn kept(&self) -> bool {
+        self.made.elapsed() < verify::WATCH_KEEP
+    }
 }
 
 /// The page engine. Built by [`Engine::new`]; the service holds it as a [`PageService`].
@@ -748,8 +765,8 @@ impl PageService for Engine {
         self.viewer_page(token, remote).is_some()
     }
 
-    async fn check_wait(&self, watch: &str) -> Value {
-        let result = self.wait_watch(watch).await;
+    async fn check_wait(&self, watch: &str, handoff: bool) -> Value {
+        let result = self.wait_watch(watch, handoff).await;
         self.redacted(result, false)
     }
 
@@ -828,7 +845,8 @@ impl Engine {
             EngineMethod::Tabs => self.tabs(&args).await,
             EngineMethod::Attach => self.attach(client, &args).await,
             EngineMethod::Snapshot => self.snapshot(client, &args).await,
-            EngineMethod::Act => self.act(client, &args).await,
+            EngineMethod::Act => self.act(client, &args, false).await,
+            EngineMethod::FollowClick => self.act(client, &args, true).await,
             EngineMethod::Show => self.show(client, &args).await,
             EngineMethod::Resume => self.resume(client, &args).await,
             EngineMethod::Close => self.close(client, &args).await,

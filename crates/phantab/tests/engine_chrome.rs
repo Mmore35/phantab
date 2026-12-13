@@ -1239,6 +1239,189 @@ async fn a_typed_space_is_checked_as_a_press_of_space() {
     lane.finish().await;
 }
 
+/// `select` on a searchable combobox (`/forms/combobox`, built the way React Select is) types the label
+/// into the one field the selector names, waits for that field's own list to settle, and clicks the one
+/// option with that name; it is done only when the field shows the label as chosen. Everything it cannot be
+/// sure of is refused with what it typed removed, and nothing ever submits the form or follows a link
+/// (THREAT-MODEL SR-96).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn select_chooses_in_a_searchable_combobox_only_what_it_can_prove() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let page = lane.open("a", "/forms/combobox").await;
+    let tab = lane.ext.last_window_tab();
+    let select = async |selector: &str, label: &str| {
+        lane.act("a", &page, json!({ "action": "select", "selector": selector, "text": label })).await
+    };
+    let read = async |js: &str| lane.ext.eval(tab, js).await;
+    let shown = async |id: &str| read(&format!("document.getElementById('{id}-shown').innerText")).await;
+    let value = async |id: &str| read(&format!("document.getElementById('{id}').value")).await;
+
+    // Chosen: the value shows beside the emptied field. Exactly the name, not one that starts with it; an
+    // async list, with and without aria-busy; chips added one by one; the native select as before.
+    select("#yn", "Yes").await.unwrap();
+    assert_eq!((shown("yn").await, value("yn").await), (json!("Yes"), json!("")));
+    select("#yn", "No").await.unwrap();
+    assert_eq!(shown("yn").await, json!("No"));
+    select("#src", "Other").await.unwrap();
+    assert_eq!(shown("src").await, json!("Other"));
+    select("#city", "Springfield, Gamma State").await.unwrap();
+    assert_eq!(shown("city").await, json!("Springfield, Gamma State"));
+    select("#slow", "North").await.unwrap();
+    assert_eq!(shown("slow").await, json!("North"));
+    select("#multi", "Alpha").await.unwrap();
+    select("#multi", "  beta ").await.unwrap();
+    assert_eq!(shown("multi").await, json!("Alpha\nBeta"));
+    select("#hinted", "Yes").await.unwrap();
+    select("#links", "Plain choice").await.unwrap();
+    assert_eq!(shown("links").await, json!("Plain choice"));
+    select("#native", "Two").await.unwrap();
+    assert_eq!(value("native").await, json!("two"));
+
+    // No such option: refused, naming what typing showed, and only what select typed is erased (the
+    // chosen value and the chips stay, though Backspace in an empty field would remove one).
+    let none = select("#yn", "Maybe").await.unwrap_err();
+    assert!(
+        none.starts_with("#yn: no option is named \"Maybe\"")
+            && none.ends_with("What select typed was removed."),
+        "{none}"
+    );
+    assert_eq!((shown("yn").await, value("yn").await), (json!("No"), json!("")));
+    let none = select("#multi", "Delta").await.unwrap_err();
+    assert!(none.contains("no option is named \"Delta\""), "{none}");
+    assert_eq!((shown("multi").await, value("multi").await), (json!("Alpha\nBeta"), json!("")));
+    let two = select("#dup", "Same name").await.unwrap_err();
+    assert!(two.contains("2 options are named \"Same name\""), "{two}");
+    assert_eq!(shown("dup").await, json!(""));
+
+    // A list the field does not name as its own is never read, though an open one elsewhere holds the
+    // label: none named, a named element that is no list, and an id two elements have.
+    for sel in ["#loose", "#wrongref"] {
+        let loose = select(sel, "Referral").await.unwrap_err();
+        assert!(
+            loose.contains("not tied to it (no aria-controls or aria-owns names a role=listbox)"),
+            "{loose}"
+        );
+        assert_eq!(value(&sel[1..]).await, json!(""), "{sel}");
+    }
+    let shared = select("#dupid", "Referral").await.unwrap_err();
+    assert!(shared.contains("an id more than one element has"), "{shared}");
+
+    // An option that is a link or a submit button is not clicked.
+    for label in ["Open help page", "Send form"] {
+        let sends = select("#links", label).await.unwrap_err();
+        assert!(sends.contains("is a link or a form's submit button"), "{sends}");
+    }
+    assert_eq!(shown("links").await, json!("Plain choice"));
+
+    // A widget that ignores the click but empties the field and closes, beside a static hint that already
+    // reads the label, is unconfirmed: the hint is no evidence. One that keeps the label in the field is
+    // not supported. One that ignores the click outright is unconfirmed, the query it left said to be
+    // there, and left as it is (its menu still open), since the click may yet have done something.
+    let hint = select("#hint", "Yes").await.unwrap_err();
+    assert!(hint.contains("does not show it as chosen") && !hint.contains("still in the field"), "{hint}");
+    let keeps = select("#keeps", "Small").await.unwrap_err();
+    assert!(keeps.contains("does not show it as chosen"), "{keeps}");
+    let deaf = select("#deaf", "Early").await.unwrap_err();
+    assert!(
+        deaf.contains("does not show it as chosen") && deaf.ends_with("clear it before choosing again."),
+        "{deaf}"
+    );
+    assert_eq!(value("deaf").await, json!("Early"));
+
+    // Fields it does not type into: payment, text already there, several matches, no combobox at all.
+    // Each is refused before select touches it, so a field the page had focused keeps the focus and no
+    // blur fires the page's validation or autosave.
+    let untouched = async |id: &str, label: &str| {
+        let look = format!("[document.activeElement.id, window.__fb['{id}'] || [0, 0]]");
+        read(&format!("document.getElementById('{id}').focus()")).await;
+        let before = read(&look).await;
+        assert_eq!(before[0], json!(id), "{before}");
+        let said = select(&format!("#{id}"), label).await.unwrap_err();
+        assert_eq!(read(&look).await, before, "{said}");
+        said
+    };
+    let card = untouched("card", "4111").await;
+    assert!(card.contains("payment card"), "{card}");
+    let pre = untouched("pre", "Yes").await;
+    assert!(pre.contains("already holds typed text"), "{pre}");
+    assert_eq!(value("pre").await, json!("typed by someone"));
+    let twins = select(".twin", "Yes").await.unwrap_err();
+    assert!(twins.contains("the selector matches 2 elements"), "{twins}");
+    let plain = untouched("plain", "Yes").await;
+    assert!(plain.contains("not a <select>, nor an <input role=combobox>"), "{plain}");
+    read("document.activeElement.blur()").await;
+
+    // The focus moved away while it typed: it stops typing and presses nothing where the focus went.
+    let thief = select("#thief", "Monday").await.unwrap_err();
+    assert!(
+        thief.contains("the focus left the combobox while select typed its label")
+            && thief.ends_with("may still be in the field."),
+        "{thief}"
+    );
+    assert_eq!(value("notes").await, json!("keep"));
+    // The field was replaced as it was typed in: refused, nothing chosen.
+    select("#stale", "Sales").await.unwrap_err();
+    assert_eq!(shown("stale").await, json!(""));
+
+    assert_eq!(read("[window.__submits, location.hash]").await, json!([0, ""]));
+    lane.finish().await;
+}
+
+/// With guardrails on, the field a combobox `select` clicks and the option it would click are each asked
+/// about as a click on them would be, before anything is chosen, and what was typed is removed; the
+/// owner's yes chooses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_combobox_option_is_asked_about_as_a_click_on_it_would_be() {
+    const ASK: &str = "Confirm first: this looks like a payment or checkout.";
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "light").await;
+    let page = lane.open("a", "/forms/combobox").await;
+    let tab = lane.ext.last_window_tab();
+    let shown = async || {
+        lane.ext
+            .eval(
+                tab,
+                "[document.getElementById('pay-shown').innerText, document.getElementById('pay').value]",
+            )
+            .await
+    };
+    let pay = json!({ "action": "select", "selector": "#pay", "text": "Pay now" });
+    let asked = lane.act("a", &page, pay.clone()).await.unwrap_err();
+    assert!(asked.starts_with(ASK) && asked.ends_with("What select typed was removed."), "{asked}");
+    assert_eq!(shown().await, json!(["", ""]));
+    lane.act("a", &page, json!({ "action": "select", "selector": "#pay", "text": "Standard" }))
+        .await
+        .unwrap();
+    assert_eq!(shown().await, json!(["Standard", ""]));
+    let mut yes = pay;
+    yes["ownerConfirmed"] = json!(true);
+    lane.act("a", &page, yes).await.unwrap();
+    assert_eq!(shown().await, json!(["Pay now", ""]));
+    // The field itself reads as a payment (its own name is "Donate"), though no option does: asked
+    // about before it is clicked, so nothing is typed, nothing is left to remove, and the field the page
+    // had focused keeps the focus (no blur fires while the owner is asked).
+    let look = "[document.activeElement.id, window.__fb['gift'] || [0, 0]]";
+    lane.ext.eval(tab, "document.getElementById('gift').focus()").await;
+    let before = lane.ext.eval(tab, look).await;
+    assert_eq!(before[0], json!("gift"), "{before}");
+    let gift = json!({ "action": "select", "selector": "#gift", "text": "Once" });
+    let asked = lane.act("a", &page, gift.clone()).await.unwrap_err();
+    assert!(asked.starts_with(ASK) && !asked.contains("typed"), "{asked}");
+    assert_eq!(lane.ext.eval(tab, look).await, before);
+    let gift_shown =
+        "[document.getElementById('gift-shown').innerText, document.getElementById('gift').value]";
+    assert_eq!(lane.ext.eval(tab, gift_shown).await, json!(["", ""]));
+    let mut yes = gift;
+    yes["ownerConfirmed"] = json!(true);
+    lane.act("a", &page, yes).await.unwrap();
+    assert_eq!(lane.ext.eval(tab, gift_shown).await, json!(["Once", ""]));
+    assert_eq!(lane.ext.eval(tab, "window.__submits").await, json!(0));
+    lane.finish().await;
+}
+
 /// A selector's readiness wait, its sensitive-set check and its action all land on one element. An
 /// earlier website frame holds a match only inside an open shadow root, which the wait passes over (its
 /// point is the frame's, not the page's); a later frame holds one in its document. Whatever the
@@ -2935,5 +3118,259 @@ async fn a_refused_script_leaves_its_page_open_to_sign_in() {
     lane.ok("resume", json!({ "pageId": a, "ownerConfirmed": true }), "a").await;
     let signed = lane.ok("sign_in", json!({ "pageId": a }), "a").await;
     assert_eq!(signed["status"], json!("submitted"), "{signed}");
+    lane.finish().await;
+}
+
+/// A follow snapshot (`follow` true) of a fresh `/engine/follow` page, after `before` (a hook of the
+/// page's, run first): the page, its tab, the snapshot and its token.
+async fn followed(lane: &Lane, path: &str, before: &str) -> (String, i64, Value, String) {
+    let page = lane.open("a", path).await;
+    let tab = lane.ext.last_window_tab();
+    if !before.is_empty() {
+        lane.ext.eval(tab, &format!("hooks.{before}()")).await;
+    }
+    let snap = lane.ok("snapshot", json!({ "pageId": page, "follow": true }), "a").await;
+    let token = snap["followToken"].as_str().unwrap_or_default().to_owned();
+    assert!(token.len() == 12 && token.bytes().all(|b| b.is_ascii_hexdigit()), "{snap}");
+    (page, tab, snap, token)
+}
+
+/// The x,y a snapshot shows the control with this `id` at, or the `n`th whose text is `label`.
+fn point(snap: &Value, id: &str, label: &str, n: usize) -> (i64, i64) {
+    let e = element(snap, id)
+        .or_else(|| snap["elements"].as_array()?.iter().filter(|e| e["text"] == json!(label)).nth(n));
+    let e = e.unwrap_or_else(|| panic!("no {id} {label} {n} in {snap}"));
+    (e["x"].as_i64().unwrap(), e["y"].as_i64().unwrap())
+}
+
+/// `browser_act`'s follow at `at`, as the service's `follow_click`.
+async fn follow_at(
+    lane: &Lane,
+    page: &str,
+    token: &str,
+    at: (i64, i64),
+    more: &Value,
+) -> Result<Value, String> {
+    let mut args = json!({ "pageId": page, "action": "click_xy", "x": at.0, "y": at.1, "follow": token });
+    for (k, v) in more.as_object().into_iter().flatten() {
+        args[k] = v.clone();
+    }
+    lane.call("follow_click", args, "a").await
+}
+
+/// A page's mousedowns, its frame's included, and what its presses reached.
+async fn presses(lane: &Lane, tab: i64) -> (u64, u64, String) {
+    let n = |v: Value| v.as_u64().unwrap_or(u64::MAX);
+    let said = lane.ext.eval(tab, "hooks.said()").await;
+    (
+        n(lane.ext.eval(tab, "hooks.downs()").await),
+        n(lane.ext.eval(tab, "hooks.frameDowns()").await),
+        said.as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// `browser_act`'s follow: a control a follow snapshot showed is pressed once where it is now, after a late
+/// banner pushed its stable booking section down or its row traded places with another; and nothing is
+/// pressed when the control or its item changed, when it was drawn again, disabled or switched, when it
+/// sits beside a look-alike, when it is covered or will not stand still, or when the snapshot did not
+/// show it. Every case dispatches at most one press.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followed_click_presses_the_control_it_showed_where_it_is_now_or_nothing() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    let none = json!({});
+
+    // The motivating case: one Check in, in its booking's section, and a banner above the section.
+    let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+    let checkin = point(&snap, "checkin", "", 0);
+    lane.ext.eval(tab, "hooks.banner()").await;
+    follow_at(&lane, &a, &token, checkin, &none).await.unwrap();
+    assert_eq!(presses(&lane, tab).await, (1, 0, "pressed checkin. ".to_owned()));
+    // A newer follow snapshot binds what it shows: the old point is the banner's now, no control there.
+    let newer = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
+    let token2 = newer["followToken"].as_str().unwrap().to_owned();
+    assert_ne!(token2, token);
+    let stale = follow_at(&lane, &a, &token2, checkin, &none).await.unwrap_err();
+    assert!(stale.contains("showed no control at") && stale.contains("Nothing was pressed"), "{stale}");
+    // The older token still means the control it showed, which is followed again.
+    follow_at(&lane, &a, &token, checkin, &none).await.unwrap();
+    assert_eq!(presses(&lane, tab).await.0, 2);
+    // A token that no follow snapshot gave, an ordinary snapshot's lack of one, and a follow on act.
+    let ordinary = lane.snap("a", &a).await;
+    assert!(ordinary.get("followToken").is_none(), "{ordinary}");
+    let made_up = follow_at(&lane, &a, "0123456789ab", point(&ordinary, "checkin", "", 0), &none).await;
+    assert!(made_up.unwrap_err().contains("Nothing was pressed"));
+    let on_act = lane
+        .act("a", &a, json!({ "action": "click_xy", "x": checkin.0, "y": checkin.1, "follow": token }))
+        .await
+        .unwrap_err();
+    assert!(on_act.contains("follow is sent as follow_click"), "{on_act}");
+    let hover = lane
+        .call(
+            "follow_click",
+            json!({ "pageId": a, "action": "hover_xy", "x": 1, "y": 1, "follow": token }),
+            "a",
+        )
+        .await
+        .unwrap_err();
+    assert!(hover.contains("Nothing was"), "{hover}");
+    let read_on = lane.err("snapshot", json!({ "pageId": a, "follow": true, "textFrom": 10 }), "a").await;
+    assert!(read_on.contains("follow binds the whole snapshot"), "{read_on}");
+    assert_eq!(presses(&lane, tab).await.0, 2, "no refusal pressed anything");
+
+    // Swapped rows: the first Cancel is row A's, followed to where row A is now.
+    let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+    let cancel_a = point(&snap, "", "Cancel", 0);
+    lane.ext.eval(tab, "hooks.swap()").await;
+    follow_at(&lane, &a, &token, cancel_a, &none).await.unwrap();
+    assert_eq!(presses(&lane, tab).await, (1, 0, "pressed cancel a. ".to_owned()));
+
+    // Each change that stops a follow, with nothing pressed: (hook, control, what the refusal says).
+    let item = "no longer in the same item";
+    let switched = "now disabled, or it was switched on or off";
+    for (hook, id, label, said) in [
+        ("rebook", "checkin", "", item),
+        ("recycle", "", "Cancel", item),
+        ("rerender", "", "Cancel", "is gone from the page"),
+        ("disable", "checkin", "", switched),
+        ("ariaDisable", "checkin", "", switched),
+        ("toggle", "remind", "", switched),
+        ("cover", "checkin", "", "covered"),
+        ("spin", "checkin", "", "the control kept moving"),
+        ("", "", "Add", "beside a look-alike"),
+    ] {
+        let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+        let at = point(&snap, id, label, 0);
+        if !hook.is_empty() {
+            lane.ext.eval(tab, &format!("hooks.{hook}()")).await;
+        }
+        let stopped = follow_at(&lane, &a, &token, at, &none).await.unwrap_err();
+        assert!(stopped.contains(said) && stopped.contains("Nothing was pressed"), "{hook}: {stopped}");
+        assert_eq!(presses(&lane, tab).await, (0, 0, String::new()), "{hook}");
+    }
+
+    // A control past the snapshot's limits was not shown, so it is not bound.
+    let (a, tab, snap, token) = followed(&lane, "/engine/follow", "many").await;
+    assert!(snap.get("more").is_some(), "past the limits: {snap}");
+    assert!(!snap["elements"].as_array().unwrap().iter().any(|e| e["text"] == json!("Item 299")), "{snap}");
+    let unshown = "(() => { const r = [...document.querySelectorAll('#more button')].pop().getBoundingClientRect(); \
+                   return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)]; })()";
+    let xy = lane.ext.eval(tab, unshown).await;
+    let at = (xy[0].as_i64().unwrap(), xy[1].as_i64().unwrap());
+    let omitted = follow_at(&lane, &a, &token, at, &none).await.unwrap_err();
+    assert!(omitted.contains("showed no control at"), "{omitted}");
+    assert_eq!(presses(&lane, tab).await.0, 0);
+    lane.finish().await;
+}
+
+/// `browser_act`'s follow holds a one-off control to every item around it up to its booking, not only the
+/// nearest: a generic form inside a booking keeps its text when the booking is renamed or the form moves
+/// to another booking, and either stops it, while a banner outside the booking or the whole booking moving
+/// among others does not. A submit input's caption and a button's `aria-label` are what it does, apart
+/// from its visible text; a control disabled when read is still not pressed; and `aria-expanded` is state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followed_click_holds_its_booking_its_action_and_an_enabled_state() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    let none = json!({});
+
+    for hook in ["banner", "shuffle"] {
+        let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+        let board = point(&snap, "board", "", 0);
+        lane.ext.eval(tab, &format!("hooks.{hook}()")).await;
+        follow_at(&lane, &a, &token, board, &none).await.unwrap_or_else(|e| panic!("{hook}: {e}"));
+        assert_eq!(presses(&lane, tab).await, (1, 0, "pressed board. ".to_owned()), "{hook}");
+    }
+
+    let item = "no longer in the same item";
+    let changed = "changed (its label, name, id, type or link";
+    let mut wrong = Vec::new();
+    for (hook, id, said) in [
+        ("rename", "board", item),
+        ("regroup", "board", item),
+        ("recaption", "go", changed),
+        ("relabel", "named", changed),
+        ("", "off", "is disabled"),
+        ("", "ariaoff", "is disabled"),
+        ("expand", "details", "now disabled, or it was switched on or off"),
+    ] {
+        let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+        let at = point(&snap, id, "", 0);
+        if !hook.is_empty() {
+            lane.ext.eval(tab, &format!("hooks.{hook}()")).await;
+        }
+        // Every case runs before any assertion, so one run says each that went wrong.
+        let stopped = follow_at(&lane, &a, &token, at, &none).await;
+        let pressed = presses(&lane, tab).await;
+        match stopped {
+            Err(e)
+                if e.contains(said)
+                    && e.contains("Nothing was pressed")
+                    && pressed == (0, 0, String::new()) => {}
+            other => wrong.push(format!("{hook} {id}: {other:?}, presses {pressed:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    lane.finish().await;
+}
+
+/// With guardrails full a followed click on a pay button asks first, on the element it would press, and
+/// presses it once after the owner's yes; and a control in a website frame is followed when a banner
+/// moves its frame, but not once the frame holds a new document.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followed_click_is_checked_on_its_element_and_reaches_into_frames() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let none = json!({});
+
+    let (a, tab, snap, token) = followed(&lane, "/engine/follow", "").await;
+    let pay = point(&snap, "pay", "", 0);
+    lane.ext.eval(tab, "hooks.banner()").await;
+    let ask = follow_at(&lane, &a, &token, pay, &none).await.unwrap_err();
+    assert!(ask.starts_with("Confirm first"), "{ask}");
+    assert_eq!(presses(&lane, tab).await.0, 0);
+    follow_at(&lane, &a, &token, pay, &json!({ "ownerConfirmed": true })).await.unwrap();
+    assert_eq!(presses(&lane, tab).await, (1, 0, "pressed pay. ".to_owned()));
+
+    let a = lane.open("a", "/engine/follow?frame").await;
+    let tab = lane.ext.last_window_tab();
+    let mut snap = Value::Null;
+    let read = lane
+        .until(Duration::from_secs(15), async || {
+            snap = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
+            snap["framesUnread"] == json!(0) && element(&snap, "seat").is_some()
+        })
+        .await;
+    assert!(read, "{snap}");
+    let token = snap["followToken"].as_str().unwrap().to_owned();
+    let seat = point(&snap, "seat", "", 0);
+    lane.ext.eval(tab, "hooks.banner()").await;
+    follow_at(&lane, &a, &token, seat, &none).await.unwrap();
+    // A press in a frame from another site is that frame's mousedown alone.
+    let pressed = async || presses(&lane, tab).await == (0, 1, "pressed seat. ".to_owned());
+    assert!(lane.until(Duration::from_secs(5), pressed).await, "{:?}", presses(&lane, tab).await);
+
+    // The frame around the control is asked about too: a frame titled PayPal is a payment.
+    let snap = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
+    let (token, seat) = (snap["followToken"].as_str().unwrap().to_owned(), point(&snap, "seat", "", 0));
+    lane.ext.eval(tab, "hooks.payframe()").await;
+    let ask = follow_at(&lane, &a, &token, seat, &none).await.unwrap_err();
+    assert!(ask.starts_with("Confirm first: this looks like a payment"), "{ask}");
+    assert_eq!(presses(&lane, tab).await.1, 1, "nothing pressed until the owner confirms");
+    follow_at(&lane, &a, &token, seat, &json!({ "ownerConfirmed": true })).await.unwrap();
+    let pressed = async || presses(&lane, tab).await.1 == 2;
+    assert!(lane.until(Duration::from_secs(5), pressed).await, "{:?}", presses(&lane, tab).await);
+
+    let snap = lane.ok("snapshot", json!({ "pageId": a, "follow": true }), "a").await;
+    let (token, seat) = (snap["followToken"].as_str().unwrap().to_owned(), point(&snap, "seat", "", 0));
+    lane.ext.eval(tab, "hooks.reframe()").await;
+    let reloaded = async || lane.ext.eval(tab, "hooks.frameLoads()").await == json!(2);
+    assert!(lane.until(Duration::from_secs(10), reloaded).await);
+    let stale = follow_at(&lane, &a, &token, seat, &none).await.unwrap_err();
+    assert!(stale.contains("Nothing was pressed"), "{stale}");
+    assert_eq!(presses(&lane, tab).await.1, 2, "nothing pressed in the new frame document");
     lane.finish().await;
 }

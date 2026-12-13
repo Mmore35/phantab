@@ -294,12 +294,15 @@ fn concurrent_tool_calls_each_get_their_own_answer() {
 /// A stand-in service on 127.0.0.1 that keeps its connections, as this version's does: `/hello`
 /// proves `token` and says `keep`, and `/rpc` answers `{"method", "args"}` of the call it got, with
 /// [`OPENED`] as `pageId` for an `open`. A call that carries a `selector` is refused as Chrome refuses
-/// one it cannot parse. A call
+/// one it cannot parse. It is a service from before `follow_click`: it refuses that method as such a
+/// service does, and a snapshot's answer carries no `followToken`. A call
 /// whose url ends `?n=<i>` is answered after `(16 - i) * 20` ms, so answers come back in reverse.
-/// Every request is recorded as (connection, request line, whether it carried the token).
+/// Every request is recorded as (connection, request line, whether it carried the token), and every
+/// call's method in order.
 struct KeepingService {
     port: u16,
     seen: std::sync::Arc<std::sync::Mutex<Vec<(usize, String, bool)>>>,
+    methods: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -311,9 +314,14 @@ impl KeepingService {
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
         let seen = std::sync::Arc::default();
+        let methods = std::sync::Arc::default();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (seen2, stop2, token) =
-            (std::sync::Arc::clone(&seen), std::sync::Arc::clone(&stop), token.to_owned());
+        let (seen2, methods2, stop2, token) = (
+            std::sync::Arc::clone(&seen),
+            std::sync::Arc::clone(&methods),
+            std::sync::Arc::clone(&stop),
+            token.to_owned(),
+        );
         std::thread::spawn(move || {
             let mut n = 0;
             while !stop2.load(Ordering::SeqCst) {
@@ -321,12 +329,13 @@ impl KeepingService {
                     std::thread::sleep(Duration::from_millis(10));
                     continue;
                 };
-                let (seen, token) = (std::sync::Arc::clone(&seen2), token.clone());
-                std::thread::spawn(move || Self::serve(conn, n, &token, &seen));
+                let (seen, methods, token) =
+                    (std::sync::Arc::clone(&seen2), std::sync::Arc::clone(&methods2), token.clone());
+                std::thread::spawn(move || Self::serve(conn, n, &token, &seen, &methods));
                 n += 1;
             }
         });
-        Self { port, seen, stop }
+        Self { port, seen, methods, stop }
     }
 
     /// Answers requests on one connection until the client closes it.
@@ -335,6 +344,7 @@ impl KeepingService {
         n: usize,
         token: &str,
         seen: &std::sync::Mutex<Vec<(usize, String, bool)>>,
+        methods: &std::sync::Mutex<Vec<String>>,
     ) {
         use std::io::Read as _;
 
@@ -372,11 +382,15 @@ impl KeepingService {
                 json!({ "proof": phantab::hello::proof(token, &nonce).unwrap(), "keep": 120 })
             } else {
                 let call: Value = serde_json::from_slice(&body).unwrap();
+                methods.lock().unwrap().push(call["method"].as_str().unwrap_or_default().to_owned());
                 let i = call["args"]["url"].as_str().and_then(|u| u.split_once("?n=")).map(|(_, i)| i);
                 if let Some(i) = i.and_then(|i| i.parse::<u64>().ok()) {
                     std::thread::sleep(Duration::from_millis(16u64.saturating_sub(i) * 20));
                 }
-                if let Some(selector) = call["args"]["selector"].as_str() {
+                if call["method"] == "follow_click" {
+                    // An older service's own words for a method it does not have, said before it acts.
+                    json!({ "error": "Invalid method or client" })
+                } else if let Some(selector) = call["args"]["selector"].as_str() {
                     // Chrome's own words for a selector it cannot parse.
                     json!({ "error": format!("SyntaxError: Failed to execute 'querySelector' on 'Document': '{selector}' is not a valid selector.") })
                 } else {
@@ -400,6 +414,11 @@ impl KeepingService {
 
     fn seen(&self) -> Vec<(usize, String, bool)> {
         self.seen.lock().unwrap().clone()
+    }
+
+    /// The methods of the calls it got, in order, the MCP server's heartbeats left out.
+    fn methods(&self) -> Vec<String> {
+        self.methods.lock().unwrap().iter().filter(|m| *m != "heartbeat").cloned().collect()
     }
 }
 
@@ -543,4 +562,63 @@ fn a_refused_playwright_selector_says_it_must_be_css() {
         assert!(text.contains("is not a valid selector"), "{tool}: {text}");
         assert_eq!(text.contains(hint), hinted, "{tool} {arguments}: {text}");
     }
+}
+
+/// A follow needs a service that knows it: an older one, which drops arguments it does not know, would
+/// read a followed click as a plain click at x, y on whatever is there now. So a followed click goes as
+/// its own method, `follow_click`, which an older service refuses before any mouse action, and the MCP
+/// server never sends it again as `act`: not for a token read before a service was swapped for an older
+/// one, in either form of `browser_act`, nor for the steps after it. A follow snapshot from an older
+/// service, which binds nothing and carries no token, is refused too. Ordinary calls go as before.
+#[test]
+fn a_follow_never_reaches_an_older_service_as_a_click() {
+    let rt = Runtime::new();
+    let token = "7d".repeat(32);
+    let service = KeepingService::start(&token);
+    let endpoint = rt.path().join("endpoint.json");
+    let endpoint_json = json!({
+        "port": service.port, "token": token, "pid": 1,
+        "protocol": phantab::paths::SERVICE_PROTOCOL, "source": "fake"
+    });
+    std::fs::write(&endpoint, endpoint_json.to_string()).unwrap();
+    let _unadvertise = Unadvertise(endpoint);
+    let mut mcp = Mcp::start(&rt, &[]);
+    mcp.initialize();
+    let opened = mcp.call(2, "browser_open", &json!({ "url": "https://a.test/" }));
+    assert!(opened["isError"].is_null(), "{opened}");
+    let page = &OPENED[..8];
+    let read = mcp.call(3, "browser_snapshot", &json!({ "pageId": page, "follow": true }));
+    assert_eq!(read["isError"], json!(true), "{read}");
+    let said = read["content"][0]["text"].as_str().unwrap_or_default().to_owned();
+    assert!(said.contains("predates follow") && said.contains("nothing was bound or pressed"), "{said}");
+    let refused = mcp.call(4, "browser_snapshot", &json!({ "pageId": page, "follow": true, "find": "Pay" }));
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+    assert_eq!(service.methods(), ["open", "snapshot"], "find with follow reaches no service");
+    let followed = "0123456789ab";
+    for (id, arguments) in [
+        (5, json!({ "pageId": page, "follow": followed, "steps": [["click_xy", 10, 20]] })),
+        (
+            6,
+            json!({ "pageId": page, "follow": followed, "steps": [["click_xy", 10, 20], ["click_xy", 30, 40]], "snapshot": false }),
+        ),
+        (
+            7,
+            json!({ "pageId": page, "follow": followed, "action": "click_xy", "x": 10, "y": 20, "then": [{ "action": "click_xy", "x": 30, "y": 40 }] }),
+        ),
+    ] {
+        let answer = mcp.call(id, "browser_act", &arguments);
+        let text = answer["content"][0]["text"].as_str().unwrap_or_default();
+        assert_eq!(answer["isError"], json!(true), "{arguments}: {answer}");
+        assert!(text.contains("predates follow") && text.contains("nothing was bound or pressed"), "{text}");
+    }
+    let methods = service.methods();
+    assert!(!methods.iter().any(|m| m == "act"), "no plain click reached the older service: {methods:?}");
+    assert_eq!(methods.iter().filter(|m| *m == "follow_click").count(), 3, "{methods:?}");
+    let plain = mcp.call(
+        8,
+        "browser_act",
+        &json!({ "pageId": page, "steps": [["click_xy", 10, 20]], "snapshot": false }),
+    );
+    assert!(plain["isError"].is_null(), "{plain}");
+    assert_eq!(service.methods().last().map(String::as_str), Some("act"), "an ordinary click goes as act");
 }

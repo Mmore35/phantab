@@ -143,3 +143,72 @@ test('the words that ask whether you are human are a wall title whole and a loos
   for (const title of ['I, Robot (2004)', 'Human resources', 'Verify your email'])
     assert.equal(titled(title), 'plain', title);
 });
+
+// THREAT-MODEL SR-94: a hand-off's wake reads only a handed tab, only the phrases the service checked,
+// and passes them as arguments: no code comes from the service.
+test('lookFor refuses a tab that was not handed to its owner', async () => {
+  const fake = await startWorker();
+  const args = { tabId: 5, origin: 'https://shop.example', phrases: ['Order placed'] };
+  assert.deepEqual(await fake.op('lookFor', args, 1), { id: 1, error: 'Tab 5 was not handed to its owner; it is read through the debugger.' });
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('detach', { tabId: 5 });
+  assert.match((await fake.op('lookFor', args, 2)).error, /not handed/);
+  assert.equal(fake.callsOf('scripting.executeScript').length, 0);
+});
+
+test('lookFor reads a handed tab in its main frame, with the origin and phrases as arguments', async () => {
+  const fake = await startWorker();
+  await fake.op('detach', { tabId: 5, handed: true });
+  const seen = { onOrigin: true, doc: 1700000000000.5, at: 1700000001000, via: 'navigate', complete: true, hits: [true, false] };
+  fake.state.executeResults = [{ frameId: 0, result: seen }];
+  const phrases = ['Order placed', 'Payment declined'];
+  assert.deepEqual(await fake.op('lookFor', { tabId: 5, origin: 'https://shop.example', phrases }, 1), { id: 1, result: seen });
+  const [injection] = fake.callsOf('scripting.executeScript').at(-1);
+  assert.deepEqual(injection.target, { tabId: 5 }, 'never allFrames');
+  assert.equal(injection.world, undefined, 'the isolated world, the default');
+  assert.equal(injection.func.name, 'lookFor');
+  assert.deepEqual(injection.args, ['https://shop.example', phrases]);
+});
+
+test('lookFor refuses an origin or phrases the service would not send', async () => {
+  const fake = await startWorker();
+  await fake.op('detach', { tabId: 5, handed: true });
+  const bad = [
+    [{ origin: 'file:///C:/x', phrases: ['Order placed'] }, /origin/],
+    [{ origin: 'https://shop.example/cart', phrases: ['Order placed'] }, /origin/],
+    [{ origin: 'javascript:alert(1)', phrases: ['Order placed'] }, /origin/],
+    [{ origin: 'https://shop.example', phrases: [] }, /1 to 8/],
+    [{ origin: 'https://shop.example', phrases: Array(9).fill('Order placed') }, /1 to 8/],
+    [{ origin: 'https://shop.example', phrases: 'Order placed' }, /1 to 8/],
+    [{ origin: 'https://shop.example', phrases: ['ok'] }, /3 to 100/],
+    [{ origin: 'https://shop.example', phrases: ['x'.repeat(101)] }, /3 to 100/],
+    [{ origin: 'https://shop.example', phrases: ['Order\nplaced'] }, /control/],
+    [{ origin: 'https://shop.example', phrases: [{ toString: () => 'Order placed' }] }, /3 to 100/],
+  ];
+  for (const [args, error] of bad) assert.match((await fake.op('lookFor', { tabId: 5, ...args })).error, error, JSON.stringify(args));
+  assert.equal(fake.callsOf('scripting.executeScript').length, 0);
+});
+
+// The service's tests run look-for.js's text as it is, and off the armed origin it must answer before it
+// touches the document: here there is no document at all.
+test('look-for.js is plain JavaScript that reads nothing off the armed origin', () => {
+  const source = readFileSync(new URL('../src/look-for.js', import.meta.url), 'utf8');
+  assert.equal((source.match(/^export /gm) || []).length, 1);
+  assert.doesNotMatch(source, /^import /m);
+  const context = vm.createContext({ location: { origin: 'https://elsewhere.example' } });
+  const look = vm.runInContext(`(() => { ${source.replace(/^export /m, '')}; return lookFor('https://shop.example', ['Order placed']); })()`, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(look)), { onOrigin: false });
+});
+
+// A page with no body yet (still loading) answers that it found nothing and that its misses are unknown:
+// the service never takes them as a phrase gone.
+test('look-for.js answers an unread page as incomplete', () => {
+  const source = readFileSync(new URL('../src/look-for.js', import.meta.url), 'utf8');
+  const context = vm.createContext({
+    location: { origin: 'https://shop.example' },
+    performance: { timeOrigin: 1000.5, now: () => 20, getEntriesByType: () => [{ type: 'reload' }] },
+    document: { body: null, designMode: 'off', readyState: 'loading' },
+  });
+  const look = vm.runInContext(`(() => { ${source.replace(/^export /m, '')}; return lookFor('https://shop.example', ['Order placed']); })()`, context);
+  assert.deepEqual(JSON.parse(JSON.stringify(look)), { onOrigin: true, doc: 1000.5, at: 1020.5, via: 'reload', complete: false, hits: [false] });
+});

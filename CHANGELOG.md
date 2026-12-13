@@ -14,6 +14,32 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   cut or unread is said, with how to read it. `find` with `full`, `path`, `textFrom`, `elementsFrom` or
   `snapshot` false is refused, and a find is not the last snapshot a repeat's changes are counted
   from. [89]
+- `follow` on `browser_snapshot` and `browser_act`: a control that moved between the snapshot and the
+  click (a late banner, rows that traded places) is pressed once where it is now. `browser_snapshot`
+  `follow: true` shows the whole snapshot and answers a `followToken`; `browser_act` with that `follow`
+  and `["click_xy", x, y]` at a control it showed presses that same element, checked on its whole
+  label, what it does (a button's caption, its accessible name), its state and each row, section or
+  booking around it up to the booking. Nothing is pressed when any of them changed, the control is
+  disabled, went or was drawn again, sits beside a look-alike, is covered or keeps moving. With
+  guardrails on, the check reads the element it would press, in its own frame, and the frames around
+  it. The click is a service method of its own, so a service from before it refuses it instead of
+  clicking at x,y. Ordinary snapshots and clicks are unchanged. [95]
+- `browser_show` with `wakeOn: {confirm, error}`: the agent declares a few phrases the site shows when
+  the owner's step went through or failed, and gets a `wake` command (`phantab handoff-wait <token>`)
+  that exits with `handoff confirm` or `handoff error` the first time one shows as new on the page the
+  owner holds, or with `returned`, `closed` or `expired`. Nothing attaches, resumes or acts; only the
+  handed-over origin's readable text is read, never fields or editable content, and only the category
+  leaves. A stale phrase, its reload or a back/forward return never counts. Needs bridge 0.6.9
+  (THREAT-MODEL SR-94).
+- `select` chooses in a searchable combobox (React Select and its kind), not only a `<select>`: given
+  the field (`<input role=combobox>`), it types the label and clicks the one option with exactly that
+  name in the list the field names with `aria-controls` or `aria-owns`, waiting for an async list to
+  settle, and succeeds only when the field shows the label as chosen. No such option, several, a list
+  not tied to the field, an option that is a link or a submit button, a field already holding text or
+  reading as a password or card field, and the focus leaving it are refused, with what it typed
+  removed; an option click the widget does not show as taken is an error. It never presses Enter.
+  Under guardrails `light` or `full` the field and the option are each asked about as a click on them
+  would be [94].
 
 ### Changed
 - A repeat snapshot compares control lines whole, place included: a control that moved shows at its
@@ -56,6 +82,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   its processes. The lane now loads one page first, as a person's running browser has. Its task app
   also forgot a tick on reload, so an agent that reloaded to check ticked the task again; a tick
   now lasts the tab's session [86].
+- Tests: the `phantab-cdp` case of a closed connection failing a command still waiting
+  (`transport_close_fails_pending_and_later_sends`) gave that command 300 ms, so on a loaded machine
+  the command timed out before the close reached it and the case failed; it now gives it 60 s [92].
 - Tests: lane 4 upgrades a real bridge of 0.6.2 in a disposable Chrome through the service and
   `update --health`, with no click, the agent's work kept, and no window shown [91].
 

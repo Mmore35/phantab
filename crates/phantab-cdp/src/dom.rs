@@ -466,6 +466,9 @@ const JS_CHECKED_STATE: &str = r"(toggleEl) => {
   return (input && toggleEl.checked) || aria === 'true';
 }";
 
+/// How many times [`Page::press_followed`] measures an element that is still moving before it stops.
+const FOLLOW_TRIES: usize = 3;
+
 /// How [`Page::press_element`] failed: before the press, or at it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ClickError {
@@ -842,6 +845,20 @@ impl Page {
         r.map(Some)
     }
 
+    /// [`Page::frame_element_evaluate`] on `frame`'s element, then on each enclosing frame's element out to
+    /// the main document: the first answer that is not null, or `None` (as for the main frame). For what the
+    /// frames around an element say about it, such as a payment frame's title.
+    pub async fn frame_elements_first(&self, frame: &FrameId, js: &str) -> Result<Option<Value>, CdpError> {
+        let mut current = frame.clone();
+        while let Some(parent) = self.parent_frame(&current) {
+            if let Some(said) = self.frame_element_evaluate(&current, js).await?.filter(|v| !v.is_null()) {
+                return Ok(Some(said));
+            }
+            current = parent;
+        }
+        Ok(None)
+    }
+
     /// The element scrolled into view, then its box in document coordinates, for [`Page::capture`]'s
     /// clip (puppeteer's element screenshot). `None` when it has no box.
     pub async fn element_clip(&self, el: &JsHandle) -> Result<Option<BoundingBox>, CdpError> {
@@ -1171,6 +1188,44 @@ impl Page {
             self.mouse_move(x, y).await?;
             el.evaluate(JS_NEXT_FRAME, vec![]).await?;
             self.assert_uncovered(el, x, y).await
+        };
+        before.await.map_err(ClickError::NotPressed)?;
+        self.mouse_press_release().await.map_err(ClickError::Pressed)
+    }
+
+    /// [`Page::press_element`] for `browser_act`'s follow: one press on the element a follow snapshot
+    /// bound, at the place it is now. Each try measures it, checks it is on top there, moves the pointer,
+    /// and once the page has had a frame runs `still` (the caller's check that this element is still the
+    /// control it bound), measures it again and checks the cover again; only then does the button go
+    /// down, at the point measured first. An element that moved in that frame by a pixel or more is
+    /// measured again, nothing pressed, up to [`FOLLOW_TRIES`] tries in all. Nothing here falls back or
+    /// retries a press: a cover, a failed `still` or an element that kept moving stops it before the
+    /// press, and a failed press is [`ClickError::Pressed`], never sent again. The gap
+    /// [`Page::press_element`] names remains: a page timer firing between the last check and the press.
+    ///
+    /// # Errors
+    /// As [`Page::press_element`]'s, with `still`'s error and an element that kept moving as
+    /// [`ClickError::NotPressed`].
+    pub async fn press_followed<F, Fut>(&self, el: &JsHandle, mut still: F) -> Result<(), ClickError>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<(), CdpError>>,
+    {
+        let before = async {
+            self.scroll_into_view_if_needed(el).await?;
+            for _ in 0..FOLLOW_TRIES {
+                let (x, y) = self.press_point(el).await?;
+                self.assert_uncovered(el, x, y).await?;
+                self.mouse_move(x, y).await?;
+                el.evaluate(JS_NEXT_FRAME, vec![]).await?;
+                still().await?;
+                let (nx, ny) = self.press_point(el).await?;
+                if (nx - x).abs() < 1.0 && (ny - y).abs() < 1.0 {
+                    self.assert_uncovered(el, x, y).await?;
+                    return Ok(());
+                }
+            }
+            Err(CdpError::Other("the control kept moving".into()))
         };
         before.await.map_err(ClickError::NotPressed)?;
         self.mouse_press_release().await.map_err(ClickError::Pressed)

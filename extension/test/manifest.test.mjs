@@ -68,7 +68,9 @@ test('nothing outside the extension can message it', () => {
   for (const key of ['content_scripts', 'externally_connectable', 'web_accessible_resources']) {
     assert.equal(key in manifest, false, key);
   }
-  const sources = ['background.ts', 'cdp-methods.ts', 'look-quiet.js', 'reload.js'].map(f => read(`../src/${f}`)).join('\n');
+  const sources = ['background.ts', 'cdp-methods.ts', 'look-for.js', 'look-quiet.js', 'reload.js']
+    .map(f => read(`../src/${f}`))
+    .join('\n');
   assert.doesNotMatch(sources, /onMessageExternal|onConnectExternal/);
 });
 
@@ -76,7 +78,15 @@ test('nothing outside the extension can message it', () => {
 // nothing else.
 test('the built folder holds only our compiled files, importing only each other', () => {
   const files = readdirSync(new URL('../dist/', import.meta.url)).sort();
-  assert.deepEqual(files, ['background.js', 'cdp-methods.js', 'look-quiet.js', 'manifest.json', 'reload.html', 'reload.js']);
+  assert.deepEqual(files, [
+    'background.js',
+    'cdp-methods.js',
+    'look-for.js',
+    'look-quiet.js',
+    'manifest.json',
+    'reload.html',
+    'reload.js',
+  ]);
   for (const js of files.filter(f => f.endsWith('.js'))) {
     const specifiers = [...read(`../dist/${js}`).matchAll(/\bimport\b[^'"]*['"]([^'"]+)['"]/g)].map(m => m[1]);
     for (const s of specifiers) assert.match(s, /^\.\/[a-z-]+\.js$/, `${js} imports ${s}`);

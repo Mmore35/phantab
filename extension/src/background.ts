@@ -4,6 +4,7 @@
 // from web pages.
 import { CDP_METHODS, DEVTOOLS_EVENTS, DEVTOOLS_METHODS } from './cdp-methods.js';
 import { lookQuiet } from './look-quiet.js';
+import { lookFor } from './look-for.js';
 
 const HOST = 'dev.phantab.bridge';
 const PROTOCOL = 1; // the service's bridge protocol (docs/ARCHITECTURE.md, Names and constants)
@@ -117,6 +118,8 @@ interface Args {
   promptText?: string;
   handed?: boolean;
   window?: boolean;
+  origin?: unknown; // lookFor, checked there
+  phrases?: unknown;
 }
 interface ServiceMessage { welcome?: unknown; events?: unknown; devTools?: unknown; refused?: unknown; id?: unknown; op?: string; args?: Args }
 /** The CDP event params this worker reads itself; everything else is passed through untouched. */
@@ -488,6 +491,17 @@ const ops: Record<string, (args: Args) => unknown> = {
   async lookQuiet({ tabId }) {
     if (!handed.has(tabId)) throw Error(`Tab ${tabId} was not handed to its owner; it is read through the debugger.`);
     const [frame] = await chrome.scripting.executeScript({ target: { tabId }, func: lookQuiet });
+    return frame?.result ?? null;
+  },
+  // A handed tab's wake phrases (`browser_show {wakeOn}`, THREAT-MODEL SR-94): what src/look-for.js says it
+  // reads, only on the origin the hand-off was armed on. The service sends no code, only the origin and
+  // the phrases, checked again here as it checks them.
+  async lookFor({ tabId, origin, phrases }) {
+    if (!handed.has(tabId)) throw Error(`Tab ${tabId} was not handed to its owner; it is read through the debugger.`);
+    if (typeof origin !== 'string' || !/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) throw Error('lookFor: origin must be an http(s) origin.');
+    if (!Array.isArray(phrases) || phrases.length < 1 || phrases.length > 8) throw Error('lookFor: 1 to 8 phrases.');
+    for (const p of phrases) if (typeof p !== 'string' || [...p].length < 3 || [...p].length > 100 || /[\u0000-\u001f\u007f]/.test(p)) throw Error('lookFor: each phrase is 3 to 100 characters with no control characters.');
+    const [frame] = await chrome.scripting.executeScript({ target: { tabId }, func: lookFor, args: [origin, phrases] });
     return frame?.result ?? null;
   },
   // Only the methods phantab-cdp needs (SR-20): never cookies, storage, network or browser-wide commands.

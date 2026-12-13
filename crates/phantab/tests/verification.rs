@@ -11,6 +11,9 @@
 //! - and throughout, Phantab sends no input to a page with a check on it: the owner's own presses here
 //!   come from outside the relay, so any `Input.*` on that tab would be Phantab's.
 //!
+//! The ordinary hand-off's wake (`browser_show {wakeOn}`, THREAT-MODEL SR-94) is here too, on the
+//! `handoff/` fixtures: it builds on the same detached tab and wake command.
+//!
 //! Skips without `PHANTAB_TEST_CHROME`. Window strategy `None`: a pop-up is the `markShown true` op, its end
 //! `markShown false`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -1097,5 +1100,175 @@ async fn show_hands_over_a_page_whose_passkey_request_waits() {
     assert_eq!(waited["verification"]["state"], json!("cleared"), "{waited}");
     let hidden = lane.wait_logged("markShown false", answered, Duration::from_secs(5)).await;
     assert_eq!(lane.input_sent(tab, popped, hidden), Vec::<String>::new(), "the owner's alone");
+    lane.finish().await;
+}
+
+/// Synthetic values a person types, picks or never sees, each holding both wake phrases: in a field, a
+/// text area, editable text, a list's options, a template, hidden and unrendered blocks, widgets a role
+/// makes a control, a button, and an on-screen keyboard's keys (THREAT-MODEL SR-94). None may wake.
+const NOT_READ: &str = r#"(() => {
+  const add = h => document.body.insertAdjacentHTML('beforeend', h);
+  const both = 'Payment declined. Thank you for your order';
+  document.getElementById('card').value = both;
+  add(`<textarea>${both}</textarea>`);
+  add(`<div contenteditable="true"><p><b>${both}</b></p></div>`);
+  add(`<div contenteditable="plaintext-only">${both}</div>`);
+  add(`<select><option>${both}</option></select>`);
+  add(`<datalist><option value="${both}">${both}</option></datalist>`);
+  add(`<template><p>${both}</p></template>`);
+  add(`<div hidden>${both}</div><div style="display:none">${both}</div>`);
+  add(`<div style="visibility:hidden">${both}</div><div style="opacity:0">${both}</div>`);
+  add(`<div aria-hidden="true">${both}</div><div inert>${both}</div>`);
+  add(`<div role="textbox">${both}</div><div role="combobox">${both}</div>`);
+  add(`<ul role="listbox"><li role="option">${both}</li></ul>`);
+  add(`<button type="button">${both}</button><output>${both}</output>`);
+  add(`<div class="keyboard">${[...both].map(c => `<span>${c}</span>`).join('')}</div>`);
+  add(`<noscript>${both}</noscript>`);
+  document.title = both;
+  return true;
+})()"#;
+
+/// The hand-off's wake command, spawned as an agent's harness runs it in the background.
+fn spawn_waker(lane: &Lane, wake: &Value) -> std::process::Child {
+    let wake = wake.as_str().unwrap_or_else(|| panic!("no wake: {wake}"));
+    let bin = common::BIN.replace('\\', "/");
+    let token = wake
+        .strip_prefix(&format!("\"{bin}\" handoff-wait "))
+        .unwrap_or_else(|| panic!("{wake} is not {bin}'s handoff-wait"));
+    assert!(token.len() == 48 && token.bytes().all(|b| b.is_ascii_hexdigit()), "{wake}");
+    lane.rt
+        .command(&["handoff-wait", token])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// What the wake command printed once it exited, within `within`.
+async fn woke(mut waker: std::process::Child, within: Duration) -> String {
+    let end = Instant::now() + within;
+    while waker.try_wait().unwrap().is_none() {
+        if Instant::now() >= end {
+            let _ = waker.kill();
+            panic!("the wake did not come within {within:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let out = tokio::task::spawn_blocking(move || waker.wait_with_output()).await.unwrap().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// `engine/handoff_wake.rs`: a read each second, and a phrase counts once it has shown for a second.
+const WAKE_QUIET: Duration = Duration::from_millis(3500);
+
+/// THREAT-MODEL SR-94: a hand-off with `wakeOn` wakes its agent the first time one of its phrases shows
+/// as something new on the page's own site, with the category alone, and on nothing else: not on a stale
+/// confirmation, not on what the owner types or picks, not on another site, not on a back/forward
+/// return or a slow reload that shows the stale confirmation again. The owner keeps the tab throughout:
+/// nothing attaches, and the page is still theirs after the wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hand_off_wakes_its_agent_on_a_new_phrase_and_on_nothing_else() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+
+    let (_, a, a_tab) = lane.open("a", "/handoff/cart").await;
+    assert!(
+        lane.until(Duration::from_secs(5), async || lane.text("a", &a).await.contains("Order placed")).await
+    );
+    // An ordinary hand-off is as before: no watch, no read of the tab.
+    lane.ok("show", json!({ "pageId": a }), "a").await;
+    lane.ok("resume", json!({ "pageId": a, "ownerConfirmed": true }), "a").await;
+    assert!(!lane.ext.ops().iter().any(|o| o == "lookFor"), "{:?}", lane.ext.ops());
+
+    let wake_on =
+        json!({ "confirm": ["Order placed", "Thank you for your order"], "error": ["Payment declined"] });
+    let began = Instant::now();
+    let shown = lane.ok("show", json!({ "pageId": a, "wakeOn": wake_on }), "a").await;
+    assert_eq!(shown["handoff"], json!("actual-tab"), "{shown}");
+    assert_eq!(shown["handoffWake"]["state"], json!("watching"), "{shown}");
+    let said = shown.to_string().to_lowercase();
+    assert!(!said.contains("order placed") && !said.contains("declined"), "no phrase is said back: {shown}");
+    let waker = spawn_waker(&lane, &shown["handoffWake"]["wake"]);
+    // Set once, when the hand-off starts: a second show neither re-arms nor extends it.
+    let again =
+        lane.call("show", json!({ "pageId": a, "wakeOn": { "confirm": ["Order placed"] } }), "a").await;
+    assert!(again.unwrap_err().contains("already has this page"));
+
+    // The stale confirmation, and every value a person types, picks or never sees.
+    assert_eq!(lane.ext.eval(a_tab, NOT_READ).await, json!(true));
+    tokio::time::sleep(WAKE_QUIET).await;
+    // Another site that says the phrase, then back, then a slow reload whose app shows the stale banner late.
+    let twin = lane.fixtures.twin_url("/handoff/declined");
+    lane.ext.eval(a_tab, &format!("location.href = {}; true", json!(twin))).await;
+    tokio::time::sleep(WAKE_QUIET).await;
+    lane.ext.eval(a_tab, "history.back(); true").await;
+    tokio::time::sleep(WAKE_QUIET).await;
+    lane.ext.eval(a_tab, "location.reload(); true").await;
+    tokio::time::sleep(WAKE_QUIET).await;
+    let banner = lane.ext.eval(a_tab, "document.body.innerText").await;
+    assert!(
+        banner.as_str().unwrap_or_default().contains("Order placed"),
+        "the stale banner is back: {banner}"
+    );
+    let mut waker = waker;
+    assert!(waker.try_wait().unwrap().is_none(), "nothing new has shown");
+
+    // The owner pays; the site answers with its error page.
+    let paid = Instant::now();
+    lane.ext.eval(a_tab, "document.getElementById('paybtn').click(); true").await;
+    let answer = woke(waker, Duration::from_secs(10)).await;
+    assert_eq!(answer.trim_end(), format!("handoff error on page {a}"));
+    let latency = paid.elapsed();
+    assert!(latency < Duration::from_secs(5), "{latency:?}");
+    // The owner still has the tab: nothing attached, the agent still waits for the handback.
+    let attached = lane.logged("attach", began);
+    assert!(attached.is_none(), "{:?}", lane.ext.ops());
+    let refused = lane.call("snapshot", json!({ "pageId": a }), "a").await.unwrap_err();
+    assert!(refused.contains("detached so the site sees an ordinary tab"), "{refused}");
+    let pages = lane.ok("pages", json!({}), "a").await;
+    assert_eq!(pages[0]["paused"], json!(true), "still the owner's: {pages}");
+    let reads = lane.ext.ops().iter().filter(|o| *o == "lookFor").count();
+    eprintln!("hand-off wake: error {} ms after the pay click, {reads} reads", latency.as_millis());
+    lane.ok("resume", json!({ "pageId": a, "ownerConfirmed": true }), "a").await;
+    assert!(lane.text("a", &a).await.contains("Payment declined"));
+    lane.finish().await;
+}
+
+/// THREAT-MODEL SR-94: a phrase that appears in the page the owner was handed, with no new document,
+/// wakes the agent; a watch also ends, once, when the owner hands the page back or closes the tab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hand_off_wake_comes_in_the_same_page_and_ends_on_handback_or_close() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let wake_on = json!({ "confirm": ["Thank you for your order"], "error": ["Payment declined"] });
+
+    let (_, a, a_tab) = lane.open("a", "/handoff/cart").await;
+    let shown = lane.ok("show", json!({ "pageId": a, "wakeOn": wake_on }), "a").await;
+    let waker = spawn_waker(&lane, &shown["handoffWake"]["wake"]);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let done = Instant::now();
+    lane.ext
+        .eval(a_tab, "document.getElementById('app').innerHTML = '<h2>Thank you for your order</h2>'; true")
+        .await;
+    assert_eq!(woke(waker, Duration::from_secs(10)).await.trim_end(), format!("handoff confirm on page {a}"));
+    let latency = done.elapsed();
+    assert!(latency < Duration::from_secs(5), "{latency:?}");
+    eprintln!("hand-off wake: confirm {} ms after the page changed", latency.as_millis());
+    lane.ok("resume", json!({ "pageId": a, "ownerConfirmed": true }), "a").await;
+
+    let shown = lane.ok("show", json!({ "pageId": a, "wakeOn": wake_on }), "a").await;
+    let waker = spawn_waker(&lane, &shown["handoffWake"]["wake"]);
+    lane.ok("resume", json!({ "pageId": a, "ownerConfirmed": true }), "a").await;
+    assert_eq!(woke(waker, Duration::from_secs(5)).await.trim_end(), format!("handoff returned on page {a}"));
+
+    let shown = lane.ok("show", json!({ "pageId": a, "wakeOn": wake_on }), "a").await;
+    let waker = spawn_waker(&lane, &shown["handoffWake"]["wake"]);
+    lane.ext.close_tab_by_hand(a_tab).await;
+    let ended = woke(waker, Duration::from_secs(10)).await;
+    assert!(ended.starts_with("handoff closed"), "{ended}");
     lane.finish().await;
 }

@@ -32,9 +32,10 @@
 //!   calls it, queued alone, for an MCP client silent for ten minutes, and for the `release` method.
 //! - **`viewer(token, action, args)`** checks the viewer token itself (constant time, THREAT-MODEL SR-8)
 //!   and answers `This handoff has ended.` for an unknown one. Queued, alone.
-//! - **`check_wait(watch)`** waits, outside the queue, for the verification hand-off holding that wake
-//!   token to end (at most a minute) and answers its state and page id; `gone` for an unknown token.
-//!   The token is compared in constant time and opens nothing else (SR-72).
+//! - **`check_wait(watch, handoff)`** waits, outside the queue, for the verification hand-off holding that
+//!   wake token to end (at most a minute), or with `handoff` for the hand-off watch holding it
+//!   (`browser_show {wakeOn}`), and answers its kind, state and page id; `gone` for an unknown token or
+//!   one of the other kind. The token is compared in constant time and opens nothing else (SR-72, SR-94).
 //! - **`dispose()`** refuses while an owner takeover is active, else closes what the agents opened. The
 //!   service closes the bridge and removes its files after it.
 //! - A call's future may outlive the HTTP request that asked for it (the service spawns each call), so
@@ -65,6 +66,10 @@ pub enum EngineMethod {
     Attach,
     Snapshot,
     Act,
+    /// `browser_act`'s follow: a `click_xy` that presses the control a follow snapshot showed there, or
+    /// nothing. A method of its own, not a key of `act`: a service from before follow refuses the
+    /// method outright, where it would ignore the key and click the bare point.
+    FollowClick,
     Show,
     Resume,
     Close,
@@ -81,7 +86,7 @@ pub enum EngineMethod {
 }
 
 impl EngineMethod {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::Pages,
         Self::Connect,
         Self::Open,
@@ -89,6 +94,7 @@ impl EngineMethod {
         Self::Attach,
         Self::Snapshot,
         Self::Act,
+        Self::FollowClick,
         Self::Show,
         Self::Resume,
         Self::Close,
@@ -114,6 +120,7 @@ impl EngineMethod {
             Self::Attach => "attach",
             Self::Snapshot => "snapshot",
             Self::Act => "act",
+            Self::FollowClick => "follow_click",
             Self::Show => "show",
             Self::Resume => "resume",
             Self::Close => "close",
@@ -156,6 +163,7 @@ impl EngineMethod {
             Self::Snapshot
             | Self::Screenshot
             | Self::Act
+            | Self::FollowClick
             | Self::Evaluate
             | Self::Console
             | Self::Network
@@ -463,10 +471,11 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     /// constant time (SR-8). The service asks before it reads a `/viewer` body, so an unknown caller gets
     /// no body read; [`Self::viewer`] still decides the call.
     fn viewer_known(&self, token: &str, remote: bool) -> bool;
-    /// `check_wait {watch}`: until the verification hand-off with this wake token ends, or a minute.
-    /// Answers `{state, pageId}`, or `{state: "gone"}` for a token it does not know. Clientless and
-    /// unqueued; the token reads the check's state and nothing else (SR-72).
-    async fn check_wait(&self, _watch: &str) -> Value {
+    /// `check_wait {watch, kind}`: until the verification hand-off with this wake token ends, or with
+    /// `handoff` the hand-off watch with it, or a minute. Answers `{kind, state, pageId}`, or
+    /// `{state: "gone"}` for a token it does not know. Clientless and unqueued; the token reads its
+    /// watch's state and nothing else (SR-72, SR-94).
+    async fn check_wait(&self, _watch: &str, _handoff: bool) -> Value {
         serde_json::json!({ "state": "gone" })
     }
     /// `restart_quiet`: the owner's Chrome restarts with the quiet-debugging flag, saving and restoring its
