@@ -24,9 +24,20 @@ using the filename Phantab-Setup.exe. If your organization blocks it, ask your a
 3. Restart your agent, send the sample request and check for both a Phantab tool call and the
    title **Example Domain**. Click **It worked** for example tasks. Setup cannot see your chat.
 
-Reopening Setup continues at the Chrome step for an existing installation. If the extension is
-already there, check that it is enabled. Use section 5 for updates and section 3 for removal
-(the uninstall script is in the ZIP). Setup does not update or change an existing binding.
+Keep Setup to reopen Control Center (0.6.11 opens the Chrome step directly). **Refresh** checks the
+bound Chrome profile, service version, active page count and standard agent registrations. Registrations
+do not prove a client is running. Guardrails and developer tools show saved settings. **Update Phantab**
+runs the verified updater after confirmation and needs a signed-in GitHub CLI. See section 5 for details
+and section 3 for removal. Reopening Setup preserves the existing Chrome binding.
+
+### Optional Bitwarden setup
+
+On a standard Claude Code installation without providers, download the official standalone
+[Bitwarden CLI](https://bitwarden.com/help/cli/). In **Password managers**, choose **bw.exe** and
+confirm its path. This refreshes Claude Code registration. Choose **Connect Bitwarden**, check the
+path again and complete sign-in yourself in the separate console. Keep credentials out of agent chats.
+Restart the service when idle and check the status again. Trusted agents can request matching logins.
+For custom configurations, changed executables or additional providers, follow the [provider guide](VAULTS.md).
 
 ## 1. Get the zip
 You need `phantab-windows-x64-bundle.zip` (about 7 MB) and its hash. Both are on each release's page

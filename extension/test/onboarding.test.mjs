@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createHash, webcrypto } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import { render } from '../../onboarding/build.mjs';
-import { storeManifest } from '../../onboarding/store.mjs';
+import { storeManifest, verifyIdentity } from '../../onboarding/store.mjs';
 
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');
 const template = read('../../onboarding/index.html');
@@ -19,6 +19,10 @@ test('use the exact published release and switch to Setup only when present', ()
   const next = render(template, { ...release, assets: [...release.assets, asset('Phantab-Setup.exe')] });
   assert.match(next, /download\/v1\.2\.3\/Phantab-Setup.exe/);
   assert.doesNotMatch(next, /install.ps1|windows-x64-bundle/);
+  const mac = render(template, { ...release, assets: [...release.assets, asset('Phantab-Setup-macos-arm64.zip')] });
+  assert.match(mac, /download\/v1\.2\.3\/Phantab-Setup-macos-arm64.zip/);
+  assert.doesNotMatch(mac, /bash install.sh/);
+  assert.match(mac, /windows-x64-bundle/);
   for (const bad of [{ draft: true }, { prerelease: true }, { tag_name: 'latest' }, { assets: [] },
     { assets: [...release.assets, { ...asset('Phantab-Setup.exe'), digest: null }] }])
     assert.throws(() => render(template, { ...release, ...bad }));
@@ -34,6 +38,17 @@ test('local download verification distinguishes matching bytes, wrong content an
     await input.onchange();
     assert.match(output.textContent, expected);
   }
+});
+
+test('store identity must match both the dashboard key and the host', () => {
+  const { key } = JSON.parse(read('../manifest.json'));
+  const pem = '-----BEGIN PUBLIC KEY-----\n' + key + '\n-----END PUBLIC KEY-----';
+  const id = read('../extension-id.txt').trim();
+  const other = 'a'.repeat(32);
+  assert.equal(verifyIdentity(id, pem, id), id);
+  assert.throws(() => verifyIdentity(other, pem, other), /assigned/);
+  assert.throws(() => verifyIdentity(id, pem, other), /native host/);
+  assert.throws(() => verifyIdentity(id, pem.replaceAll('PUBLIC', 'PRIVATE'), id), /public PEM/);
 });
 
 test('the store draft omits the development key without changing permissions or the release manifest', () => {

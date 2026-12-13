@@ -91,9 +91,10 @@ zip="$out/phantab-macos-arm64-bundle.zip"
 node scripts/zip-deterministic.mjs "$work/zip" "$zip"
 printf '%s  %s\n' "$(sha256_of "$zip")" phantab-macos-arm64-bundle.zip >"$zip.sha256"
 cat "$zip.sha256"
+bash scripts/macos-bundle/build-setup.sh "$zip" "$work"
 
 if [ "$test" = 1 ]; then
   echo "==> test-bundle.sh: install from the zip alone under a throwaway HOME, then uninstall"
-  bash scripts/macos-bundle/test-bundle.sh "$zip" || die "the bundle test failed (above); do not ship $zip"
+  bash scripts/macos-bundle/test-bundle.sh "$zip" --setup "$work/roundtrip/Phantab Setup.app/Contents/Resources/bundle.zip" || die "the bundle test failed (above); do not ship $zip"
 fi
 echo "bundle: $zip"

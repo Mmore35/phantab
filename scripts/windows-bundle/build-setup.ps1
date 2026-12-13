@@ -17,7 +17,7 @@ try {
     [IO.File]::WriteAllBytes($icon, ($header + [BitConverter]::GetBytes($png.Length) + @(22,0,0,0) + $png))
     & dotnet $compiler /nologo /noconfig /nostdlib /target:winexe /platform:x64 /deterministic /optimize+ `
         /warnaserror+ @refs "/win32icon:$icon" "/resource:$zipPath,bundle" "/resource:$logo,logo" `
-        "/out:$output" "$PSScriptRoot\Setup.cs"
+        "/out:$output" "$PSScriptRoot\Setup.cs" "$PSScriptRoot\Desktop.cs"
     if ($LASTEXITCODE) { throw 'Could not build Phantab Setup' }
 } finally {
     Remove-Item -LiteralPath $icon

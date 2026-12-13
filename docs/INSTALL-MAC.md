@@ -3,6 +3,16 @@
 For a Mac where you can't build from source. Everything runs as you: no admin, no sudo, nothing outside
 your home folder. (Windows: `docs/INSTALL-WINDOWS.md`.)
 
+## Guided setup in Finder
+
+When the release includes `Phantab-Setup-macos-arm64.zip`, check its SHA-256 as below using that
+filename. Unzip it and open **Phantab Setup** on an Apple silicon Mac running macOS 12 or newer.
+This build has no Developer ID or notarization. If macOS blocks it, check your device policy first.
+Select a profile, install, then use **Copy Chrome address** and **Copy folder** to load the bridge
+in that profile. Choose **Check connection**, restart your agent and use **First task**.
+Reopening Setup keeps your profile. The app bundles the same installer as the manual ZIP.
+Use the manual ZIP below for removal or advanced options.
+
 ## 1. Get the zip
 `phantab-macos-arm64-bundle.zip`, from the release's page on GitHub (`Mmore35/phantab` → Releases).
 The page lists a `sha256:` value beside each file. Check you have the file that was released, in

@@ -145,13 +145,27 @@ echo '--- install.sh --uninstall'
 run "$script" --uninstall; rc=$?
 check 'install.sh --uninstall exits 0' [ "$rc" = 0 ]
 check '--uninstall alone keeps the files' test -f "$bin"
+check 'Claude Code entry removed' [ -z "$(jget "$claude" "d.mcpServers&&d.mcpServers['phantab']")" ]
+check 'Codex entry removed' bash -c "! grep -qF '[mcp_servers.\"phantab\"]' '$codex'"
+check 'the native host manifest is removed' [ ! -e "$manifest" ]
+
 echo '--- install.sh --uninstall --remove-files (after the uninstall finished)'
 run "$script" --uninstall --remove-files; rc=$?
 check 'install.sh --uninstall --remove-files exits 0 after a finished uninstall' [ "$rc" = 0 ]
 check 'the runtime folder is gone' [ ! -e "$runtime" ]
-check 'Claude Code entry removed' [ -z "$(jget "$claude" "d.mcpServers&&d.mcpServers['phantab']")" ]
-check 'Codex entry removed' bash -c "! grep -qF '[mcp_servers.\"phantab\"]' '$codex'"
-check 'the native host manifest is removed' [ ! -e "$manifest" ]
+# Test the same profile selection, extraction and launch as the GUI without opening a window.
+if [ "${2:-}" = --setup ]; then
+  [ -f "${3:-}" ] || exit 1
+  echo '--- Finder setup in scratch HOME'
+  local_state 'Profile 7'
+  swiftc -swift-version 5 -D SETUP_TEST scripts/macos-bundle/Setup.swift -o "$tmp/setup-test" || exit 1
+  "$tmp/setup-test" "$home" "$3" "$chrome" || exit 1
+  check 'Setup installs the chosen profile instead of the last-used one' [ "$(jget "$runtime/config.json" d.profileDirectory)" = Default ]
+  check 'Setup installs the release binary' [ "$(hash_of "$bin")" = "$(hash_of "$folder/phantab")" ]
+  check 'Setup installs the extension' test -f "$runtime/extension/manifest.json"
+  run "$script" --uninstall --remove-files || exit 1
+  check 'Setup installation can be removed' [ ! -e "$runtime" ]
+fi
 
 after="$(live_state)"
 check "this Mac's real phantab install, Claude and Codex configs are unchanged" [ "$after" = "$before" ]

@@ -5,6 +5,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Added
+- Windows Setup reopens as a control center with diagnostics, updates and optional Bitwarden setup.
+- Native Apple silicon Setup packages the existing Mac installer with profile selection and a first task.
+- Store draft tooling checks the assigned extension ID against the dashboard public key and local host.
+
 ### Fixed
 - A passkey sign-in whose page was answered by its password manager while phantab asked again no longer
   hands the page over as `asked-late`: the key stays armed and what the page shows next is the answer [107].
