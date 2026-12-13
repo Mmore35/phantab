@@ -14,6 +14,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Zip,
+    [string]$Setup,
     [switch]$Keep
 )
 $ErrorActionPreference = 'Stop'
@@ -143,6 +144,26 @@ try {
     Invoke-Clm $script '-CheckOnly'
     Check ($LASTEXITCODE -eq 0) 'install.ps1 -CheckOnly exits 0'
     Check (-not (Test-Path $runtime)) '-CheckOnly installs nothing'
+
+    if ($Setup) {
+        # Exercise the same embedded payload and noninteractive launch as the wizard.
+        $assembly = [Reflection.Assembly]::LoadFile((Resolve-Path -LiteralPath $Setup).Path)
+        $bundle = $assembly.GetType('Bundle', $true)
+        $choices = $bundle::Profiles()
+        Check ($choices.Count -eq 2 -and $choices['Default'] -eq 'Personal  (Default)') 'setup offers named Chrome profiles only'
+        $refused = $false
+        try { $bundle::Install('Guest Profile', $scratchKey) } catch { $refused = $true }
+        Check ($refused -and !(Test-Path $runtime)) 'setup refuses a missing profile before install'
+        $bundle::Install('Default', $scratchKey)
+        Check ($bundle::ExistingProfile() -eq 'Default') 'setup installs the chosen profile over last used'
+        Check ((Hash-Of $bin) -eq (Hash-Of (Join-Path $folder.FullName 'phantab.exe'))) 'setup embeds the release binary'
+        Check (Test-Path (Join-Path $runtime 'extension\manifest.json')) 'setup installs the Chrome extension'
+        $refused = $false
+        try { $bundle::Install('Profile 7', $scratchKey) } catch { $refused = $true }
+        Check ($refused -and $bundle::ExistingProfile() -eq 'Default') 'setup preserves an existing binding'
+        Invoke-Clm $script '-Uninstall -RemoveFiles'
+        Check ($LASTEXITCODE -eq 0 -and !(Test-Path $runtime)) 'setup install can be removed'
+    }
 
     Write-Host '--- install.ps1'
     $said = Invoke-Clm $script "-NativeHostKey '$scratchKey'" *>&1 | Out-String

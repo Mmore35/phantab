@@ -8,6 +8,8 @@ phantab lets AI agents use **your own signed-in Chrome**, in windows you never s
 page in a hidden Chrome window of your usual profile, so your logins come with it. When a page needs
 you (a check, a passkey, a decision), you take it over, then hand it back.
 
+**Get started** · [Windows setup](docs/INSTALL-WINDOWS.md) · [Mac installation](docs/INSTALL-MAC.md)
+
 It is one small native program, `phantab`, written in Rust, plus a Chrome extension. Any MCP client can
 use it: Claude Code, Codex, or anything else that speaks the Model Context Protocol over stdio. Agents
 use it to browse, read pages, fill forms, click through web apps and pull data from sites that need a
@@ -123,6 +125,11 @@ cross-browser testing or Lighthouse audits, one of the tools above is the better
   first build), and Node.js 22 or later for the extension.
 
 ## Install from a release
+On Windows x64, look for **Phantab-Setup.exe** in the [latest release](https://github.com/Mmore35/phantab/releases/latest).
+It walks you through choosing a Chrome profile, adding the extension and trying your first task.
+[Windows setup](docs/INSTALL-WINDOWS.md) covers verification and what changes on your PC.
+
+### Manual install (Mac, Windows or a release without Setup)
 Each release on GitHub has a ready bundle with the binary, the built extension and an install script.
 No Rust or Node needed, no admin rights; everything stays in your user folder.
 

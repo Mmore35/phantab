@@ -125,8 +125,10 @@ make an attested release (THREAT-MODEL R24), so keep that to the maintainers.
 - Windows bundle (one zip a Windows user installs from with no Rust, Node or repo access,
   `docs/INSTALL-WINDOWS.md`): after `scripts/release.sh [--build-only] --extension <tag>` on Windows,
   `scripts/bundle-windows.sh <tag>`. It writes `dist/<tag>/phantab-windows-x64-bundle.zip` (so `upload`
-  adds it to the draft) and tests it: an install from the zip alone into a throwaway user folder and
-  HKCU key, in Constrained Language Mode, then an uninstall. It leaves this machine's phantab alone.
+  adds it to the draft). With a .NET SDK on PATH, the same script compiles Phantab-Setup.exe
+  with the ZIP embedded. The SDK is only needed on the build machine. Both install paths use a
+  throwaway user folder and HKCU key in tests. The ZIP test also runs in Constrained Language
+  Mode. Both tests uninstall and leave this machine's phantab alone.
 - macOS bundle (`docs/INSTALL-MAC.md`): the same on a Mac with `scripts/bundle-macos.sh <tag>`,
   writing `phantab-macos-arm64-bundle.zip`; its test installs under a throwaway `HOME`.
 
