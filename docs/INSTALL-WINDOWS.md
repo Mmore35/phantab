@@ -16,7 +16,11 @@ using the filename Phantab-Setup.exe. If your organization blocks it, ask your a
    Setup registers the native host for your Windows user, configures Claude Code and adds Codex
    if its config already exists. The embedded installer checks the files before installing them.
 2. Follow the Chrome step in that profile. Chrome requires you to load the extension yourself.
-   Only load it in profiles you want agents to use.
+   Only load it in profiles you want agents to use. Choose **Check connection** to run the local
+   `doctor` check. Setup reports a disconnected, stale or unverified bridge and checks the standard
+   Claude Code and Codex entries. Custom entries may work even if Setup cannot recognize them.
+   If installation verification fails, use the verified ZIP in section 3 to reinstall and reload
+   the extension, then choose **Check again**.
 3. Restart your agent, send the sample request and check for both a Phantab tool call and the
    title **Example Domain**. Click **It worked** for example tasks. Setup cannot see your chat.
 

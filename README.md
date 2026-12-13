@@ -129,6 +129,10 @@ On Windows x64, look for **Phantab-Setup.exe** in the [latest release](https://g
 It walks you through choosing a Chrome profile, adding the extension and trying your first task.
 [Windows setup](docs/INSTALL-WINDOWS.md) covers verification and what changes on your PC.
 
+After loading the bridge, right-click the toolbar ghost and choose **Options** to check the local
+connection and copy a first task. Windows Setup also checks the selected profile and standard agent
+settings. See [onboarding](onboarding/README.md) to build the download page and store draft locally.
+
 ### Manual install (Mac, Windows or a release without Setup)
 Each release on GitHub has a ready bundle with the binary, the built extension and an install script.
 No Rust or Node needed, no admin rights; everything stays in your user folder.

@@ -14,6 +14,12 @@ or not Chrome shows its bar.
 
 How it fits with the rest of phantab: `docs/ARCHITECTURE.md`.
 
+## First tasks
+
+Right-click the ghost and choose **Options**. The page asks the worker for one boolean, whether the
+local service welcomed this connection. It never reads agent chats or sends a task automatically.
+Use **Check again** after reconnecting and copy a request into your agent to verify the full path.
+
 ## Icon
 
 The source artwork is [phantab.svg](phantab.svg). Chrome uses the checked-in PNGs in `icons/`.

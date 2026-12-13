@@ -52,6 +52,12 @@ let port: chrome.runtime.Port | null = null, timer: ReturnType<typeof setTimeout
 // backoff from `delay` (perf-ops-6). One that drops sooner keeps the 1 s, 2 s, ... backoff, so a link
 // that keeps dropping is never retried more often than before.
 let welcomedAt: number | null = null;
+
+// The packaged guide can ask only whether this worker has a welcomed local connection.
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message === 'bridge-status' && sender.id === chrome.runtime.id &&
+      sender.url === chrome.runtime.getURL('guide.html')) reply(port !== null && welcomedAt !== null);
+});
 const STABLE_LINK = 10000, FAST_RETRY = 100;
 // The CDP events the service reads, from its welcome (perf-data-3: phantab_cdp::EVENTS). Only these are
 // forwarded; null (no welcome yet, or a service that predates the list) forwards every event. Only a

@@ -112,6 +112,7 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
   const chrome = {
     runtime: {
       id: EXTENSION_ID,
+      onMessage: new FakeEvent(),
       lastError: undefined,
       // The files' version: Chrome can run code of another one (CODE_VERSION in background.ts).
       getManifest: () => ({ version: manifestVersion }),

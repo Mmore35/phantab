@@ -6,6 +6,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Added
+- Windows Setup checks the live bridge, Chrome profile and agent settings. Chrome extension options
+  show the local connection and three first tasks. Local builds prepare a download site and store draft.
 - Windows x64 users can run Phantab-Setup.exe to choose a profile, add the Chrome extension and try a first task.
 
 ## 0.6.10 (2026-12-13)

@@ -155,6 +155,13 @@ try {
         try { $bundle::Install('Guest Profile', $scratchKey) } catch { $refused = $true }
         Check ($refused -and !(Test-Path $runtime)) 'setup refuses a missing profile before install'
         $bundle::Install('Default', $scratchKey)
+        Check ($bundle::Clients() -eq 'Claude Code and Codex') 'both agent entries point at this executable'
+        $healthy = '{"connected":true,"profile":"Default","profileVerified":true}'
+        Check (!$bundle::Connection($healthy, 'Default')) 'verified bridge in the chosen profile'
+        Check ($bundle::Connection($healthy, 'Profile 7') -like '*another profile*') 'different profile is flagged'
+        Check ($bundle::Connection('{"connected":false,"profile":"Default"}', 'Default') -like '*enable*') 'missing bridge gives next action'
+        Check ($bundle::Connection('{"connected":true,"profile":"Default"}', 'Default') -like '*folder*') 'unverified is not ready'
+        Check ($bundle::Connection('{"staleBridge":"old","profile":"Default"}', 'Default') -like '*Reload*') 'stale bridge gives reload steps'
         Check ($bundle::ExistingProfile() -eq 'Default') 'setup installs the chosen profile over last used'
         Check ((Hash-Of $bin) -eq (Hash-Of (Join-Path $folder.FullName 'phantab.exe'))) 'setup embeds the release binary'
         Check (Test-Path (Join-Path $runtime 'extension\manifest.json')) 'setup installs the Chrome extension'

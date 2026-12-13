@@ -49,6 +49,73 @@ public static class Bundle
         return (string)Read(config)["profileDirectory"];
     }
 
+    // Report only the fields needed for setup. Doctor can include other local details.
+    public static string Connection(string report, string expected)
+    {
+        var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(report);
+        object value;
+        if (!state.TryGetValue("profile", out value) || !Equals(value, expected))
+            return "The service uses another profile. Reopen Setup after restarting the Phantab service.";
+        if (state.ContainsKey("staleBridge"))
+            return "The bridge is out of date. Reload Phantab at chrome://extensions and check again.";
+        if (!state.TryGetValue("connected", out value) || !Equals(value, true))
+            return "Open the chosen Chrome profile, enable Phantab at chrome://extensions and check again.";
+        if (!state.TryGetValue("profileVerified", out value) || !Equals(value, true))
+            return "Chrome responded. Check that you loaded the folder shown in Setup in the chosen profile.";
+        return null;
+    }
+
+    public static string Clients()
+    {
+        string home = Environment.GetEnvironmentVariable("USERPROFILE");
+        string exe = Path.Combine(Runtime, @"bin\phantab.exe");
+        var found = new List<string>();
+        try
+        {
+            var servers = (Dictionary<string, object>)Read(Path.Combine(home, ".claude.json"))["mcpServers"];
+            var entry = (Dictionary<string, object>)servers["phantab"];
+            var args = entry["args"] as System.Collections.IList;
+            if (Equals(entry["command"], exe) && args != null && args.Count == 1 && Equals(args[0], "mcp"))
+                found.Add("Claude Code");
+        }
+        catch (Exception) { /* Missing or unreadable settings do not confirm a client. */ }
+        try
+        {
+            // Match only the block install writes. Custom entries need a manual tool check.
+            string text = File.ReadAllText(Path.Combine(home, @".codex\config.toml")).Replace("\r\n", "\n");
+            string block = "[mcp_servers.\"phantab\"]\ncommand = \"" + exe.Replace("\\", "\\\\") +
+                "\"\nargs = [\"mcp\"]\n";
+            if (("\n" + text + "\n").Contains("\n" + block)) found.Add("Codex");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return string.Join(" and ", found);
+    }
+
+    public static string Diagnose()
+    {
+        var start = new ProcessStartInfo(Path.Combine(Runtime, @"bin\phantab.exe"), "doctor") {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, WorkingDirectory = Runtime
+        };
+        start.EnvironmentVariables["PHANTAB_RUNTIME"] = Runtime;
+        using (var process = Process.Start(start))
+        {
+            var output = process.StandardOutput.ReadToEndAsync();
+            var errors = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(15000))
+            {
+                process.Kill();
+                return "The service took too long. Wait a moment and check again.";
+            }
+            if (process.ExitCode != 0)
+                return "The local service did not respond. Restart your agent and check again.";
+            if (!String.IsNullOrWhiteSpace(errors.Result))
+                return "Phantab could not verify the installation. Check the Windows repair instructions before continuing.";
+            return Connection(output.Result, ExistingProfile());
+        }
+    }
+
     public static void Install(string profile, string testKey)
     {
         if (!Profiles().ContainsKey(profile) || ExistingProfile() != null)
@@ -224,7 +291,35 @@ public sealed class Setup : Form
         CopyRow("chrome://extensions", 159);
         LabelAt("2. Turn on Developer mode, then choose Load unpacked. Paste this folder into the folder box and click Select Folder.", 220, 54);
         CopyRow(Path.Combine(Bundle.Runtime, "extension"), 278);
-        ActionAt("I see Phantab in Chrome", 340, 357, 250, FirstTask, true);
+        ActionAt("Check connection", 340, 357, 250, CheckConnection, true);
+    }
+
+    async void CheckConnection()
+    {
+        busy = true;
+        Heading(2, "Checking your connection…");
+        LabelAt("Checking the local service, Chrome profile and agent settings.", 110, 66);
+        string issue;
+        string clients;
+        try
+        {
+            issue = await Task.Run(Bundle.Diagnose);
+            clients = Bundle.Clients();
+        }
+        catch (Exception)
+        {
+            issue = "Setup couldn’t read local status. Check your installation and try again.";
+            clients = "";
+        }
+        finally { busy = false; }
+        Heading(2, issue == null ? "Chrome is connected" : "Check your connection");
+        LabelAt(issue ?? "Phantab verified the Chrome bridge in " + selected + ".", 112, 78);
+        LabelAt(clients.Length == 0 ? "No standard agent entry found" : "Settings found for " + clients, 199, 54, 12, true);
+        LabelAt(clients.Length == 0 ? "Check your agent’s MCP settings for Phantab. If you use custom settings, try the first task to test them." :
+            "Restart your agent to load its settings. The first task tests whether it can use Phantab.", 250, 85);
+        ActionAt("Chrome steps", 36, 357, 150, Chrome);
+        ActionAt("Check again", 198, 357, 150, CheckConnection);
+        ActionAt("Try first task", 360, 357, 230, FirstTask, issue == null);
     }
 
     void FirstTask()
@@ -234,7 +329,7 @@ public sealed class Setup : Form
         CopyRow("Use Phantab to open example.com and read the title.", 170);
         LabelAt("Look for “Example Domain” and a Phantab tool call.", 234, 46, 11, true);
         LabelAt("No tool? Restart your agent and check its MCP settings. If Chrome didn’t connect, check that the extension is enabled in the chosen profile.", 279, 72);
-        ActionAt("Back to Chrome", 36, 357, 170, Chrome);
+        ActionAt("Recheck setup", 36, 357, 170, CheckConnection);
         ActionAt("It worked", 377, 357, 213, Ready, true);
     }
 
