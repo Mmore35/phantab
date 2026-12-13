@@ -30,6 +30,7 @@ iframe{border:0;width:340px;height:70px;display:block;margin:4px 0}
 #chart .label{font:8px sans-serif;color:#555;text-shadow:0 1px 0 #bbb}
 #far.inside{font-size:8px;padding:0;text-shadow:0 10px 0 #f0f}
 #after.big::after{zoom:2;font-size:11px;text-shadow:0 30px 0 #f0f}
+.aside{position:absolute;left:400px;top:30px;margin:0}
 </style></head>
 <body>
 <!-- Screenshot masks (the engine's THREAT-MODEL SR-95). Canaries are magenta (#f0f): three .card
@@ -61,7 +62,7 @@ iframe{border:0;width:340px;height:70px;display:block;margin:4px 0}
   <div id="extra"></div>
 </section>
 <p class="initial">INITIAL-CANARY</p>
-<svg id="chart" width="300" height="60" viewBox="0 0 100 20"><foreignObject width="100" height="20"><div xmlns="http://www.w3.org/1999/xhtml" class="label">Chart label</div></foreignObject></svg>
+<svg id="chart" width="300" height="90" viewBox="0 0 100 30"><foreignObject width="100" height="30"><div xmlns="http://www.w3.org/1999/xhtml" class="label">Chart label</div></foreignObject></svg>
 <div id="tall"></div>
 <div class="zoomed"><span class="grown">GROWN-CANARY</span></div>
 <div id="far">FAR-CANARY</div>
@@ -122,13 +123,21 @@ if (v === 'move') {
   document.querySelector('.zoomed').classList.add('tilted');
 } else if (v === 'svg') {
   // #far moved into the chart's foreignObject: the SVG's viewBox draws it, and its shadow, three times
-  // as large, which no style shows.
+  // as large, which no style shows. The chart is moved up into the view, right of every other canary,
+  // so a mask that pictured the page would show the shadow's magenta there.
   const far = document.getElementById('far');
   far.classList.add('inside');
   document.querySelector('#chart foreignObject').append(far);
+  document.getElementById('chart').classList.add('aside');
 } else if (v === 'zoomed') {
-  // An ::after whose own zoom draws its shadow twice as far as its style says.
-  document.getElementById('after').classList.add('big');
+  // An ::after whose own zoom draws its shadow twice as far as its style says, moved into the view
+  // right of every other canary, as the chart above.
+  const after = document.getElementById('after');
+  after.classList.add('big');
+  const holder = document.createElement('p');
+  holder.className = 'aside';
+  holder.append(after);
+  document.body.append(holder);
 } else if (v === 'below') {
   const f = document.createElement('iframe');
   f.srcdoc = '<p>inline frame</p>';
