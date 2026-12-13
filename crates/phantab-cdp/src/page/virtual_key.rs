@@ -1,8 +1,9 @@
 //! One saved passkey in a CDP virtual authenticator, for the one sign-in that loads it (THREAT-MODEL
 //! SR-93). [`Page::arm_passkey`] turns on the tab's `WebAuthn` environment, adds one authenticator
 //! that holds one credential, and turns on the frame's direct mode ([`PASSKEY_DIRECT`]); the
-//! [`VirtualKey`] it answers takes all of it down again: awaited by [`VirtualKey::remove`] or, dropped
-//! without it (a call cancelled mid-way), from a spawned task. [`Page::arm_passkey_on_load`] also
+//! [`VirtualKey`] it answers takes it down again (direct mode and the environment only once it is the
+//! tab's last key): awaited by [`VirtualKey::remove`] or, dropped without it (a call cancelled
+//! mid-way), from a spawned task. [`Page::arm_passkey_on_load`] also
 //! starts the tab's next top documents in direct mode ([`passkey_direct_on_load`]), for a page that
 //! asks on load: the request already waiting cannot move to the key, so the caller opens the page
 //! again. Nothing here keeps or logs the key.
@@ -226,16 +227,19 @@ impl VirtualKey {
         Ok(())
     }
 
-    /// Takes down everything [`Page::arm_passkey`] set up, and waits for it.
+    /// Takes down everything [`Page::arm_passkey`] set up, and waits for it. The teardown runs as a
+    /// task of its own, so a caller cancelled while it waits (its future dropped) stops only the wait:
+    /// the key still comes down and the tab's count still drops, and a later key's teardown can still
+    /// be the last.
     pub async fn remove(mut self) {
         self.live = false;
-        teardown(
+        let _ = tokio::spawn(teardown(
             self.page.clone(),
             self.frame.clone(),
             self.authenticator.take(),
             self.on_load.take(),
             std::mem::take(&mut self.counted),
-        )
+        ))
         .await;
     }
 }

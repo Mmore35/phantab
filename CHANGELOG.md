@@ -10,6 +10,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   a step sent) or on a page a form sent: the sign-in asks that request again where it is, past the
   pop-up that was waiting, instead of handing the wall over as `asked-late`. The page is not loaded
   again and no form is sent again. A request inside a frame is still the owner's [100].
+- A saved passkey's virtual key no longer takes a later sign-in's key down on the same tab: Chrome
+  keeps one `WebAuthn` environment per tab, and it is now turned off only with the tab's last key,
+  and a key's removal finishes even when the call that started it is cancelled [100].
 
 ## 0.6.10 (2026-12-13)
 

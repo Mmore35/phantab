@@ -1210,11 +1210,12 @@ its anchored words and a test where it must not fire.
     `navigator.credentials` calls to the browser's own methods past a password manager's override; a
     page that turns it on gains nothing, `CredentialsContainer.prototype.get.call` reaches the same.
     Only the main frame goes direct: an iframe's requests still reach the password manager where it
-    overrides them. The key comes down (direct mode off, `removeVirtualAuthenticator`,
-    `WebAuthn.disable`) as soon as the page's request settles, the page moves on or the observe window
-    ends, whatever the outcome, and from a spawned task when the call is dropped mid-way; a step that
-    fails takes down what was set up and hands the wall over. A request the page makes after that
-    reaches the owner's own authenticators, which answer only with the owner's action.
+    overrides them. The key comes down (`removeVirtualAuthenticator`; direct mode off and
+    `WebAuthn.disable` too once it is the tab's last key) as soon as the page's request settles, the
+    page moves on or the observe window ends, whatever the outcome, in a task of its own so a call
+    dropped mid-way still finishes it; a step that fails takes down what was set up and hands the wall
+    over. A request the page makes once the tab's last key is down reaches the owner's own
+    authenticators, which answer only with the owner's action.
   - *A request already waiting.* Chrome does not move a request already made to a new authenticator,
     so phantab makes it again. A request the main document made as it loaded (the watch counts those
     apart, per frame) is opened again, where a GET shows the same page: the current history entry was

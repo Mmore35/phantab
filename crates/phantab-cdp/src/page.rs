@@ -900,8 +900,9 @@ pub(crate) struct Inner {
     /// The emulated viewport [`Page::set_viewport`] last set, `None` while none is.
     viewport: Mutex<Option<(u32, u32)>>,
     /// How many keys [`Page::arm_passkey`] has up on this tab. Chrome keeps one `WebAuthn` environment
-    /// for the tab, so only the last key's teardown turns it off; held across that and across a new
-    /// key's start, so the two never interleave (`virtual_key`).
+    /// for the tab, so only the last key's teardown turns it off. A teardown holds it to its last step,
+    /// and a new key counts itself under it before it turns the environment on, so a new key is never
+    /// turned off (`virtual_key`).
     pub(crate) passkeys: tokio::sync::Mutex<usize>,
     /// Test builds only: how many click checks fell back to the box rule, by reason
     /// (`Page::strict_fallbacks`).
