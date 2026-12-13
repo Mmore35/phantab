@@ -1360,8 +1360,8 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
     );
     let asks = page.passkey_asks(&main).await.unwrap();
     assert_eq!(asks, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
-    reask_closing(&page, &main, id).await;
     armed.remove().await;
+    reask_closing(&page, &main, &key).await;
 
     let armed = page.arm_passkey_on_load(&main, &key).await.unwrap();
     assert_eq!(asked().await, json!(id), "the armed key answered past the override");
@@ -1394,9 +1394,16 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
     page.close().await.unwrap();
 }
 
-/// An override that closes its pop-up once its request is aborted, under an armed key: asked again as
-/// soon as it has, well before the 2 s a deaf one is given.
-async fn reask_closing(page: &phantab_cdp::Page, main: &phantab_cdp::FrameId, id: &str) {
+/// An override that closes its pop-up once its request is aborted, its request made before a key is
+/// armed (as a sign-in finds it: once a key is armed, direct mode sends a new request past the override
+/// to the key, with nothing left waiting), then asked again under the armed key as soon as it has
+/// closed, well before the 2 s a deaf one is given.
+async fn reask_closing(
+    page: &phantab_cdp::Page,
+    main: &phantab_cdp::FrameId,
+    key: &phantab_cdp::VirtualPasskey<'_>,
+) {
+    let id = key.credential_id;
     let closing = "(id) => { navigator.credentials.get = (o) => new Promise((res, rej) => \
         o.signal.addEventListener('abort', () => rej(new DOMException('closed', 'AbortError')))); \
         const raw = Uint8Array.from(atob(id), (c) => c.charCodeAt(0)); \
@@ -1404,6 +1411,8 @@ async fn reask_closing(page: &phantab_cdp::Page, main: &phantab_cdp::FrameId, id
           allowCredentials: [{ type: 'public-key', id: raw }], userVerification: 'required', timeout: 10000 } }) \
           .then((c) => c.id, (e) => e.name); return true; }";
     page.evaluate_main(main, closing, vec![phantab_cdp::Arg::Value(json!(id))]).await.unwrap();
+    let armed = page.arm_passkey(main, key).await.unwrap();
+    assert!(page.passkey_can_reask(main).await.unwrap(), "the request waits to be asked again");
     assert_eq!(
         page.passkey_reask(main).await,
         phantab_cdp::Reasked::Asked,
@@ -1417,6 +1426,7 @@ async fn reask_closing(page: &phantab_cdp::Page, main: &phantab_cdp::FrameId, id
     );
     let asks = page.passkey_asks(main).await.unwrap();
     assert_eq!(asks, Some(PasskeyAsks { asked: 4, pending: 0, answered: 2, loading: 0 }));
+    armed.remove().await;
 }
 
 async fn closing(browser: &Browser) {
