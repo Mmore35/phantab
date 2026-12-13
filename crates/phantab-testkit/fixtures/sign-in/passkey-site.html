@@ -8,7 +8,16 @@ const ID = 'cGhhbnRhYi1maXh0dXJlLWlk', USER = 'dXNlci0x';
 // docs/TESTING.md § 4 rule 8: a stand-in for a password manager's override, which never answers and
 // never reaches the browser's own WebAuthn itself. Only phantab, with its authenticator armed, does:
 // direct mode, or a re-ask that gives this stand-in up and calls the real one with the page's options.
-navigator.credentials.get = () => new Promise(() => {});
+// `?answers=1`: once its pop-up is closed (its signal aborts), the stand-in answers with what the
+// browser's own `get` gives for the same options, as a password manager that falls back to the
+// browser's passkeys would: the page's request is answered before the re-ask's own last step.
+const answers = new URLSearchParams(location.search).get('answers') === '1';
+navigator.credentials.get = (o) => new Promise((ok, no) => {
+  if (!answers || !o || !o.signal) return;
+  o.signal.addEventListener('abort', () => {
+    CredentialsContainer.prototype.get.call(navigator.credentials, { publicKey: o.publicKey }).then(ok, no);
+  }, { once: true });
+});
 const b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 // An ECDSA signature in DER as WebCrypto's r || s.
 function raw(der) {
