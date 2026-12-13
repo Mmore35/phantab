@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.10 (2026-12-12)
+## 0.6.10 (2026-12-13)
 
 ### Added
 - `mask` on `browser_screenshot`: up to 20 CSS selectors whose matches, in the page, its open shadow
