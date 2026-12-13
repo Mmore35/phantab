@@ -385,6 +385,13 @@ pub async fn prove(e: Endpoint, timeout: Duration) -> Option<Proven> {
     tokio::time::timeout(timeout, exchange).await.ok().flatten()
 }
 
+/// How long a client waits for a service it started to write its endpoint and prove it. It was 50
+/// rounds rather than a time, so its length hung on the endpoint file: about 5 s with none (a first
+/// start, a start after a shutdown), up to 25 s with a killed service's (each round's proof then ran its
+/// full 400 ms: a refused connect on Windows takes about 2 s). A fresh start beside nine others on a
+/// busy 16-core Windows machine took 2.6 s, half the short wait, and a heavier load ran it out (2026-12).
+pub const START_WITHIN: Duration = Duration::from_secs(20);
+
 /// A proven connection to the running service, starting the service first when allowed. An endpoint
 /// whose listener does not prove itself (SR-13) is stale: a fresh service is started, as for a dead one.
 ///
@@ -413,13 +420,11 @@ async fn ensure_service_at(endpoint_path: &Path, start: bool) -> anyhow::Result<
             .map_err(|e| anyhow!(node_fs_error(&e, "mkdir", &paths::runtime_dir())))?;
         read_config()?;
         spawn_service()?;
-        for _ in 0..50 {
+        let deadline = tokio::time::Instant::now() + START_WITHIN;
+        while found.is_none() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(next) = read_endpoint_at(endpoint_path)
-                && let Some(proven) = prove(next, Duration::from_millis(400)).await
-            {
-                found = Some(proven);
-                break;
+            if let Ok(next) = read_endpoint_at(endpoint_path) {
+                found = prove(next, Duration::from_millis(400)).await;
             }
         }
     }

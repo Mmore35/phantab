@@ -129,6 +129,7 @@ nvm's or Homebrew's newer node first for the run.
 | `PHANTAB_TEST_*` | test builds only: passed through to a fake sign-in provider (SR-14) | fake provider control |
 | `PHANTAB_TEST_TRACE_RELOAD_MS` | the service, test builds only (`test-seams`) | how long a trace's reload waits, in ms, instead of the 30 s navigation time limit |
 | `PHANTAB_TEST_OPEN_WAIT_MS` | the service, test builds only (`test-seams`) | how long `open` waits for its page, in ms, instead of the 30 s navigation time limit |
+| `PHANTAB_TEST_SERVE_DELAY_MS` | the service, test builds only (`test-seams`) | how long a starting service holds back its endpoint, in ms: a start as slow as on a loaded machine |
 | `CARGO_TARGET_DIR` | cargo | keep parallel sessions apart |
 
 ### Traps

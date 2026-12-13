@@ -11,6 +11,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Windows x64 users can run Phantab-Setup.exe to choose a profile, add the Chrome extension and try a first task.
 
 ### Fixed
+- A client now waits up to 20 s for the browser service it starts, however its last run ended. It
+  waited about 5 s after a clean stop or on a first start, so a loaded machine could report "Browser
+  service failed to start" for a service that was still coming up.
 - A saved passkey now answers a request the page made after it loaded (once a button was pressed or
   a step sent) or on a page a form sent: the sign-in asks that request again where it is, past the
   pop-up that was waiting, instead of handing the wall over as `asked-late`. The page is not loaded
