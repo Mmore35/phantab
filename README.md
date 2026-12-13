@@ -276,8 +276,8 @@ answer counts the matches of each selector without repeating it. Know what it is
 - It refuses, saving and answering nothing (an existing file is left as it was), whenever it cannot
   place every box for certain: a selector that matches nothing, a page that moves while it is
   pictured or is not being drawn, a frame in the picture that is not a website (`about:blank`,
-  `srcdoc`) or is turned, a filter or reflection, a pinch zoom, a page too large, or a `selector`
-  element larger than the view. It promises nothing on a page written to defeat it.
+  `srcdoc`) or is turned, a filter or reflection, a shadow turned in 3D, a list marker of its own
+  outside its item, a pinch zoom, a page too large, or a `selector` element larger than the view. It promises nothing on a page written to defeat it.
 - A masked picture is a PNG.
 
 `browser_act` does what a person does on a page: click, fill, select, press a key or a combination

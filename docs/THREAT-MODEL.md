@@ -1032,9 +1032,14 @@ its anchored words and a test where it must not fire.
     back afterwards, also on a refusal.
   - A box is the union of the match's border box, each descendant's box and text range, and the scroll
     overflow of each that shows its overflow, padded by 2 px plus the largest shadow and outline any of
-    them draws, then placed at the device scale and clipped to its frame. What it cannot place for
-    certain refuses: a `filter` or `-webkit-box-reflect` on, above or in a match or above a frame; a
-    `::before` or `::after` that is positioned, floated or transformed; a pinch zoom; a frame in the
+    them draws, each multiplied by how much the `zoom`, transforms and `scale` on it and above it draw it
+    larger (never by less than 1), then placed at the device scale and clipped to its frame. What it
+    cannot place for certain refuses: a `filter` or `-webkit-box-reflect` on, above or in a match or
+    above a frame; a `::before` or `::after` that is positioned, floated or transformed; a shadow or
+    outline under a 3D transform, whose reach cannot be known; a list marker drawn outside its item
+    that is not a plain bullet or number (its own `::marker` text, a string or custom counter style, an
+    image), since that is drawn outside every box (a plain bullet or number there is pictured); a pinch
+    zoom; a frame in the
     picture that is not a website (`about:blank`, `srcdoc`, `data:`, the browser's own), is moved or
     turned by a transform, sits at a fraction or under a closed shadow root, or does not answer in 3 s;
     more than 50 frames or 200,000 elements; a picture not the size of the view measured.
@@ -1059,11 +1064,13 @@ its anchored words and a test where it must not fire.
   `a_masked_screenshot_is_refused_by_a_service_that_predates_masks_and_never_taken_plain`
   (`tests/mcp.rs`: inline, to a new file and over a kept one, with plain pictures still taken); L3:
   `masks_hide_every_match_and_nothing_else_at_scale_1` and `_at_scale_1_5` (`engine/mask`: canaries in
-  repeated inputs, text shadow and outline, overflow, `::after`, an open shadow root, a slot, a
-  same-site and a cross-site frame, a fixed bar and below the fold, at the view, scrolled, full page and
+  repeated inputs, text shadow and outline, a text shadow a zoom and a scale draw three times as far,
+  overflow, `::after`, an open shadow root, a slot, a same-site and a cross-site frame, a fixed bar and
+  below the fold, at the view, scrolled, full page and
   one element; every pixel of canary colour gone and the copy beside it kept; an unmasked copy left
   showing; moving, replaced, restyled and sliding elements, a filter, a `srcdoc` frame, a positioned
-  `::after`, a turned frame and a page too large each refused inline, to a new file and over a kept
+  `::after`, a turned frame, an outside list marker of its own, a shadow turned in 3D and a page too
+  large each refused inline, to a new file and over a kept
   one, with nothing written, the kept file unchanged and the view put back); L4:
   `masked_through_the_bridge` (`engine_real_extension.rs`: the canaries masked through the real
   extension in its hidden window, the first picture right after the page opens, no canary pixel in

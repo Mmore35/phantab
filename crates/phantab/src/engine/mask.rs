@@ -59,9 +59,11 @@ const DRAW_TIMEOUT: Duration = Duration::from_secs(2);
 ///
 /// A match's box is the union of its border box, every descendant element's box and every text range
 /// in it, the scroll overflow of each that shows its overflow (what a closed shadow root or a pseudo
-/// element draws past it), padded by 2 px plus the largest shadow and outline any of them draws. What
-/// could draw a match where none of that reaches refuses: a `filter` or `-webkit-box-reflect` on it,
-/// above it or in it; a `::before` or `::after` that is positioned, floated or transformed. A selector
+/// element draws past it), padded by 2 px plus the largest shadow and outline any of them draws, as
+/// large as the `zoom`, transforms and `scale` on it and above it draw them. What could draw a match
+/// where none of that reaches refuses: a `filter` or `-webkit-box-reflect` on it, above it or in it; a
+/// `::before` or `::after` that is positioned, floated or transformed; a shadow or outline turned in 3D;
+/// a list marker outside its item that is not a plain bullet or number. A selector
 /// that does not parse refuses by its index; the page's own words for it are never returned, nor is
 /// any text or value. Everything goes through the prototypes: markup such as <img name=...> shadows a
 /// document's own properties, even in the isolated world.
@@ -93,6 +95,7 @@ const MEASURE: &str = r"(selectors, phase) => {
     }
   }
   const counts = [], matches = [];
+  let refuse = '';
   for (let i = 0; i < selectors.length; i++) {
     const found = new Set();
     for (const root of roots) {
@@ -109,9 +112,54 @@ const MEASURE: &str = r"(selectors, phase) => {
     (none(s, 'outline-style') ? 0 : px(s, 'outline-width') + Math.abs(px(s, 'outline-offset')));
   const copies = (s) => !none(s, 'filter') || !none(s, '-webkit-box-reflect');
   const up = (n) => n instanceof ShadowRoot ? hostOf.call(n) : ((n instanceof Element && slotOf.call(n)) || parentOf.call(n));
+  // How much an element's own zoom, transform and scale draw it larger, never taken below 1 (more than
+  // enough): a matrix's Frobenius norm bounds how far it stretches any length. Infinity when it is 3D.
+  const factor = (v) => { const f = parseFloat(v); return v.trim().endsWith('%') ? f / 100 : f; };
+  const own = (s) => {
+    let k = Math.max(1, factor(read(s, 'zoom')) || 1);
+    const t = read(s, 'transform');
+    if (!['', 'none'].includes(t)) {
+      const m = /^matrix\(([^)]*)\)$/.exec(t);
+      if (!m) return Infinity;
+      const [a, b, c, d] = m[1].split(',').map(Number);
+      k *= Math.max(1, Math.hypot(a, b, c, d));
+    }
+    const sc = read(s, 'scale');
+    if (!['', 'none'].includes(sc)) k *= Math.max(1, ...sc.trim().split(/\s+/).map((v) => Math.abs(factor(v))));
+    if (read(s, 'rotate').trim().split(/\s+/).length > 1 || read(s, 'translate').trim().split(/\s+/).length > 2) return Infinity;
+    return Number.isNaN(k) ? Infinity : k;
+  };
+  // How much `n` and everything above it draw what `n` draws larger.
+  const grown = new Map();
+  const magnified = (n) => {
+    const path = [];
+    let k = 1;
+    for (let a = n; a; a = up(a)) {
+      if (++seen > MOST) return Infinity;
+      if (grown.has(a)) { k = grown.get(a); break; }
+      path.push(a);
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      if (path[i] instanceof Element) k *= own(getComputedStyle(path[i]));
+      grown.set(path[i], k);
+    }
+    return k;
+  };
+  // A shadow or outline's reach as drawn, or 'scaled' when how large it is drawn is not known.
+  const drawn = (r, n) => {
+    if (!(r > 0)) return 0;
+    const k = magnified(n);
+    if (!Number.isFinite(k)) { refuse = refuse || (seen > MOST ? 'large' : 'scaled'); return 0; }
+    return r * k;
+  };
+  // A list marker drawn outside its item's box, whose text is not a plain bullet or number.
+  const PLAIN = new Set(['none', 'disc', 'circle', 'square', 'decimal', 'decimal-leading-zero', 'lower-roman',
+    'upper-roman', 'lower-alpha', 'upper-alpha', 'lower-latin', 'upper-latin', 'lower-greek', 'disclosure-open',
+    'disclosure-closed']);
+  const marked = (s, ms) => read(s, 'display').includes('list-item') && read(s, 'list-style-position') !== 'inside' &&
+    (!['', 'none', 'normal'].includes(read(ms, 'content')) || !PLAIN.has(read(s, 'list-style-type')) || !none(s, 'list-style-image'));
   const near = new Set();
   const boxes = [];
-  let refuse = '';
   for (const el of matches) {
     for (let a = up(el); a; a = up(a)) {
       if (++seen > MOST) return {refuse: 'large'};
@@ -140,7 +188,8 @@ const MEASURE: &str = r"(selectors, phase) => {
       near.add(n);
       const s = getComputedStyle(n);
       if (copies(s)) refuse = refuse || 'filter';
-      pad = Math.max(pad, reach(s));
+      pad = Math.max(pad, drawn(reach(s), n));
+      if (marked(s, getComputedStyle(n, '::marker'))) refuse = refuse || 'marker';
       if (rectsOf.call(n).length) {
         const q = rectOf.call(n);
         add(q.left, q.top, q.right, q.bottom);
@@ -152,7 +201,7 @@ const MEASURE: &str = r"(selectors, phase) => {
       for (const p of ['::before', '::after', '::marker']) {
         const ps = getComputedStyle(n, p);
         if (['', 'none', 'normal'].includes(read(ps, 'content'))) continue;
-        pad = Math.max(pad, reach(ps));
+        pad = Math.max(pad, drawn(reach(ps), n));
         if (copies(ps)) refuse = refuse || 'filter';
         if (p !== '::marker' && (['absolute', 'fixed'].includes(read(ps, 'position')) || !none(ps, 'float') ||
             ['transform', 'translate', 'rotate', 'scale', 'offset-path'].some((k) => !none(ps, k)))) refuse = refuse || 'pseudo';
@@ -500,6 +549,12 @@ impl Mask {
             )),
             Some("pseudo") => Err(refused(
                 "mask: a ::before or ::after of a masked element is positioned, floated or transformed out of its box.",
+            )),
+            Some("scaled") => Err(refused(
+                "mask: a masked element with a shadow or outline is turned in 3D, so how far they reach cannot be known.",
+            )),
+            Some("marker") => Err(refused(
+                "mask: a masked list item draws a marker of its own outside its box (custom text, symbols or an image).",
             )),
             Some(_) => Err(refused("mask: the page could not be measured.")),
         }

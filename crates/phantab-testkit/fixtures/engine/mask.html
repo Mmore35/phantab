@@ -20,16 +20,21 @@ iframe{border:0;width:340px;height:70px;display:block;margin:4px 0}
 .slides{animation:slide 0.6s linear infinite alternate}
 .blurred{filter:blur(0.4px)}
 #after.out::after{position:absolute;left:640px}
+.zoomed{zoom:2;height:120px}
+.grown{display:inline-block;transform:scale(1.5);transform-origin:0 0;color:#f0f;font-size:11px;text-shadow:0 18px 0 #f0f}
+#far.listed{display:list-item;list-style:"MARKER " outside;margin-left:120px}
+.zoomed.tilted .grown{transform:rotateX(20deg)}
 </style></head>
 <body>
 <!-- Screenshot masks (the engine's THREAT-MODEL SR-95). Canaries are magenta (#f0f): three .card
      inputs holding the same made-up number, a .holder whose shadow and outline reach past its box, an
      #over that overflows its width, an #after whose ::after adds text, a .card-in-shadow in an open
      shadow root, a #slotted host whose light child its slot shows, a .card in a same-site and in a
-     cross-site frame, a #far below a 2400 px #tall and a .bar-card in a bar fixed to the view. The
+     cross-site frame, a .grown below a 2400 px #tall whose shadow its zoomed holder and its own scale
+     draw three times as far, a #far below it and a .bar-card in a bar fixed to the view. The
      cyan .k is the same number that no selector matches: a mask leaves it pictured. The spinner turns
      on its own, away from every canary. ?v= picks a page that will not hold still or cannot be
-     measured: move, replace, flip, slide, filter, srcdoc, pseudo, turned, huge; below puts the srcdoc
+     measured: move, replace, flip, slide, filter, srcdoc, pseudo, turned, marker, tilted, huge; below puts the srcdoc
      frame under the fold, where a picture of the view does not show it. -->
 <div id="spin"></div>
 <section>
@@ -47,6 +52,7 @@ iframe{border:0;width:340px;height:70px;display:block;margin:4px 0}
   <div id="extra"></div>
 </section>
 <div id="tall"></div>
+<div class="zoomed"><span class="grown">GROWN-CANARY</span></div>
 <div id="far">FAR-CANARY</div>
 <div style="height:60px"></div>
 <div id="bar"><span class="bar-card">BAR-CANARY</span></div>
@@ -97,6 +103,12 @@ if (v === 'move') {
   document.getElementById('after').classList.add('out');
 } else if (v === 'turned') {
   document.getElementById('same').style.transform = 'rotate(3deg)';
+} else if (v === 'marker') {
+  // #far as a list item whose own marker text is drawn outside its box.
+  document.getElementById('far').classList.add('listed');
+} else if (v === 'tilted') {
+  // The .grown canary turned in 3D, so how far its shadow reaches is not known.
+  document.querySelector('.zoomed').classList.add('tilted');
 } else if (v === 'below') {
   const f = document.createElement('iframe');
   f.srcdoc = '<p>inline frame</p>';

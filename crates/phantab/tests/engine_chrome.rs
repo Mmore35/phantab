@@ -1834,18 +1834,19 @@ fn cyan(px: &[[u8; 3]]) -> usize {
 
 /// The magenta canaries' selectors on `/engine/mask`, and how many elements each matches: three
 /// inputs and a card in each of the two frames, then one of each other kind.
-const CANARIES: [&str; 8] =
-    [".card", ".holder", "#over", "#after", ".card-in-shadow", "#slotted", "#far", ".bar-card"];
-const MATCHED: [u64; 8] = [5, 1, 1, 1, 1, 1, 1, 1];
+const CANARIES: [&str; 9] =
+    [".card", ".holder", "#over", "#after", ".card-in-shadow", "#slotted", "#far", ".bar-card", ".grown"];
+const MATCHED: [u64; 9] = [5, 1, 1, 1, 1, 1, 1, 1, 1];
 
 /// SR-95, L3: masks. On a page of magenta canaries made up for the test (repeated inputs holding one
 /// number, text whose shadow and outline reach past its box, overflowing text, a `::after`, an open
-/// shadow root, a slotted child, a same-site and a cross-site frame, one below the fold and one in a
-/// fixed bar), a masked picture holds not one magenta pixel: of the view, scrolled, of the full page,
+/// shadow root, a slotted child, a same-site and a cross-site frame, a shadow a zoom and a scale draw
+/// three times as far, one below the fold and one in a fixed bar), a masked picture holds not one magenta pixel: of the view, scrolled, of the full page,
 /// of one element, inline and as a file, while the unmasked picture shows them. The cyan copy of the
 /// number that no selector names is pictured as it was. A page that will not hold still (moving,
 /// replaced, moved and back between frames, animated) or cannot be measured (a filter, a frame that
-/// is not a website or is turned, a positioned `::after`, too large) is refused with no file written,
+/// is not a website or is turned, a positioned `::after`, an outside list marker of its own, a shadow
+/// turned in 3D, too large) is refused with no file written,
 /// an existing one left as it was, and no canary or selector in the refusal. `scale` 1 pictures an
 /// agent's page; 1.5 a tab of the owner's on a screen of that scale, attached.
 async fn masks_hide_every_match_and_nothing_else(lane: &Lane, scale: f64) {
@@ -1974,6 +1975,8 @@ async fn masks_hide_every_match_and_nothing_else(lane: &Lane, scale: f64) {
         ("srcdoc", json!({}), "not a website"),
         ("pseudo", json!({}), "::before or ::after"),
         ("turned", json!({}), "moved or turned"),
+        ("marker", json!({}), "marker of its own"),
+        ("tilted", json!({}), "turned in 3D"),
         ("huge", json!({ "fullPage": true }), "too large to mask"),
     ] {
         let (b, _) = open(&format!("?v={variant}")).await;
