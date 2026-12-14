@@ -82,7 +82,7 @@ jobs:
         run: scripts/check.sh
 
   macos:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     defaults:
       run:
