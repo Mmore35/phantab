@@ -747,6 +747,17 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                     go,
                 ));
             }
+            // "With" a field the form does not ask for is another way in: the other button is pressed.
+            for (fields, go, other) in [
+                ("<input name=code autocomplete=one-time-code>", "Verify", "Sign in with password"),
+                (user, "Next", "Sign in with password"),
+                ("<input type=tel name=phone autocomplete=username>", "Next", "Continue with email"),
+            ] {
+                rows.push((
+                    format!("<form action=/s>{fields}<button>{go}</button><button>{other}</button></form>"),
+                    go,
+                ));
+            }
             // "With" anything else is another way in, and two buttons to go on are no clear submit.
             for buttons in [
                 "<button>Continue with Google</button><button type=button>Continue with Apple</button>",

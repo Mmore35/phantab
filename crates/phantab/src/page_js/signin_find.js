@@ -22,8 +22,7 @@
   const GO=any(/\b(sign.?in|log.?in|log.?on|next|continue|submit|verify|confirm|proceed)\b/,
     /(?<![\p{L}\p{N}])(inici(ar|a|e) sesi[oó]n|inici(ar|a|e) sess[ãa]o|entrar?|acc[eé]d(er|ere|e|i)|aceder|acessar|ingresar?|siguiente|contin(uar|uer|[uú]a)|verificar?|confirmar?|(se|me) connecter|connectez-vous|connexion|[sm]['’]identifier|identifiez-vous|suivant|valider|v[ée]rifier|confirmer|anmelden|einloggen|weiter|fortfahren|absenden|best[äa]tigen|[üu]berpr[üu]fen|pr[óo]ximo|avan[çc]ar|seguinte|prosseguir|avanti|conferma|prosegui|inloggen|volgende|doorgaan|verder|verifi[ëe]ren|bevestigen|войти|вход|авторизоваться|далее|продолжить|подтвердить|проверить)(?![\p{L}\p{N}])/u,
     /ログイン|サインイン|次へ|続行|続ける|確認|認証|登录|登入|登錄|登陆|登陸|下一步|继续|繼續|提交|验证|驗證|确认|确定|確定|로그인|다음|계속|제출|확인|인증/);
-  // phantab: "with" names another way in ("Continue with Google"), but not "with" the field the form itself asks for: "Continue with email" and "Sign in with password" are the form's own submit.
-  const AWAY=any(/\bwith\b(?! (your |an? )?(e-?mail( address)?|password)$)|forgot|reset|sign.?up|register|create|join|passkey|security key|google|apple|facebook|microsoft|entra id|github|twitter|amazon|sso|single sign|another|different|cancel|back|help|show|hide|remember|qr|text me|email me|magic|one.?time/,
+  const AWAY=any(/\bwith\b|forgot|reset|sign.?up|register|create|join|passkey|security key|google|apple|facebook|microsoft|entra id|github|twitter|amazon|sso|single sign|another|different|cancel|back|help|show|hide|remember|qr|text me|email me|magic|one.?time/,
     /(?<![^\s])(con|avec|mit|com|met|через)(?=\s)|(?<![\p{L}\p{N}])(crea|creare|otr[oa]s?|autres?|andere[rsnm]?|ander|outr[oa]s?|altr[oa]|друг(ой|им|ого|ую))(?![\p{L}\p{N}])|olvid|oubli|vergessen|esquec|dimentic|vergeten|забыл|restablec|r[ée]initialis|zur[üu]cksetz|redefin|reimpost|сброс|recuper|r[ée]cup[ée]r|wiederherstell|восстанов|(?<![\p{L}\p{N}])(reg[ií]str(o|arse|arme|[aá]te|[eé]se|e-se|a|ati|arsi|azione|ieren|iere|ierung|eren|eer|atie|ation)|registo|registar|registe-se)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}\/_.-])registrar(-se|-me)?(?![\p{L}\p{N}\/_.-])|inscri|inscrev|iscriv|inschrijv|cadastr|регистр(?!атур)|crear|cr[ée]er|criar|(?<![\p{L}\p{N}])erstell|anlegen|aanmaken|создать|rejoindre|beitreten|[úu]nete|unirse|unisciti|присоедин|llave de|cl[ée] (de s|d['’]a)|chave de|sleutel|schl[üu]ssel|ключ (доступа|безопасности)|cancelar|annul|abbrechen|отмен|volver|atr[áa]s|retour|zur[üu]ck|voltar|indietro|terug|назад|ayuda|aide|(?<![\p{L}\p{N}])hilfe|ajuda|aiuto|помощь|справк|mostrar?|ocultar|afficher|masquer|(?<![\p{L}\p{N}])anzeigen|verbergen|ausblenden|nascondi|tonen|weergeven|показать|скрыть|recordar|recu[ée]rda|souvenir|rester connect|angemeldet bleiben|(?<![\p{L}\p{N}])merken|lembr|ricorda|onthoud|запомн|m[áa]gic|magique|magisch|un solo uso|usage unique|einmal|uso [úu]nico|monouso|eenmalig|одноразов/u,
     /忘れ|リセット|再設定|再発行|再送|登録|作成|新規|パスキー|別の|キャンセル|戻る|ヘルプ|表示|保持|ワンタイム|で(ログイン|サインイン|続)|lineで|コード.{0,3}(送信|送る|取得)|忘记|忘記|重置|重設|找回|注册|註冊|创建|創建|建立|加入|密钥|金鑰|其他|其它|取消|返回|上一步|帮助|幫助|显示|顯示|隐藏|隱藏|记住|記住|一次性|(获取|獲取|发送|發送|重发|重發|重新).{0,4}[验驗][证證][码碼]|[验驗][证證][码碼].{0,2}登|短信|簡訊|扫码|掃碼|二维码|二維碼|使用|微信|微博|支付[宝寶]|로 (로그인|계속)|카카오|네이버|잊으셨|찾기|재설정|가입|만들기|패스키|다른|취소|뒤로|이전|도움말|표시|숨기기|유지|일회용|다음에|나중|받기|재전송|재발송|(코드|인증번호).{0,3}(전송|보내|요청)/);
   const PAY=any(/\b(pay|payment|book|purchase|place (your |my )?order|buy|check.?out)\b/,
@@ -71,7 +70,10 @@
   const typed=el=>tagOf.call(el)==='INPUT'?['submit','image'].includes(type(el)):tagOf.call(el)==='BUTTON'&&(!attr.call(el,'type')||type(el)==='submit');
   const clickable=el=>tagOf.call(el)==='INPUT'?['submit','image','button'].includes(type(el)):tagOf.call(el)==='BUTTON'?type(el)!=='reset':tagOf.call(el)==='A'?low(el,'role')==='button'||/^(#|javascript:)/.test(low(el,'href')):true;
   report.otherWay=report.passkey&&pressable().some(el=>OTHER.test(label(el)));
-  const reads=el=>GO.test(label(el))&&!AWAY.test(label(el));
+  // phantab: "with" names another way in ("Continue with Google"), but "with" a field this form asks for is its own submit: "Continue with email" on an email step, "Sign in with password" beside a password. On a code step either is another way in.
+  const WITH=/\bwith (your |an? )?(e-?mail( address)?|password)$/,mails=!!username&&(type(username)==='email'||auto(username).includes('email')||/e.?mail/.test(named(username)));
+  const off=l=>{const m=code?null:WITH.exec(l);return AWAY.test(m&&(m[2]==='password'?password:mails)?l.replace(WITH,''):l);};
+  const reads=el=>GO.test(label(el))&&!off(label(el));
   let control=null,submitByForm=false;
   if(primary){
     const candidates=all('button,input,[role="button"],a').filter(el=>shows(el)&&clickable(el));
@@ -83,7 +85,7 @@
       if(!form)pool=near;
       if(near.some(reads)){pool=near;break;}
     }
-    const away=el=>AWAY.test(label(el));
+    const away=el=>off(label(el));
     const go=pool.filter(reads),submits=pool.filter(typed),goSubmits=go.filter(typed),plain=submits.filter(el=>!away(el));
     const one=list=>new Set(list.map(label)).size===1?list[0]:null;
     // A submit with its own formaction posts somewhere other than the form's sign-in (Craigslist's "E-mail a login link" beside "Log in"), so it never stands in for the form's own submit.
