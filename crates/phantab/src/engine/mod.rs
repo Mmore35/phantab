@@ -855,6 +855,13 @@ impl Engine {
             EngineMethod::ScreenshotMasked => self.screenshot(client, &args, true).await,
             EngineMethod::Wait => self.wait(client, &args).await,
             EngineMethod::SignIn => crate::signin::sign_in(self, client, &args).await,
+            EngineMethod::SignInPasskey => {
+                let mut args = args;
+                let object =
+                    args.as_object_mut().ok_or_else(|| EngineError("Expected sign-in arguments.".into()))?;
+                object.insert("passkeyOnly".into(), Value::Bool(true));
+                crate::signin::sign_in(self, client, &args).await
+            }
             EngineMethod::SignUp => crate::signin::sign_up(self, client, &args).await,
             EngineMethod::Evaluate => self.evaluate(client, &args).await,
             EngineMethod::Console => self.console(client, &args).await,

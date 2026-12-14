@@ -6,11 +6,15 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Added
+- `browser_sign_in` accepts `passkeyOnly: true` to choose a saved passkey directly on a mixed
+  login page. The call cannot fall back to a password.
 - Windows Setup reopens as a control center with diagnostics, updates and optional Bitwarden setup.
 - Native Apple silicon Setup packages the existing Mac installer with profile selection and a first task.
 - Store draft tooling checks the assigned extension ID against the dashboard public key and local host.
 
 ### Fixed
+- Hidden Windows tabs and isolated headless pages start with the native passkey picker off,
+  including before the first sign-in and after the saved key is removed.
 - `browser_sign_in` now tells the agent how to hand the page back after a refusal, a human check or a code the saved login cannot supply.
 - A passkey sign-in whose page was answered by its password manager while phantab asked again no longer
   hands the page over as `asked-late`: the key stays armed and what the page shows next is the answer [107].
