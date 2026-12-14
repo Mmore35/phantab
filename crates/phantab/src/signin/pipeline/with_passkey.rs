@@ -453,7 +453,11 @@ async fn observe(
     }
     let Some(next) = next else { return Outcome::of("unknown") };
     let refused = refusal(&next, host.refuses_pay());
-    if refused.as_ref().is_some_and(is_passkey_wall) || passkey::waiting(&r.page()).await {
+    // After navigation the destination can be a feed linking to a discussion of passkeys.
+    // On the original page keep recognizing a rejection, even a text-only one.
+    let another = refused.as_ref().is_some_and(is_passkey_wall)
+        && (on(&page, main, top) || next.reports.iter().any(|f| super::flag(&f.report, "passkeyPrompt")));
+    if another || passkey::waiting(&page).await {
         return passkey_wall().why("asked-again");
     }
     match (&next.chosen, refused) {

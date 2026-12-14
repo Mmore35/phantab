@@ -13,6 +13,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Store draft tooling checks the assigned extension ID against the dashboard public key and local host.
 
 ### Fixed
+- A link mentioning passkeys on a dashboard after sign-in no longer reports `asked-again`.
 - Hidden Windows tabs and isolated headless pages start with the native passkey picker off,
   including before the first sign-in and after the saved key is removed.
 - `browser_sign_in` now tells the agent how to hand the page back after a refusal, a human check or a code the saved login cannot supply.
