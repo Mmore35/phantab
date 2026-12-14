@@ -450,7 +450,11 @@ Every test, in every lane:
    provider stands in for the Bitwarden source and releases the fixture passkey
    (`Lane::releasing_passkeys`); a shipped build ignores the key, and no command provider is asked for a
    passkey there (THREAT-MODEL SR-93).
-8. **No OS passkey dialog.** A request that reaches Chrome's own `WebAuthn` with no authenticator of
+8. **No OS passkey dialog.** Run the mixed-form and no-control cases with
+   `PHANTAB_SIGNIN_CASE=direct passkey` and `PHANTAB_TEST_CHROME` set for `signin_chrome`.
+   The first checks the fixture site's signed-in landing page, exactly one passkey-only
+   lookup and zero password posts. The second requires no lookup at all.
+   A request that reaches Chrome's own `WebAuthn` with no authenticator of
    its own goes to the OS: Windows draws its passkey dialog on the owner's screen, even for a headless
    Chrome. A test page that asks for a passkey replaces `navigator.credentials.get` (or `.create`)
    with a stand-in (`sign-in/passkey-ask`, `sign-in/passkey-onload`), or a test calls the real one

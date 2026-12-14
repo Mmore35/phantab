@@ -70,6 +70,10 @@
   const typed=el=>tagOf.call(el)==='INPUT'?['submit','image'].includes(type(el)):tagOf.call(el)==='BUTTON'&&(!attr.call(el,'type')||type(el)==='submit');
   const clickable=el=>tagOf.call(el)==='INPUT'?['submit','image','button'].includes(type(el)):tagOf.call(el)==='BUTTON'?type(el)!=='reset':tagOf.call(el)==='A'?low(el,'role')==='button'||/^(#|javascript:)/.test(low(el,'href')):true;
   report.otherWay=report.passkey&&pressable().some(el=>OTHER.test(label(el)));
+  // A signed-in feed can mention passkeys in an article or a pull request. After navigation,
+  // look for an instruction or a control, not just that word in the body.
+  const prompt=/^(?:please )?(?:(?:sign|log) in with|use|choose|select|insert|touch|verify with|try|retry) (?:a |your |the )?(?:passkey|security key|fingerprint|face id|touch id)\b/im;
+  report.passkeyPrompt=report.passkey&&(report.otherWay||prompt.test(said)||all('button,[role="button"],input[type="button"],input[type="submit"]').some(el=>shows(el)&&/\b(passkey|security key)\b/.test(label(el))));
   // phantab: "with" names another way in ("Continue with Google"), but "with" a field this form asks for ("Continue with email" on an email step, "Sign in with password" beside a password) is the form's own submit when nothing else on it reads as going on. Beside a plain "Continue" it stays another way in (the plain one is pressed), and on a code step it always is.
   const WITH=/\bwith (your |an? )?(e-?mail( address)?|password)$/,mails=!!username&&(type(username)==='email'||auto(username).includes('email')||/e.?mail/.test(named(username)));
   const withOwn=l=>{const m=code?null:WITH.exec(l);return !!m&&(m[2]==='password'?!!password:mails)&&!AWAY.test(l.replace(WITH,''));};

@@ -53,7 +53,8 @@ async function signIn() {
     const key = await crypto.subtle.importKey('jwk', PUBLIC, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
     const signed = new Uint8Array([...auth, ...new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON))]);
     if (fits && await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw(r.signature), signed)) {
-      location.href = '/sign-in/landed';
+      const after = new URLSearchParams(location.search).get('after');
+      location.href = after === 'key' ? '/sign-in/securitykey' : after === 'feed' ? '/sign-in/landed?feed' : '/sign-in/landed';
     } else {
       said.textContent = 'That passkey did not sign you in';
     }

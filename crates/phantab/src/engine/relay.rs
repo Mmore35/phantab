@@ -183,6 +183,7 @@ impl Engine {
             popups_as_tabs: workspace,
             // An agent's page: a passkey request there is the owner's to answer.
             watch_passkeys: workspace,
+            quiet_passkeys: cfg!(windows) && workspace,
             ..PageOptions::default()
         };
         match Page::attach(Arc::new(self.relay(profile, tab)), None, rx, options).await {

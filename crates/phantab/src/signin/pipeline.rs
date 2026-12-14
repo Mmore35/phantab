@@ -1083,7 +1083,9 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     // passkey"): filling the form under the owner's pop-up would only race him.
     let fillable =
         refused.as_ref().is_none_or(|x| x.status == "not-a-sign-in" && x.reason == Some("no-field"));
-    if fillable && passkey::waiting(&r.page()).await {
+    // Passkey-only keeps every refusal above. On a mixed form, let the existing passkey path
+    // find the one sign-in button before the password provider is asked for anything.
+    if fillable && (args["passkeyOnly"] == true || passkey::waiting(&r.page()).await) {
         return Ok(passkey_wall());
     }
     if let Some(refused) = refused {
@@ -1248,6 +1250,9 @@ impl Drop for Running {
 pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResult {
     let page_id = args.get("pageId").unwrap_or(&Value::Null);
     source::vault_arg(args).map_err(EngineError)?;
+    if args.get("passkeyOnly").is_some_and(|v| !v.is_boolean()) {
+        return Err(EngineError("passkeyOnly must be a boolean.".into()));
+    }
     let Some(r) = host.record(page_id, client) else {
         return Err(EngineError("Unknown page or page belongs to another agent session.".into()));
     };
@@ -1296,6 +1301,13 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         outcome
     };
     let mut out = label(&outcome);
+    // The caller chose one method. No owner popup, password suggestion or automatic hand-off.
+    if args["passkeyOnly"] == true {
+        if outcome.status == "next-step" {
+            out["next"] = Value::String("The site shows another sign-in step. Inspect the page before continuing. Do not switch to a password.".into());
+        }
+        return Ok(out);
+    }
     // A passkey wall on a page that offers another way in (Google's "Try another way", GitHub's "Use
     // your authenticator app") is the agent's to go round: it takes that way with browser_act and calls
     // again, which fills a password or a saved code. Handing the page to the owner would pause it
