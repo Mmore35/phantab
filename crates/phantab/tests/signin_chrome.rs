@@ -751,6 +751,13 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                     go,
                 ));
             }
+            // The same with no form around the buttons.
+            rows.push((
+                format!(
+                    "<div>{user}<button>Continue with email</button><button>Continue with Google</button><button>Continue with Apple</button></div>"
+                ),
+                "Continue with email",
+            ));
             // Beside a plain button to go on, "with" the form's own field is another way in, as on main.
             rows.push((
                 format!("<form action=/s>{user}<button>Continue with email</button><button>Continue</button></form>"),
