@@ -12,7 +12,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use zeroize::Zeroize as _;
 
-use crate::bridge::{self, EXTENSION_ID};
+use crate::bridge;
 use crate::paths::BRIDGE_UPGRADE;
 use crate::runtime::ensure_service;
 
@@ -36,7 +36,8 @@ fn refuse(message: &str) -> ! {
 pub async fn run(origin: &str) -> ! {
     // Only our extension, checked before the endpoint is read or the service started (THREAT-MODEL
     // SR-15): Chrome lists allowed origins in the host manifest, but a copied manifest could name more.
-    if origin != format!("chrome-extension://{}/", *EXTENSION_ID) {
+    let store = crate::runtime::read_config().is_ok_and(|c| c.store_bridge());
+    if origin != format!("chrome-extension://{}/", crate::store::id(store)) {
         refuse("This native host serves only the phantab bridge extension.");
     }
     // The join goes on the connection the service proved itself on (SR-13), so the token reaches only
@@ -45,7 +46,7 @@ pub async fn run(origin: &str) -> ! {
         Ok(p) => p,
         Err(err) => refuse(&err.to_string()),
     };
-    let req = Request::get("/bridge")
+    let req = Request::get(crate::store::route(store))
         .header("Connection", "Upgrade")
         .header("Upgrade", BRIDGE_UPGRADE)
         .header("Authorization", format!("Bearer {}", proven.endpoint.token));

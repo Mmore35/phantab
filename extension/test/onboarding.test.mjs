@@ -51,6 +51,12 @@ test('store identity must match both the dashboard key and the host', () => {
   assert.throws(() => verifyIdentity(id, pem.replaceAll('PUBLIC', 'PRIVATE'), id), /public PEM/);
 });
 
+test('the published identity is separate from the unpacked identity', () => {
+  const store = read('../store-id.txt').trim();
+  assert.notEqual(store, read('../extension-id.txt').trim());
+  assert.equal(verifyIdentity(store, read('../../onboarding/store-public.txt'), store), store);
+});
+
 test('the store draft omits the development key without changing permissions or the release manifest', () => {
   const manifest = JSON.parse(read('../dist/manifest.json'));
   const draft = storeManifest(manifest);

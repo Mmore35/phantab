@@ -364,11 +364,12 @@ its anchored words and a test where it must not fire.
   clients' hidden pages keep their IDs across `phantab handover`, and the file is gone after it.*
 
 ### Native host and bridge
-- **SR-15** In native-host mode, argv[1] must equal exactly `chrome-extension://<phantab id>/` (the
-  test build also accepts the test ID). Otherwise the host writes one `refused` frame and exits,
+- **SR-15** In native-host mode, argv[1] must equal exactly `chrome-extension://<phantab id>/` for the
+  selected distribution. Store and unpacked installations each register one origin. Otherwise the host writes one `refused` frame and exits,
   before it reads `endpoint.json` or starts the service. *L1: argument check; L4: the real extension
   connects.*
-- **SR-16** The bridge upgrade needs `Upgrade: phantab-bridge`, path `/bridge`, exact Host, no
+- **SR-16** The bridge upgrade needs `Upgrade: phantab-bridge`, path `/bridge` for unpacked or
+  `/bridge-store` for store mode (the running service accepts just its own route), exact Host, no
   `Origin`, a valid bearer token (SR-4), and a service that is not stopping. Any miss gets
   `403` and a closed socket. *L3: each miss.*
 - **SR-17** Every framed reader (host stdin, host socket, service socket) checks the 4-byte length
@@ -379,7 +380,16 @@ its anchored words and a test where it must not fire.
   `web_accessible_resources`, and the worker registers no `onMessageExternal` or `onConnectExternal`
   listener. The only channel is `connectNative`. *L1: manifest and source check in `npm test`; L4.*
 - **SR-19** The profile check accepts the bridge only when the configured profile lists the phantab
-  ID, no other profile does, and that entry is an unpacked install whose `path`, canonicalised, equals
+  ID and no other profile does, subject to SR-76 for unpacked copies. In store mode the usual profile
+  alone may list the configured store ID. Every entry must be an internal store installation whose
+  relative path is exactly that ID and a pinned version with a numeric installation suffix. The host
+  checks the installed public key, manifest and package files against the reviewed draft. Chrome can
+  rewrite PNG icons and add its own verification metadata. Those files cannot substitute for the
+  pinned executable files. A copied key, a directory alone or a worker claim cannot select a profile.
+  Unrecognized releases fail closed pending a reviewed package update. A program with the owner's
+  privileges can still change local browser or service state (R1). Store checks use local fixtures.
+  Verification against Google delivery remains pending.
+  In unpacked mode the entry must be an unpacked install whose `path`, canonicalised, equals
   the installed extension folder. A same-ID extension at another path is refused with a final error.
   Every check reads each Preferences file again; a parse is reused only for bytes whose SHA-256
   matches, never on modification time, size or file identity, which a writer can set back.

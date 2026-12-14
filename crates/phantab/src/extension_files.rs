@@ -147,7 +147,52 @@ pub fn read(dir: &Path) -> std::io::Result<Files> {
     if link {
         return Err(refused(dir, "is a link; install reads a folder itself, never one a link names"));
     }
-    let survey = survey(dir, None)?;
+    read_files(dir, None)
+}
+
+/// A Chrome-managed package has no local installation record. Apply the strict file checks
+/// before comparing its contents to the package pinned in the desktop build.
+pub(crate) fn store_files(root: &Path, parts: &[&str]) -> std::io::Result<Files> {
+    let _pinned = phantab_window::streams::placeholders_pinned()?;
+    // Windows handle paths have a verbatim prefix. Anchor only the user-data root,
+    // then check each child before descending so a substituted parent stays visible.
+    let (root, link) = anchored(root);
+    if link {
+        return Err(refused(&root, "unexpected Chrome user data link"));
+    }
+    let (strict, fs) = runtime_anchor(&root)?;
+    if !trusted(&fs) {
+        return Err(refused(&root, &foreign(&root, &fs)));
+    }
+    let mut path = root.clone();
+    for &part in parts {
+        if Path::new(part).file_name() != Some(std::ffi::OsStr::new(part)) {
+            return Err(refused(&path, "invalid Chrome extension path component"));
+        }
+        path.push(part);
+        if !path.symlink_metadata()?.is_dir()
+            || served_at(&path)?.is_some()
+            || mounted_at(&path, strict)?.is_some()
+            || !streams_at(&root, &path)?.is_empty()
+        {
+            return Err(refused(&path, "unexpected Chrome extension directory"));
+        }
+    }
+    read_files(&path, Some(strict))
+}
+
+fn read_files(dir: &Path, strict: Option<Strict>) -> std::io::Result<Files> {
+    let survey = survey(dir, strict)?;
+    if strict.is_some() {
+        for (_, path) in survey.dirs.iter().chain(&survey.skipped) {
+            if !streams_at(dir, path)?.is_empty() {
+                return Err(refused(path, "unexpected alternate stream"));
+            }
+        }
+    }
+    if !survey.served.is_empty() {
+        return Err(refused(dir, "unexpected file provider"));
+    }
     if let Some(odd) = survey.odd.first() {
         return Err(refused(&odd.path, odd.why));
     }
@@ -167,7 +212,10 @@ pub fn read(dir: &Path) -> std::io::Result<Files> {
     let mut files = Files::default();
     let mut total = 0u64;
     for (rel, path) in survey.files {
-        let (bytes, _) = read_regular(dir, &path, MAX_FILE, None)?;
+        let (bytes, links) = read_regular(dir, &path, MAX_FILE, strict)?;
+        if strict.is_some() && (links > 1 || !streams_at(dir, &path)?.is_empty()) {
+            return Err(refused(&path, "unexpected link or alternate stream"));
+        }
         total = total.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         if total > MAX_TOTAL {
             return Err(refused(dir, "holds more than 64 MiB of files"));

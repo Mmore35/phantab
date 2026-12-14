@@ -67,11 +67,19 @@ pub struct Config {
 }
 
 impl Config {
+    pub(crate) fn store_bridge(&self) -> bool {
+        self.other.get("storeBridge") == Some(&Value::Bool(true))
+    }
+
     /// `otherProfiles` as the service uses it: valid profile folders ([`paths::valid_profile_dir`]), once
     /// each, never the usual `profileDirectory`. The installer writes no other kind; a hand-edited entry
     /// that is one is ignored, so its copy of the bridge is refused like any unknown one.
     #[must_use]
     pub fn allowed_other_profiles(&self) -> Vec<String> {
+        // Store workers have no installer-written profile.json and always claim the usual profile.
+        if self.store_bridge() {
+            return Vec::new();
+        }
         let mut out: Vec<String> = Vec::new();
         for dir in self.other_profiles.iter().flatten() {
             if paths::valid_profile_dir(dir)
