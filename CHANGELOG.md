@@ -14,6 +14,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `browser_sign_in` now tells the agent how to hand the page back after a refusal, a human check or a code the saved login cannot supply.
 - A passkey sign-in whose page was answered by its password manager while phantab asked again no longer
   hands the page over as `asked-late`: the key stays armed and what the page shows next is the answer [107].
+- A client now waits up to 25 s for the browser service it starts, however its last run ended:
+  about as long as it ever waited, on Windows after a crash. It could wait as little as 5 s (on a
+  first start, after a clean stop, and on macOS after a crash), so a loaded machine could report
+  "Browser service failed to start" for a service still coming up. A service that cannot start is
+  now reported after 25 s, not as little as 5 s; for a call refused by a service handing over, after
+  up to about 55 s, not 35 s. Windows Setup's connection check waits 35 s for it, not 15 s, so it
+  reports a service that did not respond rather than one that was slow [105].
 
 ## 0.6.11 (2026-12-13)
 

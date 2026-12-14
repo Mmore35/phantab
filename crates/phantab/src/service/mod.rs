@@ -179,6 +179,13 @@ async fn serve() -> anyhow::Result<()> {
             clients.insert(client, now.checked_sub(age).unwrap_or(now));
         }
     }
+    // A test build (`test-seams`, which a release build cannot turn on) holds its endpoint back for
+    // `PHANTAB_TEST_SERVE_DELAY_MS`: a start as slow as one on a loaded machine, so a test can hold the
+    // client's wait for it (`runtime::START_WITHIN`) to account.
+    #[cfg(feature = "test-seams")]
+    if let Some(ms) = std::env::var("PHANTAB_TEST_SERVE_DELAY_MS").ok().and_then(|v| v.parse().ok()) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
     svc.write_endpoint(port)?;
     tokio::spawn(sweep(Arc::clone(&svc)));
     tokio::spawn(on_signals(Arc::clone(&svc)));

@@ -40,7 +40,10 @@ public static partial class Bundle
         }
     }
 
-    public static string Doctor() { return RunLocal("doctor", 15, true); }
+    // Longer than a client's wait for the service it starts (`runtime::START_WITHIN`, 25 s), so a
+    // service that cannot start is reported as one, not as slow. A `doctor` caught in a handover can
+    // wait longer (`runtime::HANDOVER_RETRY_FOR` and then the start, about 56 s) and reads as slow.
+    public static string Doctor() { return RunLocal("doctor", 35, true); }
 
     public static string Activity(string report)
     {

@@ -72,6 +72,9 @@ unset PHANTAB_TEST_REAL_EXTENSION
 # Nor the runtime folder or a test keychain: a test that forgets its own scratch runtime must not
 # inherit the user's (Windows keeps the Bitwarden session blob there).
 unset PHANTAB_RUNTIME PHANTAB_TEST_KEYCHAIN PHANTAB_TEST_KEYCHAIN_PASSWORD
+# Nor a slow-start delay a test sets for itself: left in the shell, every service a test starts would wait
+# it, and one of 25 s or more fails them all.
+unset PHANTAB_TEST_SERVE_DELAY_MS
 if [ "$chrome" = 1 ]; then
   if [ -z "${PHANTAB_TEST_CHROME:-}" ]; then
     case "$platform" in

@@ -385,6 +385,24 @@ pub async fn prove(e: Endpoint, timeout: Duration) -> Option<Proven> {
     tokio::time::timeout(timeout, exchange).await.ok().flatten()
 }
 
+/// How long a client waits for a service it started to write its endpoint and prove it. A time, so a
+/// loaded machine gets the same wait whatever the endpoint file holds: about the longest the old wait
+/// ever gave, so no start waits much less than before. It was 50 rounds of a 100 ms sleep and a proof
+/// of at most 400 ms: about 5 s with no endpoint file (a first start, a start after a shutdown), and on
+/// Windows up to 25 s with a killed service's (each proof then ran its full 400 ms, as a refused
+/// connect there takes about 2 s; on macOS it fails at once, so that start too had about 5 s). A fresh
+/// start beside nine others on a busy 16-core Windows machine took 2.6 s, half the short wait: the
+/// likely cause of a "failed to start" seen once under load, though that failure was not reproduced
+/// (2026-12). A service that cannot start is reported only after it (and a proof or two), or for a
+/// call a handover refused after up to `HANDOVER_RETRY_FOR` and then it, about 56 s: that call can
+/// start the service again just before its retries run out. Windows Setup waits longer than this for
+/// its `doctor` (`scripts/windows-bundle/Setup.cs`).
+pub(crate) const START_WITHIN: Duration = Duration::from_secs(25);
+// A lost read sent again starts the service within the same `RPC_TIMEOUT`, which does not cut the start
+// short. Keep the start well inside it, a whole `START_WITHIN` spare: a read lost late that then waits
+// out a slow start can still find its time gone, and is reported as a timeout.
+const _: () = assert!(START_WITHIN.as_secs() * 2 < RPC_TIMEOUT.as_secs());
+
 /// A proven connection to the running service, starting the service first when allowed. An endpoint
 /// whose listener does not prove itself (SR-13) is stale: a fresh service is started, as for a dead one.
 ///
@@ -413,13 +431,11 @@ async fn ensure_service_at(endpoint_path: &Path, start: bool) -> anyhow::Result<
             .map_err(|e| anyhow!(node_fs_error(&e, "mkdir", &paths::runtime_dir())))?;
         read_config()?;
         spawn_service()?;
-        for _ in 0..50 {
+        let deadline = tokio::time::Instant::now() + START_WITHIN;
+        while found.is_none() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(next) = read_endpoint_at(endpoint_path)
-                && let Some(proven) = prove(next, Duration::from_millis(400)).await
-            {
-                found = Some(proven);
-                break;
+            if let Ok(next) = read_endpoint_at(endpoint_path) {
+                found = prove(next, Duration::from_millis(400)).await;
             }
         }
     }
