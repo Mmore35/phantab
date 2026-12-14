@@ -305,6 +305,18 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     );
 
     case!(
+        "an email step whose submit reads \"Continue with email\" beside Google and Apple buttons is a sign-in",
+        async {
+            cx.fx.reset();
+            let r = cx.open("continue-with").await;
+            assert_eq!(cx.sign(&r).await, status("next-step"));
+            assert_eq!(cx.requests()[0]["want"], json!(["username"]));
+            assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
         "a login-link button with its own formaction beside \"Log in\" (Craigslist) is passed over",
         async {
             assert_eq!(cx.once("linkbutton").await, status("submitted"));
@@ -722,6 +734,28 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 ),
                 "Sign in",
             ));
+            // "With" the field the form asks for is the form's own submit. Each was a wall.
+            for (fields, go) in [
+                (user.to_owned(), "Continue with email"),
+                (user.to_owned(), "Continue with your e-mail address"),
+                (format!("{user}{pass}"), "Sign in with password"),
+            ] {
+                rows.push((
+                    format!(
+                        "<form action=/s>{fields}<button>{go}</button><button type=button>Continue with Google</button><button type=button>Continue with Apple</button></form>"
+                    ),
+                    go,
+                ));
+            }
+            // "With" anything else is another way in, and two buttons to go on are no clear submit.
+            for buttons in [
+                "<button>Continue with Google</button><button type=button>Continue with Apple</button>",
+                "<button>Continue with email link</button>",
+                "<button>Continue with phone</button>",
+                "<button>Continue with email</button><button>Continue</button>",
+            ] {
+                rows.push((format!("<form action=/s>{user}{buttons}</form>"), "no-clear-submit"));
+            }
             let forms: Vec<&str> = rows.iter().map(|(form, _)| form.as_str()).collect();
             let js = format!(
                 "()=>{{const find={FIND};return {}.map(h=>{{document.body.innerHTML=h;const o=find(),c=o.control;return o.report.refuse||o.report.wall||(o.report.pays?'pays ':'')+(c?c.innerText:'none');}});}}",
