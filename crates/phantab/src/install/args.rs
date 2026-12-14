@@ -147,7 +147,7 @@ pub(crate) fn parse(words: &[String]) -> Result<Args, String> {
                     "store" => true,
                     "unpacked" => false,
                     _ => return Err("--bridge-source needs store or unpacked".to_owned()),
-                })
+                });
             }
             "extension-dir" => args.extension_dir = Some(value(name)?.into()),
             "add-profile" => args.add_profiles.push(value(name)?),

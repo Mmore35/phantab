@@ -116,7 +116,7 @@ fn matches_package(files: &extension_files::Files, package: &Value) -> bool {
         files.sha256.get(name).is_some_and(|actual| {
             hash.as_str() == Some(actual)
                 || (name.starts_with("icons/")
-                    && name.ends_with(".png")
+                    && Path::new(name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
                     && files.contents.get(name).is_some_and(|b| b.starts_with(b"\x89PNG\r\n\x1a\n")))
         })
     }) && files.sha256.keys().all(|name| {
