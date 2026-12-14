@@ -72,8 +72,8 @@
   report.otherWay=report.passkey&&pressable().some(el=>OTHER.test(label(el)));
   // phantab: "with" names another way in ("Continue with Google"), but "with" a field this form asks for ("Continue with email" on an email step, "Sign in with password" beside a password) is the form's own submit when nothing else on it reads as going on. Beside a plain "Continue" it stays another way in (the plain one is pressed), and on a code step it always is.
   const WITH=/\bwith (your |an? )?(e-?mail( address)?|password)$/,mails=!!username&&(type(username)==='email'||auto(username).includes('email')||/e.?mail/.test(named(username)));
-  const ours=l=>{const m=code?null:WITH.exec(l);return !!m&&(m[2]==='password'?!!password:mails)&&!AWAY.test(l.replace(WITH,''));};
-  const firm=el=>GO.test(label(el))&&!AWAY.test(label(el)),reads=el=>firm(el)||GO.test(label(el))&&ours(label(el));
+  const withOwn=l=>{const m=code?null:WITH.exec(l);return !!m&&(m[2]==='password'?!!password:mails)&&!AWAY.test(l.replace(WITH,''));};
+  const reads=el=>GO.test(label(el))&&!AWAY.test(label(el));
   let control=null,submitByForm=false;
   if(primary){
     const candidates=all('button,input,[role="button"],a').filter(el=>shows(el)&&clickable(el));
@@ -85,7 +85,7 @@
       if(!form)pool=near;
       if(near.some(reads)){pool=near;break;}
     }
-    const lean=!pool.some(firm),away=el=>AWAY.test(label(el))&&!(lean&&ours(label(el)));
+    const lean=!pool.some(reads),away=el=>AWAY.test(label(el))&&!(lean&&withOwn(label(el)));
     const go=pool.filter(el=>GO.test(label(el))&&!away(el)),submits=pool.filter(typed),goSubmits=go.filter(typed),plain=submits.filter(el=>!away(el));
     const one=list=>new Set(list.map(label)).size===1?list[0]:null;
     // A submit with its own formaction posts somewhere other than the form's sign-in (Craigslist's "E-mail a login link" beside "Log in"), so it never stands in for the form's own submit.

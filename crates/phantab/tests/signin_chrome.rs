@@ -741,6 +741,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 (user.to_owned(), "Continue with your e-mail address"),
                 ("<input name=email autocomplete=username>".to_owned(), "Continue with email"),
                 ("<input name=login autocomplete=email>".to_owned(), "Continue with email"),
+                ("<input type=email name=login>".to_owned(), "Continue with email"),
                 (format!("{user}{pass}"), "Sign in with password"),
             ] {
                 rows.push((
