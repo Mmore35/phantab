@@ -305,6 +305,18 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     );
 
     case!(
+        "an email step whose submit reads \"Continue with email\" beside Google and Apple buttons is a sign-in",
+        async {
+            cx.fx.reset();
+            let r = cx.open("continue-with").await;
+            assert_eq!(cx.sign(&r).await, status("next-step"));
+            assert_eq!(cx.requests()[0]["want"], json!(["username"]));
+            assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
         "a login-link button with its own formaction beside \"Log in\" (Craigslist) is passed over",
         async {
             assert_eq!(cx.once("linkbutton").await, status("submitted"));
@@ -471,6 +483,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             }
             // No form, and beside "continue" a "continue with …": the plain one. It was a wall.
             for (go, with) in [
+                ("Continue", "Continue with email"),
                 ("Continuar", "Continuar con e-mail"),
                 ("Continuer", "Continuer avec un e-mail"),
                 ("Weiter", "Weiter mit E-Mail"),
@@ -721,6 +734,57 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                     "<form action=/s>{user}{pass}<button>Sign in</button><button>Entra ID</button></form>"
                 ),
                 "Sign in",
+            ));
+            // "With" the field the form asks for is the form's own submit when nothing else goes on. Each was a wall.
+            for (fields, go) in [
+                (user.to_owned(), "Continue with email"),
+                (user.to_owned(), "Continue with your e-mail address"),
+                ("<input name=email autocomplete=username>".to_owned(), "Continue with email"),
+                ("<input name=login autocomplete=email>".to_owned(), "Continue with email"),
+                ("<input type=email name=login>".to_owned(), "Continue with email"),
+                (format!("{user}{pass}"), "Sign in with password"),
+            ] {
+                rows.push((
+                    format!(
+                        "<form action=/s>{fields}<button>{go}</button><button type=button>Continue with Google</button><button type=button>Continue with Apple</button></form>"
+                    ),
+                    go,
+                ));
+            }
+            // The same with no form around the buttons.
+            rows.push((
+                format!(
+                    "<div>{user}<button>Continue with email</button><button>Continue with Google</button><button>Continue with Apple</button></div>"
+                ),
+                "Continue with email",
+            ));
+            // Beside a plain button to go on, "with" the form's own field is another way in, as on main.
+            rows.push((
+                format!("<form action=/s>{user}<button>Continue with email</button><button>Continue</button></form>"),
+                "Continue",
+            ));
+            // "With" a field the form does not ask for, or anything else, is another way in: alone, no clear submit.
+            for (fields, button) in [
+                ("<input name=code autocomplete=one-time-code>", "Sign in with password"),
+                (user, "Sign in with password"),
+                ("<input type=tel name=phone autocomplete=username>", "Continue with email"),
+                // A code step beside the email field it was sent to, and a provider before "with email".
+                (
+                    "<input type=email name=email autocomplete=username><input name=code autocomplete=one-time-code>",
+                    "Continue with email",
+                ),
+                (user, "Continue to Microsoft with email"),
+                (user, "Continue with email link"),
+                (user, "Continue with phone"),
+            ] {
+                rows.push((
+                    format!("<form action=/s>{fields}<button>{button}</button></form>"),
+                    "no-clear-submit",
+                ));
+            }
+            rows.push((
+                format!("<form action=/s>{user}<button>Continue with Google</button><button type=button>Continue with Apple</button></form>"),
+                "no-clear-submit",
             ));
             let forms: Vec<&str> = rows.iter().map(|(form, _)| form.as_str()).collect();
             let js = format!(

@@ -18,6 +18,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A link mentioning passkeys on a dashboard after sign-in no longer reports `asked-again`.
 - Hidden Windows tabs and isolated headless pages start with the native passkey picker off,
   including before the first sign-in and after the saved key is removed.
+- `browser_sign_in` presses an email step's own "Continue with email" button (and a password form's
+  "Sign in with password"): it read "with" as another way in, like "Continue with Google" beside it,
+  and stopped at `no-clear-submit` before the email was sent [109].
 - `browser_sign_in` now tells the agent how to hand the page back after a refusal, a human check or a code the saved login cannot supply.
 - A passkey sign-in whose page was answered by its password manager while phantab asked again no longer
   hands the page over as `asked-late`: the key stays armed and what the page shows next is the answer [107].
