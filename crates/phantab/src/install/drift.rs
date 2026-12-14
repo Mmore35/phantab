@@ -9,7 +9,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
-use super::{BINARY_RECORD, CONFIG, EXTENSION_ID, HOST_RECORD, RECORD, fsops, host, load_object};
+use super::{BINARY_RECORD, CONFIG, HOST_RECORD, RECORD, fsops, host, load_object};
 use crate::extension_files::{self, Verdict};
 use crate::paths;
 
@@ -56,7 +56,10 @@ pub fn drift(runtime: &Path) -> Result<Vec<String>> {
         registered
     };
     let manifest: Option<Value> = manifest.and_then(|t| serde_json::from_str(&t).ok());
-    let origins = json!([format!("chrome-extension://{EXTENSION_ID}/")]);
+    let config = load_object(&runtime.join(CONFIG)).ok().flatten();
+    let store = config.as_ref().and_then(|c| c.get("storeBridge")) == Some(&Value::Bool(true));
+    let id = crate::store::id(store);
+    let origins = json!([format!("chrome-extension://{id}/")]);
     if !manifest.as_ref().is_some_and(|m| m.get("allowed_origins") == Some(&origins)) {
         found.push(
             "The native host manifest cannot be read, or admits an origin other than the phantab extension."
@@ -67,7 +70,6 @@ pub fn drift(runtime: &Path) -> Result<Vec<String>> {
         found.push(format!("The native host manifest does not run the installed binary {path}."));
     }
 
-    let config = load_object(&runtime.join(CONFIG)).ok().flatten();
     let marked = config.as_ref().and_then(|c| c.get(extension_files::MARKER)) == Some(&Value::Bool(true));
     extension_drift(&mut found, &runtime.join("extension"), "installed extension", marked);
     // SR-76: each allowed profile's copy is checked the same way, as the service filters the list

@@ -137,6 +137,7 @@ async fn serve() -> anyhow::Result<()> {
     // (SR-90).
     let bridge =
         Arc::new(Bridge::with_profiles(config.allowed_other_profiles()).with_dev_tools(config.dev_tools()));
+    let bridge_route = crate::store::route(config.store_bridge());
     let serializer = Serializer::default();
     let engine = engine_api::build_engine(EngineSetup {
         config,
@@ -158,6 +159,7 @@ async fn serve() -> anyhow::Result<()> {
         .to_string();
     let endpoint_path = paths::endpoint_path();
     let svc = Arc::new(Service {
+        bridge_route,
         host: format!("127.0.0.1:{port}"),
         token,
         engine,
@@ -331,6 +333,7 @@ impl Method {
 }
 
 struct Service {
+    bridge_route: &'static str,
     host: String,
     token: String,
     engine: Arc<dyn PageService>,
@@ -830,6 +833,7 @@ mod tests {
     /// A service with no pages that answers on `HOST` and takes `token`.
     fn idle_service(token: &str) -> Arc<Service> {
         Arc::new(Service {
+            bridge_route: "/bridge",
             host: HOST.to_owned(),
             token: token.to_owned(),
             engine: Arc::new(Idle),

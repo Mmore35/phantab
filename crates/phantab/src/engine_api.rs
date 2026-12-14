@@ -601,8 +601,10 @@ impl StubEngine {
     fn profile_check(&self) -> impl FnOnce() -> ProfileCheck + Send + 'static {
         let dir = self.setup.config.user_data_dir.clone();
         let profile = self.setup.config.profile_directory.clone().unwrap_or_default();
+        let store = self.setup.config.store_bridge();
         let recorded = self.setup.config.extension_files_recorded == Some(true);
         move || match &dir {
+            Some(dir) if store => crate::store::check(dir, &profile),
             Some(dir) => bridge::profile_check(dir, &profile, &bridge::EXTENSION_ID, recorded)
                 .unwrap_or_else(|e| ProfileCheck::Failed {
                     final_: true,

@@ -17,6 +17,28 @@ Run from the repository root with Node 22 or later. These commands only build lo
   release build tests Setup against a scratch profile and registration. No deployment or store upload
   runs from CI.
 
+## Store compatibility preview
+
+The private draft has ID `pfkhlgghhmahofkhjapdddkjjbfadlak`. Run
+`node onboarding/store.mjs --verify-id pfkhlgghhmahofkhjapdddkjjbfadlak onboarding/store-public.txt`
+to verify its dashboard public key. The production unpacked ID stays separate. The preview pins the
+0.6.11 draft manifest and file digests in `onboarding/store-package.json`. Review and update that
+record for each different package. Do not replace the public installer until a Google-delivered
+installation passes the following checks.
+
+1. On a separate test machine or OS account, install a build with this change. Use the normal
+   `phantab install` command with the intended client and profile arguments and add
+   `--bridge-source store`. This persists on reinstall. Quit the previous service when idle.
+2. Use the matching Google-distributed store build in the chosen Chrome profile only. The test
+   must use an actual store installation. Loading the ZIP unpacked cannot pass the origin checks.
+   Other profile bindings stay saved but are unavailable while using the store bridge.
+3. Verify `phantab doctor`, the profile, a first task at example.com, toolbar stop, a restart,
+   and refusal of a second profile. Check both Windows and Apple silicon. If Google rewrote the
+   manifest or the actual signed package differs, reconcile those differences before distribution.
+4. To roll back, remove the store extension and repeat the same install command with
+   `--bridge-source unpacked`. Restart the service, load the original unpacked copy, and verify
+   the original profile and agent registration.
+
 A private dashboard draft is needed to obtain the actual store identity. The ZIP by itself cannot
 connect to a host that trusts only the current unpacked ID. Follow
 [Chrome’s extension ID guide](https://developer.chrome.com/docs/extensions/reference/manifest/key)

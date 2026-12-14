@@ -271,7 +271,7 @@ fn file_setting(path: &Path, id: &str) -> Option<Value> {
 
 /// Installed extensions are listed in the profile's (Secure) Preferences. Chrome writes them on a
 /// timer, so a just-installed bridge may not be listed for ~10 s.
-fn settings(user_data_dir: &Path, dir: &str, id: &str) -> Vec<Value> {
+pub(crate) fn settings(user_data_dir: &Path, dir: &str, id: &str) -> Vec<Value> {
     ["Secure Preferences", "Preferences"]
         .iter()
         .filter_map(|f| file_setting(&user_data_dir.join(dir).join(f), id))

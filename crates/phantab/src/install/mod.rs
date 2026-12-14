@@ -33,7 +33,7 @@ pub use drift::drift;
 
 /// The MCP entry's name when `--server-name` gives none.
 pub const DEFAULT_SERVER_NAME: &str = "phantab";
-/// The extension ID Chrome derives from the bridge's manifest key; the native host admits only this origin.
+/// The extension ID Chrome derives from the bridge's manifest key; used for the default unpacked installation.
 pub const EXTENSION_ID: &str = include_str!("../../../../extension/extension-id.txt").trim_ascii();
 
 const RECORD: &str = "registration-v2.json";
@@ -148,6 +148,7 @@ fn refuse_a_test_build(_args: &args::Args) -> Result<()> {
 
 /// What an install writes besides the client configs, all decided before the first write.
 struct Prepared {
+    bridge_id: &'static str,
     /// The running binary, read once: these bytes are hashed for the record and copied to `bin`, so the
     /// recorded SHA-256 is the installed file's even if the source changes during the install (SR-53).
     binary: Vec<u8>,
@@ -241,7 +242,7 @@ fn execute(
     }
 
     let manifest_path = runtime.join("native-host.json");
-    let manifest = host_manifest(&binary_text)?;
+    let manifest = host_manifest(&binary_text, prepared.as_ref().map_or(EXTENSION_ID, |p| p.bridge_id))?;
     let host_saved = record.get(HOST_RECORD).cloned();
     // An uninstall with nothing recorded for the host leaves the host alone and never looks at it.
     let site = if args.uninstall && host_saved.is_none() {
@@ -400,6 +401,13 @@ fn report(
     let verb = if prepared.is_none() { "Removed" } else { "Registered" };
     writeln!(out, "{verb} {name} in {count} selected clients; browser not restarted.")?;
     let Some(prepared) = prepared else { return Ok(()) };
+    if prepared.bridge_id == crate::store::id(true) {
+        writeln!(
+            out,
+            "Use the Chrome Web Store bridge only in the selected profile. Restart Phantab after switching bridge sources. Other profiles require the unpacked bridge."
+        )?;
+        return Ok(());
+    }
     writeln!(
         out,
         "Owner step, once per update: in the usual Chrome profile open chrome://extensions, turn on Developer \
@@ -657,6 +665,10 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         .as_ref()
         .is_some_and(|config| config.get(extension_files::MARKER) == Some(&Value::Bool(true)));
     let mut config = existing.unwrap_or_default();
+    if let Some(store) = args.store_bridge {
+        config.insert("storeBridge".to_owned(), Value::Bool(store));
+    }
+    let store_bridge = config.get("storeBridge") == Some(&Value::Bool(true));
     let path_text = |p: &PathBuf| Value::String(fsops::resolve(p).to_string_lossy().into_owned());
     if let Some(profile) = &args.profile {
         config.insert("profileDirectory".to_owned(), Value::String(profile.clone()));
@@ -722,6 +734,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     config.insert(extension_files::MARKER.to_owned(), Value::Bool(true));
     let recorded_config_bytes = pretty(&Value::Object(config))?;
     Ok(Prepared {
+        bridge_id: crate::store::id(store_bridge),
         binary,
         config_bytes,
         recorded_config_bytes,
@@ -979,13 +992,13 @@ fn extension_id(manifest: &Path) -> Result<String> {
     Ok(digest.iter().take(16).flat_map(|b| [b >> 4, b & 0xf]).map(|n| char::from(b'a' + n)).collect())
 }
 
-fn host_manifest(binary: &str) -> Result<String> {
+fn host_manifest(binary: &str, id: &str) -> Result<String> {
     let manifest = json!({
         "name": paths::HOST_NAME,
         "description": "phantab bridge native host",
         "path": binary,
         "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+        "allowed_origins": [format!("chrome-extension://{id}/")],
     });
     Ok(serde_json::to_string_pretty(&manifest)? + "\n")
 }
@@ -1370,6 +1383,7 @@ mod tests {
         let mut recorded = config.clone();
         recorded.insert(extension_files::MARKER.to_owned(), Value::Bool(true));
         let prepared = Prepared {
+            bridge_id: EXTENSION_ID,
             binary: b"read by prepare".to_vec(),
             config_bytes: pretty(&Value::Object(config)).unwrap(),
             recorded_config_bytes: pretty(&Value::Object(recorded)).unwrap(),
@@ -1409,8 +1423,14 @@ mod tests {
 
     #[test]
     fn host_manifest_admits_only_the_bridge() {
+        let store: Value =
+            serde_json::from_str(&host_manifest("test", crate::store::id(true)).unwrap()).unwrap();
+        assert_eq!(
+            store["allowed_origins"],
+            json!([format!("chrome-extension://{}/", crate::store::id(true))])
+        );
         let manifest: Value =
-            serde_json::from_str(&host_manifest(r"C:\rt\bin\phantab.exe").unwrap()).unwrap();
+            serde_json::from_str(&host_manifest(r"C:\rt\bin\phantab.exe", EXTENSION_ID).unwrap()).unwrap();
         assert_eq!(manifest["name"], "dev.phantab.bridge");
         assert_eq!(manifest["path"], r"C:\rt\bin\phantab.exe");
         assert_eq!(manifest["type"], "stdio");

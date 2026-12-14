@@ -14,6 +14,9 @@ In builds with Control Center, reopen Windows Setup to check the Chrome profile,
 permissions and updates or connect Bitwarden. Apple silicon builds with Phantab Setup include a
 native profile picker and connection check. The download page offers the ZIP when Setup is unavailable.
 
+The [Chrome Web Store preview](onboarding/README.md#store-compatibility-preview) is for testing the
+private listing on a separate installation. The public download still uses the unpacked bridge.
+
 It is one small native program, `phantab`, written in Rust, plus a Chrome extension. Any MCP client can
 use it: Claude Code, Codex, or anything else that speaks the Model Context Protocol over stdio. Agents
 use it to browse, read pages, fill forms, click through web apps and pull data from sites that need a
