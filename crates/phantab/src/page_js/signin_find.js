@@ -70,6 +70,10 @@
   const typed=el=>tagOf.call(el)==='INPUT'?['submit','image'].includes(type(el)):tagOf.call(el)==='BUTTON'&&(!attr.call(el,'type')||type(el)==='submit');
   const clickable=el=>tagOf.call(el)==='INPUT'?['submit','image','button'].includes(type(el)):tagOf.call(el)==='BUTTON'?type(el)!=='reset':tagOf.call(el)==='A'?low(el,'role')==='button'||/^(#|javascript:)/.test(low(el,'href')):true;
   report.otherWay=report.passkey&&pressable().some(el=>OTHER.test(label(el)));
+  // A signed-in feed can mention passkeys in an article or a pull request. After navigation,
+  // look for an instruction or a control, not just that word in the body.
+  const prompt=/^(?:please )?(?:(?:sign|log) in with|use|choose|select|insert|touch|verify with|try|retry) (?:a |your |the )?(?:passkey|security key|fingerprint|face id|touch id)\b/im;
+  report.passkeyPrompt=report.passkey&&(report.otherWay||prompt.test(said)||all('button,[role="button"],input[type="button"],input[type="submit"]').some(el=>shows(el)&&/\b(passkey|security key)\b/.test(label(el))));
   const reads=el=>GO.test(label(el))&&!AWAY.test(label(el));
   let control=null,submitByForm=false;
   if(primary){

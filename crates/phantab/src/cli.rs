@@ -295,6 +295,15 @@ pub async fn run(args: &[String]) -> i32 {
         );
         return 1;
     }
+    // Keep the CLI's passkey-only request safe against a still-running older service too.
+    let method = match (method, args.get("passkeyOnly")) {
+        ("sign_in", Some(Value::Bool(true))) => "sign_in_passkey",
+        ("sign_in", Some(value)) if !value.is_boolean() => {
+            eprintln!("passkeyOnly must be a boolean.");
+            return 1;
+        }
+        _ => method,
+    };
     match rpc(method, args, &client, true).await {
         Ok(result) => {
             println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());

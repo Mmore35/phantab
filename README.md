@@ -403,6 +403,18 @@ pages; they neither stop a sign-in nor pop the page up. A check you have solved 
 page, so once its own response field is filled the sign-in goes on.
 
 ## When a site wants your passkey
+For a direct passkey login, call `browser_sign_in` with `passkeyOnly: true` on the login page
+**before** clicking “Sign in with a passkey”. Phantab uses the saved passkey even when the page
+also has a password field. It checks for one unambiguous passkey control or a pending request.
+A failed passkey attempt stops there without filling a password or opening a hand-off. A service
+too old to support this option refuses the call. For the CLI, use `sign_in_passkey`.
+
+On Windows, hidden agent tabs and isolated headless pages start with the system passkey picker
+off. If Chrome refuses that setup, the hidden page does not open. An extension can still show its
+own prompt. Use an ordinary Chrome tab for Windows Hello, a phone or a hardware key. Phantab leaves
+existing owner tabs, visible tabs and Windows settings alone.
+
+For regular sign-in without that option, the following hand-off rules apply.
 With `guardrails` at `parity` (the default), a sign-in that meets a passkey request and finds that
 passkey saved in your vault uses it, for that site and that one sign-in, and takes it out of Chrome again
 straight after. Your vault unlock stands in for Windows Hello or Touch ID there (`docs/THREAT-MODEL.md`
@@ -411,7 +423,7 @@ later, or on a page a form sent, is asked again where it is, past the pop-up tha
 (phantab asks that pop-up to close), so the page signs in without loading again. A request inside a
 frame is yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
 `guardrails` at `light` or `full`) it shows you the page at once, and the agent tells you in one line.
-Confirm it in the pop-up (Bitwarden, Windows Hello or Touch ID); the page hides itself again once the site has
+Confirm it in your password manager if offered. The page hides itself again once the site has
 its answer, and the agent goes on. Only a passkey saved in your vault is ever used for you: Windows
 Hello, your phone or a security key answer only when you confirm them. A page that asks for a passkey
 and also offers another way in ("Try another way", "Use your password", "Use your authenticator app")
@@ -419,7 +431,7 @@ is not shown to you: the answer says `anotherWay: true`, and the agent takes tha
 again, which fills the password or a saved code. A page that only offers to set up a passkey or
 two-step verification, with a control that goes on without it, is no passkey ask at all: the agent
 skips it. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
-does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
+does so on its own once it holds no page). On Windows, wait for the reload before opening a hidden tab.
 
 A passkey wall says why no saved passkey was used, in `passkey`: one fixed word, never the page's text
 or anything from your vault.

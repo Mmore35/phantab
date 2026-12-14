@@ -66,6 +66,7 @@ pub struct BoundingBox {
 
 /// Page tuning.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools, reason = "independent options for a browser tab")]
 pub struct PageOptions {
     /// Per-command limit (puppeteer's `protocolTimeout`; the engine uses 15 s).
     pub protocol_timeout: Duration,
@@ -96,6 +97,9 @@ pub struct PageOptions {
     /// scripts run, for [`Page::passkey_asks`]. For a page the agent drives: a passkey request there
     /// raises a pop-up only the owner can answer, so a sign-in has to hand the tab to him.
     pub watch_passkeys: bool,
+    /// Reserve an empty `WebAuthn` environment before navigating a hidden Windows tab. The
+    /// browser's native picker can otherwise surface on the desktop even in headless Chrome.
+    pub quiet_passkeys: bool,
 }
 
 /// `window.open` with a features string asks for a popup window; `popup=0` last overrides any earlier
@@ -329,6 +333,7 @@ impl Default for PageOptions {
             answer_dialogs: false,
             popups_as_tabs: false,
             watch_passkeys: false,
+            quiet_passkeys: false,
         }
     }
 }
@@ -904,6 +909,8 @@ pub(crate) struct Inner {
     /// and a new key counts itself under it before it turns the environment on, so a new key is never
     /// turned off (`virtual_key`).
     pub(crate) passkeys: tokio::sync::Mutex<usize>,
+    /// A failed removal requires resetting the environment once no other key is live.
+    reset_passkeys: std::sync::atomic::AtomicBool,
     /// Test builds only: how many click checks fell back to the box rule, by reason
     /// (`Page::strict_fallbacks`).
     #[cfg(feature = "test-seams")]
@@ -1054,6 +1061,13 @@ impl Inner {
     /// engine runs with `networkEnabled: false, issuesEnabled: false`.
     async fn init_session(&self, session: Option<SessionId>) -> Result<(), CdpError> {
         let s = session.as_ref();
+        // Chrome scopes the environment to the tab, including frames. Set it up before
+        // navigation, and fail the open if Chrome cannot guarantee a quiet tab. Existing
+        // owner tabs never opt in. Detaching the debugger restores the browser's defaults.
+        if self.opts.quiet_passkeys && session == self.root {
+            self.send_within(s, "WebAuthn.enable", json!({"enableUI": false}), self.opts.attach_timeout)
+                .await?;
+        }
         self.state.lock().inits_in_flight += 1;
         // phantab: each with `attach_timeout`, as the renderer may be slow to answer its first commands.
         let limit = self.opts.attach_timeout;
@@ -1389,6 +1403,7 @@ impl Page {
             mouse: Mutex::new(Mouse::default()),
             viewport: Mutex::new(None),
             passkeys: tokio::sync::Mutex::new(0),
+            reset_passkeys: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "test-seams")]
             strict_fallbacks: Default::default(),
         });

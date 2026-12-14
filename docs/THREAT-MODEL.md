@@ -1214,6 +1214,19 @@ its anchored words and a test where it must not fire.
     (SR-20) add, use and remove a key: none reads one back (`getCredential`, `getCredentials` stay off),
     so a relay client cannot pull a key out of Chrome. One that adds its own authenticator to an agent's
     tab gains what `Runtime` already gives it there: it can answer that page's passkey requests.
+  - *Direct choice.* `passkeyOnly: true` enters this same path after the form refusals
+    and before asking for any password, including on a mixed login form. A wall ends the
+    call without an alternative method or automatic hand-off. Both clients use the separate
+    `sign_in_passkey` service method so an older service cannot ignore the choice.
+  - *Windows picker.* For a hidden workspace or an isolated headless tab on Windows,
+    Phantab requires an empty `WebAuthn` environment with `enableUI: false` before navigation.
+    A successful removal leaves the empty environment in place. If a removal fails or an
+    authenticator id is lost, the last teardown resets the environment and requests quiet
+    mode again. Detach ends the environment. Visible and owner-attached tabs keep native
+    behavior. This covers Chrome's native picker while attached, not extensions' own UI,
+    new windows outside the session or a disconnected debugger. Hardware credentials
+    require an ordinary owner tab. L1 tests cover initial refusal and cleanup. L2 covers
+    mixed forms, a missing button, and no password request or POST.
   - *One tab's WebAuthn replaced.* From arm to removal every passkey request in that tab that reaches
     Chrome's own WebAuthn goes to the virtual authenticator (`enableUI: false`: no dialog), not to
     Windows Hello or the owner's key, and it holds one key, for one site. A frame of another site in the
@@ -1222,10 +1235,10 @@ its anchored words and a test where it must not fire.
     page that turns it on gains nothing, `CredentialsContainer.prototype.get.call` reaches the same.
     Only the main frame goes direct: an iframe's requests still reach the password manager where it
     overrides them. The key comes down (`removeVirtualAuthenticator`; direct mode off and
-    `WebAuthn.disable` too once it is the tab's last key) as soon as the page's request settles, the
+    `WebAuthn.disable` outside quiet mode once it is the tab's last key) as soon as the page's request settles, the
     page moves on or the observe window ends, whatever the outcome, in a task of its own so a call
     dropped mid-way still finishes it; a step that fails takes down what was set up and hands the wall
-    over. A request the page makes once the tab's last key is down reaches the owner's own
+    over. Outside quiet mode, a request after the last key is down reaches the owner's
     authenticators, which answer only with the owner's action.
   - *A request already waiting.* Chrome does not move a request already made to a new authenticator,
     so phantab makes it again. A request the main document made as it loaded (the watch counts those
@@ -1257,7 +1270,7 @@ its anchored words and a test where it must not fire.
     rest of the sign-in, and what the page shows next is the answer: the page may be signing in. A page
     the owner took or that ended meanwhile says so instead. Otherwise the key is taken down at once,
     before the queue moves on. Chrome keeps one `WebAuthn`
-    environment per tab, so a key's teardown turns direct mode and the environment off only when it is
+    environment per tab, so a teardown can turn direct mode or the environment off only when it is
     the tab's last key; a key still up from a sign-in a cancelled call left behind never takes a later
     one's down. One dropped where no teardown can run (no runtime left, as at shutdown) gives its place
     in the tab's count back as it drops, unless shutdown cut off another key's teardown while it held

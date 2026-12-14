@@ -134,8 +134,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "sign_in",
-            "Sign in to the site on this page with its saved login, with no secret ever shown to you. url in place of pageId opens the page first, as browser_open does with its defaults, so opening a sign-in page and signing in is one call; the result starts with the opened page's line. Sign-in only: refuses sign-up and paying forms. Returns a status and never a secret; call again per step (next-step). Never claims signed-in: after submitted or next-step the result ends with the page's snapshot, as browser_snapshot shows it. account picks one saved login, by its exact name or its username (the email the owner signs in with), when status is ambiguous. vault picks one of the owner's configured password managers by name; omit it to use them in the owner's order. Statuses: README.md of phantab.",
-            json!({ "pageId": s(), "url": s(), "account": s(), "vault": s() }),
+            "Sign in to the site on this page with its saved login, with no secret ever shown to you. url in place of pageId opens the page first, as browser_open does with its defaults, so opening a sign-in page and signing in is one call; the result starts with the opened page's line. Sign-in only: refuses sign-up and paying forms. Returns a status and never a secret; call again per step (next-step). Never claims signed-in: after submitted or next-step the result ends with the page's snapshot, as browser_snapshot shows it. account picks one saved login, by its exact name or its username (the email the owner signs in with), when status is ambiguous. vault picks one of the owner's configured password managers by name; omit it to use them in the owner's order. For a direct passkey login use passkeyOnly true before clicking the passkey button. It never fills a password or switches to another method. Statuses: README.md of phantab.",
+            json!({ "pageId": s(), "url": s(), "account": s(), "vault": s(), "passkeyOnly": { "type": "boolean" } }),
             &[],
         ),
         (
@@ -919,7 +919,9 @@ fn result(value: Value) -> CallToolResult {
 fn failed(name: &str, message: &str, opened_first: Option<String>) -> CallToolResult {
     let unknown = message.contains("Invalid method or client");
     let old = unknown && (name == "browser_sign_in" || name == "browser_sign_up");
-    let said = if unknown && name == MASKED {
+    let said = if unknown && name == PASSKEY_ONLY {
+        "This browser service predates passkey-only sign-in. Nothing was submitted. Restart the service after handing back its pages."
+    } else if unknown && name == MASKED {
         // SR-95: a service that predates masks does not know their method, so it took nothing.
         "This browser service predates screenshot masks: nothing was captured or saved. Restart the browser service when its pages are drained, or take the picture without mask."
     } else if !old {
@@ -938,6 +940,7 @@ fn failed(name: &str, message: &str, opened_first: Option<String>) -> CallToolRe
 /// The name [`failed`] gets for a `browser_screenshot` with a `mask`, which goes to the service as the
 /// `screenshot_masked` method.
 const MASKED: &str = "browser_screenshot mask";
+const PASSKEY_ONLY: &str = "browser_sign_in passkeyOnly";
 
 /// Whether a call is a masked picture, the service method it goes to and the name its failure gets.
 /// SR-95: a picture with a mask goes as its own method, never as the plain one. A service that predates
@@ -950,6 +953,10 @@ fn wire_of<'a>(
 ) -> (bool, &'a str, &'a str) {
     if method == "screenshot" && arguments.is_some_and(|a| a.contains_key("mask")) {
         (true, "screenshot_masked", MASKED)
+    } else if method == "sign_in" && arguments.and_then(|a| a.get("passkeyOnly")) == Some(&Value::Bool(true))
+    {
+        // An older service would ignore the flag and could submit a password.
+        (false, "sign_in_passkey", PASSKEY_ONLY)
     } else {
         (false, method, name)
     }
@@ -1621,6 +1628,9 @@ impl Server {
         let Some(a) = arguments.filter(|a| a.contains_key("url") || a.contains_key("pageId")) else {
             return Err("browser_sign_in needs pageId, or url to open the page.".to_owned());
         };
+        if a.get("passkeyOnly").is_some_and(|v| !v.is_boolean()) {
+            return Err("passkeyOnly must be a boolean.".to_owned());
+        }
         let Some(url) = a.remove("url") else { return Ok(None) };
         if a.contains_key("pageId") {
             return Err("browser_sign_in takes pageId or url, not both.".to_owned());
@@ -2055,6 +2065,16 @@ mod tests {
             assert_eq!(checked(&listed, name, Some(&known)).ok(), Some(name));
         }
         assert!(checked(&listed, "browser_browser_snapshot", None).is_err());
+    }
+
+    #[test]
+    fn passkey_only_is_never_sent_as_a_password_capable_call() {
+        let args = json!({"passkeyOnly": true});
+        let (_, method, name) = wire_of("sign_in", "browser_sign_in", args.as_object());
+        assert_eq!(method, "sign_in_passkey");
+        let answer = failed(name, "Invalid method or client", None);
+        let content = serde_json::to_value(&answer.content).unwrap();
+        assert!(content[0]["text"].as_str().unwrap().contains("Nothing was submitted"));
     }
 
     /// A sign-in that went on to a page (`submitted`, `next-step`) is followed by that page's snapshot;
