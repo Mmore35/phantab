@@ -182,6 +182,7 @@ fn quick_options() -> PageOptions {
         answer_dialogs: false,
         popups_as_tabs: false,
         watch_passkeys: false,
+        quiet_passkeys: false,
     }
 }
 
@@ -2788,21 +2789,63 @@ fn passkey_steps(rig: &Rig) -> Vec<String> {
 
 /// A rig whose `WebAuthn` commands answer, but `refuse`, and whose direct-mode call answers `direct`.
 async fn passkey_rig(refuse: &'static str, direct: Value) -> Rig {
-    let rig = Rig::new(handler(move |_, m, p| match m {
-        _ if m == refuse => Some(Reply::Err(CdpError::Other("refused".into()))),
-        "WebAuthn.addVirtualAuthenticator" => Some(Reply::Ok(json!({"authenticatorId": "A1"}))),
-        "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
-            Some(Reply::Ok(json!({"identifier": "S9"})))
-        }
-        "Runtime.callFunctionOn" => {
-            Some(Reply::Ok(json!({"result": {"type": "boolean", "value": direct.clone()}})))
-        }
-        _ => None,
-    }))
+    key_rig_with_options(refuse, direct, quick_options()).await
+}
+
+async fn key_rig_with_options(refuse: &'static str, direct: Value, options: PageOptions) -> Rig {
+    let rig = Rig::with_options(
+        handler(move |_, m, p| match m {
+            _ if m == refuse => Some(Reply::Err(CdpError::Other("refused".into()))),
+            "WebAuthn.addVirtualAuthenticator" => Some(Reply::Ok(json!({"authenticatorId": "A1"}))),
+            "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
+                Some(Reply::Ok(json!({"identifier": "S9"})))
+            }
+            "Runtime.callFunctionOn" => {
+                Some(Reply::Ok(json!({"result": {"type": "boolean", "value": direct.clone()}})))
+            }
+            _ => None,
+        }),
+        options,
+    )
     .await;
     rig.context(None, "MAIN", 7);
     rig.settle().await;
     rig
+}
+
+#[tokio::test]
+async fn quiet_tabs_start_empty_and_stay_quiet_after_sign_in() {
+    for fail in ["", "WebAuthn.removeVirtualAuthenticator"] {
+        let opts = PageOptions { quiet_passkeys: true, ..quick_options() };
+        let rig = key_rig_with_options(fail, json!(true), opts).await;
+        assert_eq!(passkey_steps(&rig), ["WebAuthn.enable"]);
+        assert_eq!(rig.mock.last("WebAuthn.enable").unwrap().1, json!({"enableUI": false}));
+        let armed = rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap();
+        armed.remove().await;
+        let steps = passkey_steps(&rig);
+        assert!(steps.iter().any(|s| s == "WebAuthn.removeVirtualAuthenticator"));
+        if fail.is_empty() {
+            assert!(!steps.iter().any(|s| s == "WebAuthn.disable"));
+        } else {
+            assert_eq!(&steps[steps.len() - 2..], ["WebAuthn.disable", "WebAuthn.enable"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn quiet_tab_refuses_to_open_without_browser_support() {
+    let mock = Arc::new(Mock {
+        log: Mutex::new(Vec::new()),
+        events: Mutex::new(None),
+        handler: handler(|_, m, _| {
+            (m == "WebAuthn.enable").then(|| Reply::Err(CdpError::Other("unsupported".into())))
+        }),
+    });
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let opts = PageOptions { quiet_passkeys: true, ..quick_options() };
+    let opened = Page::attach(mock.clone(), None, rx, opts).await;
+    assert!(matches!(opened, Err(CdpError::Other(ref reason)) if reason == "unsupported"));
+    assert!(mock.last("Page.navigate").is_none());
 }
 
 const KEY: VirtualPasskey<'static> =

@@ -566,6 +566,7 @@ fn a_sign_in_with_a_url_opens_the_page_and_signs_in_there() {
             "browser_sign_in takes pageId or url, not both.",
         ),
         (4, json!({ "url": 7 }), "url must be a string."),
+        (7, json!({"url": "https://a.test/", "passkeyOnly": "true"}), "passkeyOnly must be a boolean."),
     ] {
         let refused = mcp.call(id, "browser_sign_in", &arguments);
         assert_eq!(refused["isError"], json!(true), "{refused}");
@@ -583,6 +584,11 @@ fn a_sign_in_with_a_url_opens_the_page_and_signs_in_there() {
     // The service echoes the arguments it got; the answer shows the page id short, as every answer does.
     assert_eq!(lines[1]["args"], json!({ "pageId": &OPENED[..8], "account": "me" }));
     assert_eq!(posts(&service), 2);
+    let passkey = mcp.call(6, "browser_sign_in", &json!({"pageId": OPENED, "passkeyOnly": true}));
+    let answer: Value = serde_json::from_str(passkey["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(answer["method"], "sign_in_passkey");
+    assert_eq!(answer["args"]["passkeyOnly"], true);
+    assert_eq!(posts(&service), 3);
 }
 
 /// A refused selector gets the CSS hint in the three tools that take one, and only when the agent wrote

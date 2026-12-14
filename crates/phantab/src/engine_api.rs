@@ -80,6 +80,7 @@ pub enum EngineMethod {
     ScreenshotMasked,
     Wait,
     SignIn,
+    SignInPasskey,
     SignUp,
     /// Developer tools (THREAT-MODEL SR-90, SR-91), refused unless `devTools` is on.
     Evaluate,
@@ -90,7 +91,7 @@ pub enum EngineMethod {
 }
 
 impl EngineMethod {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Pages,
         Self::Connect,
         Self::Open,
@@ -106,6 +107,7 @@ impl EngineMethod {
         Self::ScreenshotMasked,
         Self::Wait,
         Self::SignIn,
+        Self::SignInPasskey,
         Self::SignUp,
         Self::Evaluate,
         Self::Console,
@@ -133,6 +135,7 @@ impl EngineMethod {
             Self::ScreenshotMasked => "screenshot_masked",
             Self::Wait => "wait",
             Self::SignIn => "sign_in",
+            Self::SignInPasskey => "sign_in_passkey",
             Self::SignUp => "sign_up",
             Self::Evaluate => "evaluate",
             Self::Console => "console",
@@ -165,7 +168,7 @@ impl EngineMethod {
     #[must_use]
     pub fn turn(self, args: &Value, client: &str) -> Option<Turn> {
         match self {
-            Self::Wait | Self::SignIn | Self::SignUp => None,
+            Self::Wait | Self::SignIn | Self::SignInPasskey | Self::SignUp => None,
             Self::Snapshot
             | Self::Screenshot
             | Self::ScreenshotMasked

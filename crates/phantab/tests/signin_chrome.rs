@@ -1000,6 +1000,64 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    case!("direct passkey on a mixed login form never requests or posts a password", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?after=feed")).await;
+        // Adding an empty test authenticator without enabling the domain first fails if Chrome
+        // has gone back to the OS picker. Check without ever opening a native prompt.
+        let quiet = async || {
+            let page = r.page();
+            let probe = page
+                .send(
+                    "WebAuthn.addVirtualAuthenticator",
+                    json!({"options":{"protocol":"ctap2","transport":"internal"}}),
+                )
+                .await
+                .unwrap();
+            page.send(
+                "WebAuthn.removeVirtualAuthenticator",
+                json!({"authenticatorId":probe["authenticatorId"]}),
+            )
+            .await
+            .unwrap();
+        };
+        quiet().await;
+        // A form and a separate passkey button below the fold, as on GitHub.
+        r.eval_main(r#"() => {
+            document.querySelector('button').insertAdjacentHTML('beforebegin',
+                '<form method="post" action="/post/wrong"><input name="user" autocomplete="username"><input name="pass" type="password"><button>Sign in</button></form><div style="height:1200px"></div>');
+            return true;
+        }"#).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]));
+        assert_eq!(r.eval_main("()=>document.body.innerText.includes('Support passkey-only')").await, true);
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["want"], json!(["passkey"]));
+        quiet().await;
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+    });
+
+    case!("direct passkey followed by an actual security key prompt still says asked-again", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?after=key")).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("asked-again"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/securitykey", null]));
+        cx.lane.close(&r).await;
+    });
+
+    case!("direct passkey without a button never falls back to the login form", async {
+        cx.fx.reset();
+        let r = cx.open_watched("one").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("no-control"));
+        assert_eq!(cx.requests().len(), 0);
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+    });
+
     case!("a passkey the site turns down is the owner's wall again", async {
         cx.fx.reset();
         cx.control(&saved("b3RoZXI", 0));

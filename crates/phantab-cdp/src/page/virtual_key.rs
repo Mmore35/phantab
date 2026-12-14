@@ -173,11 +173,23 @@ async fn teardown(
     if last {
         let _ = page.evaluate_main(&frame, PASSKEY_DIRECT, vec![Arg::Value(json!(false))]).await;
     }
-    if let Some(id) = authenticator {
-        let _ = page.send("WebAuthn.removeVirtualAuthenticator", json!({"authenticatorId": id})).await;
+    let removed = match authenticator {
+        Some(id) => {
+            page.send("WebAuthn.removeVirtualAuthenticator", json!({"authenticatorId": id})).await.is_ok()
+        }
+        None => false,
+    };
+    // A quiet tab normally retains only its empty environment. A lost id or failed
+    // removal still requires the full reset, even if another key finishes last.
+    let reset = &page.inner.reset_passkeys;
+    if !removed {
+        reset.store(true, std::sync::atomic::Ordering::Relaxed);
     }
-    if last {
+    if last && (!page.options().quiet_passkeys || reset.swap(false, std::sync::atomic::Ordering::Relaxed)) {
         let _ = page.send("WebAuthn.disable", json!({})).await;
+        if page.options().quiet_passkeys {
+            let _ = page.send("WebAuthn.enable", json!({"enableUI": false})).await;
+        }
     }
     drop(keys);
 }

@@ -334,8 +334,12 @@ impl Engine {
             );
             // Nobody can see a headless page's dialog, so it would block the page until it closed. Its
             // passkey requests are counted, as an agent page's are.
-            let options =
-                PageOptions { answer_dialogs: true, watch_passkeys: true, ..PageOptions::default() };
+            let options = PageOptions {
+                answer_dialogs: true,
+                watch_passkeys: true,
+                quiet_passkeys: cfg!(windows),
+                ..PageOptions::default()
+            };
             let page = match b.new_page_with(options).await {
                 Ok(p) => p,
                 Err(e) => {

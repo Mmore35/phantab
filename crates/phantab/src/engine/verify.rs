@@ -281,7 +281,15 @@ impl Engine {
                 m.insert("wake".into(), Value::String(wake));
             }
         }
-        m.insert("next".into(), Value::String(next_line(v.kind, state, v.link_token.is_some()).to_owned()));
+        let next = if v.kind == CheckKind::Passkey
+            && state == CheckState::WithOwner
+            && s.page.options().quiet_passkeys
+        {
+            "The site wants your passkey. This Windows tab keeps the system picker off. Use Bitwarden if offered or another sign-in option on the page. For a hardware key, use a regular owner tab."
+        } else {
+            next_line(v.kind, state, v.link_token.is_some())
+        };
+        m.insert("next".into(), Value::String(next.to_owned()));
         if state.live()
             && let Some(front) = v.on_screen
         {

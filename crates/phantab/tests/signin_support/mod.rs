@@ -424,7 +424,11 @@ impl Lane {
     pub async fn open_watched(&self, owner: &str, url: &str) -> Arc<Rec> {
         let page = self
             .browser
-            .new_page_with(PageOptions { watch_passkeys: true, ..PageOptions::default() })
+            .new_page_with(PageOptions {
+                watch_passkeys: true,
+                quiet_passkeys: true,
+                ..PageOptions::default()
+            })
             .await
             .unwrap();
         page.send("WebAuthn.enable", json!({})).await.unwrap();
@@ -442,7 +446,11 @@ impl Lane {
     pub async fn open_counted(&self, owner: &str, url: &str) -> Arc<Rec> {
         let page = self
             .browser
-            .new_page_with(PageOptions { watch_passkeys: true, ..PageOptions::default() })
+            .new_page_with(PageOptions {
+                watch_passkeys: true,
+                quiet_passkeys: true,
+                ..PageOptions::default()
+            })
             .await
             .unwrap();
         page.goto(url, Duration::from_secs(30)).await.unwrap();
