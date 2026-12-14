@@ -752,6 +752,13 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 ("<input name=code autocomplete=one-time-code>", "Verify", "Sign in with password"),
                 (user, "Next", "Sign in with password"),
                 ("<input type=tel name=phone autocomplete=username>", "Next", "Continue with email"),
+                // A code step beside the email field it was sent to, and a provider before "with email".
+                (
+                    "<input type=email name=email autocomplete=username><input name=code autocomplete=one-time-code>",
+                    "Verify",
+                    "Continue with email",
+                ),
+                (user, "Next", "Continue to Microsoft with email"),
             ] {
                 rows.push((
                     format!("<form action=/s>{fields}<button>{go}</button><button>{other}</button></form>"),
