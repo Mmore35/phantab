@@ -1245,6 +1245,12 @@ fn sign_in_next(answer: &mut Value) {
     let next = match answer.get("status").and_then(Value::as_str) {
         Some("next-step") => NEXT_STEP,
         Some("ambiguous") => AMBIGUOUS,
+        Some("refused") => SIGN_IN_REFUSED,
+        Some("wall") => match answer.get("reason").and_then(Value::as_str) {
+            Some("captcha") => HUMAN_CHECK,
+            Some("code-not-saved") => CODE_NOT_SAVED,
+            _ => return,
+        },
         _ => return,
     };
     if let Value::Object(m) = answer
@@ -1260,6 +1266,11 @@ const NEXT_STEP: &str = "The sign-in went on to its next step on this page. Call
 /// whole username or its exact name in the vault. The username comes first: the agent often knows the
 /// e-mail the owner signs in with, and never sees an item's name (SR-40).
 const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username (the e-mail it signs in with) or its exact name in the vault.";
+
+// A refusal alone cannot tell us which check stopped sign-in, or whether the page wants a code.
+const SIGN_IN_REFUSED: &str = "The page or saved login failed a safety check. Do not retry. Tell the owner and use browser_show for them to review the page. Only the owner can complete an email or human check here. browser_sign_in cannot read email.";
+const HUMAN_CHECK: &str = "Use browser_show so the owner can complete the human check. Do not retry sign-in.";
+const CODE_NOT_SAVED: &str = "The saved login cannot supply this code. browser_sign_in cannot read email. Use browser_show so the owner can enter the code. Do not guess or retry.";
 
 /// A screenshot's answer as MCP image content: its fields under `"type": "image"`.
 fn image_content(value: Value) -> Value {
@@ -2078,6 +2089,31 @@ mod tests {
         assert_eq!(next(own.clone()), own);
         for status in ["submitted", "wall", "none", "still-asking"] {
             assert_eq!(next(json!({ "status": status })), json!({ "status": status }), "{status}");
+        }
+    }
+
+    /// At the verification step a bare refusal does not identify its cause. Keep it distinct
+    /// from a known wall and never follow either answer with a snapshot.
+    #[test]
+    fn a_refusal_or_verification_wall_hands_sign_in_back_to_the_owner() {
+        for (mut answer, next) in [
+            (
+                json!({ "status": "refused" }),
+                "The page or saved login failed a safety check. Do not retry. Tell the owner and use browser_show for them to review the page. Only the owner can complete an email or human check here. browser_sign_in cannot read email.",
+            ),
+            (
+                json!({ "status": "wall", "reason": "captcha" }),
+                "Use browser_show so the owner can complete the human check. Do not retry sign-in.",
+            ),
+            (
+                json!({ "status": "wall", "reason": "code-not-saved" }),
+                "The saved login cannot supply this code. browser_sign_in cannot read email. Use browser_show so the owner can enter the code. Do not guess or retry.",
+            ),
+        ] {
+            let mut expected = answer.clone();
+            expected["next"] = json!(next);
+            assert!(!sign_in_answer(&mut answer));
+            assert_eq!(answer, expected);
         }
     }
 
