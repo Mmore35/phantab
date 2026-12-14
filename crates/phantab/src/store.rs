@@ -55,13 +55,12 @@ fn verify(root: &Path, folder: &str, pinned: &str) -> std::io::Result<ProfileChe
     let Some(version) = package["manifest"]["version"].as_str() else {
         return Ok(failed("unknown release."));
     };
-    let Some(rel) = installation(&entries, version) else {
+    let Some(version_dir) = installation(&entries, version) else {
         return Ok(failed(
             "the selected profile needs the matching store version. Update Phantab and check the extension.",
         ));
     };
-    let dir = root.join(folder).join("Extensions").join(rel);
-    let files = extension_files::store_files(root, &dir)?;
+    let files = extension_files::store_files(root, &[folder, "Extensions", ID, version_dir])?;
     if !matches_package(&files, &package) {
         return Ok(failed("the installed files differ from the reviewed package. Check for updates."));
     }
@@ -86,7 +85,7 @@ fn installation<'a>(entries: &'a [Value], version: &str) -> Option<&'a str> {
                 && e.get("disable_reasons").is_none_or(|r| r == 0 || r.as_array().is_some_and(Vec::is_empty))
                 && e.get("state").is_none_or(|state| state == 1)
         })
-        .then_some(path)
+        .then_some(dir)
 }
 
 fn matches_package(files: &extension_files::Files, package: &Value) -> bool {
@@ -170,7 +169,7 @@ mod tests {
         let mut pin: Value = serde_json::from_str(PACKAGE).unwrap();
         let version = pin["manifest"]["version"].as_str().unwrap();
         let path = format!("{ID}/{version}_0");
-        let dir = profile.join("Extensions").join(&path);
+        let dir = profile.join("Extensions").join(ID).join(format!("{version}_0"));
         fs::create_dir_all(&dir).unwrap();
         let mut manifest = pin["manifest"].clone();
         manifest["key"] = json!(PUBLIC.lines().filter(|line| !line.starts_with("-----")).collect::<String>());
@@ -184,6 +183,10 @@ mod tests {
         hashes.remove("manifest.json");
         pin["files"] = json!(hashes);
         let result = || verify(root, "Default", &pin.to_string()).unwrap();
+        assert_eq!(result(), ProfileCheck::Ok);
+        let mut windows = prefs.clone();
+        windows["extensions"]["settings"][ID]["path"] = json!(path.replace('/', "\\"));
+        fs::write(profile.join("Secure Preferences"), windows.to_string()).unwrap();
         assert_eq!(result(), ProfileCheck::Ok);
         let other = root.join("Profile 1");
         fs::create_dir(&other).unwrap();

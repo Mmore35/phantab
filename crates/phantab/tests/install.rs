@@ -661,7 +661,7 @@ fn store_registration_is_exclusive_persistent_and_reversible() {
     let verify = |id: &str| {
         let host: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
         assert_eq!(host["allowed_origins"], json!([format!("chrome-extension://{id}/")]));
-        assert!(phantab::install::drift(&world.runtime).unwrap().is_empty());
+        assert_eq!(phantab::install::drift(&world.runtime).unwrap(), Vec::<String>::new());
     };
     let store = include_str!("../../../extension/store-id.txt").trim();
     world.run(&world.argv(&[])).unwrap();

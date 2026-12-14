@@ -142,35 +142,46 @@ pub fn hashes(dir: &Path) -> std::io::Result<BTreeMap<String, String>> {
 /// Named NTFS streams in `dir` are not looked at: a downloaded release carries `Zone.Identifier` ones,
 /// and install writes only these bytes, so the installed folder has none ([`check`] refuses one there).
 pub fn read(dir: &Path) -> std::io::Result<Files> {
-    read_files(dir, None)
-}
-
-/// A Chrome-managed package has no local installation record. Apply the strict file checks
-/// before comparing its contents to the package pinned in the desktop build.
-pub(crate) fn store_files(root: &Path, dir: &Path) -> std::io::Result<Files> {
-    let _pinned = phantab_window::streams::placeholders_pinned()?;
-    let (strict, fs) = runtime_anchor(root)?;
-    if !trusted(&fs) {
-        return Err(refused(root, &foreign(root, &fs)));
-    }
-    for path in dir.ancestors().take_while(|p| *p != root) {
-        if path.symlink_metadata()?.file_type().is_symlink()
-            || served_at(path)?.is_some()
-            || mounted_at(path, strict)?.is_some()
-            || !streams_at(path, path)?.is_empty()
-        {
-            return Err(refused(path, "unexpected Chrome extension directory"));
-        }
-    }
-    read_files(dir, Some(strict))
-}
-
-fn read_files(dir: &Path, strict: Option<Strict>) -> std::io::Result<Files> {
     let (dir, link) = anchored(dir);
     let dir = &dir;
     if link {
         return Err(refused(dir, "is a link; install reads a folder itself, never one a link names"));
     }
+    read_files(dir, None)
+}
+
+/// A Chrome-managed package has no local installation record. Apply the strict file checks
+/// before comparing its contents to the package pinned in the desktop build.
+pub(crate) fn store_files(root: &Path, parts: &[&str]) -> std::io::Result<Files> {
+    let _pinned = phantab_window::streams::placeholders_pinned()?;
+    // Windows handle paths have a verbatim prefix. Anchor only the user-data root,
+    // then check each child before descending so a substituted parent stays visible.
+    let (root, link) = anchored(root);
+    if link {
+        return Err(refused(&root, "unexpected Chrome user data link"));
+    }
+    let (strict, fs) = runtime_anchor(&root)?;
+    if !trusted(&fs) {
+        return Err(refused(&root, &foreign(&root, &fs)));
+    }
+    let mut path = root.clone();
+    for &part in parts {
+        if Path::new(part).file_name() != Some(std::ffi::OsStr::new(part)) {
+            return Err(refused(&path, "invalid Chrome extension path component"));
+        }
+        path.push(part);
+        if !path.symlink_metadata()?.is_dir()
+            || served_at(&path)?.is_some()
+            || mounted_at(&path, strict)?.is_some()
+            || !streams_at(&root, &path)?.is_empty()
+        {
+            return Err(refused(&path, "unexpected Chrome extension directory"));
+        }
+    }
+    read_files(&path, Some(strict))
+}
+
+fn read_files(dir: &Path, strict: Option<Strict>) -> std::io::Result<Files> {
     let survey = survey(dir, strict)?;
     if strict.is_some() {
         for (_, path) in survey.dirs.iter().chain(&survey.skipped) {
