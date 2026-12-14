@@ -33,7 +33,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.length > 2) {
     if (process.argv.length !== 5 || process.argv[2] !== '--verify-id')
       throw Error('Usage: node onboarding/store.mjs --verify-id <extension-id> <public.pem>');
-    verifyIdentity(process.argv[3], readFileSync(process.argv[4], 'utf8'), readFileSync('extension/extension-id.txt', 'utf8'));
+    verifyIdentity(process.argv[3], readFileSync(process.argv[4], 'utf8'), readFileSync('extension/store-id.txt', 'utf8'));
     console.log('Public key and host ID match. Still test a store install before distribution.');
     process.exit(0);
   }
@@ -52,7 +52,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     cpSync('onboarding/listing.md', out + '/listing.md');
     cpSync('extension/icons/icon-128.png', out + '/icon-128.png');
     cpSync('onboarding/tile.html', out + '/tile.html');
-    console.log('Draft only. The service must support the assigned store ID before distribution.');
+    console.log('Draft only. Test the matched desktop build before distribution.');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

@@ -651,6 +651,29 @@ fn sign_in_providers_are_added_replaced_and_removed_and_a_bad_list_is_never_writ
     assert_eq!(read("signInProvider"), None);
 }
 
+#[test]
+fn store_registration_is_exclusive_persistent_and_reversible() {
+    let world = Fixture::new("store-host").with_runtime("1");
+    #[cfg(windows)]
+    let manifest = world.runtime.join("native-host.json");
+    #[cfg(not(windows))]
+    let manifest = world.browser.join("NativeMessagingHosts").join("dev.phantab.bridge.json");
+    let verify = |id: &str| {
+        let host: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(host["allowed_origins"], json!([format!("chrome-extension://{id}/")]));
+        assert_eq!(phantab::install::drift(&world.runtime).unwrap(), Vec::<String>::new());
+    };
+    let store = include_str!("../../../extension/store-id.txt").trim();
+    world.run(&world.argv(&[])).unwrap();
+    verify(phantab::install::EXTENSION_ID);
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    verify(store);
+    world.run(&world.argv(&[])).unwrap();
+    verify(store);
+    world.run(&world.argv(&["--bridge-source", "unpacked"])).unwrap();
+    verify(phantab::install::EXTENSION_ID);
+}
+
 #[cfg(windows)]
 #[test]
 fn native_host_registration_restores_on_uninstall() {

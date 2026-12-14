@@ -100,7 +100,7 @@ async fn upgrade(svc: &Arc<Service>, mut req: Request<Incoming>) -> Res {
     let allowed = text(h, &header::UPGRADE) == Some(BRIDGE_UPGRADE)
         && svc.host_ok(h)
         && !origin
-        && req.uri() == "/bridge"
+        && req.uri() == svc.bridge_route
         && svc.bearer_ok(h)
         && !svc.stopping.load(Ordering::SeqCst);
     if !allowed {

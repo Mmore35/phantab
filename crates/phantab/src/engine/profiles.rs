@@ -147,8 +147,10 @@ impl Engine {
             let p = paths::profile_extension_dir_in(&self.setup.runtime, &o);
             (o, p)
         }));
+        let store = config.store_bridge();
         let recorded = config.extension_files_recorded == Some(true);
         move || match &dir {
+            Some(dir) if store => crate::store::check(dir, &which),
             Some(dir) => {
                 let allowed: Vec<Allowed<'_>> =
                     dirs.iter().map(|(folder, path)| Allowed { folder, extension_dir: path }).collect();
@@ -190,6 +192,11 @@ impl Engine {
             }
             if bridge.wait_connected_in(USUAL, Duration::from_secs(10)).await {
                 return Ok(());
+            }
+            if self.setup.config.store_bridge() {
+                return Err(EngineError(
+                    "Open the chosen Chrome profile and enable the Phantab Store extension.".to_owned(),
+                ));
             }
             return Err(EngineError(format!(
                 "{NOT_CONNECTED}{} (once). Headless tools do not inherit this login.",
