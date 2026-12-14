@@ -3,25 +3,26 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.12 (2026-12-14)
 
 ### Added
 - An opt-in desktop preview pairs the Chrome Web Store draft with one verified Chrome profile.
-  Existing installations keep their unpacked bridge unless the owner switches sources.
+  Existing installations keep their unpacked bridge unless the owner switches sources [110].
 - `browser_sign_in` accepts `passkeyOnly: true` to choose a saved passkey directly on a mixed
-  login page. The call cannot fall back to a password.
-- Windows Setup reopens as a control center with diagnostics, updates and optional Bitwarden setup.
-- Native Apple silicon Setup packages the existing Mac installer with profile selection and a first task.
-- Store draft tooling checks the assigned extension ID against the dashboard public key and local host.
+  login page. The call cannot fall back to a password [111].
+- Windows Setup reopens as a control center with diagnostics, updates and optional Bitwarden setup [106].
+- Native Apple silicon Setup packages the existing Mac installer with profile selection and a first task [106].
+- Store draft tooling checks the assigned extension ID against the dashboard public key and local host [106].
 
 ### Fixed
-- A link mentioning passkeys on a dashboard after sign-in no longer reports `asked-again`.
+- A link mentioning passkeys on a dashboard after sign-in no longer reports `asked-again` [111].
 - Hidden Windows tabs and isolated headless pages start with the native passkey picker off,
-  including before the first sign-in and after the saved key is removed.
+  including before the first sign-in and after the saved key is removed [111].
 - `browser_sign_in` presses an email step's own "Continue with email" button (and a password form's
   "Sign in with password"): it read "with" as another way in, like "Continue with Google" beside it,
   and stopped at `no-clear-submit` before the email was sent [109].
-- `browser_sign_in` now tells the agent how to hand the page back after a refusal, a human check or a code the saved login cannot supply.
+- `browser_sign_in` now tells the agent how to hand the page back after a refusal, a human check or a code
+  the saved login cannot supply [108].
 - A passkey sign-in whose page was answered by its password manager while phantab asked again no longer
   hands the page over as `asked-late`: the key stays armed and what the page shows next is the answer [107].
 - A client now waits up to 25 s for the browser service it starts, however its last run ended:
