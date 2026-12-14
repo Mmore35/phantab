@@ -11,6 +11,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Store draft tooling checks the assigned extension ID against the dashboard public key and local host.
 
 ### Fixed
+- `browser_sign_in` presses a sign-in's own "Continue with email" (or "Sign in with password") button: it
+  read "with" as another way in, like "Continue with Google" beside it, and stopped at
+  `no-clear-submit` before the email was sent [109].
 - `browser_sign_in` now tells the agent how to hand the page back after a refusal, a human check or a code the saved login cannot supply.
 - A passkey sign-in whose page was answered by its password manager while phantab asked again no longer
   hands the page over as `asked-late`: the key stays armed and what the page shows next is the answer [107].
