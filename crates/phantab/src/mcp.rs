@@ -1281,7 +1281,7 @@ const HUMAN_CHECK: &str = "Use browser_show so the owner can complete the human 
 const CODE_NOT_SAVED: &str = "The saved login cannot supply this code. browser_sign_in cannot read email. Use browser_show so the owner can enter the code. Do not guess or retry.";
 /// The `next` of a code step on a site the call opted in for (`passwordlessSite`, SR-97). phantab
 /// reads no mail: the code is the agent's to enter only where it may read the owner's mail.
-const EMAILED_CODE: &str = "The site emailed a sign-in code to the address. browser_sign_in cannot read email. If you may read the owner's mail for this sign-in, type the newest code from the site with browser_act and press the site's own button, keeping the code out of chat, logs and files; otherwise use browser_show so the owner can enter it. Do not guess or retry.";
+const EMAILED_CODE: &str = "This form accepts a sign-in code. browser_sign_in cannot read email or confirm what arrived. If you may read the owner's mail for this sign-in and the site sent a code, type the newest code from the site with browser_act and press the site's own button. Keep the code out of chat, logs and files. Otherwise use browser_show so the owner can finish sign-in. If the email contains only a link, ask the owner to open it. Do not guess or retry.";
 
 /// A screenshot's answer as MCP image content: its fields under `"type": "image"`.
 fn image_content(value: Value) -> Value {
@@ -2135,7 +2135,7 @@ mod tests {
             ),
             (
                 json!({ "status": "wall", "reason": "emailed-code" }),
-                "The site emailed a sign-in code to the address. browser_sign_in cannot read email. If you may read the owner's mail for this sign-in, type the newest code from the site with browser_act and press the site's own button, keeping the code out of chat, logs and files; otherwise use browser_show so the owner can enter it. Do not guess or retry.",
+                "This form accepts a sign-in code. browser_sign_in cannot read email or confirm what arrived. If you may read the owner's mail for this sign-in and the site sent a code, type the newest code from the site with browser_act and press the site's own button. Keep the code out of chat, logs and files. Otherwise use browser_show so the owner can finish sign-in. If the email contains only a link, ask the owner to open it. Do not guess or retry.",
             ),
         ] {
             let mut expected = answer.clone();
