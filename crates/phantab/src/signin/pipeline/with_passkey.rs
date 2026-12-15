@@ -43,6 +43,7 @@ use super::super::label::Outcome;
 use super::super::options::ms;
 use super::super::page::PASSKEY_CONTROL;
 use super::super::passkey;
+use super::super::passwordless;
 use super::super::provider::Answer;
 use super::super::seal::Request;
 use super::super::secret::{Passkey, Secret};
@@ -210,7 +211,9 @@ async fn with_control(
     }
     let held = r.account().filter(|(_, at)| at.elapsed() < HELD).map(|(key, _)| key);
     let account = args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned);
-    let request = Request { urls: vec![url], account, account_key: held.clone(), want: vec!["passkey"] };
+    // A key a typed address holds the page under is no vault's, and goes to none (SR-97).
+    let theirs = held.clone().filter(|h| !passwordless::ours(h));
+    let request = Request { urls: vec![url], account, account_key: theirs, want: vec!["passkey"] };
     let left = (start + ms(t.fill_by_ms)).saturating_duration_since(Instant::now());
     let source = source::open_for(
         host.provider().as_ref(),
@@ -219,6 +222,8 @@ async fn with_control(
     );
     // No passkey the provider would release, whatever the reason, leaves the wall the owner's.
     let (values, key) = match source.ask(&request, ms(t.provider_ms).min(left)).await {
+        // A vault's key never reads as one a typed address holds the page under (SR-97).
+        Answer::Ok { account_key, .. } if passwordless::ours(&account_key) => return Ok(Err("vault-failed")),
         Answer::Ok { values, account_key } => (values, account_key),
         Answer::Not(o) => return Ok(Err(vault_why(&o))),
     };

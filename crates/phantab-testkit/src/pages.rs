@@ -116,6 +116,7 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("sign-in/deep", include_str!("../fixtures/sign-in/deep.html")),
     ("sign-in/detaching", include_str!("../fixtures/sign-in/detaching.html")),
     ("sign-in/echo", include_str!("../fixtures/sign-in/echo.html")),
+    ("sign-in/emailcode", include_str!("../fixtures/sign-in/emailcode.html")),
     ("sign-in/echo-long", include_str!("../fixtures/sign-in/echo-long.html")),
     ("sign-in/forgot-password", include_str!("../fixtures/sign-in/forgot-password.html")),
     ("sign-in/form-button", include_str!("../fixtures/sign-in/form-button.html")),

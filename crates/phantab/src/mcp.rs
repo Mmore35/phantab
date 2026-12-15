@@ -134,8 +134,8 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "sign_in",
-            "Sign in to the site on this page with its saved login, with no secret ever shown to you. url in place of pageId opens the page first, as browser_open does with its defaults, so opening a sign-in page and signing in is one call; the result starts with the opened page's line. Sign-in only: refuses sign-up and paying forms. Returns a status and never a secret; call again per step (next-step). Never claims signed-in: after submitted or next-step the result ends with the page's snapshot, as browser_snapshot shows it. account picks one saved login, by its exact name or its username (the email the owner signs in with), when status is ambiguous. vault picks one of the owner's configured password managers by name; omit it to use them in the owner's order. For a direct passkey login use passkeyOnly true before clicking the passkey button. It never fills a password or switches to another method. Statuses: README.md of phantab.",
-            json!({ "pageId": s(), "url": s(), "account": s(), "vault": s(), "passkeyOnly": { "type": "boolean" } }),
+            "Sign in to the site on this page with its saved login, with no secret ever shown to you. url in place of pageId opens the page first, as browser_open does with its defaults, so opening a sign-in page and signing in is one call; the result starts with the opened page's line. Sign-in only: refuses sign-up and paying forms. Returns a status and never a secret; call again per step (next-step). Never claims signed-in: after submitted or next-step the result ends with the page's snapshot, as browser_snapshot shows it. account picks one saved login, by its exact name or its username (the email the owner signs in with), when status is ambiguous. vault picks one of the owner's configured password managers by name; omit it to use them in the owner's order. For a direct passkey login use passkeyOnly true before clicking the passkey button. It never fills a password or switches to another method. For a site that signs in with an emailed code and no password, where the owner authorized the address, give passwordlessSite (the site's host name, such as claude.ai) and account (that address): when the vault has no login for that address, it types it into that site's email step and presses its continue button; never a password, never a sign-up. Statuses: README.md of phantab.",
+            json!({ "pageId": s(), "url": s(), "account": s(), "vault": s(), "passkeyOnly": { "type": "boolean" }, "passwordlessSite": s() }),
             &[],
         ),
         (
@@ -1256,6 +1256,7 @@ fn sign_in_next(answer: &mut Value) {
         Some("wall") => match answer.get("reason").and_then(Value::as_str) {
             Some("captcha") => HUMAN_CHECK,
             Some("code-not-saved") => CODE_NOT_SAVED,
+            Some("emailed-code") => EMAILED_CODE,
             _ => return,
         },
         _ => return,
@@ -1278,6 +1279,9 @@ const AMBIGUOUS: &str = "More than one saved login fits this site. Call again wi
 const SIGN_IN_REFUSED: &str = "The page or saved login failed a safety check. Do not retry. Tell the owner and use browser_show for them to review the page. Only the owner can complete an email or human check here. browser_sign_in cannot read email.";
 const HUMAN_CHECK: &str = "Use browser_show so the owner can complete the human check. Do not retry sign-in.";
 const CODE_NOT_SAVED: &str = "The saved login cannot supply this code. browser_sign_in cannot read email. Use browser_show so the owner can enter the code. Do not guess or retry.";
+/// The `next` of a code step on a site the call opted in for (`passwordlessSite`, SR-97). phantab
+/// reads no mail: the code is the agent's to enter only where it may read the owner's mail.
+const EMAILED_CODE: &str = "The site emailed a sign-in code to the address. browser_sign_in cannot read email. If you may read the owner's mail for this sign-in, type the newest code from the site with browser_act and press the site's own button, keeping the code out of chat, logs and files; otherwise use browser_show so the owner can enter it. Do not guess or retry.";
 
 /// A screenshot's answer as MCP image content: its fields under `"type": "image"`.
 fn image_content(value: Value) -> Value {
@@ -2128,6 +2132,10 @@ mod tests {
             (
                 json!({ "status": "wall", "reason": "code-not-saved" }),
                 "The saved login cannot supply this code. browser_sign_in cannot read email. Use browser_show so the owner can enter the code. Do not guess or retry.",
+            ),
+            (
+                json!({ "status": "wall", "reason": "emailed-code" }),
+                "The site emailed a sign-in code to the address. browser_sign_in cannot read email. If you may read the owner's mail for this sign-in, type the newest code from the site with browser_act and press the site's own button, keeping the code out of chat, logs and files; otherwise use browser_show so the owner can enter it. Do not guess or retry.",
             ),
         ] {
             let mut expected = answer.clone();
