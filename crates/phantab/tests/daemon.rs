@@ -247,10 +247,18 @@ fn routes_headers_and_request_checks() {
             "protocol",
             "source",
             "pid",
-            "version"
+            "version",
+            "started",
+            "mcp",
+            "mcpSettling"
         ]
     );
     assert_eq!(status["pid"], json!(svc.endpoint.pid));
+    // SR-98: the heartbeat above, with no args as before 0.6.15, is one agent process of no version,
+    // listed without its client id.
+    let mcp = status["mcp"].as_array().unwrap();
+    assert_eq!((mcp.len(), &mcp[0]["version"]), (1, &Value::Null), "{status}");
+    assert!(!status.to_string().contains(&"x".repeat(150)), "{status}");
     assert_eq!(status["version"], json!(env!("CARGO_PKG_VERSION")));
     assert_eq!(svc.rpc("heartbeat", &json!({}), "test"), json!({ "result": { "ok": true } }));
     assert_eq!(svc.rpc("disconnect", &json!({}), "test"), json!({ "result": { "retainedForResume": true } }));
