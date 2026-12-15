@@ -156,12 +156,23 @@ A failed install puts your previous version back at once, with the same settings
 partway (a crash, a power cut), the next run puts it back first. Only one update runs at a time.
 `phantab update --health` waits up to 30 s for the running service to be the installed build, then up
 to 150 s more for every connected bridge while the service reloads it, and prints one JSON object:
-`state`, `reason`, and each Chrome profile's `bridgeUpdate` under `bridges`. A reloaded bridge counts
-only once its new worker connects and names the installed build.
+`state`, `reason`, each Chrome profile's `bridgeUpdate` under `bridges`, and every running piece under
+`pieces`, each with its own `state`. A reloaded bridge counts only once its new worker connects and
+names the installed build.
+
+- `pieces.service`: `{state, version, pid, started}`, `current` on the installed build, `stale` on
+  another, `notRunning` when none runs.
+- `pieces.bridges`: each Chrome profile's `bridgeUpdate`, as under `bridges`.
+- `pieces.mcp`: each agent's phantab process (one per open agent chat) that has checked in with the
+  service in the last 75 s: `{state, version, pid, started}`, `current` or `stale`. A process from
+  before 0.6.15 says no version and is `stale`. A stale one keeps working and changes no `state`;
+  `reason` counts them, and each takes the new build when its agent's client restarts it. Just after
+  the service starts, the check waits up to 35 s for the processes it already knows of to check in.
 
 | `state` | Meaning | Exit |
 |---|---|---|
-| `current` | The service and every connected bridge run the installed build, or no service runs (its next start is the new build). A profile with no Chrome open is checked when it next connects (`deferred`); one whose bridge has not connected in the 30 s after the service started is waited for first. | 0 |
+| `current` | The service and every connected bridge run the installed build. A profile with no Chrome open is checked when it next connects (`deferred`); one whose bridge has not connected in the 30 s after the service started is waited for first. | 0 |
+| `notRunning` | No service runs. Its next start is the installed build, but nothing running proves it yet. | 0 |
 | `pending` | A reload the service makes by itself has not happened yet: an agent page is open in that profile, the reload is under way, or its Chrome closed first. Run it again later. | 0 |
 | `error` | A service of another build, or a bridge that will not run the installed build without someone: the reload page did not open, the bridge did not reload or came back on old code, Developer mode is off or cannot be read, or its files are of another version. `reason` names the profile and says what to do. | 1 |
 

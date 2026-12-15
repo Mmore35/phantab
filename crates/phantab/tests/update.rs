@@ -686,7 +686,7 @@ fn a_running_service_hands_over_to_the_new_build() {
     assert!(service.wait_exit(Duration::from_secs(15)).is_some(), "the old service handed over and exited");
 }
 
-/// `--health` passes at once when the running service is the installed build.
+/// `--health` passes at once when the running service is the installed build, and lists it as a piece.
 #[test]
 fn health_passes_when_the_service_runs_the_installed_build() {
     let s = Setup::new();
@@ -699,6 +699,10 @@ fn health_passes_when_the_service_runs_the_installed_build() {
     let _service = s.rt.serve();
     let out = s.update_command(&["--health"], &s.path()).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["state"], "current", "{said}");
+    assert_eq!(said["pieces"]["service"]["state"], "current", "{said}");
+    assert_eq!(said["pieces"]["mcp"], json!([]), "no agent process here: {said}");
 }
 
 #[test]

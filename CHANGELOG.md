@@ -3,6 +3,14 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- `phantab update --health` names every running piece under `pieces`, each with its own state: the
+  service, each Chrome profile's bridge, and each agent's phantab process with the build it runs. An
+  agent process on an older build is named in `reason` without failing the check. No running service
+  is now its own state, `notRunning` (still exit 0), instead of `current`.
+
 ## 0.6.14 (2026-12-15)
 
 ### Added

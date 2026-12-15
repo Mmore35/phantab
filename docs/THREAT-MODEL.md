@@ -107,7 +107,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T21 | Responses cached, sniffed or framed. | SR-7 | L3 |
 | T22 | The viewer page is swapped on disk between requests. | SR-7 (embedded asset) | L1 |
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
-| T24 | A second session claims another session's client id (X7). | SR-26; rest is residual R4 | L3 |
+| T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
 | T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1, L4 |
 
@@ -1909,6 +1909,13 @@ they apply; these are its own.
   and `scripts/release.sh` refuses a binary holding the refusal's words, which only that feature
   compiles in. *L1 (`tests/install.rs`: a test build refuses, holds the words, and release.sh gates on
   them; `scripts/check.sh`; `scripts/release.sh`).*
+- **SR-98** The service's `status` lists the agent (MCP) processes it hears from (`service/pieces.rs`)
+  by build, pid and start only, never by client id: a client id names a session's pages (SR-26), and
+  `status` answers every token holder, so the list must not hand one agent another's id (T24). What a
+  heartbeat sends is checked (a version of 1 to 32 of `0-9 A-Z a-z . + -`, a pid that fits 32 bits),
+  the list keeps at most 64 processes and drops one unheard for 75 s, and `browser_status` leaves it
+  out of the agent's answer. *L1: `service/pieces.rs` and `service/mod.rs` tests, the status names no
+  client id; `mcp.rs` test, the agent's status has no list.*
 
 ## Residual risks
 

@@ -22,7 +22,8 @@
 //!
 //! `phantab update --health` waits up to 30 s for the running service to be the installed build, then
 //! up to 150 s more for a bridge the service is reloading to run it in every connected Chrome profile,
-//! and prints `{"state":"current"|"pending"|"error","reason","bridges"}`: see [`health`].
+//! and prints `{"state":"current"|"notRunning"|"pending"|"error","reason","bridges","pieces"}`, every
+//! running piece (service, bridges, agent processes) with its own state: see [`health`].
 
 mod release;
 
@@ -63,7 +64,8 @@ const RECORD: &str = "registration-v2.json";
 
 const USAGE: &str = "\
 Usage: phantab update            install the latest published release, handing pages over
-       phantab update --health   check that the running service and bridges are the installed build
+       phantab update --health   check that every running piece (service, bridges, agent processes)
+                                 is the installed build
 
 Needs the GitHub CLI (gh), signed in. Prints one JSON object; see docs/INSTALL-WINDOWS.md § Updating.
 ";
@@ -604,17 +606,23 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
     }
 }
 
-/// `phantab update --health`: prints one JSON object, `state` and `reason`, with each Chrome profile's
-/// `bridgeUpdate` under `bridges`, and says `reason` on stderr.
+/// `phantab update --health`: prints one JSON object, `state` and `reason`, with every running piece
+/// under `pieces` (the service, each Chrome profile's bridge, each agent process: [`pieces`]) and each
+/// profile's `bridgeUpdate` under `bridges` as well, and says `reason` on stderr.
 /// - `current` (exit 0): the running service runs the installed build, and so does every bridge connected
-///   to it: a bridge it was reloading counts only once its new worker's handshake names this code. Or no
-///   service runs: its next start runs the installed build, as every start is from the installed file. A
+///   to it: a bridge it was reloading counts only once its new worker's handshake names this code. A
 ///   profile with no Chrome open is checked when it next connects (`deferred` names it); one `connecting`
 ///   just after the service's start is asked about again until it connects or is closed.
+/// - `notRunning` (exit 0): no service runs. Its next start runs the installed build, as every start is
+///   from the installed file, but nothing running proves it: it is not `current`.
 /// - `pending` (exit 0): a bridge the service reloads by itself has not yet (an agent page is open in its
 ///   profile, or the reload is under way), or its Chrome closed before it did. Asking again later settles it.
 /// - `error` (exit 1): a service on another build after 30 s, or a bridge that will not run this code
 ///   without someone: a reload that failed, Developer mode off or unknown, old files.
+///
+/// An agent process on another build changes no state: it keeps working, and moves on when its client
+/// restarts it. `reason` names how many there are. Just after the service's start, the answer waits for
+/// every agent process to have checked in (`mcpSettling`, at most a heartbeat), so none is missed.
 #[allow(clippy::print_stdout)] // stdout is the result
 async fn health() -> i32 {
     let runtime = paths::runtime_dir();
@@ -633,16 +641,21 @@ async fn healthy(
     bridge_wait: Duration,
     poll: Duration,
 ) -> Value {
-    let answer = |state: &str, reason: String, bridges: Option<&Value>| {
-        let mut a = json!({ "state": state, "reason": reason, "version": installed });
-        if let Some(b) = bridges {
-            a["bridges"] = b.clone();
+    let answer = |state: &str, reason: String, status: Option<&Value>| {
+        let mut reason = reason;
+        let pieces = pieces(status, installed);
+        if let Some(older) = older_agents(&pieces, installed) {
+            reason = format!("{reason} {older}");
+        }
+        let mut a = json!({ "state": state, "reason": reason, "version": installed, "pieces": pieces });
+        if let Some(s) = status {
+            a["bridges"] = bridge_updates(s);
         }
         a
     };
     let mut status = match service_status(service, installed, wait, poll).await {
         Ok(status) => status,
-        Err((state, reason)) => return answer(state, reason, None),
+        Err((state, reason, status)) => return answer(state, reason, status.as_ref()),
     };
     let deadline = tokio::time::Instant::now() + bridge_wait;
     // The profiles seen running other code: each counts only once a handshake names this code.
@@ -671,82 +684,143 @@ async fn healthy(
             }
         }
         if !failed.is_empty() {
-            return answer("error", failed.join(" "), Some(&bridges));
+            return answer("error", failed.join(" "), Some(&status));
         }
-        if waiting.is_empty() && !(connecting && tokio::time::Instant::now() < deadline) {
+        // An agent process that called the service before its start may not have checked in yet.
+        let settling = status.get("mcpSettling").and_then(Value::as_bool).unwrap_or(false);
+        let early = tokio::time::Instant::now() < deadline;
+        if waiting.is_empty() && !((connecting || settling) && early) {
             if !gone.is_empty() {
                 let why = format!(
                     "{} Its Chrome closed before the bridge was reloaded; it is reloaded when it next connects.",
                     gone.join(" ")
                 );
-                return answer("pending", why, Some(&bridges));
+                return answer("pending", why, Some(&status));
             }
             let said = format!("The browser service and every connected bridge run {installed}.");
             if deferred.is_empty() {
-                return answer("current", said, Some(&bridges));
+                return answer("current", said, Some(&status));
             }
             let later = format!(
                 "{said} Chrome profile {} has no Chrome open: it is checked when it next connects.",
                 deferred.join(", ")
             );
-            let mut a = answer("current", later, Some(&bridges));
+            let mut a = answer("current", later, Some(&status));
             a["deferred"] = json!(deferred);
             return a;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return answer("pending", waiting.join(" "), Some(&bridges));
+        if !early {
+            return answer("pending", waiting.join(" "), Some(&status));
         }
         tokio::time::sleep(poll).await;
         status = match service.call("status").await {
             Ok(s) => s,
             Err(e) => {
-                return answer(
-                    "error",
+                let why = if waiting.is_empty() {
+                    format!("The browser service stopped answering just after its start ({e}).")
+                } else {
                     format!(
                         "The browser service stopped answering while a bridge reloaded ({e}). {}",
                         waiting.join(" ")
-                    ),
-                    Some(&bridges),
-                );
+                    )
+                };
+                return answer("error", why, Some(&status));
             }
         };
     }
 }
 
 /// The running service's status once it runs `installed`, within `wait`; else [`healthy`]'s state and
-/// reason: no service is `current`, another build an `error`.
+/// reason, with the last status: no service is `notRunning`, another build an `error`.
 async fn service_status(
     service: &impl Running,
     installed: &str,
     wait: Duration,
     poll: Duration,
-) -> std::result::Result<Value, (&'static str, String)> {
+) -> std::result::Result<Value, (&'static str, String, Option<Value>)> {
     let deadline = tokio::time::Instant::now() + wait;
     loop {
-        let running = match service.call("status").await {
+        let (running, last) = match service.call("status").await {
             Ok(status) => {
                 let v = status.get("version").and_then(Value::as_str).unwrap_or("an older build").to_owned();
                 if v == installed {
                     return Ok(status);
                 }
-                Some(v)
+                (Some(v), Some(status))
             }
-            Err(e) if service.answering().await => Some(format!("a build it cannot talk to ({e})")),
-            Err(_) => None,
+            Err(e) if service.answering().await => (Some(format!("a build it cannot talk to ({e})")), None),
+            Err(_) => (None, None),
         };
         if tokio::time::Instant::now() >= deadline {
             return Err(match running {
-                Some(v) => {
-                    ("error", format!("The browser service still runs {v}, not the installed {installed}."))
-                }
+                Some(v) => (
+                    "error",
+                    format!("The browser service still runs {v}, not the installed {installed}."),
+                    last,
+                ),
                 None => (
-                    "current",
+                    "notRunning",
                     format!("No browser service is running; its next start runs the installed {installed}."),
+                    None,
                 ),
             });
         }
         tokio::time::sleep(poll).await;
     }
+}
+
+/// Every running piece in a status, each with its own `state`:
+/// - `service`: `{state, version, pid, started}`, `current` on the installed build, `stale` on another,
+///   `notRunning` with no status;
+/// - `bridges`: each Chrome profile's `bridgeUpdate` by its folder, as [`bridge_updates`];
+/// - `mcp`: each agent process the service has heard from, `{state, version, pid, started}`, `current`
+///   on the installed build, else `stale` (`version` null: a build before 0.6.15, which does not say).
+fn pieces(status: Option<&Value>, installed: &str) -> Value {
+    let Some(status) = status else {
+        return json!({ "service": { "state": "notRunning" }, "bridges": {}, "mcp": [] });
+    };
+    let on = |v: Option<&str>| if v == Some(installed) { "current" } else { "stale" };
+    let version = status.get("version").and_then(Value::as_str);
+    let mcp: Vec<Value> = status
+        .get("mcp")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let v = p.get("version").and_then(Value::as_str);
+            json!({ "state": on(v), "version": v, "pid": p.get("pid"), "started": p.get("started") })
+        })
+        .collect();
+    json!({
+        "service": {
+            "state": on(version),
+            "version": version,
+            "pid": status.get("pid"),
+            "started": status.get("started"),
+        },
+        "bridges": bridge_updates(status),
+        "mcp": mcp,
+    })
+}
+
+/// The sentence `reason` gains when agent processes run another build than `installed`, if any do.
+fn older_agents(pieces: &Value, installed: &str) -> Option<String> {
+    let stale: Vec<&Value> = pieces["mcp"].as_array()?.iter().filter(|p| p["state"] == "stale").collect();
+    if stale.is_empty() {
+        return None;
+    }
+    let mut builds: Vec<&str> =
+        stale.iter().map(|p| p["version"].as_str().unwrap_or("a build before 0.6.15")).collect();
+    builds.sort_unstable();
+    builds.dedup();
+    let (count, them) = match stale.len() {
+        1 => ("1 agent connection runs".to_owned(), "it moves"),
+        n => (format!("{n} agent connections run"), "each moves"),
+    };
+    Some(format!(
+        "{count} {}, not the installed {installed}: {them} on when its client restarts it.",
+        builds.join(", ")
+    ))
 }
 
 /// Each profile's `bridgeUpdate` in a status, by its folder: the usual profile's under `profile` (its
@@ -851,20 +925,83 @@ mod tests {
         json!({ "state": update, "reason": format!("why {update}") })
     }
 
+    /// No service is its own state, never `current`: nothing running proves the installed build. Exit 0
+    /// all the same, as its next start runs it.
     #[test]
-    fn health_passes_with_no_service_and_fails_on_another_build() {
+    fn health_says_no_service_runs_and_fails_on_another_build() {
         let none = Fake { status: None, answering: false, ..Fake::running("") };
         let answer = health_of(&none);
-        assert_eq!(answer["state"], "current");
+        assert_eq!(answer["state"], "notRunning");
         assert!(answer["reason"].as_str().unwrap().starts_with("No browser service is running"));
-        let other = Fake::running("0.6.8");
         assert_eq!(
-            health_of(&other),
+            answer["pieces"],
+            json!({ "service": { "state": "notRunning" }, "bridges": {}, "mcp": [] })
+        );
+        assert!(answer.get("bridges").is_none(), "{answer}");
+        let other = Fake::running("0.6.8");
+        let answer = health_of(&other);
+        assert_eq!(answer["state"], "error");
+        assert_eq!(answer["reason"], "The browser service still runs 0.6.8, not the installed 0.7.0.");
+        assert_eq!(
+            answer["pieces"]["service"],
+            json!({ "state": "stale", "version": "0.6.8", "pid": null, "started": null })
+        );
+    }
+
+    /// Every running piece with its own state: the service, each profile's bridge, each agent process.
+    /// One on another build changes no state; the reason names it.
+    #[test]
+    fn health_lists_every_piece_and_names_agent_processes_on_another_build() {
+        let running = json!({
+            "version": "0.7.0", "pid": 7, "started": 1_000, "profile": "P",
+            "bridgeUpdate": { "state": "current", "code": "0.7.0" },
+            "mcp": [
+                { "version": "0.7.0", "pid": 11, "started": 900, "lastSeenMs": 3 },
+                { "version": "0.6.9", "pid": 12, "started": 800, "lastSeenMs": 4 },
+                { "version": null, "pid": null, "started": null, "lastSeenMs": 5 },
+            ],
+        });
+        let fake = Fake { status: Some(running), ..Fake::running("") };
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current", "{answer}");
+        assert_eq!(
+            answer["pieces"],
             json!({
-                "state": "error", "version": "0.7.0",
-                "reason": "The browser service still runs 0.6.8, not the installed 0.7.0.",
+                "service": { "state": "current", "version": "0.7.0", "pid": 7, "started": 1_000 },
+                "bridges": { "P": { "state": "current", "code": "0.7.0" } },
+                "mcp": [
+                    { "state": "current", "version": "0.7.0", "pid": 11, "started": 900 },
+                    { "state": "stale", "version": "0.6.9", "pid": 12, "started": 800 },
+                    { "state": "stale", "version": null, "pid": null, "started": null },
+                ],
             })
         );
+        assert_eq!(
+            answer["reason"],
+            "The browser service and every connected bridge run 0.7.0. 2 agent connections run 0.6.9, a build \
+             before 0.6.15, not the installed 0.7.0: each moves on when its client restarts it."
+        );
+        let one = json!({ "version": "0.7.0", "mcp": [{ "version": "0.6.9" }] });
+        let fake = Fake { status: Some(one), ..Fake::running("") };
+        let reason = health_of(&fake)["reason"].as_str().unwrap().to_owned();
+        assert!(reason.ends_with("1 agent connection runs 0.6.9, not the installed 0.7.0: it moves on when its client restarts it."), "{reason}");
+    }
+
+    /// Just after the service's start, the answer waits until every agent process has checked in.
+    #[test]
+    fn health_waits_for_every_agent_process_to_check_in_after_a_start() {
+        let fake = Fake::running("0.7.0");
+        let settling = json!({ "version": "0.7.0", "mcpSettling": true, "mcp": [] });
+        let heard =
+            json!({ "version": "0.7.0", "mcpSettling": false, "mcp": [{ "version": "0.7.0", "pid": 9 }] });
+        fake.first.lock().unwrap().extend([settling.clone(), settling, heard]);
+        let answer = health_of(&fake);
+        assert_eq!(fake.calls.lock().unwrap().len(), 3, "it asked again until none was unheard");
+        assert_eq!(answer["pieces"]["mcp"][0]["pid"], 9, "{answer}");
+        // Bounded by the bridge wait: a client that never beats does not hold it.
+        let fake =
+            Fake { status: Some(json!({ "version": "0.7.0", "mcpSettling": true })), ..Fake::running("") };
+        assert_eq!(health_of(&fake)["state"], "current");
     }
 
     #[test]

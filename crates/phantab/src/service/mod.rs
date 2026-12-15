@@ -7,6 +7,7 @@
 //! through axum's routing and extractors.
 
 mod http;
+mod pieces;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -166,6 +167,8 @@ async fn serve() -> anyhow::Result<()> {
         bridge,
         serializer,
         clients: Mutex::default(),
+        mcp: Mutex::default(),
+        started: crate::util::unix_ms(),
         stopping: AtomicBool::new(false),
         handing_over: AtomicBool::new(false),
         source,
@@ -340,6 +343,11 @@ struct Service {
     bridge: Arc<Bridge>,
     serializer: Serializer,
     clients: Mutex<HashMap<String, Instant>>,
+    /// The agent (MCP) processes heard from, by their heartbeats: `status`'s `mcp` (SR-98).
+    mcp: Mutex<pieces::McpProcesses>,
+    /// When this service started, in Unix ms: `status`'s `started`, so the health check knows whether
+    /// every agent process has had a heartbeat's time to check in.
+    started: u64,
     stopping: AtomicBool,
     /// From a `handover`'s start: calls are answered [`engine_api::HANDING_OVER`].
     handing_over: AtomicBool,
@@ -392,6 +400,15 @@ impl Service {
         m.insert("pid".into(), json!(std::process::id()));
         // The build that runs, so a client of a newer build can tell the service predates it (`serviceStale`).
         m.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
+        m.insert("started".into(), json!(self.started));
+        // Each agent process's build, never its client id (SR-98).
+        {
+            let mut mcp = lock(&self.mcp);
+            m.insert("mcp".into(), mcp.listed(Instant::now()));
+            let age = Duration::from_millis(crate::util::unix_ms().saturating_sub(self.started));
+            let settling = mcp.settling(age, lock(&self.clients).keys().map(String::as_str));
+            m.insert("mcpSettling".into(), json!(settling));
+        }
         // Absent when it is not set up, so a status without it reads as before.
         match &self.remote {
             RemoteState::Off => {}
@@ -421,8 +438,14 @@ impl Service {
             let work = async move {
                 match method {
                     Method::Status => Ok(svc.status()),
-                    Method::Heartbeat => Ok(json!({ "ok": true })),
-                    Method::Disconnect => Ok(json!({ "retainedForResume": true })),
+                    Method::Heartbeat => {
+                        lock(&svc.mcp).heard(&client, &args, Instant::now());
+                        Ok(json!({ "ok": true }))
+                    }
+                    Method::Disconnect => {
+                        lock(&svc.mcp).gone(&client, &args);
+                        Ok(json!({ "retainedForResume": true }))
+                    }
                     Method::Release => svc.engine.release(&client).await,
                     Method::Shutdown => svc.shutdown(),
                     Method::Handover => svc.handover().await,
@@ -840,6 +863,8 @@ mod tests {
             bridge: Arc::new(Bridge::new()),
             serializer: Serializer::default(),
             clients: Mutex::default(),
+            mcp: Mutex::default(),
+            started: 1_000,
             stopping: AtomicBool::new(false),
             handing_over: AtomicBool::new(false),
             source: String::new(),
@@ -981,5 +1006,31 @@ mod tests {
             (waited - http::BODY_TIMEOUT.as_secs_f64()).abs() < 1.0,
             "a stalled body was held {waited} s"
         );
+    }
+
+    /// SR-98: a heartbeat lists its agent process in `status`, by build, pid and start, never by its
+    /// client id; its `disconnect` takes it off, and the service names its own start.
+    #[tokio::test]
+    async fn status_lists_each_agent_process_by_its_build_and_never_its_client() {
+        let svc = idle_service("t");
+        let client = "session:0f1e2d3c-secret".to_owned();
+        let beat = json!({ "version": "0.6.15", "pid": 4242, "started": 1_700 });
+        svc.dispatch(Method::Heartbeat, beat, client.clone()).await.unwrap();
+        // One from before 0.6.15 sends nothing and is listed with no version.
+        svc.dispatch(Method::Heartbeat, json!({}), "session:older".into()).await.unwrap();
+        let status = svc.dispatch(Method::Status, json!({}), "cli:x".into()).await.unwrap();
+        assert_eq!(status["started"], 1_000);
+        let mcp = status["mcp"].as_array().unwrap();
+        assert_eq!(mcp.len(), 2, "{status}");
+        assert_eq!(
+            (&mcp[0]["version"], &mcp[0]["pid"], &mcp[0]["started"]),
+            (&json!("0.6.15"), &json!(4242), &json!(1_700))
+        );
+        assert_eq!(mcp[1]["version"], Value::Null);
+        assert!(!status.to_string().contains("session:"), "{status}");
+
+        svc.dispatch(Method::Disconnect, json!({}), client).await.unwrap();
+        let status = svc.dispatch(Method::Status, json!({}), "cli:x".into()).await.unwrap();
+        assert_eq!(status["mcp"].as_array().unwrap().len(), 1, "{status}");
     }
 }
