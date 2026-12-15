@@ -583,8 +583,9 @@ phantab types the address and presses the site's own continue button, as it does
 username, and answers as after any first step (`next-step`). The page remembers it typed the address
 for ten minutes, so the next call needs only `pageId`: on that site's code step it answers `wall` /
 `emailed-code` without asking the vault, once; a later code step (an authenticator's), or one on
-another site, is the vault's. phantab reads no mail, so the agent types the code itself only where it
-may read the owner's mail for this sign-in, else the owner does. It never types a password, never
+another site, is asked of the vault with no held account, and a login it gives there is `refused`
+while the address holds the page. phantab reads no mail, so the agent types the code itself only where
+it may read the owner's mail for this sign-in, else the owner does. It never types a password, never
 signs up, and never passes a human check; every other rule of a sign-in (HTTPS, a form that sends
 elsewhere, `stopped`) holds. A site named `localhost` or by an IPv4 address covers every port on that
 machine: use those for a test.

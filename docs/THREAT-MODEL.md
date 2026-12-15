@@ -1516,8 +1516,9 @@ its anchored words and a test where it must not fire.
   through and the key's marks in `signin/passwordless.rs`; L4: the real-Chrome lane types the address
   on the fixture's e-mail step, answers `emailed-code` once on its code step to a call naming the page
   alone with no vault asked, then asks the vault with no held key; answers another site's code step in
-  the same tab as the vault does; refuses a vault key that reads as the address's; and types nothing
-  on another site, a password form, a code step it did not reach or without the opt-in.*
+  the same tab as the vault does; refuses a vault key that reads as the address's on the fill path
+  (the passkey path's `vault-failed` has no case of its own); and types nothing on another site, a
+  password form, a code step it did not reach or without the opt-in.*
 
 ### Sign-up
 `browser_sign_up` (T90). The sign-in's requirements (SR-38 to SR-47) hold for it where

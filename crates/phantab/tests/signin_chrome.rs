@@ -387,6 +387,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         r.wait_loaded("/sign-in/code").await;
         assert_eq!(cx.sign_on(&cx.lane, &r, json!({})).await, status("none"));
         assert_eq!(cx.requests().len(), 2, "the vault was not asked");
+        assert_eq!(cx.requests()[1]["want"], json!(["code"]));
         assert_eq!(cx.requests()[1]["accountKey"], Value::Null, "the address's key went to a vault");
         cx.lane.close(&r).await;
     });
