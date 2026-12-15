@@ -3354,6 +3354,7 @@ async fn a_handed_over_page_keeps_its_id_in_the_next_service() {
     let file = f.dir.path().join(handover::FILE);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains(&r.id) && !text.contains("token"), "{text}");
+    assert!(text.contains(r#""format":1"#) && !text.contains("held"), "nothing held reads as before: {text}");
     let late = PageService::call(f.engine.as_ref(), EngineMethod::Pages, json!({}), "a").await;
     assert_eq!(err(late), crate::engine_api::HANDING_OVER);
 
@@ -3391,7 +3392,8 @@ fn the_extension_ships_the_crate_s_version() {
 #[tokio::test]
 async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
     use phantab_window::WindowControl as _;
-    const SHOP: &str = "https://shop.example/admin";
+    // Where the owner went since the hand-off: theirs, never the agent's to read.
+    const OWNERS: &str = "https://bank.example/callback?code=zq-owner-zq";
     let (f, _ext) = connected(Recording::new().with_window("held", NativeHandle(7))).await;
     let agent = rec(&f.engine, "a", FIXTURE, hidden(11)).await;
     let held =
@@ -3415,10 +3417,11 @@ async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
     assert_eq!(saved["format"], json!(2));
     let held_flags: Vec<Value> =
         saved["records"].as_array().unwrap().iter().map(|r| r["held"].clone()).collect();
-    assert!(held_flags.contains(&json!({ "handback": true })), "{saved}");
+    assert!(held_flags.contains(&json!({ "handback": true, "url": "https://fixture.invalid/" })), "{saved}");
     assert!(held_flags.contains(&Value::Null), "{saved}");
 
-    let next = fixture(Recording::new().with_window("held", NativeHandle(7)));
+    // One writer per site here, so the held page's lease shows.
+    let next = fixture_exclusive(Recording::new().with_window("held", NativeHandle(7)));
     std::fs::copy(&file, next.dir.path().join(handover::FILE)).unwrap();
     next.engine.take_handover();
     let ext2 = Ext::connect_handled(
@@ -3429,7 +3432,7 @@ async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
         "test",
         Some(Box::new(|op, args| {
             (op == "tab" && args["tabId"] == json!(5))
-                .then(|| Ok(json!({ "tabId": 5, "windowId": 3, "title": "Admin", "url": SHOP })))
+                .then(|| Ok(json!({ "tabId": 5, "windowId": 3, "title": "Admin", "url": OWNERS })))
         })),
     )
     .await;
@@ -3439,14 +3442,27 @@ async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
         let s = back.lock();
         assert!(s.paused && s.handed && s.handback && s.shown_once, "still the owner's");
         assert!(s.link.is_none() && s.detached.is_some(), "no debugger");
-        assert_eq!(s.page.url(), SHOP);
+        assert_eq!(
+            s.page.url(),
+            "https://fixture.invalid/",
+            "the address at the hand-off, not the tab's now"
+        );
     }
+    assert!(next.engine.st().origins.iter().any(|(_, ids)| ids.contains(&held.id)), "it holds its site");
     let attached = |tab: i64| ext2.calls().iter().any(|(op, a)| op == "attach" && a["tabId"] == json!(tab));
     assert!(attached(11), "the agent's page is attached");
     assert!(!attached(5), "the owner's page is not");
     assert!(next.engine.find(&agent.id).is_some());
     let pages = next.engine.pages("b");
     assert_eq!(pages[0]["paused"], json!(true), "{pages:?}");
+    assert!(!format!("{pages:?}").contains("zq-owner"), "{pages:?}");
+    // Every read is refused, and none reaches the tab.
+    let before = ext2.calls().len();
+    let snap =
+        PageService::call(next.engine.as_ref(), EngineMethod::Snapshot, json!({ "pageId": held.id }), "b")
+            .await;
+    assert!(err(snap).contains("with the owner"));
+    assert!(ext2.calls()[before..].iter().all(|(_, a)| a["tabId"] != json!(5)), "{:?}", ext2.calls());
 
     // The hand-back attaches it again, as the going service would have.
     next.engine.hand_back(&back, false).await.unwrap();
@@ -3455,15 +3471,16 @@ async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
     assert!(!s.paused && !s.handed && s.link.is_some() && s.detached.is_none(), "the agent's again");
 }
 
-/// A tab its owner closed while no service was linked is not taken back; the rest of the handover goes on.
+/// A tab its owner closed while no service was linked is not taken back; the rest of the handover goes on,
+/// and a tab closed afterwards ends its carried record.
 #[tokio::test]
 async fn a_held_page_whose_tab_closed_in_the_gap_is_not_taken_back() {
     let (f, _ext) = connected(Recording::new().with_strategy(HideStrategy::None)).await;
-    let held =
-        rec(&f.engine, "b", FIXTURE, Fields { mode: "shared".into(), tab_id: Some(5), ..Fields::default() })
-            .await;
-    {
-        let mut s = held.lock();
+    let shared = |tab| Fields { mode: "shared".into(), tab_id: Some(tab), ..Fields::default() };
+    let held = rec(&f.engine, "b", FIXTURE, shared(5)).await;
+    let kept = rec(&f.engine, "b", FIXTURE, shared(6)).await;
+    for r in [&held, &kept] {
+        let mut s = r.lock();
         s.paused = true;
         s.handed = true;
     }
@@ -3477,13 +3494,19 @@ async fn a_held_page_whose_tab_closed_in_the_gap_is_not_taken_back() {
         "1.0.0",
         Some(env!("CARGO_PKG_VERSION")),
         "test",
-        Some(Box::new(|op, _| (op == "tab").then(|| Err("No tab with id: 5.".to_owned())))),
+        Some(Box::new(|op, args| {
+            (op == "tab" && args["tabId"] == json!(5)).then(|| Err("No tab with id: 5.".to_owned()))
+        })),
     )
     .await;
     tokio::time::timeout(Duration::from_secs(5), next.engine.restored()).await.expect("restored in time");
     assert!(next.engine.find(&held.id).is_none());
+    assert!(next.engine.find(&kept.id).is_some());
     assert!(ext2.ops().iter().any(|op| op == "handoverDone"), "{:?}", ext2.ops());
     assert!(!ext2.ops().iter().any(|op| op == "attach"), "{:?}", ext2.ops());
+    // A tab the owner closes later ends its carried record, as any.
+    ext2.send(json!({ "event": "removed", "tabId": 6 }));
+    assert!(until_true(Duration::from_secs(2), || next.engine.find(&kept.id).is_none()).await);
 }
 
 /// A hand-off's wake watch reads through this service's link and wakes its waiter: neither crosses, so

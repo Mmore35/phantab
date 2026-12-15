@@ -7,8 +7,7 @@
 //! call in flight, or a secret a site showed back while pages remain (redaction keeps the value itself,
 //! which is never written down). A page handed to its owner with the debugger detached (THREAT-MODEL
 //! SR-69) is carried: the next service holds it for them, unattached, until they give it back. Otherwise
-//! it closes its spare
-//! window, tells each linked profile's extension that the link's drop is a handover, and writes
+//! it closes its spare window, tells each linked profile's extension that the link's drop is a handover, and writes
 //! `handover.json` in the runtime folder: each record's ID, owner, tab, window and flags, the tab marks
 //! (THREAT-MODEL SR-90) and how long ago each client was last seen. No token, no page content. The
 //! service then exits without closing its pages, and the extension keeps their tabs attached and their
@@ -92,10 +91,14 @@ pub(crate) struct SavedRec {
 }
 
 /// A record its owner holds, as handed over.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Held {
     /// The owner already said they are done (`r.handback`); the agent's resume is still to come.
     handback: bool,
+    /// The address the page had when it was handed to the owner, which is all the going service knew of
+    /// it: where the owner went since is theirs (SR-69), so the next service never asks the tab for it.
+    #[serde(default)]
+    url: String,
 }
 
 /// What the next service has yet to take back.
@@ -272,7 +275,7 @@ impl Engine {
                     native: s.native.map(|h| h.0),
                     shown_once: s.shown_once,
                     orphaned: s.orphaned,
-                    held: held(&s).then_some(Held { handback: s.handback }),
+                    held: held(&s).then(|| Held { handback: s.handback, url: s.page.url() }),
                 })
             })
             .collect();
@@ -388,7 +391,7 @@ impl Engine {
     }
 
     async fn restore_one(&self, profile: &Profile, s: SavedRec) -> EngineResult<()> {
-        if let Some(held) = s.held {
+        if let Some(held) = s.held.clone() {
             return self.restore_held(profile, s, held).await;
         }
         let linked = self.page_for(profile, s.tab_id, s.workspace).await?;
@@ -441,14 +444,15 @@ impl Engine {
 
     /// A page its owner holds, taken back as they have it: no debugger, paused, handed (SR-69). Their
     /// hand-back re-attaches it (`hand_back`), as the going service would have. A tab they closed while no
-    /// service was linked is not taken back.
+    /// service was linked is not taken back. The page keeps the address it had at the hand-off, and its
+    /// site lease under `siteLock: exclusive`, as on the going service.
     async fn restore_held(&self, profile: &Profile, s: SavedRec, held: Held) -> EngineResult<()> {
-        let tab = self.bridge().op_in(profile, "tab", json!({ "tabId": s.tab_id })).await?;
-        let url = tab.get("url").and_then(Value::as_str).unwrap_or_default();
+        // Only whether the tab is there: its address now is the owner's to know.
+        self.bridge().op_in(profile, "tab", json!({ "tabId": s.tab_id })).await?;
         let r = Arc::new(Rec::new(
             s.id,
             self.me.clone(),
-            Page::unattached(url, PageOptions::default()),
+            Page::unattached(&held.url, PageOptions::default()),
             s.owner,
             Fields {
                 profile: profile.clone(),
@@ -478,7 +482,11 @@ impl Engine {
             });
         }
         // No watch: the page has no session to end. A tab closed from here on ends the record as any does.
-        self.st().records.push(r);
+        self.st().records.push(Arc::clone(&r));
+        // A page handed to its owner holds its site (GUARDRAILS), as `show` locked it on the going service.
+        if let Err(e) = self.lock_site(&r, None) {
+            tracing::warn!(page = %r.id, error = %e.0, "handover: a held page's site lease was not taken back");
+        }
         Ok(())
     }
 

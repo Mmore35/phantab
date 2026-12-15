@@ -86,8 +86,9 @@ table from it, and on each profile's link adopts that profile's pages: the exten
 tab a fresh debugger session (the old one has the old service's domains enabled and scripts registered),
 and the service rebuilds each record with its old ID, keeps a hidden window rendering and re-hides it.
 A page its owner holds is not attached: the service asks the extension for its tab (one closed in the
-gap is not taken back) and keeps the record paused and handed, with no debugger, until the owner's
-hand-back attaches it, as the old service would have. A file with such a record is format 2, which a
+gap is not taken back) and keeps the record paused and handed, with no debugger, its address the one it
+had at the hand-off (never the tab's now) and its site lease, until the owner's hand-back attaches it,
+as the old service would have. A file with such a record is format 2, which a
 service from before does not read: it takes nothing, and the owner's tab stays theirs. It then sends
 `handoverDone`, and the extension cleans up
 whatever was not taken back, as after any dropped link. A call that arrives meanwhile waits for that, up

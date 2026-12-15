@@ -356,8 +356,9 @@ its anchored words and a test where it must not fire.
   credential. A handover is refused while a sign-in, sign-up or verification hand-off is on a page, an
   owner holds a page the debugger is still attached to, a hand-off's wake watch runs, or a sign-in left
   a secret's echo while pages remain, since redacting it needs the value. A page handed to its owner
-  with no debugger (SR-69) is marked held in the file, which then is format 2: the next service attaches
-  nothing to it and keeps it with the owner, and a service from before takes nothing from that file. The
+  with no debugger (SR-69) is marked held in the file, with the address it had at the hand-off, which
+  then is format 2: the next service attaches nothing to it, never reads where the owner has gone since,
+  and keeps it with the owner, and a service from before takes nothing from that file. The
   next service reads the file once and deletes it; it takes only a file of a format it reads under
   two minutes old and not from the future, and only record IDs that are phantab's UUIDs. Only the owner
   can write the runtime dir (SR-10), so a file there was written by someone who could already run
