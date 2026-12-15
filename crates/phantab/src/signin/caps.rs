@@ -15,7 +15,9 @@ impl Caps {
     pub(crate) const TOTP: Caps = Caps(1 << 1);
     /// Save a new login made at sign-up.
     pub(crate) const CREATE: Caps = Caps(1 << 2);
-    /// Change a saved login. Declared; nothing asks for it yet.
+    /// Change a saved login: `browser_save_authenticator` puts a site's setup key in its one-time-code
+    /// field (THREAT-MODEL SR-99). Only the built-in Bitwarden source does; a command provider may not
+    /// declare it yet.
     pub(crate) const UPDATE: Caps = Caps(1 << 3);
     /// Hand a passkey's private key to phantab's virtual authenticator (THREAT-MODEL SR-93). Only the
     /// built-in Bitwarden source answers it; a command provider may not declare it yet.

@@ -26,6 +26,7 @@ use super::provider::{Answer, ask_command, command_parts, create_command, has_pr
 use super::runner::{PinList, parse_pin};
 use super::seal::Request;
 use super::secret::Secret;
+use super::setup_key::SetupKey;
 
 /// One way to answer "which saved login, and its values" for a sign-in.
 #[async_trait]
@@ -47,6 +48,25 @@ pub(crate) trait CredentialSource: Send + Sync {
     async fn create(&self, _request: &CreateRequest, _budget: Duration) -> Created {
         Created::Not(Outcome::of("no-provider-create"))
     }
+
+    /// `browser_save_authenticator`: puts the page's setup key in the one-time-code field of the login a
+    /// sign-in there would use, and reads it back. `saved` when the vault now holds it, or held it
+    /// already; `key-exists` when the login holds another key and `request.replace` is not set. Only a
+    /// source with [`Caps::UPDATE`] does it: any other answers `no-provider-update` and starts nothing.
+    async fn save_key(&self, _request: &SaveKeyRequest, _budget: Duration) -> Outcome {
+        Outcome::of("no-provider-update")
+    }
+}
+
+/// What `browser_save_authenticator` asks its source: which login, and the key to keep in it.
+#[derive(Debug)]
+pub(crate) struct SaveKeyRequest {
+    /// The login, chosen exactly as a sign-in on the page chooses it. Its `want` is empty: nothing of the
+    /// login is answered.
+    pub(crate) login: Request,
+    pub(crate) key: SetupKey,
+    /// Put the key over another one the login already holds, which is kept in a hidden field.
+    pub(crate) replace: bool,
 }
 
 /// What a sign-up asks its source: where, for whom, the item's name, and the password's rules.
@@ -142,6 +162,10 @@ impl CredentialSource for Misconfigured {
 
     async fn create(&self, _request: &CreateRequest, _budget: Duration) -> Created {
         Created::Not(Outcome::of("provider-failed"))
+    }
+
+    async fn save_key(&self, _request: &SaveKeyRequest, _budget: Duration) -> Outcome {
+        Outcome::of("provider-failed")
     }
 }
 
@@ -632,6 +656,32 @@ pub async fn providers_create_for_test(
     }
 }
 
+/// Test builds only: one source, or a `signInProviders` list, saves the setup key of an `otpauth://` link
+/// through the one opener. The label it answers.
+#[cfg(feature = "test-seams")]
+pub async fn providers_save_key_for_test(
+    call: &ProvidersCall<'_>,
+    url: &str,
+    account: Option<&str>,
+    link: &str,
+    replace: bool,
+) -> Value {
+    let ProvidersCall { config, bitwarden_dir, vault, session, ms } = *call;
+    let store = Box::new(super::bitwarden::vault::MemoryVault::holding(session));
+    let source = open_with(Some(config), bitwarden_dir, vault, store);
+    let Ok(key) = SetupKey::read(link) else {
+        return super::label::label_save_key(&Outcome::FAILED);
+    };
+    let login = Request {
+        urls: vec![url.to_owned()],
+        account: account.map(str::to_owned),
+        account_key: None,
+        want: Vec::new(),
+    };
+    let request = SaveKeyRequest { login, key, replace };
+    super::label::label_save_key(&source.save_key(&request, Duration::from_millis(ms)).await)
+}
+
 /// Test builds only: a sign-up source held in memory, for the fake-page and Chrome tests (never a real
 /// vault). It answers only counts and yes or no about what it saved, so a test compares a value inside
 /// itself and never prints one.
@@ -640,6 +690,8 @@ pub struct MemorySource {
     entries: std::sync::Mutex<Vec<(String, String, String, Secret)>>,
     refuse: Option<&'static str>,
     creates: std::sync::atomic::AtomicUsize,
+    /// What each `browser_save_authenticator` saved, as the vault would hold it.
+    keys: std::sync::Mutex<Vec<Secret>>,
 }
 
 #[cfg(feature = "test-seams")]
@@ -652,7 +704,12 @@ impl std::fmt::Debug for MemorySource {
 #[cfg(feature = "test-seams")]
 impl Default for MemorySource {
     fn default() -> Self {
-        MemorySource { entries: std::sync::Mutex::default(), refuse: None, creates: 0.into() }
+        MemorySource {
+            entries: std::sync::Mutex::default(),
+            refuse: None,
+            creates: 0.into(),
+            keys: std::sync::Mutex::default(),
+        }
     }
 }
 
@@ -701,6 +758,16 @@ impl MemorySource {
         crate::util::lock(&self.entries).iter().map(|(_, _, n, _)| n.clone()).collect()
     }
 
+    /// Whether `value` is the one setup key it was asked to save.
+    pub fn key_matches(&self, value: &str) -> bool {
+        matches!(crate::util::lock(&self.keys).as_slice(), [one] if one.matches(value))
+    }
+
+    /// How many setup keys it was asked to save.
+    pub fn keys(&self) -> usize {
+        crate::util::lock(&self.keys).len()
+    }
+
     /// How many creates it was asked.
     pub fn creates(&self) -> usize {
         self.creates.load(std::sync::atomic::Ordering::SeqCst)
@@ -712,6 +779,14 @@ impl MemorySource {
 impl CredentialSource for MemorySource {
     async fn ask(&self, _request: &Request, _budget: Duration) -> Answer {
         Answer::Not(Outcome::of("none"))
+    }
+
+    async fn save_key(&self, request: &SaveKeyRequest, _budget: Duration) -> Outcome {
+        if let Some(status) = self.refuse {
+            return Outcome::of(status);
+        }
+        crate::util::lock(&self.keys).push(request.key.to_save());
+        Outcome::of("saved")
     }
 
     async fn create(&self, request: &CreateRequest, _budget: Duration) -> Created {
@@ -792,6 +867,29 @@ mod tests {
         let wrong = json!({"source": "nope"});
         let answer = open(Some(&wrong), dir.path()).create(&request, Duration::from_secs(5)).await;
         assert!(matches!(answer, Created::Not(o) if o == Outcome::of("provider-failed")));
+    }
+
+    #[tokio::test]
+    async fn only_bitwarden_saves_an_authenticator_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = SaveKeyRequest {
+            login: Request {
+                urls: vec!["https://a.test/".into()],
+                account: None,
+                account_key: None,
+                want: Vec::new(),
+            },
+            key: SetupKey::read("otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ").unwrap(),
+            replace: true,
+        };
+        // As above: the command would fail the test's way if it ran.
+        let command = json!({"command": [dir.path().join("never-run").to_string_lossy()]});
+        for (config, answer) in
+            [(command, "no-provider-update"), (json!({"source": "nope"}), "provider-failed")]
+        {
+            let source = open(Some(&config), dir.path());
+            assert_eq!(source.save_key(&request, Duration::from_secs(5)).await, Outcome::of(answer));
+        }
     }
 
     #[tokio::test]

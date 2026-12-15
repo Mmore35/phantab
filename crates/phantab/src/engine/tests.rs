@@ -3278,6 +3278,16 @@ async fn a_script_marks_its_tab_until_it_closes_and_a_fill_marks_its_document() 
         err(crate::signin::sign_up(e.as_ref(), "a", &sign_up).await),
         marks::scripted_refused("sign-up")
     );
+    // A key a script may have drawn is not the site's, so it is not saved.
+    assert_eq!(
+        err(crate::signin::save_authenticator(e.as_ref(), "a", &sign_in).await),
+        marks::scripted_refused("authenticator setup")
+    );
+    let elsewhere = json!({ "pageId": other.id });
+    assert_eq!(
+        crate::signin::save_authenticator(e.as_ref(), "a", &elsewhere).await.unwrap()["status"],
+        json!("no-provider")
+    );
     // Even with arguments sign-up would refuse: the page is the first thing it looks at.
     let bad = json!({ "pageId": r.id });
     assert_eq!(err(crate::signin::sign_up(e.as_ref(), "a", &bad).await), marks::scripted_refused("sign-up"));

@@ -143,6 +143,29 @@ call's deadline as a sign-in is:
 A fill that fails after the save leaves the login saved: the next call with the same username answers
 `existing` and fills it.
 
+## Authenticator keys
+
+`browser_save_authenticator` (THREAT-MODEL SR-99) puts a site's authenticator key in the login's
+one-time-code field, where step 10 of § One call reads it. `BitwardenSource::keep`
+(`crates/phantab/src/signin/bitwarden/key.rs`), within the call's deadline:
+
+1. Steps 1 to 8 of § One call choose the login: the same matching, sites, ask-first and reprompt rules
+   and the same answers.
+2. A login an organization shares with its password hidden is `refused`: the CLI prints a hidden key as
+   null, so one may be there.
+3. The field holds this key already: `saved`, and nothing is written. It holds another: `key-exists`,
+   unless the call said `replace`; then the old value goes to a hidden custom field of the login, named
+   "Earlier authenticator key".
+4. `bw edit item <id>`, the whole login as base64 JSON on the child's stdin, as a sign-up writes it. The
+   rest of the login, saved passkeys included, goes back as it came.
+5. `bw get item <id>`: only a login that now holds the key is `saved`; anything else is
+   `provider-failed`.
+6. `bw sync`, best effort.
+
+A key with the usual settings (SHA-1, 6 digits, 30 seconds) is saved as its plain text, any other as an
+`otpauth://` link with its settings. Saving works on every plan. `bw get totp` may need Bitwarden's paid
+plan; without it the next sign-in still answers `wall`/`code-not-saved`.
+
 ## Matching
 
 `crates/phantab/src/signin/bitwarden/matching.rs`. Each saved URI is compared by its own match setting,
@@ -574,6 +597,7 @@ changed phantab's environment (§ Running bw).
 | Base domain uses the Public Suffix List with private domains; `localhost` and IP addresses compare whole; `google.com` never fits `script.google.com`; starts with and exact compare strings | `libs/common/src/vault/models/view/login-uri.view.ts`, `libs/common/src/platform/misc/utils.ts` | the same, plus the tightenings in § Matching |
 | `sync` prints "Syncing complete." or fails with "Syncing failed: ..." | `vault/sync.command.ts` | the exit status only; a failure answers from the local copy |
 | `get totp <id>` prints the code; it can fail (no key, premium required) | `commands/get.command.ts` | a failure is `code-not-saved`; the code must be 4 to 10 letters or digits |
+| `edit item <id>` takes the whole item and keeps its `login.fido2Credentials`; a member who may not view an organization's item gets `password` and `totp` as null | `commands/edit.command.ts`, `libs/common/src/models/export/login.export.ts` | the item read is the item written back (§ Authenticator keys); one with its password hidden is `refused` |
 | `lock` destroys the session keys | `auth/commands/lock.command.ts` | `disconnect` runs it after removing the stored key |
 | `BITWARDENCLI_APPDATA_DIR` sets the data folder, else `APPDATA`/`XDG_CONFIG_HOME` | `service-container/service-container.ts` | always set to phantab's `dataDir`; `APPDATA` and `XDG_CONFIG_HOME` never passed |
 | Proxy: `http_proxy`, else `https_proxy` (lower case; any case on Windows), through `https-proxy-agent`; `NO_PROXY` and `ALL_PROXY` are not read | `platform/services/node-api.service.ts` | all eight proxy names pass; `NODE_*` never (phantab sets `NODE_USE_SYSTEM_CA=1` itself) |

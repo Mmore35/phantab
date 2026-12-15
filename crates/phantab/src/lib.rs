@@ -18,6 +18,7 @@ pub mod mode;
 pub mod page_js;
 pub mod panic_hook;
 pub mod paths;
+pub mod qr;
 pub mod runtime;
 pub mod service;
 pub mod sign_in_guard;

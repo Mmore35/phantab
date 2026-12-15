@@ -10,12 +10,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use phantab::engine_api::{EngineError, Serializer};
 use phantab::signin::{
     Echo, Host, Leftover, MemorySource, OnPage, Options, Phase, SECRET_ON_PAGE, SignInRecord,
-    before_screenshot, sign_up_with_source_for_test, sweep_sign_up,
+    before_screenshot, save_authenticator_with_source_for_test, sign_up_with_source_for_test, sweep_sign_up,
 };
 use phantab_cdp::{Page, PageOptions, RelayTransport, TransportEvent};
+use phantab_testkit::qr::{OTHER_LINK, SETUP_KEY, SETUP_LINK, picture};
 use phantab_testkit::sign_in::{CODE, PASSWORD, USERNAME};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -32,10 +34,12 @@ const FIND_SIGN_UP: &str = include_str!("../src/page_js/signup_find.js");
 const FILL_SIGN_UP: &str = include_str!("../src/page_js/signup_fill.js");
 const READ_SIGN_UP: &str = include_str!("../src/page_js/signup_read.js");
 const BLANK_SIGN_UP: &str = include_str!("../src/page_js/signup_blank.js");
+const AUTHENTICATOR_LINKS: &str = include_str!("../src/page_js/authenticator_links.js");
 const HREF: &str = "()=>location.href";
 
 const LOGIN: &str = "https://example.test/login";
 const WIDGET: &str = "https://example.test/widget";
+const SETUP: &str = "https://example.test/settings/two-factor";
 const JOIN: &str = "https://example.test/join";
 /// A visible reCAPTCHA checkbox's frame (`web::captcha_frame`).
 const CHECK: &str = "https://www.google.com/recaptcha/api2/anchor?k=x";
@@ -99,6 +103,25 @@ struct Script {
     /// errs, and the record counts one more detach before the answer comes.
     fill_drops_link: bool,
     shows: Shows,
+    setup: Setup,
+}
+
+/// What a two-factor setup page shows: its `otpauth://` links, the picture its window makes and the one
+/// the whole page makes. `None`: the screenshot never comes.
+#[derive(Default)]
+struct Setup {
+    links: Vec<&'static str>,
+    window: Option<Vec<u8>>,
+    whole: Option<Vec<u8>>,
+    /// The page shows another address once it was pictured.
+    moves_to: Option<&'static str>,
+}
+
+impl Setup {
+    /// A page whose window shows these codes.
+    fn showing(codes: &[&str]) -> Setup {
+        Setup { window: Some(picture(codes, false)), ..Setup::default() }
+    }
 }
 
 impl Script {
@@ -111,6 +134,7 @@ impl Script {
             moves_when_asked: None,
             fill_drops_link: false,
             shows: Shows::Yes,
+            setup: Setup::default(),
         }
     }
 
@@ -213,6 +237,7 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
             }
             by_value(Value::Null)
         }
+        _ if js == AUTHENTICATOR_LINKS => by_value(json!(s.setup.links)),
         "o=>o.report" => by_value(if s.submitted { json!({}) } else { s.report.clone() }),
         _ if js == HREF => by_value(json!(s.docs[at].url)),
         "o=>o.submitByForm" => by_value(json!(true)),
@@ -434,6 +459,24 @@ impl Host for Lane {
     }
 }
 
+/// The page's size: longer than its window.
+fn layout() -> Value {
+    json!({"cssContentSize": {"width": 800, "height": 2400}})
+}
+
+/// The setup page as Chrome would picture it, and where the page goes right after.
+fn screenshot(script: &Mutex<Script>, params: &Value) -> Value {
+    let mut s = script.lock().unwrap();
+    let png = if params["captureBeyondViewport"] == true { &s.setup.whole } else { &s.setup.window };
+    let answer = png
+        .as_ref()
+        .map_or(json!({}), |png| json!({"data": base64::engine::general_purpose::STANDARD.encode(png)}));
+    if let Some(url) = s.setup.moves_to {
+        s.docs[0].url = url;
+    }
+    answer
+}
+
 impl Lane {
     async fn new(script: Script) -> Lane {
         let script = Arc::new(Mutex::new(script));
@@ -501,6 +544,8 @@ impl Lane {
                         }
                         reply
                     }
+                    "Page.getLayoutMetrics" => Reply::Now(layout()),
+                    "Page.captureScreenshot" => Reply::Now(screenshot(&script, &params)),
                     "DOM.getFrameOwner" => Reply::Now(json!({"backendNodeId": 7})),
                     "DOM.resolveNode" => {
                         Reply::Now(json!({"object": {"type": "object", "objectId": "owner"}}))
@@ -577,6 +622,13 @@ impl Lane {
     async fn sign_up(&self, src: &MemorySource) -> Value {
         let args = json!({"pageId": "p1", "username": NEW_USER});
         sign_up_with_source_for_test(self, "a", &args, src).await.unwrap()
+    }
+
+    /// `browser_save_authenticator {pageId: p1}` with `src` as the owner's vault.
+    async fn save_key(&self, src: &MemorySource) -> Value {
+        phantab::qr::PROGRAM_FOR_TEST.get_or_init(|| env!("CARGO_BIN_EXE_phantab").into());
+        let args = json!({"pageId": "p1"});
+        save_authenticator_with_source_for_test(self, "a", &args, src).await.unwrap()
     }
 
     /// The sign-up sweep any later call on the page runs: whether the password is still on it.
@@ -1025,4 +1077,96 @@ async fn a_sign_up_document_that_cannot_be_marked_gets_no_password_typed() {
     assert!(lane.typed_nothing(), "a field holds the new password");
     assert!(lane.rec.on_page().is_none(), "the page record holds no password");
     assert_eq!(lane.screenshot().await, Ok(()));
+}
+
+// --- browser_save_authenticator (THREAT-MODEL SR-99) ---
+
+async fn setup_page(setup: Setup) -> Lane {
+    let mut script = Script::new(vec![doc("main", 1, SETUP, vec![input("text", "app_otp")])], json!({}));
+    script.setup = setup;
+    Lane::new(script).await
+}
+
+fn no_key(why: &str) -> Value {
+    json!({"status": "not-a-setup", "reason": why})
+}
+
+/// Whether what is hidden from the agent covers the setup key.
+fn key_is_hidden(lane: &Lane) -> bool {
+    let echo = lane.rec.st.lock().unwrap().echo.clone();
+    let shown = format!("Type this key: {SETUP_KEY}.");
+    echo.and_then(|e| e.redact(&shown)).is_some_and(|t| !t.contains(SETUP_KEY))
+}
+
+#[tokio::test]
+async fn a_setup_page_s_qr_code_is_saved_and_never_answered() {
+    let src = MemorySource::default();
+    let lane = setup_page(Setup::showing(&[SETUP_LINK])).await;
+    let answer = lane.save_key(&src).await;
+    assert_eq!(answer, json!({"status": "saved"}));
+    assert!(src.key_matches(SETUP_KEY), "the vault was given another key");
+    assert!(key_is_hidden(&lane), "the key is not hidden from the agent");
+    assert_eq!(lane.phase(), None, "the page is free again");
+    assert!(lane.typed_nothing());
+    // Below what the window shows: the whole page is pictured.
+    let src = MemorySource::default();
+    let below = Setup { whole: Some(picture(&[SETUP_LINK], true)), ..Setup::showing(&[]) };
+    assert_eq!(setup_page(below).await.save_key(&src).await, json!({"status": "saved"}));
+    assert!(src.key_matches(SETUP_KEY));
+    // A link in the page needs no picture.
+    let src = MemorySource::default();
+    let linked = Setup { links: vec![SETUP_LINK], ..Setup::default() };
+    assert_eq!(setup_page(linked).await.save_key(&src).await, json!({"status": "saved"}));
+    assert!(src.key_matches(SETUP_KEY));
+}
+
+#[tokio::test]
+async fn a_page_with_no_one_setup_key_saves_nothing() {
+    let src = MemorySource::default();
+    let empty = || Setup { whole: Some(picture(&[], false)), ..Setup::showing(&[]) };
+    let hotp = "otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1";
+    for (setup, answer) in [
+        (empty(), no_key("no-key")),
+        (Setup { window: Some(picture(&["https://example.com/app"], false)), ..empty() }, no_key("no-key")),
+        (Setup::showing(&[SETUP_LINK, OTHER_LINK]), no_key("several-keys")),
+        (Setup { links: vec![SETUP_LINK, OTHER_LINK], ..empty() }, no_key("several-keys")),
+        (Setup::showing(&[hotp]), no_key("not-time-based")),
+        (Setup { links: vec!["otpauth://totp/x?secret=1"], ..empty() }, no_key("key-shape")),
+        // Neither picture came, or what came is no picture.
+        (Setup::default(), json!({"status": "not-ready"})),
+        (Setup { window: Some(b"junk".to_vec()), ..Setup::default() }, json!({"status": "not-ready"})),
+    ] {
+        let lane = setup_page(setup).await;
+        assert_eq!(lane.save_key(&src).await, answer);
+        assert!(lane.rec.st.lock().unwrap().echo.is_none());
+    }
+    assert_eq!(src.keys(), 0);
+}
+
+#[tokio::test]
+async fn a_setup_key_read_on_a_page_that_moved_or_ran_a_script_is_not_saved() {
+    let src = MemorySource::default();
+    let moved = Setup { moves_to: Some(LOGIN), ..Setup::showing(&[SETUP_LINK]) };
+    let lane = setup_page(moved).await;
+    assert_eq!(lane.save_key(&src).await, json!({"status": "failed", "reason": "page-moved"}));
+    assert!(key_is_hidden(&lane), "a key that was read stays hidden");
+    // A script that runs once the key was read: its page may have drawn it.
+    let lane = setup_page(Setup::showing(&[SETUP_LINK])).await;
+    let asked = AtomicUsize::new(0);
+    let lane = lane.script_runs_when(move || asked.fetch_add(1, Ordering::SeqCst) > 0);
+    assert_eq!(lane.save_key(&src).await, json!({"status": "refused"}));
+    // A document that cannot be marked is not read.
+    let lane = setup_page(Setup::showing(&[SETUP_LINK])).await.unmarkable_from(1);
+    assert_eq!(lane.save_key(&src).await, json!({"status": "failed", "reason": "page-moved"}));
+    assert!(lane.rec.st.lock().unwrap().echo.is_none(), "nothing was read");
+    assert_eq!(src.keys(), 0);
+}
+
+#[tokio::test]
+async fn a_vault_that_refuses_a_setup_key_leaves_it_hidden() {
+    let src = MemorySource::refusing("key-exists");
+    let lane = setup_page(Setup::showing(&[SETUP_LINK])).await;
+    assert_eq!(lane.save_key(&src).await, json!({"status": "key-exists"}));
+    assert!(key_is_hidden(&lane));
+    assert_eq!(src.keys(), 0);
 }
