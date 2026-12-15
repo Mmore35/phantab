@@ -550,7 +550,7 @@ Reasons, by status:
 | `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. Use `browser_show` for the owner to complete it. |
 | `wall` | `code-not-saved` | The saved login cannot supply the one-time code. `browser_sign_in` cannot read email. Use `browser_show` for the owner to enter the code. |
-| `wall` | `emailed-code` | An opted-in call (`passwordlessSite`) typed the address on this page, and that site now asks for the code it e-mailed. `browser_sign_in` cannot read email. An agent that may read the owner's mail for this sign-in types the newest code with `browser_act`; otherwise `browser_show` for the owner to enter it. |
+| `wall` | `emailed-code` | After an opted-in call (`passwordlessSite`) typed the address, the form accepts a sign-in code. `browser_sign_in` cannot read email or confirm what arrived. If the agent may read the owner's mail for this sign-in and the site sent a code, enter the newest one with `browser_act`. Otherwise use `browser_show` so the owner can finish sign-in. If the email contains only a link, ask the owner to open it. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |
 | `wall` | `not-taken` | The page did not accept what was typed, or asked for the same thing again. |
 | `wall` | `no-clear-submit` | phantab could not tell which one button sends the form. |
@@ -572,8 +572,8 @@ Reasons, by status:
 | `failed` | `error` | Anything else. |
 
 ### Sites that e-mail a code
-Some sites keep no password: you type your e-mail address, press continue, and the site e-mails a
-one-time code (Claude is one). Your vault has nothing to fill there, so `browser_sign_in` answers
+Some sites keep no password. After you enter your e-mail address and press continue, you may get
+a one-time code or a sign-in link. Your vault has nothing to fill there, so `browser_sign_in` answers
 `none`. Where the owner has authorized an address for such a site, the agent opts in with two
 arguments: `passwordlessSite`, the site's host name (`claude.ai`, never a URL or a shared suffix such
 as `co.uk`), and `account`, the address. When the vault has no login for that address there (one it

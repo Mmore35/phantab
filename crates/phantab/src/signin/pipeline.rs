@@ -1148,7 +1148,7 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     let held = r.account().filter(|(_, at)| at.elapsed() < HELD).map(|(key, _)| key);
     let account = args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned);
     // SR-97: the address an opted-in call typed holds the page under a key no vault issued. It never
-    // goes to a vault, and the first code step after it on that site is the one the site e-mailed.
+    // goes to a vault. The first code step on that site tells us only that the form accepts a code.
     if want == ["code"]
         && let Some(done) = held.as_deref().and_then(|h| passwordless::coded(h, &hosts))
     {

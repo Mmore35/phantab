@@ -3,7 +3,7 @@
 //! authorized for it. When no saved login fits, the call types that address into the site's own
 //! e-mail step and presses its own continue control, as it does with a saved username. Nothing else
 //! changes: it never types a password, never makes an account, reads no mail and passes no human
-//! check. The site's code goes to the address; the agent enters it only if it may read the owner's
+//! check. If the site sends a code, the agent enters it only if it may read the owner's
 //! mail for this sign-in, else the owner does.
 //!
 //! It applies only when every frame URL of the form, and the URL it posts to, is on that site or a

@@ -96,7 +96,7 @@ const OTHER_REASONS: &[&str] = &[
     "page-ended",
     "blank-unconfirmed",
     "error",
-    // A code step on a site the call opted in for (SR-97): the site e-mailed the code.
+    // A code step on a site the call opted in for (SR-97). The email may contain only a link.
     "emailed-code",
 ];
 
