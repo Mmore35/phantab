@@ -20,6 +20,8 @@ pub struct Times {
     /// form, for its settle to end before `settle_ms`. Longer than the second a hidden window's timers
     /// can wait, as the engine's own quiet is.
     pub quiet_ms: u64,
+    /// How long one picture of a two-factor setup page may take to decode (SR-99).
+    pub decode_ms: u64,
 }
 
 impl Default for Times {
@@ -32,6 +34,7 @@ impl Default for Times {
             settle_ms: 4_000,
             find_ms: 4_000,
             quiet_ms: 1_500,
+            decode_ms: 15_000,
         }
     }
 }

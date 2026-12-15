@@ -7,9 +7,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Added
 - `browser_save_authenticator` saves a site's authenticator key in its Bitwarden login, read from the QR
-  code on the site's two-factor setup page and never shown to the agent. `browser_sign_in` then fills
+  code on the site's two-factor setup page and never answered to the agent. `browser_sign_in` then fills
   that site's codes, where it used to stop at `wall` / `code-not-saved` because nothing in phantab could
   put the key in the vault. An earlier key is replaced only when asked, and kept in the login.
+
+### Changed
+- A snapshot writes a link that opens an authenticator app as `otpauth:` alone. Before, its address gave
+  the agent the account's authenticator key.
 
 ## 0.6.15 (2026-12-15)
 

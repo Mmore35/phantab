@@ -158,8 +158,8 @@ one-time-code field, where step 10 of § One call reads it. `BitwardenSource::ke
    "Earlier authenticator key".
 4. `bw edit item <id>`, the whole login as base64 JSON on the child's stdin, as a sign-up writes it. The
    rest of the login, saved passkeys included, goes back as it came.
-5. `bw get item <id>`: only a login that now holds the key is `saved`; anything else is
-   `provider-failed`.
+5. `bw get item <id>`: only a login that now holds the key is `saved`. Every failure in steps 4
+   and 5, running out of time included, is `provider-failed`, since the key may be there.
 6. `bw sync`, best effort.
 
 A key with the usual settings (SHA-1, 6 digits, 30 seconds) is saved as its plain text, any other as an

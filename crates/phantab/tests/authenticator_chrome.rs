@@ -24,14 +24,15 @@ impl Cx {
 
     async fn save(&self, r: &Rec, src: &MemorySource) -> Value {
         let args = json!({"pageId": r.id});
-        save_authenticator_with_source_for_test(&self.lane, "a", &args, src).await.unwrap()
+        let save = save_authenticator_with_source_for_test(&self.lane, "a", &args, src);
+        let phantab = env!("CARGO_BIN_EXE_phantab").into();
+        phantab::qr::PROGRAM_FOR_TEST.scope(phantab, save).await.unwrap()
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_setup_page_s_key_is_read_from_what_chrome_draws() {
     let Some(chrome) = skip_unless_chrome() else { return };
-    phantab::qr::PROGRAM_FOR_TEST.get_or_init(|| env!("CARGO_BIN_EXE_phantab").into());
     let fx = Fixture::new();
     fx.reset();
     let profile = tempfile::Builder::new().prefix("phantab-setup-profile-").tempdir().unwrap();

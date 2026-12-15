@@ -1925,22 +1925,32 @@ they apply; these are its own.
     `https` page only (loopback in tests).
   - **What the agent sees.** Fixed words. The key, in each form a page writes it, joins the tab's echo
     digests (SR-45) before the vault is asked, so later answers are redacted and screenshots of the tab
-    refused whatever the save answers. The picture, the decoded links and the key are wiped after use.
+    refused whatever the save answers. A snapshot writes an `otpauth:` link as its scheme alone, before
+    the call too (`engine/read.rs`). The picture, the decoded links and the key are wiped after use.
   - **Scripts.** A document an agent's script ran on is refused, and one a key was read from runs no
-    script after it (SR-90). Both are checked again after the key is read, with the page's address.
-  - **The decoder is contained.** The picture is decoded in a child of phantab (`read-qr`), fed on stdin,
-    with nothing of the service's environment, for at most 15 s and 64 million pixels; a crash or a
-    hang is "no code seen". A page over 16 million CSS pixels is pictured only as the window shows it.
+    script after it (SR-90). Scripts, the page's address and its mark are checked again after the key is
+    read, so a page loaded anew at the same address meanwhile is marked too.
+  - **The decoder is contained.** The picture is decoded in a child of phantab (`read-qr`), fed on
+    stdin, with nothing of the service's environment, for at most 15 s and 64 million pixels; a crash or
+    a hang is "no code seen". It runs outside the engine's turn, so it holds up no other page, and one
+    picture is decoded at a time. A page over 16 million CSS pixels is pictured only as the window shows
+    it.
   - **The save.** The login is the one a sign-in there would fill, with the same matching, ask-first,
-    reprompt and guard-file refusals (SR-66, SR-67). Another key already there is `key-exists`; with
-    `replace` it moves to a hidden field of the same login. The login goes to `bw` on stdin, and `saved`
-    is answered only after a read-back holds the key.
-  - **Left over.** A frame's picture is part of the tab's picture, so an advertisement could show a QR
-    code with a key of its own: beside the site's it is `several-keys`; alone, the login gets a key the
-    site does not take, the site's setup does not finish, and an earlier key is still in the login. The
-    tool cannot tell whether the owner agreed to set two-factor up again: the step that starts it on the
-    site is a sensitive one (SR-77), and the tool's text says to ask. Password and code key in one vault
-    is the owner's choice, as in Bitwarden's own apps.
+    reprompt and guard-file refusals (SR-66, SR-67). A vault that cannot save a key and that a sign-in
+    asks first ends the call, so the key is never put in a login a sign-in would not use. Another key
+    already there is `key-exists`; with `replace` it moves to a hidden field of the same login. The
+    login goes to `bw` on stdin, and `saved` is answered only after a read-back holds the key.
+  - **Left over.** Before the call phantab cannot tell the key from the rest of the page: one the site
+    prints as text is in an earlier snapshot, and its QR code in an earlier screenshot. A QR code or
+    link that another user put on the site's own page counts as the site's. A key the site never
+    accepted stays in the login, and later sign-ins fill codes the site refuses, until the owner removes
+    it or saves another. Wiping memory is best effort: the browser and the CLI hold copies of their own.
+    A frame's picture is part of the tab's picture, so an advertisement could show a QR code with a key
+    of its own: beside the site's it is `several-keys`; alone, the login gets a key the site does not
+    take, the site's setup does not finish, and an earlier key is still in the login. The tool cannot
+    tell whether the owner agreed to set two-factor up again: the step that starts it on the site is a
+    sensitive one (SR-77), and the tool's text says to ask. Password and code key in one vault is the
+    owner's choice, as in Bitwarden's own apps.
   *L1: `signin/setup_key.rs`, `signin/authenticator.rs`, `qr.rs`, `engine/tests.rs`, `mcp.rs`. L3:
   `signin_bitwarden.rs` (saved and read back, replaced only when asked and kept, refusals),
   `signin_fake_page.rs` (the key is never answered, a page that moved or ran a script saves nothing).

@@ -1388,16 +1388,15 @@ const EARLIER: &str = "JBSWY3DPEHPK3PXPJBSWY3DP";
 
 impl Fake {
     async fn save_key_with(&self, extra: &Value, url: &str, replace: bool) -> Value {
+        self.save_key_for(extra, url, replace, 45_000).await
+    }
+
+    async fn save_key_for(&self, extra: &Value, url: &str, replace: bool, ms: u64) -> Value {
         let config = provider(extra);
         let session = pinned(&config, &self.bitwarden_dir(), SESSION);
         let dir = self.bitwarden_dir();
-        let call = ProvidersCall {
-            config: &config,
-            bitwarden_dir: &dir,
-            vault: None,
-            session: Some(&session),
-            ms: 45_000,
-        };
+        let call =
+            ProvidersCall { config: &config, bitwarden_dir: &dir, vault: None, session: Some(&session), ms };
         providers_save_key_for_test(&call, url, None, SETUP, replace).await
     }
 
@@ -1472,6 +1471,14 @@ async fn a_key_the_vault_does_not_show_back_is_not_called_saved() {
     g.control(&json!({"fail": ["edit"]}));
     assert_eq!(g.save_key(false).await, json!({"status": "provider-failed"}));
     assert_eq!(g.commands(), ["status", "list", "edit"]);
+    // Out of time once the write was sent: the key may be there, so it is not the `busy` of one that
+    // changed nothing.
+    for slow in ["edit", "get"] {
+        let k = Fake::new();
+        k.control(&json!({"delayMs": {slow: 60_000}}));
+        let answer = k.save_key_for(&json!({}), PAGE, false, 6_000).await;
+        assert_eq!(answer, json!({"status": "provider-failed"}), "{slow}");
+    }
     // A sync that fails after the write still answers: the key is saved on the server.
     let h = Fake::new();
     h.control(&json!({"fail": ["sync"]}));

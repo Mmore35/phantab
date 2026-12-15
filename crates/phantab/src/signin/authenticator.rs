@@ -9,6 +9,7 @@
 //! says what such a text is for. Two different keys are refused rather than chosen between.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use phantab_cdp::{BoundingBox, Page};
@@ -34,8 +35,6 @@ use crate::sign_in_guard::{host_stopped, read_guard};
 /// person scrolls to is pictured as the window shows it.
 const LONGEST_SIDE: f64 = 16_000.0;
 const MOST_AREA: f64 = 16_000_000.0;
-/// How long one picture's decoding may take, in milliseconds.
-const DECODE_MS: u64 = 15_000;
 
 /// What the call was asked, checked before anything starts.
 struct Asks {
@@ -58,10 +57,6 @@ impl Seen {
             Ok(key) => self.keys.push(key),
             Err(why) => self.not = self.not.or(Some(why)),
         }
-    }
-
-    fn nothing(&self) -> bool {
-        self.keys.is_empty() && self.not.is_none()
     }
 
     /// The page's one key, or why there is none.
@@ -89,41 +84,55 @@ async fn links(page: &Page, seen: &mut Seen) {
     }
 }
 
-/// The QR codes in one picture of the page. `false` when no picture came or the decoder gave up on it.
-async fn pictured(page: &Page, clip: Option<BoundingBox>, seen: &mut Seen) -> bool {
-    let Ok(Ok(shot)) = timeout(ms(10_000), page.capture(true, 0, clip)).await else { return false };
-    let shot = Zeroizing::new(shot);
-    let Ok(png) = base64::engine::general_purpose::STANDARD.decode(shot.as_bytes()).map(Zeroizing::new)
-    else {
-        return false;
-    };
-    let Some(found) = crate::qr::read(&png, Instant::now() + ms(DECODE_MS)).await else { return false };
+/// One picture of the page, as a PNG: of what the window shows, or of `clip`.
+async fn picture(page: &Page, clip: Option<BoundingBox>) -> Option<Zeroizing<Vec<u8>>> {
+    let shot = Zeroizing::new(timeout(ms(10_000), page.capture(true, 0, clip)).await.ok()?.ok()?);
+    base64::engine::general_purpose::STANDARD.decode(shot.as_bytes()).map(Zeroizing::new).ok()
+}
+
+/// The whole page in one picture: the code may be below what the window shows.
+async fn whole_picture(page: &Page) -> Option<Zeroizing<Vec<u8>>> {
+    let b = timeout(ms(3000), page.full_page()).await.ok()?.ok()?;
+    let fits = b.width <= LONGEST_SIDE && b.height <= LONGEST_SIDE && b.width * b.height <= MOST_AREA;
+    if fits { picture(page, Some(b)).await } else { None }
+}
+
+/// Adds a picture's QR codes. `false` when no picture came or the decoder gave up on it.
+async fn codes(png: Option<Zeroizing<Vec<u8>>>, wait: Duration, seen: &mut Seen) -> bool {
+    let Some(png) = png else { return false };
+    let Some(found) = crate::qr::read(&png, Instant::now() + wait).await else { return false };
     for link in &found {
         seen.add(link.expose());
     }
     true
 }
 
-async fn look(page: &Page) -> Result<SetupKey, Outcome> {
-    let mut seen = Seen::default();
-    links(page, &mut seen).await;
-    if !seen.nothing() {
+/// The page's one key. Only what asks Chrome runs in the engine's turn: a picture is decoded after the
+/// turn is given back, so a slow one holds up no other page. A link that is no key does not end the
+/// search: the QR code beside it may be one.
+async fn look(host: &dyn Host, page: &Page) -> Result<SetupKey, Outcome> {
+    let wait = ms(host.options().times().decode_ms);
+    let mine = page.clone();
+    let (mut seen, shown) = host
+        .serializer()
+        .run(Box::pin(async move {
+            let mut seen = Seen::default();
+            links(&mine, &mut seen).await;
+            let shown = if seen.keys.is_empty() { picture(&mine, None).await } else { None };
+            (seen, shown)
+        }))
+        .await;
+    if !seen.keys.is_empty() {
         return seen.one();
     }
-    let shown = pictured(page, None, &mut seen).await;
-    if !seen.nothing() {
+    let mut pictured = codes(shown, wait, &mut seen).await;
+    if !seen.keys.is_empty() {
         return seen.one();
     }
-    // The code may be below what the window shows.
-    let whole = match timeout(ms(3000), page.full_page()).await {
-        Ok(Ok(b))
-            if b.width <= LONGEST_SIDE && b.height <= LONGEST_SIDE && b.width * b.height <= MOST_AREA =>
-        {
-            pictured(page, Some(b), &mut seen).await
-        }
-        _ => false,
-    };
-    if seen.nothing() && !shown && !whole {
+    let mine = page.clone();
+    let whole = host.serializer().run(Box::pin(async move { whole_picture(&mine).await })).await;
+    pictured |= codes(whole, wait, &mut seen).await;
+    if seen.keys.is_empty() && seen.not.is_none() && !pictured {
         return Err(Outcome::of("not-ready"));
     }
     seen.one()
@@ -153,12 +162,17 @@ async fn run(
         return Err(Outcome::with("failed", "page-moved"));
     }
     let page = r.page();
-    let key = host.serializer().run(Box::pin(async move { look(&page).await })).await?;
+    let key = look(host, &page).await?;
     // Hidden from the agent before anything else happens with it, so no later failure leaves it shown.
     let hidden = Echo::new(&key.forms(), None, true).ok_or(Outcome::FAILED)?;
     host.echoed(r.as_ref(), Arc::new(hidden));
     if !r.is_current() {
         return Err(Outcome::with("failed", "page-ended"));
+    }
+    // The site may have loaded the page anew at the same address while a picture was decoded: the document
+    // that shows the key now is marked too.
+    if !host.mark_fill(r.as_ref()).await {
+        return Err(Outcome::with("failed", "page-moved"));
     }
     if r.paused() {
         return Err(Outcome::of("owner-has-page"));

@@ -23,7 +23,7 @@ pub(crate) enum NotAKey {
     Other,
     /// A counter-based code, or a kind phantab does not know.
     NotTimeBased,
-    /// No key, a key that is not base32 or of a wrong length, or settings no authenticator takes.
+    /// No key, a key that is not base32 or of a wrong length, or settings phantab does not save.
     Shape,
 }
 
@@ -88,8 +88,13 @@ impl SetupKey {
         let (mut algorithm, mut digits, mut period) = (Algorithm::Sha1, 6, 30);
         for pair in query.split('&') {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let name = name.to_ascii_lowercase();
+            // What else a site adds (an issuer, a picture) is not read, so it cannot spoil the key.
+            if !["secret", "algorithm", "digits", "period", "encoder"].contains(&name.as_str()) {
+                continue;
+            }
             let value = percent_decoded(value).ok_or(NotAKey::Shape)?;
-            match name.to_ascii_lowercase().as_str() {
+            match name.as_str() {
                 // A link that names two keys does not say which one the site means.
                 "secret" if secret.is_some() => return Err(NotAKey::Shape),
                 "secret" => secret = Some(bare(&value).ok_or(NotAKey::Shape)?),
@@ -100,6 +105,8 @@ impl SetupKey {
                 "period" => {
                     period = value.parse().ok().filter(|p| (10..=300).contains(p)).ok_or(NotAKey::Shape)?;
                 }
+                // Steam's codes are letters, made another way from the same kind of link.
+                "encoder" if value.eq_ignore_ascii_case("steam") => return Err(NotAKey::NotTimeBased),
                 _ => {}
             }
         }
@@ -154,11 +161,12 @@ impl SetupKey {
         Secret::new(link)
     }
 
-    /// The key as pages write it out: in one piece and in groups of four, each in both cases.
+    /// The key as pages write it out: in one piece and in groups of four, with a space, a space that does
+    /// not break or a dash between them, each in both cases.
     pub(crate) fn forms(&self) -> Vec<Secret> {
         let whole = self.secret.expose();
-        let mut forms = Vec::with_capacity(6);
-        for gap in ["", " ", "-"] {
+        let mut forms = Vec::with_capacity(8);
+        for gap in ["", " ", "\u{a0}", "-"] {
             let mut upper = String::with_capacity(whole.len() * 2);
             for (i, c) in whole.chars().enumerate() {
                 if i > 0 && i % 4 == 0 {
@@ -207,6 +215,8 @@ mod tests {
     fn a_site_s_link_is_reduced_to_its_key() {
         let usual = SetupKey::read(&link(&format!("secret={KEY}&issuer=Example"))).unwrap();
         assert!(usual.to_save().matches(KEY));
+        let odd = link(&format!("issuer=100%&image=%zz&secret={KEY}&encoder=base32"));
+        assert!(SetupKey::read(&odd).unwrap().to_save().matches(KEY), "only the key's own words are read");
         let padded = format!("OTPAUTH://TOTP/x?SECRET={KEY}%3D%3D&algorithm=sha1&digits=6&period=30");
         assert!(SetupKey::read(&padded).unwrap().to_save().matches(KEY));
         let other = SetupKey::read(&link(&format!("secret={KEY}&algorithm=SHA256&digits=8&period=60")));
@@ -222,6 +232,7 @@ mod tests {
         assert_eq!(no("é"), Some(NotAKey::Other));
         assert_eq!(no(&format!("otpauth://hotp/x?secret={KEY}&counter=1")), Some(NotAKey::NotTimeBased));
         assert_eq!(no(&format!("otpauth://steam/x?secret={KEY}")), Some(NotAKey::NotTimeBased));
+        assert_eq!(no(&link(&format!("secret={KEY}&encoder=steam"))), Some(NotAKey::NotTimeBased));
         for query in [
             String::new(),
             "secret=".into(),
@@ -262,9 +273,13 @@ mod tests {
     fn the_forms_are_what_a_page_writes() {
         let key = SetupKey::read(&link(&format!("secret={KEY}"))).unwrap();
         let forms = key.forms();
-        for shown in
-            [KEY, "gezdgnbvgy3tqojq", "GEZD GNBV GY3T QOJQ", "gezd gnbv gy3t qojq", "gezd-gnbv-gy3t-qojq"]
-        {
+        for shown in [
+            KEY,
+            "gezdgnbvgy3tqojq",
+            "GEZD GNBV GY3T QOJQ",
+            "gezd\u{a0}gnbv\u{a0}gy3t\u{a0}qojq",
+            "gezd-gnbv-gy3t-qojq",
+        ] {
             assert!(forms.iter().any(|f| f.matches(shown)), "{shown}");
         }
         assert!(!format!("{key:?}").contains(KEY));

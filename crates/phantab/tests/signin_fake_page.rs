@@ -115,6 +115,8 @@ struct Setup {
     whole: Option<Vec<u8>>,
     /// The page shows another address once it was pictured.
     moves_to: Option<&'static str>,
+    /// How many pictures of it were taken.
+    taken: usize,
 }
 
 impl Setup {
@@ -317,6 +319,8 @@ struct RecState {
     account: Option<(String, Instant)>,
     echo: Option<Arc<Echo>>,
     leaked: bool,
+    /// The owner has the page.
+    paused: bool,
 }
 
 struct Rec {
@@ -349,7 +353,7 @@ impl SignInRecord for Rec {
     }
 
     fn paused(&self) -> bool {
-        false
+        self.st.lock().unwrap().paused
     }
 
     fn touch(&self) {}
@@ -408,6 +412,8 @@ struct Lane {
     unmarkable_from: Option<usize>,
     /// How many times a fill asked to mark the document.
     marks: AtomicUsize,
+    /// How long a picture of a setup page may take to decode.
+    decode_ms: u64,
 }
 
 #[async_trait]
@@ -429,6 +435,7 @@ impl Host for Lane {
             t.observe_ms = 2000;
             t.settle_ms = 200;
             t.find_ms = 300;
+            t.decode_ms = self.decode_ms;
         })
     }
 
@@ -471,10 +478,20 @@ fn screenshot(script: &Mutex<Script>, params: &Value) -> Value {
     let answer = png
         .as_ref()
         .map_or(json!({}), |png| json!({"data": base64::engine::general_purpose::STANDARD.encode(png)}));
+    s.setup.taken += 1;
     if let Some(url) = s.setup.moves_to {
         s.docs[0].url = url;
     }
     answer
+}
+
+/// What the fake provider in `dir` answers, and where it notes that it was asked.
+fn control_provider(dir: &Path) {
+    let control = json!({
+        "log": dir.join("asked.jsonl"),
+        "values": {"username": USERNAME, "password": PASSWORD, "code": CODE},
+    });
+    std::fs::write(dir.join("provider.json"), control.to_string()).unwrap();
 }
 
 impl Lane {
@@ -564,11 +581,7 @@ impl Lane {
         });
         let page = Page::attach(Arc::new(transport), None, rx, PageOptions::default()).await.unwrap();
         seen.set(page.clone()).ok().unwrap();
-        let control = json!({
-            "log": dir.path().join("asked.jsonl"),
-            "values": {"username": USERNAME, "password": PASSWORD, "code": CODE},
-        });
-        std::fs::write(dir.path().join("provider.json"), control.to_string()).unwrap();
+        control_provider(dir.path());
         let rec = Arc::new(Rec { page, st: Mutex::default(), detaches });
         Lane {
             rec,
@@ -579,6 +592,7 @@ impl Lane {
             script_ran: None,
             unmarkable_from: None,
             marks: AtomicUsize::new(0),
+            decode_ms: 15_000,
         }
     }
 
@@ -626,9 +640,14 @@ impl Lane {
 
     /// `browser_save_authenticator {pageId: p1}` with `src` as the owner's vault.
     async fn save_key(&self, src: &MemorySource) -> Value {
-        phantab::qr::PROGRAM_FOR_TEST.get_or_init(|| env!("CARGO_BIN_EXE_phantab").into());
+        self.save_key_read_by(env!("CARGO_BIN_EXE_phantab"), src).await
+    }
+
+    /// [`Lane::save_key`] with `reader` started to decode the page's picture.
+    async fn save_key_read_by(&self, reader: &str, src: &MemorySource) -> Value {
         let args = json!({"pageId": "p1"});
-        save_authenticator_with_source_for_test(self, "a", &args, src).await.unwrap()
+        let save = save_authenticator_with_source_for_test(self, "a", &args, src);
+        phantab::qr::PROGRAM_FOR_TEST.scope(reader.into(), save).await.unwrap()
     }
 
     /// The sign-up sweep any later call on the page runs: whether the password is still on it.
@@ -1118,6 +1137,58 @@ async fn a_setup_page_s_qr_code_is_saved_and_never_answered() {
     let linked = Setup { links: vec![SETUP_LINK], ..Setup::default() };
     assert_eq!(setup_page(linked).await.save_key(&src).await, json!({"status": "saved"}));
     assert!(src.key_matches(SETUP_KEY));
+    // A broken link does not hide the QR code beside it.
+    let src = MemorySource::default();
+    let broken = Setup { links: vec!["otpauth://totp/x?secret=1"], ..Setup::showing(&[SETUP_LINK]) };
+    assert_eq!(setup_page(broken).await.save_key(&src).await, json!({"status": "saved"}));
+    assert!(src.key_matches(SETUP_KEY));
+}
+
+#[tokio::test]
+async fn a_setup_page_phantab_may_not_use_is_not_read() {
+    let src = MemorySource::default();
+    let unread = async |lane: &Lane, answer: Value| {
+        assert_eq!(lane.save_key(&src).await, answer);
+        assert!(lane.rec.st.lock().unwrap().echo.is_none(), "{answer}: a key was read");
+        assert_eq!(src.keys(), 0);
+    };
+    let showing = async || setup_page(Setup::showing(&[SETUP_LINK])).await;
+    let lane = showing().await;
+    lane.set("main", |d| d.url = "http://example.test/settings/two-factor");
+    unread(&lane, no_key("not-https")).await;
+    let lane = showing().await;
+    std::fs::write(lane.path("sign-in-guard.json"), "{broken").unwrap();
+    unread(&lane, json!({"status": "stopped", "reason": "guard-file"})).await;
+    let lane = showing().await;
+    lane.rec.st.lock().unwrap().paused = true;
+    unread(&lane, json!({"status": "owner-has-page"})).await;
+    let lane = showing().await;
+    lane.rec.set_sign_in(Some(Phase::Running));
+    unread(&lane, json!({"status": "busy"})).await;
+}
+
+/// A picture that keeps the decoder busy ends with its time, and holds up no other page meanwhile.
+#[tokio::test]
+async fn a_slow_setup_picture_is_given_up_on_and_blocks_no_one() {
+    let src = MemorySource::default();
+    let whole = Some(picture(&[SETUP_LINK], false));
+    let mut lane = setup_page(Setup { whole, ..Setup::showing(&[SETUP_LINK]) }).await;
+    lane.decode_ms = 3_000;
+    let started = Instant::now();
+    let other = async {
+        while lane.script.lock().unwrap().setup.taken == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let asked = Instant::now();
+        lane.serializer.run(async {}).await;
+        asked.elapsed()
+    };
+    let (answer, waited) = tokio::join!(lane.save_key_read_by(FAKE, &src), other);
+    assert_eq!(answer, json!({"status": "not-ready"}));
+    assert!(waited < Duration::from_millis(2_500), "another page's call waited {waited:?}");
+    assert!(started.elapsed() >= Duration::from_secs(6), "a decoder answered");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    assert_eq!(src.keys(), 0);
 }
 
 #[tokio::test]
@@ -1155,6 +1226,13 @@ async fn a_setup_key_read_on_a_page_that_moved_or_ran_a_script_is_not_saved() {
     let asked = AtomicUsize::new(0);
     let lane = lane.script_runs_when(move || asked.fetch_add(1, Ordering::SeqCst) > 0);
     assert_eq!(lane.save_key(&src).await, json!({"status": "refused"}));
+    // A page loaded anew while its key was read is marked again, so no script runs on it either.
+    let lane = setup_page(Setup::showing(&[SETUP_LINK])).await;
+    assert_eq!(lane.save_key(&MemorySource::default()).await, json!({"status": "saved"}));
+    assert_eq!(lane.marks(), 2);
+    let lane = setup_page(Setup::showing(&[SETUP_LINK])).await.unmarkable_from(2);
+    assert_eq!(lane.save_key(&src).await, json!({"status": "failed", "reason": "page-moved"}));
+    assert!(key_is_hidden(&lane));
     // A document that cannot be marked is not read.
     let lane = setup_page(Setup::showing(&[SETUP_LINK])).await.unmarkable_from(1);
     assert_eq!(lane.save_key(&src).await, json!({"status": "failed", "reason": "page-moved"}));

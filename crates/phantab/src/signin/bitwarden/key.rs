@@ -64,15 +64,18 @@ impl BitwardenSource {
         drop(login);
         let edit = ["edit", "item", id.as_str()];
         let call = Call { stdin: Some(input.as_bytes()), ..Call::new(&edit, Some(&session)) };
-        // It prints the whole login back: only its id is read.
-        let edited = json_of(c, &call, deadline).await?;
+        // From here on the key may be in the vault whatever goes wrong, `bw` running out of time included, so
+        // every failure is the one answer that says so. It prints the whole login back: only its id is read.
+        let edited = json_of(c, &call, deadline).await.map_err(|_| failed)?;
         drop(input);
         let same = edited.0.get("id").and_then(Value::as_str) == Some(id.as_str());
         drop(edited);
         if !same {
             return Err(failed);
         }
-        let mut back = json_of(c, &Call::new(&["get", "item", &id], Some(&session)), deadline).await?;
+        let mut back = json_of(c, &Call::new(&["get", "item", &id], Some(&session)), deadline)
+            .await
+            .map_err(|_| failed)?;
         let held = take(&mut back.0, "/login/totp")
             .and_then(|t| SetupKey::saved(t.expose()))
             .is_some_and(|k| k.same(&request.key));

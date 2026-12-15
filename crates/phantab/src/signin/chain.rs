@@ -193,10 +193,14 @@ impl CredentialSource for Chain {
             Ok(routed) => routed,
             Err(why) => return why,
         };
-        let need = Caps::LOOKUP.with(Caps::UPDATE);
         let request = SaveKeyRequest { login, key: request.key.copy(), replace: request.replace };
         let mut answer = Outcome::of("no-provider-update");
-        for entry in entries.into_iter().filter(|e| e.source.caps().has(need)) {
+        for entry in entries.into_iter().filter(|e| e.source.caps().has(Caps::LOOKUP)) {
+            // A sign-in asks this vault before the next one, and it may hold the site's login. The key
+            // would then sit in a login no sign-in fills, so the caller has to name the vault.
+            if !entry.source.caps().has(Caps::UPDATE) {
+                return Outcome::of("no-provider-update");
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return Outcome::of("busy");
@@ -523,7 +527,12 @@ mod tests {
         let (reads, writes) = (source("ok", LT), source("ok", U));
         let c = chain(&[("reads", false, &[], &reads)]);
         assert_eq!(save(&c, None).await, "no-provider-update");
+        // One that a sign-in would ask first may hold the login: no other vault gets the key instead.
         let c = chain(&[("reads", false, &[], &reads), ("writes", false, &[], &writes)]);
+        assert_eq!(save(&c, None).await, "no-provider-update");
+        assert_eq!((asks(&reads), asks(&writes)), (0, 0));
+        // One that comes after the login was found does not matter.
+        let c = chain(&[("writes", false, &[], &writes), ("reads", false, &[], &reads)]);
         assert_eq!(save(&c, None).await, "saved");
         assert_eq!(asks(&reads), 0);
         // The account this tab signed in with goes back to its own vault, with its own key.

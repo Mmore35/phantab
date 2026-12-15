@@ -106,21 +106,28 @@ fn grey_of(png: &[u8]) -> Option<(usize, usize, Zeroizing<Vec<u8>>)> {
     Some((usize::try_from(width).ok()?, usize::try_from(height).ok()?, Zeroizing::new(grey)))
 }
 
-/// Test builds only: the phantab program the tests' child is, since a test's own program is not one.
 #[cfg(feature = "test-seams")]
-pub static PROGRAM_FOR_TEST: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+tokio::task_local! {
+    /// Test builds only: the program a test's child is, since a test's own program is not phantab.
+    pub static PROGRAM_FOR_TEST: PathBuf;
+}
 
 fn program() -> Option<PathBuf> {
     #[cfg(feature = "test-seams")]
-    if let Some(program) = PROGRAM_FOR_TEST.get() {
-        return Some(program.clone());
+    if let Ok(program) = PROGRAM_FOR_TEST.try_with(Clone::clone) {
+        return Some(program);
     }
     std::env::current_exe().ok()
 }
 
+/// One picture is decoded at a time: a large one takes hundreds of megabytes, and any number of pages may
+/// ask at once.
+static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 /// The authenticator links in a PNG, read by the child until `deadline`. `None` when the child could not
-/// answer: the picture broke it, or it ran out of time.
+/// answer: the picture broke it, or it ran out of time, waiting for another's included.
 pub(crate) async fn read(png: &[u8], deadline: Instant) -> Option<Vec<Secret>> {
+    let _one = tokio::time::timeout_at(deadline, ONE.acquire()).await.ok()?.ok()?;
     let mut child = spawn().ok()?;
     let read = tokio::time::timeout_at(deadline, finish(child.as_mut(), png)).await.ok().flatten();
     let _ = child.start_kill();

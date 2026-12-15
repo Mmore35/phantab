@@ -85,8 +85,8 @@ has the test and the recorded runs, so you can run it yourself.
   your own provider command, and the agent never sees the password. `browser_sign_up` makes a new
   account's password, saves it in Bitwarden and types it in, unseen too.
 - **Two-factor codes without a phone.** `browser_save_authenticator` reads the QR code of a site's
-  two-factor setup page and keeps its key in the site's Bitwarden login, unseen too. From then on
-  `browser_sign_in` fills that site's codes.
+  two-factor setup page and keeps its key in the site's Bitwarden login, without telling the agent.
+  From then on `browser_sign_in` fills that site's codes.
 
 ## Benchmark
 Measured on 2026-11-14 on a Windows PC: six agent tasks on local test pages (read an article, look up
@@ -525,7 +525,11 @@ page fills the code that finishes the setup. Know before you use it:
 - The password and the code key are then in one place. Bitwarden's own apps work the same way, and
   Bitwarden may ask for its paid plan before it makes codes.
 - Recovery codes a site shows are not saved. Keep them yourself.
-- Only the built-in Bitwarden source saves a key, not a provider command.
+- A key the site writes out as text is in a snapshot, and its QR code is in a screenshot, taken before
+  the call: phantab cannot tell them from the rest of the page until it has read the key.
+- Only the built-in Bitwarden source saves a key, not a provider command. When a sign-in
+  on the page would also ask another vault, before Bitwarden or after it found no login, the call
+  answers `no-provider-update` unless `vault` names Bitwarden.
 
 ## What a sign-in answers
 `browser_sign_in`, `browser_sign_up` and `browser_save_authenticator` answer one status, sometimes with
@@ -662,8 +666,8 @@ It has these of its own:
 |---|---|
 | `saved` | The login holds the key this page shows, read back from the password manager. The site does not use it until its setup is finished: `browser_sign_in` on this page fills the code. |
 | `key-exists` | The login already holds another key. Nothing was changed. With the owner's word, pass `replace`: the earlier key stays in the login in a hidden field, "Earlier authenticator key". |
-| `not-a-setup` | The page shows no one key phantab can save. Reasons: `no-key` (no setup QR code or link), `several-keys` (two different ones), `not-time-based` (a counter-based key), `key-shape` (a key no authenticator takes) and `not-https`. |
-| `no-provider-update` | No configured password manager can save a key in a login. |
+| `not-a-setup` | The page shows no one key phantab can save. Reasons: `no-key` (no setup QR code or link), `several-keys` (two different ones), `not-time-based` (a counter-based key), `key-shape` (a broken link, or a key or settings phantab does not save) and `not-https`. |
+| `no-provider-update` | No configured password manager can save a key in a login, or one that cannot comes first in the sign-in order: name the one that can in `vault`, here and in `browser_sign_in`. |
 
 Its `failed` reasons are `page-moved`, `page-ended`, `blank-unconfirmed`, `debug-logging` and `error`.
 After any answer but `saved` and `key-exists`, the login is unchanged, except that `provider-failed`
