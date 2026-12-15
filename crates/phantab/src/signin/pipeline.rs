@@ -21,6 +21,7 @@ use super::page::{
     READ_INPUTS, REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
 };
 use super::passkey;
+use super::passwordless;
 use super::provider::Answer;
 use super::seal::Request;
 use super::secret::{Echo, Leftover, Scrubbed, Secret, Values};
@@ -1155,7 +1156,15 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     );
     let (values, key) = match source.ask(&request, ms(t.provider_ms).min(left)).await {
         Answer::Ok { values, account_key } => (values, account_key),
-        Answer::Not(outcome) => return Ok(outcome),
+        // No saved login, and the call opted in for this site's e-mailed-code sign-in (SR-97).
+        Answer::Not(outcome) => {
+            let opted = passwordless::opt_in(args).ok().flatten();
+            match passwordless::step(opted.as_ref(), &hosts, &request.want, &outcome) {
+                passwordless::Step::Type(values, key) => (values, key),
+                passwordless::Step::Code => return Ok(Outcome::with("wall", "emailed-code")),
+                passwordless::Step::Not => return Ok(outcome),
+            }
+        }
     };
     // Local to this call, from here to its last line.
     let sent = if values.password.is_some() {
@@ -1253,6 +1262,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     if args.get("passkeyOnly").is_some_and(|v| !v.is_boolean()) {
         return Err(EngineError("passkeyOnly must be a boolean.".into()));
     }
+    passwordless::opt_in(args).map_err(EngineError)?;
     let Some(r) = host.record(page_id, client) else {
         return Err(EngineError("Unknown page or page belongs to another agent session.".into()));
     };

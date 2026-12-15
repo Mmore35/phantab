@@ -527,7 +527,7 @@ words from the lists below: nothing a page or a password manager wrote reaches t
 | `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | With `anotherWay: true` (a passkey ask on a page that offers another way in), take that way with `browser_act` and call again, as its `next` says. Otherwise show the owner the page (`browser_show`), or tell them. |
 | `not-a-sign-in` | The page is not a sign-in form. The reason says why. | With `next: browser_sign_up`, call that. Otherwise carry on by hand or tell the owner. |
 | `not-ready` | The page was still loading or moved during the call. Nothing was sent. | Wait for the page, then call again. |
-| `none` | No saved login matches this site, or none of them has the name or username given in `account`. | Tell the owner. Never guess a password. |
+| `none` | No saved login matches this site, or none of them has the name or username given in `account`. | Tell the owner. Never guess a password. On a site that signs in with an e-mailed code and keeps no password, where the owner authorized the address, call again with `passwordlessSite` (§ Sites that e-mail a code). |
 | `ambiguous` | More than one saved login matches; `count` says how many. | Call again with `account`: the login's username (the e-mail it signs in with) or its exact name in the vault. Its `next` says so. Ask the owner only when nothing in the task tells which. |
 | `refused` | The page or the login failed a safety check: a page not on HTTPS, a form phantab cannot trace, a login the password manager asks its own password for, a login other than the one this page already used, or a script (`browser_evaluate`) that ran on the page after the provider was asked. | Do not retry. Tell the owner and show them the page for review with `browser_show`. |
 | `ask-first` | The owner listed this site as one to be asked about first. | Ask the owner. |
@@ -550,6 +550,7 @@ Reasons, by status:
 | `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. Use `browser_show` for the owner to complete it. |
 | `wall` | `code-not-saved` | The saved login cannot supply the one-time code. `browser_sign_in` cannot read email. Use `browser_show` for the owner to enter the code. |
+| `wall` | `emailed-code` | The call opted in with `passwordlessSite` and the site now asks for the code it e-mailed. `browser_sign_in` cannot read email. An agent that may read the owner's mail for this sign-in types the newest code with `browser_act`; otherwise `browser_show` for the owner to enter it. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |
 | `wall` | `not-taken` | The page did not accept what was typed, or asked for the same thing again. |
 | `wall` | `no-clear-submit` | phantab could not tell which one button sends the form. |
@@ -569,6 +570,24 @@ Reasons, by status:
 | `failed` | `blank-unconfirmed` | phantab could not confirm that an earlier call's value was cleared from this page. Each call on the page tries the clearing again, and the page is held until it is clear: call again in a moment, or open a new page. |
 | `failed` | `debug-logging` | Debug logging is on, which could print a typed value, so phantab fills nothing. |
 | `failed` | `error` | Anything else. |
+
+### Sites that e-mail a code
+Some sites keep no password: you type your e-mail address, press continue, and the site e-mails a
+one-time code (Claude is one). Your vault has nothing to fill there, so `browser_sign_in` answers
+`none`. Where the owner has authorized an address for such a site, the agent opts in with two
+arguments: `passwordlessSite`, the site's host name (`claude.ai`, never a URL or a shared suffix such
+as `co.uk`), and `account`, the address. When no saved login fits (a saved one still wins), the form
+is the site's own e-mail step (the address field alone, no password or code field), and every frame
+and the place the form sends to is on that site or a name under it, phantab types the address and
+presses the site's own continue button, as it does with a saved username, and answers as after any
+first step (`next-step`). Called again on the code step, it answers `wall` / `emailed-code`: phantab
+reads no mail, so the agent types the code itself only where it may read the owner's mail for this
+sign-in, else the owner does. It never types a password, never signs up, and never passes a human
+check; every other rule of a sign-in (HTTPS, a form that sends elsewhere, `stopped`) holds.
+
+```json
+{ "url": "https://claude.ai/login", "account": "you@example.com", "passwordlessSite": "claude.ai" }
+```
 
 phantab reads a form's buttons ("Sign in", "Next", "Sign up", "Continue with …", "Forgot password")
 in English, Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese and

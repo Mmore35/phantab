@@ -138,6 +138,9 @@ impl Cx {
     }
 }
 
+/// The address an opted-in call types (SR-97): not a saved value, so no leak form looks for it.
+const ADDRESS: &str = "owner@example.test";
+
 fn status(s: &str) -> Value {
     json!({"status": s})
 }
@@ -312,6 +315,68 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             assert_eq!(cx.sign(&r).await, status("next-step"));
             assert_eq!(cx.requests()[0]["want"], json!(["username"]));
             assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+            cx.lane.close(&r).await;
+        }
+    );
+
+    // SR-97: an opted-in call types the authorized address on a site that e-mails a code, and no more.
+    case!(
+        "passwordlessSite types the address on an email step with no saved login, then stops at the code",
+        async {
+            cx.fx.reset();
+            cx.control(&json!({"answer": {"status": "none"}}));
+            let r = cx.open("emailcode").await;
+            let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
+            assert_eq!(cx.sign_on(&cx.lane, &r, args.clone()).await, status("next-step"));
+            assert_eq!(cx.requests()[0]["want"], json!(["username"]));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/tocode");
+            assert_eq!(cx.post_field(0, "email").as_deref(), Some(ADDRESS));
+            assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status_reason("wall", "emailed-code"));
+            assert_eq!(cx.requests()[1]["want"], json!(["code"]));
+            assert_eq!(cx.posts().len(), 1, "the code step sent nothing");
+            cx.lane.close(&r).await;
+        }
+    );
+
+    // Must not fire: no opt-in, an opt-in for another site, or a form that asks for a password.
+    for (name, page, args) in [
+        ("without the opt-in", "emailcode", json!({"account": ADDRESS})),
+        ("for another site", "emailcode", json!({"account": ADDRESS, "passwordlessSite": "claude.ai"})),
+        ("on a password form", "one", json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"})),
+    ] {
+        case!(format!("passwordlessSite types nothing {name}"), async {
+            cx.fx.reset();
+            cx.control(&json!({"answer": {"status": "none"}}));
+            let r = cx.open(page).await;
+            assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("none"));
+            assert_eq!(cx.posts().len(), 0);
+            assert!(r.input_values().await.iter().all(|v| v != ADDRESS), "the address was typed");
+            cx.lane.close(&r).await;
+        });
+    }
+
+    case!("passwordlessSite leaves a saved login first", async {
+        cx.fx.reset();
+        let r = cx.open("emailcode").await;
+        let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
+        assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("next-step"));
+        assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+        cx.lane.close(&r).await;
+    });
+
+    case!(
+        "passwordlessSite without an address, or naming a URL, is refused before anything is done",
+        async {
+            cx.fx.reset();
+            let r = cx.open("emailcode").await;
+            for args in [
+                json!({"passwordlessSite": "127.0.0.1"}),
+                json!({"account": ADDRESS, "passwordlessSite": "https://127.0.0.1/"}),
+            ] {
+                assert!(cx.lane.sign("a", &r.id, &args).await.is_err(), "{args}");
+            }
+            assert!(cx.requests().is_empty() && cx.posts().is_empty());
             cx.lane.close(&r).await;
         }
     );

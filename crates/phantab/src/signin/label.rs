@@ -96,6 +96,8 @@ const OTHER_REASONS: &[&str] = &[
     "page-ended",
     "blank-unconfirmed",
     "error",
+    // A code step on a site the call opted in for (SR-97): the site e-mailed the code.
+    "emailed-code",
 ];
 
 /// A reason the label keeps (`REASONS`, or `unknown`), as a literal; `None` for any other text, which

@@ -3,6 +3,14 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- `browser_sign_in` signs in to a site that e-mails a code and keeps no password (Claude is one), when
+  the agent opts in with `passwordlessSite` and the address the owner authorized in `account`: with no
+  saved login it types the address on that site's own e-mail step and presses continue. The code step
+  answers `wall` / `emailed-code`; phantab never reads mail, types a password or signs up.
+
 ## 0.6.13 (2026-12-14)
 
 ### Fixed

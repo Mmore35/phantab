@@ -13,6 +13,7 @@
 //! - [`bitwarden`]: the built-in Bitwarden source (docs/BITWARDEN.md).
 //! - [`web`]: URL rules and the leak forms; [`page`]: the in-page functions, verbatim.
 //! - [`secret`]: zeroizing holders; [`label`]: the only answers that leave.
+//! - [`passwordless`]: the opt-in that types an authorized e-mail address on a site with no password.
 //! - [`options`]: time budgets and the test-only switches; the debug-logging check.
 
 pub(crate) mod bitwarden;
@@ -24,6 +25,7 @@ mod label;
 mod options;
 mod page;
 pub(crate) mod passkey;
+mod passwordless;
 mod pipeline;
 pub(crate) mod provider;
 pub(crate) mod runner;
