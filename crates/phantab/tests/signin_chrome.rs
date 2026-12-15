@@ -375,6 +375,32 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         });
     }
 
+    case!("passwordlessSite answers another site's code step as the vault does", async {
+        cx.fx.reset();
+        cx.control(&json!({"answer": {"status": "none"}}));
+        let r = cx.open("emailcode").await;
+        let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
+        assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("next-step"));
+        // The same tab, still held by the address, on a code step on the localhost twin: not the site's.
+        let elsewhere = cx.fx.server.twin_url("/sign-in/code");
+        r.eval_main(&format!("()=>{{location.href={elsewhere:?};return null}}")).await;
+        r.wait_loaded("/sign-in/code").await;
+        assert_eq!(cx.sign_on(&cx.lane, &r, json!({})).await, status("none"));
+        assert_eq!(cx.requests().len(), 2, "the vault was not asked");
+        assert_eq!(cx.requests()[1]["accountKey"], Value::Null, "the address's key went to a vault");
+        cx.lane.close(&r).await;
+    });
+
+    case!("passwordlessSite: a vault key that reads as the address's is refused", async {
+        cx.fx.reset();
+        cx.control(&json!({"accountKey": "phantab.passwordless:127.0.0.1:00"}));
+        let r = cx.open("emailcode").await;
+        let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
+        assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("provider-failed"));
+        assert_eq!(cx.posts().len(), 0);
+        cx.lane.close(&r).await;
+    });
+
     case!("passwordlessSite leaves a saved login first", async {
         cx.fx.reset();
         let r = cx.open("emailcode").await;

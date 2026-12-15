@@ -112,35 +112,39 @@ pub(crate) fn step(
     Some((values, account_key(&o.site, &o.account)))
 }
 
-/// The prefix of the key the address holds a page under, until its code step is answered.
-const TYPED: &str = "passwordless:";
+/// The prefix of the key the address holds a page under, until its code step is answered. The `.` keeps
+/// it apart from a named vault's `name:` prefix, whose names are `a-z`, digits and `-` alone.
+const TYPED: &str = "phantab.passwordless:";
 /// The prefix of that key once its code step was answered.
-const CODED: &str = "passwordless-coded:";
+const CODED: &str = "phantab.passwordless-coded:";
 
-/// The guard file's key for an address on a site: `passwordless:` and the first 32 hex digits of the
-/// SHA-256 of `phantab-sign-in-passwordless:{site}\n{address}`, the address in lower case. Stable, so a
-/// stop on it lasts, and it names neither.
+/// The guard file's key for an address on a site: `phantab.passwordless:`, the site, `:`, and the first
+/// 32 hex digits of the SHA-256 of `phantab-sign-in-passwordless:{site}\n{address}`, the address in lower
+/// case. Stable, so a stop on it lasts. It names the site, as the guard file's entry for it does, and not
+/// the address.
 pub(crate) fn account_key(site: &str, account: &str) -> String {
     let text = format!("phantab-sign-in-passwordless:{site}\n{}", account.to_lowercase());
     let mut hex = crate::util::hex(&Sha256::digest(text.as_bytes()));
     hex.truncate(32);
-    format!("{TYPED}{hex}")
+    format!("{TYPED}{site}:{hex}")
 }
 
-/// Whether a held key is this module's, which no vault issued and none is sent.
+/// Whether a key is this module's, which no vault issued and none is sent.
 pub(crate) fn ours(key: &str) -> bool {
     key.starts_with(TYPED) || key.starts_with(CODED)
 }
 
-/// The key to hold once the code step after the address is answered, for a key whose code step was not
-/// answered yet.
-pub(crate) fn coded(key: &str) -> Option<String> {
-    key.strip_prefix(TYPED).map(|hex| format!("{CODED}{hex}"))
+/// The key to hold once the code step after the address is answered: for a key whose code step was not
+/// answered yet, on a form on `hosts` its site covers.
+pub(crate) fn coded(key: &str, hosts: &[String]) -> Option<String> {
+    let rest = key.strip_prefix(TYPED)?;
+    let (site, _) = rest.split_once(':')?;
+    covers(site, hosts).then(|| format!("{CODED}{rest}"))
 }
 
 /// Whether a held key and the key a call would act under are the same account.
 pub(crate) fn same(held: &str, key: &str) -> bool {
-    let plain = |k: &str| k.strip_prefix(CODED).map_or_else(|| k.to_owned(), |hex| format!("{TYPED}{hex}"));
+    let plain = |k: &str| k.strip_prefix(CODED).map_or_else(|| k.to_owned(), |rest| format!("{TYPED}{rest}"));
     plain(held) == plain(key)
 }
 
@@ -237,16 +241,24 @@ mod tests {
     }
 
     #[test]
-    fn the_key_says_it_is_ours_and_is_coded_once() {
+    fn the_key_says_it_is_ours_and_is_coded_once_on_its_site() {
+        let on = hosts(&["claude.ai"]);
         let key = account_key("claude.ai", "owner@example.com");
         assert!(ours(&key));
-        let done = coded(&key).unwrap();
+        let done = coded(&key, &on).unwrap();
         assert!(ours(&done) && same(&done, &key) && same(&key, &done));
-        // Must not fire: a second code step, a vault's key, or another address.
-        assert_eq!(coded(&done), None);
-        assert!(!ours("3f2a") && !ours("bitwarden:3f2a"));
-        assert_eq!(coded("3f2a"), None);
+        assert!(coded(&key, &hosts(&["auth.claude.ai"])).is_some());
+        // Must not fire: another site's form, a second code step, a vault's key (a vault named
+        // `passwordless` included), or another address.
+        assert_eq!(coded(&key, &hosts(&["bank.example"])), None);
+        assert_eq!(coded(&key, &hosts(&["claude.ai", "bank.example"])), None);
+        assert_eq!(coded(&done, &on), None);
+        for theirs in ["3f2a", "bitwarden:3f2a", "passwordless:3f2a", "passwordless-coded:claude.ai:3f2a"] {
+            assert!(!ours(theirs), "{theirs}");
+            assert_eq!(coded(theirs, &on), None, "{theirs}");
+        }
         assert!(!same(&key, &account_key("claude.ai", "other@example.com")));
+        assert!(!same(&key, &account_key("example.com", "owner@example.com")));
         assert!(!same(&done, "3f2a"));
     }
 
@@ -262,7 +274,7 @@ mod tests {
         assert_eq!(key, account_key("claude.ai", "OWNER@example.com"));
         assert_ne!(key, account_key("claude.ai", "other@example.com"));
         assert_ne!(key, account_key("example.com", "owner@example.com"));
-        assert_eq!(key.len(), "passwordless:".len() + 32);
+        assert_eq!(key.len(), "phantab.passwordless:claude.ai:".len() + 32);
         assert!(!key.contains("owner"));
     }
 }

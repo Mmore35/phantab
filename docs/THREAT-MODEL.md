@@ -1501,21 +1501,23 @@ its anchored words and a test where it must not fire.
   when the top page, every frame above the form, the form's document and the place it sends to are
   that host or a name under it. Every other rule of the call holds before and after it (HTTPS, SR-34's
   traced action, sign-up, pay and card refusals, the guard file under its own account key,
-  `passwordless:` and the first 32 hex digits of
+  `phantab.passwordless:`, the site, `:` and the first 32 hex digits of
   `sha256('phantab-sign-in-passwordless:' + site + '\n' + address)` with the address in lower case,
-  the held account of SR-67, SR-90's script check). That key is issued by no vault, and its prefix
-  says so: while it holds the page it is sent to no vault, in the form fill or the passkey path,
-  whatever a later call's arguments; a vault is asked with no held key and a login it gives is refused
-  (`refused`, or the passkey wall's `other-account`); and a vault key that reads as one is
-  `provider-failed`. The first code-only step while it holds the page answers `wall` / `emailed-code`
-  without asking a vault and marks the key answered, so a later code step, and one the address was not
-  typed before, answers as the vault does. phantab reads no mail and fills no code it was not given;
-  the agent enters the code only where it may read the owner's mail. *L1: the argument's checks, the
-  host cover, the outcomes that fall through and the key's marks in `signin/passwordless.rs`; L4: the
-  real-Chrome lane types the address on the fixture's e-mail step, answers `emailed-code` once on its
-  code step to a call naming the page alone with no vault asked, then asks the vault with no held key,
-  and types nothing on another site, a password form, a code step it did not reach or without the
-  opt-in.*
+  the held account of SR-67, SR-90's script check). That key is issued by no vault, and its prefix,
+  which no vault's `name:` can be (names have no `.`), says so: while it holds the page it is sent to
+  no vault, in the form fill or the passkey path, whatever a later call's arguments; a vault is asked
+  with no held key and a login it gives is refused (`refused`, or the passkey wall's `other-account`);
+  and a vault key that reads as one is `provider-failed` (on the passkey path, the wall's
+  `vault-failed`). The first code-only step while it holds the page, on a form its site covers as
+  above, answers `wall` / `emailed-code` without asking a vault and marks the key answered, so a later
+  code step, one on another site, and one the address was not typed before, answers as the vault does.
+  phantab reads no mail and fills no code it was not given; the agent enters the code only where it
+  may read the owner's mail. *L1: the argument's checks, the host cover, the outcomes that fall
+  through and the key's marks in `signin/passwordless.rs`; L4: the real-Chrome lane types the address
+  on the fixture's e-mail step, answers `emailed-code` once on its code step to a call naming the page
+  alone with no vault asked, then asks the vault with no held key; answers another site's code step in
+  the same tab as the vault does; refuses a vault key that reads as the address's; and types nothing
+  on another site, a password form, a code step it did not reach or without the opt-in.*
 
 ### Sign-up
 `browser_sign_up` (T90). The sign-in's requirements (SR-38 to SR-47) hold for it where

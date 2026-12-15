@@ -222,6 +222,8 @@ async fn with_control(
     );
     // No passkey the provider would release, whatever the reason, leaves the wall the owner's.
     let (values, key) = match source.ask(&request, ms(t.provider_ms).min(left)).await {
+        // A vault's key never reads as one a typed address holds the page under (SR-97).
+        Answer::Ok { account_key, .. } if passwordless::ours(&account_key) => return Ok(Err("vault-failed")),
         Answer::Ok { values, account_key } => (values, account_key),
         Answer::Not(o) => return Ok(Err(vault_why(&o))),
     };
