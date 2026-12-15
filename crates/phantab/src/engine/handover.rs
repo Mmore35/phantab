@@ -7,8 +7,9 @@
 //! call in flight, or a secret a site showed back while pages remain (redaction keeps the value itself,
 //! which is never written down). A page handed to its owner with the debugger detached (THREAT-MODEL
 //! SR-69) is carried: the next service holds it for them, unattached, until they give it back. Otherwise
-//! it closes its spare window, tells each linked profile's extension that the link's drop is a handover, and writes
-//! `handover.json` in the runtime folder: each record's ID, owner, tab, window and flags, the tab marks
+//! it closes its spare window, tells each linked profile's extension that the link's drop is a
+//! handover, and writes `handover.json` in the runtime folder: each record's ID, owner, tab, window and
+//! flags (a held page's address at its hand-off too, which the agent could already read), the tab marks
 //! (THREAT-MODEL SR-90) and how long ago each client was last seen. No token, no page content. The
 //! service then exits without closing its pages, and the extension keeps their tabs attached and their
 //! hidden windows open for up to [`WAIT`].
@@ -275,7 +276,9 @@ impl Engine {
                     native: s.native.map(|h| h.0),
                     shown_once: s.shown_once,
                     orphaned: s.orphaned,
-                    held: held(&s).then(|| Held { handback: s.handback, url: s.page.url() }),
+                    // Cut as every report of it is: a page can grow its hash to megabytes.
+                    held: held(&s)
+                        .then(|| Held { handback: s.handback, url: super::report_url(&s.page.url()) }),
                 })
             })
             .collect();

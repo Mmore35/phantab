@@ -77,8 +77,8 @@ its window is shown. Otherwise it:
 2. sends `handover {ms}` to each linked profile's extension: for up to 60 s, that link's drop does not
    clean up, and its tabs stay attached and their hidden windows open (`chrome.storage.local` keeps the
    deadline, so a worker that restarts meanwhile waits too);
-3. writes `<runtime>/handover.json` (SR-92): each record's ID, owner, profile, tab, window and flags, the
-   shared-tab marks, and how long ago each client was last seen;
+3. writes `<runtime>/handover.json` (SR-92): each record's ID, owner, profile, tab, window and flags (and a
+   held page's address at its hand-off), the shared-tab marks, and how long ago each client was last seen;
 4. answers every later call with "handing over … Retry" and exits without closing its pages.
 
 The next service reads and deletes the file at start when it is under two minutes old, seeds its client

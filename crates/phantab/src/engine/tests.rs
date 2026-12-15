@@ -3448,7 +3448,13 @@ async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
             "the address at the hand-off, not the tab's now"
         );
     }
-    assert!(next.engine.st().origins.iter().any(|(_, ids)| ids.contains(&held.id)), "it holds its site");
+    let leased = next
+        .engine
+        .st()
+        .origins
+        .iter()
+        .any(|((_, site), ids)| site.contains("fixture.invalid") && ids.contains(&held.id));
+    assert!(leased, "it holds its site");
     let attached = |tab: i64| ext2.calls().iter().any(|(op, a)| op == "attach" && a["tabId"] == json!(tab));
     assert!(attached(11), "the agent's page is attached");
     assert!(!attached(5), "the owner's page is not");
