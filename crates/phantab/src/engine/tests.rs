@@ -2636,6 +2636,40 @@ async fn a_check_ends_by_expiry_or_not_now_and_leaves_an_owners_page_with_him() 
     assert!(r.lock().paused, "the owner's page stays his");
 }
 
+/// A rejection page with just a Try again button and a successful page can look identical to
+/// `VERIFY_STATE`. The watcher can end the remote view but cannot confirm the site accepted the check.
+#[tokio::test]
+async fn a_disappearing_remote_widget_does_not_confirm_site_acceptance() {
+    let f = fixture_at(
+        Recording::new().with_arm_answer(Some(NativeHandle(7))),
+        Some("https://viewer.invalid".into()),
+    );
+    let e = &f.engine;
+    let ext = Ext::connect(e.bridge()).await;
+    e.require_browser(&usual()).await.unwrap();
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    let report = |state: Value| {
+        ext.set_handler(move |op, args| {
+            (op == "send" && args["params"]["functionDeclaration"] == crate::page_js::VERIFY_STATE)
+                .then(|| Ok(json!({ "result": { "type": "object", "value": state } })))
+        });
+    };
+    report(json!({ "humanCheck": "widget", "usable": 2 }));
+    let shown = e.show_check(&r).await.unwrap();
+    let link = shown["verification"]["link"].as_str().unwrap().split_once('#').unwrap().1;
+    assert!(e.viewer_page(link, true).is_some());
+
+    report(json!({ "humanCheck": null, "usable": 1, "fields": { "total": 0, "empty": 0 } }));
+    let waited = e.wait_check(&r, Duration::from_secs(10)).await;
+    assert_eq!(waited["verification"]["state"], "cleared");
+    assert!(e.viewer_page(link, true).is_none());
+    assert_eq!(
+        waited["verification"]["next"],
+        "The check ended. The site may still have rejected it. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
+    );
+}
+
 /// A remote hand-off gives the agent a wake command. Its token answers the check's end as soon as it
 /// comes and for a while after, is not the link's, opens no viewer, and leaves the report with the
 /// check (SR-72).

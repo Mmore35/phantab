@@ -102,6 +102,9 @@ async fn check_wait(watch: &str, handoff: bool) -> i32 {
                 let live = live_states.contains(&state);
                 if !live || tokio::time::Instant::now() >= deadline {
                     break match v.get("pageId").and_then(Value::as_str) {
+                        Some(page) if !handoff && state == "cleared" => format!(
+                            "verification hand-off ended on page {page}. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
+                        ),
                         Some(page) => format!("{label} {state} on page {page}"),
                         None => format!("{label} {state}"),
                     };

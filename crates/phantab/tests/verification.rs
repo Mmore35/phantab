@@ -857,7 +857,12 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     assert_eq!(waited["verification"]["state"], json!("cleared"), "{waited}");
     let exited = tokio::task::spawn_blocking(move || waker.wait_with_output()).await.unwrap().unwrap();
     assert!(exited.status.success(), "{exited:?}");
-    assert_eq!(String::from_utf8_lossy(&exited.stdout), format!("verification cleared on page {a}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&exited.stdout),
+        format!(
+            "verification hand-off ended on page {a}. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying.\n"
+        )
+    );
     assert!(lane.text("a", &a).await.contains("Order history"));
 
     // The only input the page got was the owner's: two moves, a press, a release.
@@ -945,6 +950,38 @@ async fn a_slider_and_a_widget_clear_through_the_owners_relayed_pointer() {
     assert!(lane.input_sent(w_tab, asked, tapped).is_empty(), "nothing before the owner's tap");
     assert_eq!(lane.input_sent(w_tab, tapped, hidden).len(), 4);
     lane.act("a", &wg, json!({ "action": "click", "selector": "#send" })).await.unwrap();
+    lane.finish().await;
+}
+
+/// The site can replace a widget with an error on the same page without the owner touching it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rejected_widget_ends_the_view_without_claiming_success() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, page, tab) = lane.open("a", "/verify/widget").await;
+    let began = Instant::now();
+    lane.ok("show", json!({ "pageId": page, "verification": true }), "a").await;
+    let token = lane.link_token("a", &page).await;
+    assert_eq!(lane.relay(&token, "frame", &json!({})).json()["result"]["checking"], true);
+
+    lane.ext
+        .eval(tab, r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#)
+        .await;
+    let waited = lane.ok("wait", json!({ "pageId": page, "verification": true }), "a").await;
+    assert_eq!(waited["verification"]["state"], "cleared");
+    assert_eq!(
+        waited["verification"]["next"],
+        "The check ended. The site may still have rejected it. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
+    );
+    assert!(lane.text("a", &page).await.contains("Couldn't verify your browser"));
+    let sent = lane.input_sent(tab, began, Instant::now());
+    assert!(sent.is_empty(), "unexpected input after the widget appeared: {sent:?}");
+    assert_eq!(lane.relay(&token, "frame", &json!({})).json()["error"], "This handoff has ended.");
+    let viewer = lane.remote("GET", "/view", &[], b"");
+    assert!(String::from_utf8_lossy(&viewer.body).contains(
+        "This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page."
+    ));
     lane.finish().await;
 }
 

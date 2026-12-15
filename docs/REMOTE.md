@@ -18,14 +18,20 @@ that puts their identity on each request: Tailscale Serve, here. Phantab checks,
    do not work here).
 
 A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it,
-and the page drops it from the address bar at once. It dies when the check clears, the owner declines it,
+and the page drops it from the address bar at once. It dies when the check ends, the owner declines it,
 15 minutes pass, or the page closes. It is never written to disk or shown in `status`.
 
 ## Waking the agent
 The owner may solve the check long after the agent's turn has ended, and a solved check expires in about
 two minutes. So with the link the agent gets a `wake` command (`verification.wake`,
 `"<phantab>" check-wait <token>`): it starts it as a background command before it ends its turn, the
-command exits the moment the check ends, and the agent's harness wakes the agent to carry on. The wake token only reads the check's state; it opens no view (THREAT-MODEL SR-72).
+command exits the moment the check ends, and the agent's harness wakes the agent. The wake token only
+reads the check's state and opens no view (THREAT-MODEL SR-72).
+
+`verification.state: "cleared"` means the hand-off ended. The site may have replaced the check with
+an error. Take a fresh snapshot before continuing. If the site rejected verification, tell the owner
+in chat and ask whether to try again. The old link stays closed. If a new check appears, the owner
+can use its fresh link. An ordinary `browser_show` only shows the page on the computer.
 
 An ordinary hand-off can be watched the same way, with no remote view: `browser_show {wakeOn}` gives a
 `handoff-wait` command that exits once the page shows one of the agent's phrases as new (README §
