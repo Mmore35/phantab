@@ -2,9 +2,12 @@
 //! page (docs/ARCHITECTURE.md, Handover).
 //!
 //! The service that goes ([`Engine::handover_out`]) refuses while anything lives only in its memory
-//! that the next one could not carry on: an owner holding a page, a sign-in or sign-up, a verification
-//! hand-off, an isolated page, a trace, a call in flight, or a secret a site showed back while pages
-//! remain (redaction keeps the value itself, which is never written down). Otherwise it closes its spare
+//! that the next one could not carry on: an owner holding a page the debugger is still attached to, a
+//! hand-off's wake watch, a sign-in or sign-up, a verification hand-off, an isolated page, a trace, a
+//! call in flight, or a secret a site showed back while pages remain (redaction keeps the value itself,
+//! which is never written down). A page handed to its owner with the debugger detached (THREAT-MODEL
+//! SR-69) is carried: the next service holds it for them, unattached, until they give it back. Otherwise
+//! it closes its spare
 //! window, tells each linked profile's extension that the link's drop is a handover, and writes
 //! `handover.json` in the runtime folder: each record's ID, owner, tab, window and flags, the tab marks
 //! (THREAT-MODEL SR-90) and how long ago each client was last seen. No token, no page content. The
@@ -13,7 +16,9 @@
 //!
 //! The next service, whoever starts it, reads and deletes the file at start ([`Engine::take_handover`])
 //! when it is fresh, and on each profile's link adopts its pages: the same IDs, tabs and windows, hidden
-//! ones re-hidden and kept rendering. It then tells the extension the handover is done, which cleans up
+//! ones re-hidden and kept rendering. A page its owner holds is not attached: the next service only
+//! checks its tab is still there, and attaches it at the hand-back, as the going one would have. It then
+//! tells the extension the handover is done, which cleans up
 //! what was not taken back. A call that comes in meanwhile waits for that, for at most [`WAIT`]; a profile
 //! whose link has not come back by then loses its pages, as after any dropped link.
 
@@ -26,9 +31,11 @@ use phantab_window::{HideStrategy, NativeHandle};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use phantab_cdp::{Page, PageOptions};
+
 use super::Engine;
 use super::marks::TabMark;
-use super::record::{Fields, Rec};
+use super::record::{Detached, Fields, Rec, RecState};
 use crate::bridge::{Profile, TabId};
 use crate::engine_api::{EngineError, EngineResult};
 
@@ -38,8 +45,12 @@ pub(crate) const FILE: &str = "handover.json";
 pub(crate) const WAIT: Duration = Duration::from_secs(60);
 /// A file older than this is a crash's leftover, not a handover: the extension has cleaned up by then.
 const FRESH: Duration = Duration::from_secs(120);
-/// The file's layout; another is not read.
-const FORMAT: u64 = 1;
+/// The file's layout: 2 when a record is held by its owner ([`SavedRec::held`]), which a service from
+/// before that does not read, so it takes nothing rather than attach a page its owner holds; else 1, which
+/// every service reads. Another is not read.
+const FORMAT: u64 = 2;
+/// The layout with no held record.
+const FORMAT_PLAIN: u64 = 1;
 
 /// `handover.json`.
 #[derive(Debug, Serialize, Deserialize)]
@@ -74,6 +85,17 @@ pub(crate) struct SavedRec {
     native: Option<i64>,
     shown_once: bool,
     orphaned: bool,
+    /// Set when the page is with its owner with no debugger attached (SR-69): the next service does not
+    /// attach it, and holds it paused for them until their hand-back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<Held>,
+}
+
+/// A record its owner holds, as handed over.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct Held {
+    /// The owner already said they are done (`r.handback`); the agent's resume is still to come.
+    handback: bool,
 }
 
 /// What the next service has yet to take back.
@@ -96,16 +118,29 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Whether the page is with its owner with no debugger attached (SR-69), so the next service can hold it
+/// for them as it is: no route, no call, no viewer, a tab. A page the owner holds with the debugger still
+/// attached (a passkey hand-off, a remote viewer, a check the quiet read cannot see) is not: its session
+/// would end with this service.
+fn held(s: &RecState) -> bool {
+    s.handed && s.paused && s.isolated.is_none() && s.tab_id.is_some() && s.viewer_token.is_none()
+}
+
 /// Why a handover is refused now, if it is.
 fn refusal(r: &Rec) -> Option<&'static str> {
     let s = r.lock();
     if s.isolated.is_some() {
         return Some("an isolated page runs in a browser of the service's own");
     }
-    // A page handed to its owner (SR-69) is detached and paused; checked on its own so a hand-back that
-    // clears `paused` first still keeps it out.
-    if s.paused || s.handback || s.handed {
+    // A page with its owner is paused, and handed when detached (SR-69); checked on all three so a
+    // hand-back that clears `paused` first still keeps it out unless it is wholly with its owner.
+    if (s.paused || s.handback || s.handed) && !held(&s) {
         return Some("the owner holds a page");
+    }
+    // The wake watch reads the page through this service's extension link and wakes its waiter; neither
+    // crosses. It ends within its expiry.
+    if s.wake.is_some() {
+        return Some("a hand-off's wake watch is running on a page");
     }
     if s.sign_in.is_some()
         || s.sign_in_blanking
@@ -136,6 +171,17 @@ impl Engine {
     /// The going service's half. `clients`: each client ID and how long ago it was last seen.
     pub(crate) async fn handover_out(&self, clients: Vec<(String, Duration)>) -> EngineResult {
         let records = self.st().records.clone();
+        // A held page's window is shown, so the extension marks it shown and keeps it through the handover;
+        // a hidden one it would close with the agent's windows.
+        for r in &records {
+            let is_held = held(&r.lock());
+            if is_held && self.reads_hidden(r).await {
+                return Err(EngineError(
+                    "Handover refused: a page with its owner is in a hidden window. Retry once it is over, or close the page."
+                        .to_owned(),
+                ));
+            }
+        }
         {
             let mut st = self.st();
             let why = if let Some(why) = records.iter().find_map(|r| refusal(r)) {
@@ -209,31 +255,33 @@ impl Engine {
             TabMark::Tab(p, t) => Some((p.to_string(), *t)),
             TabMark::Page(_) => None,
         };
+        let records: Vec<SavedRec> = records
+            .iter()
+            .filter_map(|r| {
+                let s = r.lock();
+                Some(SavedRec {
+                    id: r.id.clone(),
+                    profile: r.profile.to_string(),
+                    profile_name: r.profile_name.clone(),
+                    owner: s.owner.clone(),
+                    owned: s.owned,
+                    mode: s.mode.clone(),
+                    tab_id: s.tab_id?,
+                    window_id: s.window_id.clone(),
+                    workspace: s.workspace,
+                    native: s.native.map(|h| h.0),
+                    shown_once: s.shown_once,
+                    orphaned: s.orphaned,
+                    held: held(&s).then_some(Held { handback: s.handback }),
+                })
+            })
+            .collect();
         let st = self.st();
         Saved {
-            format: FORMAT,
+            format: if records.iter().any(|r| r.held.is_some()) { FORMAT } else { FORMAT_PLAIN },
             written_ms: now_ms(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            records: records
-                .iter()
-                .filter_map(|r| {
-                    let s = r.lock();
-                    Some(SavedRec {
-                        id: r.id.clone(),
-                        profile: r.profile.to_string(),
-                        profile_name: r.profile_name.clone(),
-                        owner: s.owner.clone(),
-                        owned: s.owned,
-                        mode: s.mode.clone(),
-                        tab_id: s.tab_id?,
-                        window_id: s.window_id.clone(),
-                        workspace: s.workspace,
-                        native: s.native.map(|h| h.0),
-                        shown_once: s.shown_once,
-                        orphaned: s.orphaned,
-                    })
-                })
-                .collect(),
+            records,
             clients: clients
                 .into_iter()
                 .map(|(c, age)| (c, u64::try_from(age.as_millis()).unwrap_or(u64::MAX)))
@@ -256,7 +304,7 @@ impl Engine {
         let Ok(bytes) = std::fs::read(&path) else { return Vec::new() };
         let _ = std::fs::remove_file(&path);
         let saved = match serde_json::from_slice::<Saved>(&bytes) {
-            Ok(s) if s.format == FORMAT => s,
+            Ok(s) if (FORMAT_PLAIN..=FORMAT).contains(&s.format) => s,
             _ => {
                 tracing::warn!("{FILE} unreadable; not taken");
                 return Vec::new();
@@ -340,9 +388,12 @@ impl Engine {
     }
 
     async fn restore_one(&self, profile: &Profile, s: SavedRec) -> EngineResult<()> {
+        if let Some(held) = s.held {
+            return self.restore_held(profile, s, held).await;
+        }
         let linked = self.page_for(profile, s.tab_id, s.workspace).await?;
         let native = s.native.map(NativeHandle);
-        // As `hidden_workspace`: a handover is refused while the owner holds a page.
+        // As `hidden_workspace`: a page its owner holds comes back through `restore_held`.
         if s.owned && s.workspace {
             // The screencast that keeps a hidden window rendering ended with the old session.
             let _ = self.bridge().op_in(profile, "keepRendering", json!({ "tabId": s.tab_id })).await;
@@ -385,6 +436,49 @@ impl Engine {
         }
         self.st().records.push(Arc::clone(&r));
         self.watch(&r, &page, 0);
+        Ok(())
+    }
+
+    /// A page its owner holds, taken back as they have it: no debugger, paused, handed (SR-69). Their
+    /// hand-back re-attaches it (`hand_back`), as the going service would have. A tab they closed while no
+    /// service was linked is not taken back.
+    async fn restore_held(&self, profile: &Profile, s: SavedRec, held: Held) -> EngineResult<()> {
+        let tab = self.bridge().op_in(profile, "tab", json!({ "tabId": s.tab_id })).await?;
+        let url = tab.get("url").and_then(Value::as_str).unwrap_or_default();
+        let r = Arc::new(Rec::new(
+            s.id,
+            self.me.clone(),
+            Page::unattached(url, PageOptions::default()),
+            s.owner,
+            Fields {
+                profile: profile.clone(),
+                profile_name: s.profile_name,
+                owned: Some(s.owned),
+                mode: s.mode,
+                tab_id: Some(s.tab_id),
+                window_id: s.window_id,
+                workspace: s.workspace,
+                native: s.native.map(NativeHandle),
+                link: None,
+                isolated: None,
+            },
+        ));
+        {
+            let mut st = r.lock();
+            st.shown_once = s.shown_once;
+            st.orphaned = s.orphaned;
+            st.paused = true;
+            st.handed = true;
+            st.handback = held.handback;
+            st.detached = Some(Detached {
+                message: super::recover::HANDED_BACK.to_owned(),
+                at: tokio::time::Instant::now(),
+                name: None,
+                menu: "frame",
+            });
+        }
+        // No watch: the page has no session to end. A tab closed from here on ends the record as any does.
+        self.st().records.push(r);
         Ok(())
     }
 

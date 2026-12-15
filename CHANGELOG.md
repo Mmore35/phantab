@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- An update no longer waits for you to finish with a page an agent handed you. The page stays in your
+  hands across the restart, with no debugger attached, until you give it back. Services from 0.6.12 and
+  earlier still wait, so the step to this version happens once you give such a page back.
+
 ## 0.6.12 (2026-12-14)
 
 ### Added

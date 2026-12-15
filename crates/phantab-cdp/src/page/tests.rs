@@ -3075,3 +3075,12 @@ async fn a_failed_arm_takes_down_what_it_set_up() {
         ["WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "direct false", "WebAuthn.disable"]
     );
 }
+
+#[tokio::test]
+async fn an_unattached_page_knows_its_url_and_sends_nothing() {
+    let page = Page::unattached("https://shop.example/admin", PageOptions::default());
+    assert_eq!(page.url(), "https://shop.example/admin");
+    assert!(page.closed().borrow().is_some());
+    let err = page.emulate_focus(true).await.unwrap_err();
+    assert!(matches!(err, CdpError::Closed(_)), "{err:?}");
+}

@@ -354,8 +354,11 @@ its anchored words and a test where it must not fire.
   runtime dir. It holds record IDs, owners, profiles, tabs, windows and flags, the shared-tab marks
   (SR-90's script and fill marks, the echo marks) and client ages: no token, no page content, no
   credential. A handover is refused while a sign-in, sign-up or verification hand-off is on a page, an
-  owner holds a page, or a sign-in left a secret's echo while pages remain, since redacting it needs the
-  value. The next service reads the file once and deletes it; it takes only a file of its format under
+  owner holds a page the debugger is still attached to, a hand-off's wake watch runs, or a sign-in left
+  a secret's echo while pages remain, since redacting it needs the value. A page handed to its owner
+  with no debugger (SR-69) is marked held in the file, which then is format 2: the next service attaches
+  nothing to it and keeps it with the owner, and a service from before takes nothing from that file. The
+  next service reads the file once and deletes it; it takes only a file of a format it reads under
   two minutes old and not from the future, and only record IDs that are phantab's UUIDs. Only the owner
   can write the runtime dir (SR-10), so a file there was written by someone who could already run
   phantab as the owner. *L1: a refused handover sends nothing to the extension and writes no
@@ -1116,7 +1119,8 @@ its anchored words and a test where it must not fire.
   does every check. A page with a remote viewer, a passkey request or no ordinary tab (isolated) stays
   attached, and so does a check `lookQuiet` could not see (a challenge frame inside another frame, or
   past the 100 frames it reads), so its "no check" never hands the page back while the owner is still
-  on it. *L1; L3.*
+  on it. A handover keeps such a page with the owner (SR-92): the next service holds it paused and
+  handed with no debugger attached, and only the owner's hand-back attaches it. *L1; L3.*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
   address); Phantab opens no network listener of its own. The listener serves `GET /view` and
   `POST /viewer` only: everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no

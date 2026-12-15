@@ -1366,6 +1366,19 @@ pub(crate) fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Why an [`Page::unattached`] page answers nothing.
+const UNATTACHED: &str = "The page has no debugger attached.";
+
+/// The transport of an [`Page::unattached`] page: it never reaches a browser.
+struct Unattached;
+
+#[async_trait::async_trait]
+impl Transport for Unattached {
+    async fn send(&self, _: Option<&SessionId>, _: &str, _: Value) -> Result<Value, CdpError> {
+        Err(CdpError::Closed(UNATTACHED.to_owned()))
+    }
+}
+
 /// One page over any [`Transport`]. Cheap to clone; clones share state.
 #[derive(Clone)]
 pub struct Page {
@@ -1410,6 +1423,35 @@ impl Page {
         tokio::spawn(run_events(Arc::downgrade(&inner), events));
         inner.init_session(root).await?;
         Ok(Page { inner })
+    }
+
+    /// A page with no session: a tab its owner holds with no debugger attached, as a service that took
+    /// it over from another rebuilds it (phantab's handover). It knows its URL and nothing else, sends
+    /// nothing, and is closed from the start, so every command fails as on any detached page. Attaching
+    /// to the tab again makes a new [`Page`].
+    pub fn unattached(url: &str, options: PageOptions) -> Page {
+        let mut state = State::default();
+        let main = FrameId(String::new());
+        let mut frame = Frame::new(None, None);
+        frame.url = url.to_owned();
+        state.frames.insert(main.clone(), frame);
+        state.main = Some(main);
+        let inner = Arc::new(Inner {
+            transport: Arc::new(Unattached),
+            root: None,
+            opts: options,
+            state: Mutex::new(state),
+            changed: watch::Sender::new(0),
+            closed: watch::Sender::new(Some(UNATTACHED.to_owned())),
+            keyboard: Mutex::new(Keyboard::default()),
+            mouse: Mutex::new(Mouse::default()),
+            viewport: Mutex::new(None),
+            passkeys: tokio::sync::Mutex::new(0),
+            reset_passkeys: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "test-seams")]
+            strict_fallbacks: Default::default(),
+        });
+        Page { inner }
     }
 
     /// The root session (`None` for the relay's tab).

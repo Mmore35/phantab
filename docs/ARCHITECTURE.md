@@ -67,10 +67,12 @@ workers. `install` runs without a runtime.
 A running service can pass its pages to the next start, so a restart (an update's, say) costs no agent
 its page: `phantab handover` asks the running service for it, waits for that process to exit and starts
 the next one. The service refuses, and keeps running, while anything lives only in its memory that the
-next one could not carry on: an owner holding a page (shown, or handed to them with the debugger
-detached), a sign-in or sign-up on a page, a verification hand-off, an isolated page, a trace, a page
-being opened, a call in flight, or a secret a site showed back while pages remain (redaction needs the
-value, which is never written down). Otherwise it:
+next one could not carry on: an owner holding a page the debugger is still attached to (a passkey
+hand-off, a remote viewer), a hand-off's wake watch, a sign-in or sign-up on a page, a verification
+hand-off, an isolated page, a trace, a page being opened, a call in flight, or a secret a site showed
+back while pages remain (redaction needs the value, which is never written down). A page handed to its
+owner with the debugger detached (SR-69) does not hold it back: it crosses as they have it, as long as
+its window is shown. Otherwise it:
 1. closes its spare window;
 2. sends `handover {ms}` to each linked profile's extension: for up to 60 s, that link's drop does not
    clean up, and its tabs stay attached and their hidden windows open (`chrome.storage.local` keeps the
@@ -82,7 +84,12 @@ value, which is never written down). Otherwise it:
 The next service reads and deletes the file at start when it is under two minutes old, seeds its client
 table from it, and on each profile's link adopts that profile's pages: the extension gives a handed-over
 tab a fresh debugger session (the old one has the old service's domains enabled and scripts registered),
-and the service rebuilds each record with its old ID, keeps a hidden window rendering and re-hides it. It then sends `handoverDone`, and the extension cleans up
+and the service rebuilds each record with its old ID, keeps a hidden window rendering and re-hides it.
+A page its owner holds is not attached: the service asks the extension for its tab (one closed in the
+gap is not taken back) and keeps the record paused and handed, with no debugger, until the owner's
+hand-back attaches it, as the old service would have. A file with such a record is format 2, which a
+service from before does not read: it takes nothing, and the owner's tab stays theirs. It then sends
+`handoverDone`, and the extension cleans up
 whatever was not taken back, as after any dropped link. A call that arrives meanwhile waits for that, up
 to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent sees nothing but a slower
 call.

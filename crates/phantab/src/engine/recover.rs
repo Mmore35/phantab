@@ -25,7 +25,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 /// What a call on a page handed to its owner with no debugger attached answers.
 pub(crate) const HANDED: &str = "Page is with the owner, detached so the site sees an ordinary tab. Wait for handback (browser_wait {verification: true} for a check, else the owner's word), then browser_resume.";
 /// The detach a hand-back re-attaches from, named in its errors.
-const HANDED_BACK: &str = "The page was with its owner, with no debugger attached.";
+pub(crate) const HANDED_BACK: &str = "The page was with its owner, with no debugger attached.";
 
 /// How long a failed call waits for Chrome to report a detach that may have caused it.
 const DETACH_REPORT: Duration = Duration::from_millis(500);

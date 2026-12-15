@@ -3309,14 +3309,23 @@ async fn a_handover_is_refused_while_a_page_holds_what_the_next_service_cannot_c
     let (f, ext) = connected(Recording::new()).await;
     let e = &f.engine;
     let r = rec(e, "a", FIXTURE, hidden(11)).await;
+    // Paused with the debugger still attached (a passkey hand-off, a remote viewer): its session ends
+    // with this service.
     r.lock().paused = true;
     let refused = err(e.handover_out(vec![]).await);
     assert!(refused.contains("the owner holds a page"), "{refused}");
     r.lock().paused = false;
-    // A page handed to its owner with the debugger detached (SR-69) has its hand-back still to come.
+    // Handed but no longer paused: a hand-back part done.
     r.lock().handed = true;
     let refused = err(e.handover_out(vec![]).await);
     assert!(refused.contains("the owner holds a page"), "{refused}");
+    // Handed and paused, but a remote viewer streams it.
+    r.lock().paused = true;
+    r.lock().viewer_token = Some("v".into());
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("the owner holds a page"), "{refused}");
+    r.lock().viewer_token = None;
+    r.lock().paused = false;
     r.lock().handed = false;
     r.lock().sign_in_blanking = true;
     let refused = err(e.handover_out(vec![]).await);
@@ -3374,6 +3383,119 @@ async fn a_handed_over_page_keeps_its_id_in_the_next_service() {
 fn the_extension_ships_the_crate_s_version() {
     let manifest: Value = serde_json::from_str(include_str!("../../../../extension/manifest.json")).unwrap();
     assert_eq!(manifest["version"], json!(env!("CARGO_PKG_VERSION")));
+}
+
+/// A page handed to its owner with no debugger (SR-69) crosses a handover as they have it: the next
+/// service checks its tab is there and holds it paused and handed, attaching nothing, until the hand-back
+/// attaches it again. The file says so in a layout a service from before does not read.
+#[tokio::test]
+async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
+    use phantab_window::WindowControl as _;
+    const SHOP: &str = "https://shop.example/admin";
+    let (f, _ext) = connected(Recording::new().with_window("held", NativeHandle(7))).await;
+    let agent = rec(&f.engine, "a", FIXTURE, hidden(11)).await;
+    let held =
+        rec(&f.engine, "b", FIXTURE, Fields { tab_id: Some(5), native: Some(NativeHandle(7)), ..hidden(5) })
+            .await;
+    {
+        let mut s = held.lock();
+        s.paused = true;
+        s.handed = true;
+        s.handback = true;
+        s.shown_once = true;
+    }
+    // Its window reads hidden: the extension would close it with the agent windows.
+    let refused = err(f.engine.handover_out(vec![]).await);
+    assert!(refused.contains("hidden window"), "{refused}");
+    f.windows.show(NativeHandle(7), false).await.unwrap();
+    let out = f.engine.handover_out(vec![]).await.unwrap();
+    assert_eq!(out, json!({ "handedOver": 2 }));
+    let file = f.dir.path().join(handover::FILE);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["format"], json!(2));
+    let held_flags: Vec<Value> =
+        saved["records"].as_array().unwrap().iter().map(|r| r["held"].clone()).collect();
+    assert!(held_flags.contains(&json!({ "handback": true })), "{saved}");
+    assert!(held_flags.contains(&Value::Null), "{saved}");
+
+    let next = fixture(Recording::new().with_window("held", NativeHandle(7)));
+    std::fs::copy(&file, next.dir.path().join(handover::FILE)).unwrap();
+    next.engine.take_handover();
+    let ext2 = Ext::connect_handled(
+        next.engine.bridge(),
+        None,
+        "1.0.0",
+        Some(env!("CARGO_PKG_VERSION")),
+        "test",
+        Some(Box::new(|op, args| {
+            (op == "tab" && args["tabId"] == json!(5))
+                .then(|| Ok(json!({ "tabId": 5, "windowId": 3, "title": "Admin", "url": SHOP })))
+        })),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), next.engine.restored()).await.expect("restored in time");
+    let back = next.engine.find(&held.id).expect("the same page ID");
+    {
+        let s = back.lock();
+        assert!(s.paused && s.handed && s.handback && s.shown_once, "still the owner's");
+        assert!(s.link.is_none() && s.detached.is_some(), "no debugger");
+        assert_eq!(s.page.url(), SHOP);
+    }
+    let attached = |tab: i64| ext2.calls().iter().any(|(op, a)| op == "attach" && a["tabId"] == json!(tab));
+    assert!(attached(11), "the agent's page is attached");
+    assert!(!attached(5), "the owner's page is not");
+    assert!(next.engine.find(&agent.id).is_some());
+    let pages = next.engine.pages("b");
+    assert_eq!(pages[0]["paused"], json!(true), "{pages:?}");
+
+    // The hand-back attaches it again, as the going service would have.
+    next.engine.hand_back(&back, false).await.unwrap();
+    assert!(attached(5), "re-attached at the hand-back");
+    let s = back.lock();
+    assert!(!s.paused && !s.handed && s.link.is_some() && s.detached.is_none(), "the agent's again");
+}
+
+/// A tab its owner closed while no service was linked is not taken back; the rest of the handover goes on.
+#[tokio::test]
+async fn a_held_page_whose_tab_closed_in_the_gap_is_not_taken_back() {
+    let (f, _ext) = connected(Recording::new().with_strategy(HideStrategy::None)).await;
+    let held =
+        rec(&f.engine, "b", FIXTURE, Fields { mode: "shared".into(), tab_id: Some(5), ..Fields::default() })
+            .await;
+    {
+        let mut s = held.lock();
+        s.paused = true;
+        s.handed = true;
+    }
+    f.engine.handover_out(vec![]).await.unwrap();
+    let next = fixture(Recording::new());
+    std::fs::copy(f.dir.path().join(handover::FILE), next.dir.path().join(handover::FILE)).unwrap();
+    next.engine.take_handover();
+    let ext2 = Ext::connect_handled(
+        next.engine.bridge(),
+        None,
+        "1.0.0",
+        Some(env!("CARGO_PKG_VERSION")),
+        "test",
+        Some(Box::new(|op, _| (op == "tab").then(|| Err("No tab with id: 5.".to_owned())))),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), next.engine.restored()).await.expect("restored in time");
+    assert!(next.engine.find(&held.id).is_none());
+    assert!(ext2.ops().iter().any(|op| op == "handoverDone"), "{:?}", ext2.ops());
+    assert!(!ext2.ops().iter().any(|op| op == "attach"), "{:?}", ext2.ops());
+}
+
+/// A hand-off's wake watch reads through this service's link and wakes its waiter: neither crosses, so
+/// the handover waits for it (SR-94).
+#[tokio::test]
+async fn a_handover_waits_for_a_hand_off_s_wake_watch() {
+    use super::handoff_wake::{Kind, WakeOn};
+    let (f, _ext, r) = handed_with_look_for(Arc::new(Mutex::new(vec![false]))).await;
+    let _ = f.engine.arm_wake(&r, WakeOn { phrases: vec![(Kind::Confirm, "zq-done-zq".into())] }).await;
+    let refused = err(f.engine.handover_out(vec![]).await);
+    assert!(refused.contains("wake watch"), "{refused}");
+    assert!(!f.dir.path().join(handover::FILE).exists());
 }
 
 /// A `handover.json` older than two minutes is a crash's leftover: the next service removes it and takes
