@@ -1147,7 +1147,14 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         ["username", "password", "code"].into_iter().filter(|n| flag(&report, n)).collect();
     let held = r.account().filter(|(_, at)| at.elapsed() < HELD).map(|(key, _)| key);
     let account = args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned);
-    let request = Request { urls, account, account_key: held.clone(), want };
+    // SR-97: the address an opted-in call typed holds the page under a key no vault issued. It never
+    // goes to a vault, and the code step after it is the one the site e-mailed.
+    let opted = passwordless::opt_in(args).ok().flatten();
+    let typed = held.is_some() && held == passwordless::key_on(opted.as_ref(), &hosts);
+    if typed && want == ["code"] {
+        return Ok(Outcome::with("wall", "emailed-code"));
+    }
+    let request = Request { urls, account, account_key: if typed { None } else { held.clone() }, want };
     let left = (start + ms(t.fill_by_ms)).saturating_duration_since(Instant::now());
     let source = source::open_for(
         host.provider().as_ref(),
@@ -1157,14 +1164,10 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     let (values, key) = match source.ask(&request, ms(t.provider_ms).min(left)).await {
         Answer::Ok { values, account_key } => (values, account_key),
         // No saved login, and the call opted in for this site's e-mailed-code sign-in (SR-97).
-        Answer::Not(outcome) => {
-            let opted = passwordless::opt_in(args).ok().flatten();
-            match passwordless::step(opted.as_ref(), &hosts, &request.want, &outcome) {
-                passwordless::Step::Type(values, key) => (values, key),
-                passwordless::Step::Code => return Ok(Outcome::with("wall", "emailed-code")),
-                passwordless::Step::Not => return Ok(outcome),
-            }
-        }
+        Answer::Not(outcome) => match passwordless::step(opted.as_ref(), &hosts, &request.want, &outcome) {
+            Some(address) => address,
+            None => return Ok(outcome),
+        },
     };
     // Local to this call, from here to its last line.
     let sent = if values.password.is_some() {

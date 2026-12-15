@@ -333,17 +333,25 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             assert_eq!(cx.posts()[0].path, "/post/tocode");
             assert_eq!(cx.post_field(0, "email").as_deref(), Some(ADDRESS));
             assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status_reason("wall", "emailed-code"));
-            assert_eq!(cx.requests()[1]["want"], json!(["code"]));
+            // The key the address holds the page under is no vault's: a vault that honours a held key
+            // (Bitwarden) would refuse the code step, so none is asked.
+            assert_eq!(cx.requests().len(), 1, "a vault was asked on the code step");
             assert_eq!(cx.posts().len(), 1, "the code step sent nothing");
             cx.lane.close(&r).await;
         }
     );
 
-    // Must not fire: no opt-in, an opt-in for another site, or a form that asks for a password.
+    // Must not fire: no opt-in, an opt-in for another site, a form that asks for a password, or a code
+    // step the address was not typed before.
     for (name, page, args) in [
         ("without the opt-in", "emailcode", json!({"account": ADDRESS})),
         ("for another site", "emailcode", json!({"account": ADDRESS, "passwordlessSite": "claude.ai"})),
         ("on a password form", "one", json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"})),
+        (
+            "on a code step it did not reach",
+            "code",
+            json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"}),
+        ),
     ] {
         case!(format!("passwordlessSite types nothing {name}"), async {
             cx.fx.reset();
@@ -366,7 +374,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     });
 
     case!(
-        "passwordlessSite without an address, or naming a URL, is refused before anything is done",
+        "passwordlessSite without an address, or naming a URL, is refused before a vault is asked or a value typed",
         async {
             cx.fx.reset();
             let r = cx.open("emailcode").await;

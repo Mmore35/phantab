@@ -8,8 +8,9 @@
 //!
 //! It applies only when every frame URL of the form, and the URL it posts to, is on that site or a
 //! name under it; the form asks for the username alone (no password, no code field); and the vault
-//! answered `none`, so a saved login still wins. A code step on that site after it answers `wall` /
-//! `emailed-code` in place of `none`.
+//! answered `none` for want of a login, so a saved login it can fill still wins. Typing the address
+//! holds the page under this module's own account key, which no vault issued: it never goes to a vault,
+//! and the code step after it answers `wall` / `emailed-code` without asking one.
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -88,38 +89,34 @@ pub(crate) fn covers(site: &str, hosts: &[String]) -> bool {
         && hosts.iter().all(|h| h == site || h.strip_suffix(site).is_some_and(|head| head.ends_with('.')))
 }
 
-/// What the call does when the vault answered `outcome`.
-#[derive(Debug)]
-pub(crate) enum Step {
-    /// Type the address, as a saved username is typed, under this account key.
-    Type(Values, String),
-    /// A code step: the site e-mailed it.
-    Code,
-    /// The vault's answer stands.
-    Not,
+/// The account key the address of an opted-in call holds a form on `hosts` under, when the site
+/// covers them: the key the call compares the page's held account with, so the address it typed is
+/// never sent to a vault and the code step after it is the e-mailed code.
+pub(crate) fn key_on(opt_in: Option<&OptIn>, hosts: &[String]) -> Option<String> {
+    opt_in.filter(|o| covers(&o.site, hosts)).map(|o| account_key(&o.site, &o.account))
 }
 
-/// The step for an opted-in call on a form on `hosts` that asks for `want`, after the vault answered
-/// `outcome`. Only a `none` falls through; a `none` because an owner's pin keeps this site's logins in a
-/// vault that cannot release them (`vault-cannot-release`) stands, as every other answer does.
-pub(crate) fn step(opt_in: Option<&OptIn>, hosts: &[String], want: &[&str], outcome: &Outcome) -> Step {
-    let Some(o) = opt_in else { return Step::Not };
-    if outcome.status != "none" || outcome.why == Some("vault-cannot-release") || !covers(&o.site, hosts) {
-        return Step::Not;
+/// The address to type, as a saved username is typed, and its account key, for an opted-in call on a
+/// form on `hosts` that asks for `want` alone, after the vault answered `outcome`. Only a `none` for
+/// want of a login falls through (a plain one, or `no-login`); every other answer stands.
+pub(crate) fn step(
+    opt_in: Option<&OptIn>,
+    hosts: &[String],
+    want: &[&str],
+    outcome: &Outcome,
+) -> Option<(Values, String)> {
+    let o = opt_in?;
+    let no_login = outcome.status == "none" && matches!(outcome.why, None | Some("no-login"));
+    if !no_login || want != ["username"] || !covers(&o.site, hosts) {
+        return None;
     }
-    match want {
-        ["username"] => {
-            let values = Values { username: Some(Secret::new(o.account.clone())), ..Values::default() };
-            Step::Type(values, account_key(&o.site, &o.account))
-        }
-        ["code"] => Step::Code,
-        _ => Step::Not,
-    }
+    let values = Values { username: Some(Secret::new(o.account.clone())), ..Values::default() };
+    Some((values, account_key(&o.site, &o.account)))
 }
 
-/// The guard file's key for an address on a site: `sha256('phantab-sign-in-passwordless:' + site + '\n'
-/// + address)`, address in lower case, first 32 hex digits. Stable, so a stop on it lasts, and it names
-/// neither.
+/// The guard file's key for an address on a site: the first 32 hex digits of the SHA-256 of
+/// `phantab-sign-in-passwordless:{site}\n{address}`, the address in lower case. Stable, so a stop on it
+/// lasts, and it names neither.
 pub(crate) fn account_key(site: &str, account: &str) -> String {
     let text = format!("phantab-sign-in-passwordless:{site}\n{}", account.to_lowercase());
     let mut hex = crate::util::hex(&Sha256::digest(text.as_bytes()));
@@ -197,30 +194,40 @@ mod tests {
     fn only_a_none_on_the_site_types_the_address() {
         let on = hosts(&["claude.ai"]);
         let none = Outcome::of("none").why("no-login");
-        assert!(matches!(step(Some(&claude()), &on, &["username"], &none), Step::Type(..)));
-        assert!(matches!(step(Some(&claude()), &on, &["username"], &Outcome::of("none")), Step::Type(..)));
-        assert!(matches!(step(Some(&claude()), &on, &["code"], &none), Step::Code));
-        // Must not fire: no opt-in, another site, a password or a username with a password, or
-        // any answer but a plain none.
-        assert!(matches!(step(None, &on, &["username"], &none), Step::Not));
-        assert!(matches!(step(Some(&claude()), &hosts(&["example.com"]), &["username"], &none), Step::Not));
-        assert!(matches!(step(Some(&claude()), &on, &["password"], &none), Step::Not));
-        assert!(matches!(step(Some(&claude()), &on, &["username", "password"], &none), Step::Not));
-        assert!(matches!(step(Some(&claude()), &on, &["password", "code"], &none), Step::Not));
+        assert!(step(Some(&claude()), &on, &["username"], &none).is_some());
+        assert!(step(Some(&claude()), &on, &["username"], &Outcome::of("none")).is_some());
+        // Must not fire: no opt-in, another site, a code, a password or a username with a password, or
+        // any answer but a none for want of a login.
+        assert!(step(None, &on, &["username"], &none).is_none());
+        assert!(step(Some(&claude()), &hosts(&["example.com"]), &["username"], &none).is_none());
+        assert!(step(Some(&claude()), &on, &["code"], &none).is_none());
+        assert!(step(Some(&claude()), &on, &["password"], &none).is_none());
+        assert!(step(Some(&claude()), &on, &["username", "password"], &none).is_none());
+        assert!(step(Some(&claude()), &on, &["password", "code"], &none).is_none());
         for not in [
             Outcome::of("locked"),
             Outcome::of("ambiguous"),
             Outcome::of("refused"),
+            Outcome::of("refused").why("other-account"),
             Outcome::with("wall", "code-not-saved"),
             Outcome::of("none").why("vault-cannot-release"),
         ] {
-            assert!(matches!(step(Some(&claude()), &on, &["username"], &not), Step::Not), "{not:?}");
+            assert!(step(Some(&claude()), &on, &["username"], &not).is_none(), "{not:?}");
         }
     }
 
     #[test]
+    fn the_held_key_is_the_address_key_on_the_site_only() {
+        let key = account_key("claude.ai", "owner@example.com");
+        assert_eq!(key_on(Some(&claude()), &hosts(&["claude.ai"])), Some(key));
+        // Must not fire: no opt-in, or a form elsewhere.
+        assert_eq!(key_on(None, &hosts(&["claude.ai"])), None);
+        assert_eq!(key_on(Some(&claude()), &hosts(&["example.com"])), None);
+    }
+
+    #[test]
     fn the_typed_value_is_the_address_and_nothing_else() {
-        let Step::Type(values, key) =
+        let Some((values, key)) =
             step(Some(&claude()), &hosts(&["claude.ai"]), &["username"], &Outcome::of("none"))
         else {
             panic!("no type step");
