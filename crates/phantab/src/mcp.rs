@@ -22,6 +22,12 @@ use crate::runtime::rpc;
 pub const DEFAULT_SERVER_NAME: &str = "phantab";
 pub(crate) const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
+/// A heartbeat's args: this process's build, pid and start (`started`, Unix ms). The service lists them
+/// in its status as one agent process, never by client id (THREAT-MODEL SR-98).
+fn heartbeat_args(started: u64) -> Value {
+    json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "started": started })
+}
+
 /// `(method, description, properties, required)`, in the order `tools/list` gives them (ARCHITECTURE §
 /// Names and constants; `tests/mcp.rs` checks the list byte for byte against its golden file).
 #[allow(clippy::too_many_lines)] // One entry per tool, so the whole list reads in one place.
@@ -868,6 +874,21 @@ pub(crate) fn version_numbers(v: &str) -> Vec<u64> {
     v.split('.')
         .map(|p| p.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0))
         .collect()
+}
+
+/// What `browser_status` leaves out of the service's status: the list of agent processes and its settle,
+/// and the service's start, which are for `phantab update --health` (SR-98). An agent needs none of
+/// them, and another agent's process is none of its business.
+const NOT_FOR_THE_AGENT: [&str; 3] = ["mcp", "mcpSettling", "started"];
+
+/// The service's status as `browser_status` gives it: [`NOT_FOR_THE_AGENT`] out, [`mark_stale`] on.
+fn for_the_agent(status: &mut Value) {
+    if let Value::Object(m) = status {
+        for key in NOT_FOR_THE_AGENT {
+            m.remove(key);
+        }
+    }
+    mark_stale(status, env!("CARGO_PKG_VERSION"));
 }
 
 /// `serviceStale` on a status from a service built from another version than this client. A service
@@ -1767,7 +1788,7 @@ impl Server {
             Ok(value) if follow && value.get("followToken").is_none() => failure(OLD_FOLLOW),
             Ok(mut value) => {
                 if method == "status" {
-                    mark_stale(&mut value, env!("CARGO_PKG_VERSION"));
+                    for_the_agent(&mut value);
                 }
                 let (saved, counts) = saved_and_counts(method, masked, &mut value);
                 let content = if method == "screenshot" && !saved {
@@ -1879,20 +1900,24 @@ pub async fn run(args: &[String]) -> i32 {
         }
     };
     let heartbeat_client = client.clone();
+    // This process's build, pid and start ride every heartbeat, so the service lists which build each
+    // agent process runs and `phantab update --health` can name one that predates the install (SR-98).
+    let this = heartbeat_args(crate::util::unix_ms());
     tokio::spawn(async move {
         let mut every =
             tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT_EVERY, HEARTBEAT_EVERY);
         loop {
             every.tick().await;
-            let _ = rpc("heartbeat", json!({}), &heartbeat_client, true).await;
+            let _ = rpc("heartbeat", this.clone(), &heartbeat_client, true).await;
         }
     });
     tokio::select! {
         _ = running.waiting() => {}
         () = stop_signal() => {}
     }
-    // The pages stay for a resume; the service gives a silent client ten minutes.
-    let _ = rpc("disconnect", json!({}), &client, false).await;
+    // The pages stay for a resume; the service gives a silent client ten minutes. The pid takes only
+    // this process off the service's list: another of the same session keeps its place.
+    let _ = rpc("disconnect", json!({ "pid": std::process::id() }), &client, false).await;
     // stdin's reader thread would hold the runtime open; the process is done.
     std::process::exit(0)
 }
@@ -1923,6 +1948,29 @@ async fn stop_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SR-98: a heartbeat names this process's build, pid and start, and the service takes them as one.
+    #[test]
+    fn a_heartbeat_names_this_build() {
+        let args = heartbeat_args(1_700);
+        assert_eq!(
+            args,
+            json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "started": 1_700 })
+        );
+    }
+
+    /// SR-98: `browser_status` shows an agent no other agent's process, nor the health check's fields.
+    #[test]
+    fn the_agent_status_leaves_the_process_list_out() {
+        let mut status = json!({
+            "version": "0.7.0", "pid": 7, "started": 1_000, "mcpSettling": false,
+            "mcp": [{ "version": "0.7.0", "pid": 11, "started": 900, "lastSeenMs": 3 }],
+        });
+        let ours = env!("CARGO_PKG_VERSION");
+        status["version"] = json!(ours);
+        for_the_agent(&mut status);
+        assert_eq!(status, json!({ "version": ours, "pid": 7 }));
+    }
 
     #[test]
     fn fifteen_tools_with_closed_schemas() {

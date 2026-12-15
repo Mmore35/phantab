@@ -104,6 +104,13 @@ pub fn client_id_ok(id: &str) -> bool {
     !id.is_empty() && id.encode_utf16().count() <= CLIENT_ID_MAX
 }
 
+/// Milliseconds since the Unix epoch now; 0 on a clock set before it.
+#[must_use]
+pub fn unix_ms() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(now.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Milliseconds since the Unix epoch as an ISO 8601 UTC string (`new Date().toISOString()`).
 #[must_use]
 pub fn iso_now() -> String {
