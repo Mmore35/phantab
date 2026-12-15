@@ -107,7 +107,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T21 | Responses cached, sniffed or framed. | SR-7 | L3 |
 | T22 | The viewer page is swapped on disk between requests. | SR-7 (embedded asset) | L1 |
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
-| T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L3 |
+| T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L1, L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
 | T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1, L4 |
 

@@ -621,8 +621,10 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
 ///   without someone: a reload that failed, Developer mode off or unknown, old files.
 ///
 /// An agent process on another build changes no state: it keeps working, and moves on when its client
-/// restarts it. `reason` names how many there are. Just after the service's start, the answer waits for
-/// every agent process to have checked in (`mcpSettling`, at most a heartbeat), so none is missed.
+/// restarts it. `reason` names how many there are. Just after the service's start, the answer waits until
+/// every agent process the service already knows of (a handover's, or one that called it) has checked in
+/// (`mcpSettling`, at most a heartbeat). One that has not called a service started cold is listed from
+/// its first heartbeat, within 30 s.
 #[allow(clippy::print_stdout)] // stdout is the result
 async fn health() -> i32 {
     let runtime = paths::runtime_dir();
@@ -716,6 +718,11 @@ async fn healthy(
         status = match service.call("status").await {
             Ok(s) => s,
             Err(e) => {
+                // The last status's pieces, but the service no longer answers for them.
+                let gone = |mut a: Value| {
+                    a["pieces"]["service"]["state"] = json!("notAnswering");
+                    a
+                };
                 let why = if waiting.is_empty() {
                     format!("The browser service stopped answering just after its start ({e}).")
                 } else {
@@ -724,7 +731,7 @@ async fn healthy(
                         waiting.join(" ")
                     )
                 };
-                return answer("error", why, Some(&status));
+                return gone(answer("error", why, Some(&status)));
             }
         };
     }
@@ -748,7 +755,10 @@ async fn service_status(
                 }
                 (Some(v), Some(status))
             }
-            Err(e) if service.answering().await => (Some(format!("a build it cannot talk to ({e})")), None),
+            // Running all the same: its piece is `stale`, of a version it cannot say, never `notRunning`.
+            Err(e) if service.answering().await => {
+                (Some(format!("a build it cannot talk to ({e})")), Some(json!({})))
+            }
             Err(_) => (None, None),
         };
         if tokio::time::Instant::now() >= deadline {
@@ -770,8 +780,9 @@ async fn service_status(
 }
 
 /// Every running piece in a status, each with its own `state`:
-/// - `service`: `{state, version, pid, started}`, `current` on the installed build, `stale` on another,
-///   `notRunning` with no status;
+/// - `service`: `{state, version, pid, started}`, `current` on the installed build, `stale` on another
+///   (or one this build cannot talk to: no version), `notRunning` with no status, and `notAnswering`
+///   when it stopped answering during the check ([`healthy`] sets that one);
 /// - `bridges`: each Chrome profile's `bridgeUpdate` by its folder, as [`bridge_updates`];
 /// - `mcp`: each agent process the service has heard from, `{state, version, pid, started}`, `current`
 ///   on the installed build, else `stale` (`version` null: a build before 0.6.15, which does not say).
@@ -946,6 +957,12 @@ mod tests {
             answer["pieces"]["service"],
             json!({ "state": "stale", "version": "0.6.8", "pid": null, "started": null })
         );
+        // Up, but on a protocol this build cannot talk to: running, so `stale`, never `notRunning`.
+        let unreachable = Fake { status: None, answering: true, ..Fake::running("") };
+        let answer = health_of(&unreachable);
+        assert_eq!(answer["state"], "error", "{answer}");
+        assert_eq!(answer["pieces"]["service"]["state"], "stale", "{answer}");
+        assert_eq!(answer["pieces"]["service"]["version"], Value::Null, "{answer}");
     }
 
     /// Every running piece with its own state: the service, each profile's bridge, each agent process.
@@ -1002,6 +1019,12 @@ mod tests {
         let fake =
             Fake { status: Some(json!({ "version": "0.7.0", "mcpSettling": true })), ..Fake::running("") };
         assert_eq!(health_of(&fake)["state"], "current");
+        // A service that stops answering meanwhile is an error, and its piece says so.
+        let fake = Fake { status: None, answering: false, ..Fake::running("") };
+        fake.first.lock().unwrap().push_back(json!({ "version": "0.7.0", "mcpSettling": true }));
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "error", "{answer}");
+        assert_eq!(answer["pieces"]["service"]["state"], "notAnswering", "{answer}");
     }
 
     #[test]

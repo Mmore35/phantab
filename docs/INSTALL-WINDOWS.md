@@ -161,13 +161,16 @@ to 150 s more for every connected bridge while the service reloads it, and print
 names the installed build.
 
 - `pieces.service`: `{state, version, pid, started}`, `current` on the installed build, `stale` on
-  another, `notRunning` when none runs.
+  another (with no version when it cannot be talked to), `notRunning` when none runs, `notAnswering`
+  when it stopped answering during the check.
 - `pieces.bridges`: each Chrome profile's `bridgeUpdate`, as under `bridges`.
 - `pieces.mcp`: each agent's phantab process (one per open agent chat) that has checked in with the
   service in the last 75 s: `{state, version, pid, started}`, `current` or `stale`. A process from
   before 0.6.15 says no version and is `stale`. A stale one keeps working and changes no `state`;
   `reason` counts them, and each takes the new build when its agent's client restarts it. Just after
-  the service starts, the check waits up to 35 s for the processes it already knows of to check in.
+  the service starts, the check waits up to 35 s for the processes it already knows of to check in
+  (an agent chat closed in the ten minutes before an update is among them, so the check can take the
+  full 35 s then).
 
 | `state` | Meaning | Exit |
 |---|---|---|

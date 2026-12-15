@@ -169,6 +169,7 @@ async fn serve() -> anyhow::Result<()> {
         clients: Mutex::default(),
         mcp: Mutex::default(),
         started: crate::util::unix_ms(),
+        started_at: Instant::now(),
         stopping: AtomicBool::new(false),
         handing_over: AtomicBool::new(false),
         source,
@@ -348,6 +349,9 @@ struct Service {
     /// When this service started, in Unix ms: `status`'s `started`, so the health check knows whether
     /// every agent process has had a heartbeat's time to check in.
     started: u64,
+    /// The same start on the monotonic clock, which the settle is timed on: a clock set back or on
+    /// after the start neither stretches nor cuts it.
+    started_at: Instant,
     stopping: AtomicBool,
     /// From a `handover`'s start: calls are answered [`engine_api::HANDING_OVER`].
     handing_over: AtomicBool,
@@ -405,7 +409,7 @@ impl Service {
         {
             let mut mcp = lock(&self.mcp);
             m.insert("mcp".into(), mcp.listed(Instant::now()));
-            let age = Duration::from_millis(crate::util::unix_ms().saturating_sub(self.started));
+            let age = self.started_at.elapsed();
             let settling = mcp.settling(age, lock(&self.clients).keys().map(String::as_str));
             m.insert("mcpSettling".into(), json!(settling));
         }
@@ -865,6 +869,7 @@ mod tests {
             clients: Mutex::default(),
             mcp: Mutex::default(),
             started: 1_000,
+            started_at: Instant::now(),
             stopping: AtomicBool::new(false),
             handing_over: AtomicBool::new(false),
             source: String::new(),
@@ -1032,5 +1037,20 @@ mod tests {
         svc.dispatch(Method::Disconnect, json!({}), client).await.unwrap();
         let status = svc.dispatch(Method::Status, json!({}), "cli:x".into()).await.unwrap();
         assert_eq!(status["mcp"].as_array().unwrap().len(), 1, "{status}");
+    }
+
+    /// Just after the start, a client that called (or a handover's) but has not heartbeated keeps
+    /// `mcpSettling` on, until it beats; the CLI's calls never do.
+    #[tokio::test]
+    async fn status_settles_once_every_agent_client_has_beaten() {
+        let svc = idle_service("t");
+        let settling = |svc: &Arc<Service>| svc.status()["mcpSettling"].clone();
+        svc.touch("operator");
+        svc.touch("cli:task");
+        assert_eq!(settling(&svc), json!(false));
+        svc.touch("session:a");
+        assert_eq!(settling(&svc), json!(true));
+        svc.dispatch(Method::Heartbeat, json!({}), "session:a".into()).await.unwrap();
+        assert_eq!(settling(&svc), json!(false));
     }
 }
