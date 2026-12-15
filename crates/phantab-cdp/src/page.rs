@@ -1433,7 +1433,7 @@ impl Page {
         let mut state = State::default();
         let main = FrameId(String::new());
         let mut frame = Frame::new(None, None);
-        frame.url = url.to_owned();
+        url.clone_into(&mut frame.url);
         state.frames.insert(main.clone(), frame);
         state.main = Some(main);
         let inner = Arc::new(Inner {
