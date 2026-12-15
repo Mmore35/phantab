@@ -550,7 +550,7 @@ Reasons, by status:
 | `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. Use `browser_show` for the owner to complete it. |
 | `wall` | `code-not-saved` | The saved login cannot supply the one-time code. `browser_sign_in` cannot read email. Use `browser_show` for the owner to enter the code. |
-| `wall` | `emailed-code` | The call opted in with `passwordlessSite`, typed the address, and the site now asks for the code it e-mailed. `browser_sign_in` cannot read email. An agent that may read the owner's mail for this sign-in types the newest code with `browser_act`; otherwise `browser_show` for the owner to enter it. |
+| `wall` | `emailed-code` | An opted-in call (`passwordlessSite`) typed the address on this page, and the site now asks for the code it e-mailed. `browser_sign_in` cannot read email. An agent that may read the owner's mail for this sign-in types the newest code with `browser_act`; otherwise `browser_show` for the owner to enter it. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |
 | `wall` | `not-taken` | The page did not accept what was typed, or asked for the same thing again. |
 | `wall` | `no-clear-submit` | phantab could not tell which one button sends the form. |
@@ -576,15 +576,15 @@ Some sites keep no password: you type your e-mail address, press continue, and t
 one-time code (Claude is one). Your vault has nothing to fill there, so `browser_sign_in` answers
 `none`. Where the owner has authorized an address for such a site, the agent opts in with two
 arguments: `passwordlessSite`, the site's host name (`claude.ai`, never a URL or a shared suffix such
-as `co.uk`), and `account`, the address. When the vault has no login for the site (one it can fill
-still wins), the form
-is the site's own e-mail step (the address field alone, no password or code field), and every frame
-and the place the form sends to is on that site or a name under it, phantab types the address and
-presses the site's own continue button, as it does with a saved username, and answers as after any
-first step (`next-step`). Called again on the code step after it, it answers `wall` / `emailed-code`
-without asking the vault: phantab
-reads no mail, so the agent types the code itself only where it may read the owner's mail for this
-sign-in, else the owner does. It never types a password, never signs up, and never passes a human
+as `co.uk`), and `account`, the address. When the vault has no login for that address there (one it
+can fill still wins), the form is the site's own e-mail step (the address field alone, no password or
+code field), and every frame and the place the form sends to is on that site or a name under it,
+phantab types the address and presses the site's own continue button, as it does with a saved
+username, and answers as after any first step (`next-step`). The page remembers it typed the address
+for ten minutes, so the next call needs only `pageId`: on the code step it answers `wall` /
+`emailed-code` without asking the vault, once; a later code step (an authenticator's) is the vault's.
+phantab reads no mail, so the agent types the code itself only where it may read the owner's mail for
+this sign-in, else the owner does. It never types a password, never signs up, and never passes a human
 check; every other rule of a sign-in (HTTPS, a form that sends elsewhere, `stopped`) holds. A site
 named `localhost` or by an IPv4 address covers every port on that machine: use those for a test.
 

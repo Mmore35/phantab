@@ -8,9 +8,13 @@
 //!
 //! It applies only when every frame URL of the form, and the URL it posts to, is on that site or a
 //! name under it; the form asks for the username alone (no password, no code field); and the vault
-//! answered `none` for want of a login, so a saved login it can fill still wins. Typing the address
-//! holds the page under this module's own account key, which no vault issued: it never goes to a vault,
-//! and the code step after it answers `wall` / `emailed-code` without asking one.
+//! answered `none` for want of a login, so a saved login it can fill still wins.
+//!
+//! Typing the address holds the page (SR-67) under this module's own account key, which no vault
+//! issued and which says so by its prefix: while it holds the page it never goes to a vault, whatever a
+//! later call's arguments, and a login a vault gives is refused as another account's. The first
+//! code-only step after the address answers `wall` / `emailed-code` without asking a vault, and marks
+//! the key so a later code step (an authenticator's) answers as the vault does.
 
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -55,8 +59,9 @@ const NO_ADDRESS: &str =
     "passwordlessSite needs account: the e-mail address the owner signs in to that site with.";
 
 /// A host name a site owns: lower-case letters, digits, `-` and inner dots, and either a name with a
-/// registrable domain of its own or `localhost` / an IPv4 address (which the page must then be on
-/// exactly; the call's own rules refuse plain HTTP elsewhere). Never a public suffix (`ai`, `co.uk`,
+/// registrable domain of its own or `localhost` / an IPv4 address (which then cover every port, and
+/// names under `localhost`, on that machine: for a test; the call's own rules refuse plain HTTP
+/// elsewhere). Never a public suffix (`ai`, `co.uk`,
 /// `github.io`), which would cover other people's sites.
 fn site_name(site: &str) -> bool {
     let shaped = !site.is_empty()
@@ -89,13 +94,6 @@ pub(crate) fn covers(site: &str, hosts: &[String]) -> bool {
         && hosts.iter().all(|h| h == site || h.strip_suffix(site).is_some_and(|head| head.ends_with('.')))
 }
 
-/// The account key the address of an opted-in call holds a form on `hosts` under, when the site
-/// covers them: the key the call compares the page's held account with, so the address it typed is
-/// never sent to a vault and the code step after it is the e-mailed code.
-pub(crate) fn key_on(opt_in: Option<&OptIn>, hosts: &[String]) -> Option<String> {
-    opt_in.filter(|o| covers(&o.site, hosts)).map(|o| account_key(&o.site, &o.account))
-}
-
 /// The address to type, as a saved username is typed, and its account key, for an opted-in call on a
 /// form on `hosts` that asks for `want` alone, after the vault answered `outcome`. Only a `none` for
 /// want of a login falls through (a plain one, or `no-login`); every other answer stands.
@@ -114,14 +112,36 @@ pub(crate) fn step(
     Some((values, account_key(&o.site, &o.account)))
 }
 
-/// The guard file's key for an address on a site: the first 32 hex digits of the SHA-256 of
-/// `phantab-sign-in-passwordless:{site}\n{address}`, the address in lower case. Stable, so a stop on it
-/// lasts, and it names neither.
+/// The prefix of the key the address holds a page under, until its code step is answered.
+const TYPED: &str = "passwordless:";
+/// The prefix of that key once its code step was answered.
+const CODED: &str = "passwordless-coded:";
+
+/// The guard file's key for an address on a site: `passwordless:` and the first 32 hex digits of the
+/// SHA-256 of `phantab-sign-in-passwordless:{site}\n{address}`, the address in lower case. Stable, so a
+/// stop on it lasts, and it names neither.
 pub(crate) fn account_key(site: &str, account: &str) -> String {
     let text = format!("phantab-sign-in-passwordless:{site}\n{}", account.to_lowercase());
     let mut hex = crate::util::hex(&Sha256::digest(text.as_bytes()));
     hex.truncate(32);
-    hex
+    format!("{TYPED}{hex}")
+}
+
+/// Whether a held key is this module's, which no vault issued and none is sent.
+pub(crate) fn ours(key: &str) -> bool {
+    key.starts_with(TYPED) || key.starts_with(CODED)
+}
+
+/// The key to hold once the code step after the address is answered, for a key whose code step was not
+/// answered yet.
+pub(crate) fn coded(key: &str) -> Option<String> {
+    key.strip_prefix(TYPED).map(|hex| format!("{CODED}{hex}"))
+}
+
+/// Whether a held key and the key a call would act under are the same account.
+pub(crate) fn same(held: &str, key: &str) -> bool {
+    let plain = |k: &str| k.strip_prefix(CODED).map_or_else(|| k.to_owned(), |hex| format!("{TYPED}{hex}"));
+    plain(held) == plain(key)
 }
 
 #[cfg(test)]
@@ -217,12 +237,17 @@ mod tests {
     }
 
     #[test]
-    fn the_held_key_is_the_address_key_on_the_site_only() {
+    fn the_key_says_it_is_ours_and_is_coded_once() {
         let key = account_key("claude.ai", "owner@example.com");
-        assert_eq!(key_on(Some(&claude()), &hosts(&["claude.ai"])), Some(key));
-        // Must not fire: no opt-in, or a form elsewhere.
-        assert_eq!(key_on(None, &hosts(&["claude.ai"])), None);
-        assert_eq!(key_on(Some(&claude()), &hosts(&["example.com"])), None);
+        assert!(ours(&key));
+        let done = coded(&key).unwrap();
+        assert!(ours(&done) && same(&done, &key) && same(&key, &done));
+        // Must not fire: a second code step, a vault's key, or another address.
+        assert_eq!(coded(&done), None);
+        assert!(!ours("3f2a") && !ours("bitwarden:3f2a"));
+        assert_eq!(coded("3f2a"), None);
+        assert!(!same(&key, &account_key("claude.ai", "other@example.com")));
+        assert!(!same(&done, "3f2a"));
     }
 
     #[test]
@@ -237,7 +262,7 @@ mod tests {
         assert_eq!(key, account_key("claude.ai", "OWNER@example.com"));
         assert_ne!(key, account_key("claude.ai", "other@example.com"));
         assert_ne!(key, account_key("example.com", "owner@example.com"));
-        assert_eq!(key.len(), 32);
+        assert_eq!(key.len(), "passwordless:".len() + 32);
         assert!(!key.contains("owner"));
     }
 }

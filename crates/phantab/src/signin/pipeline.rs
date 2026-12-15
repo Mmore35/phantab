@@ -1148,13 +1148,15 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     let held = r.account().filter(|(_, at)| at.elapsed() < HELD).map(|(key, _)| key);
     let account = args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned);
     // SR-97: the address an opted-in call typed holds the page under a key no vault issued. It never
-    // goes to a vault, and the code step after it is the one the site e-mailed.
-    let opted = passwordless::opt_in(args).ok().flatten();
-    let typed = held.is_some() && held == passwordless::key_on(opted.as_ref(), &hosts);
-    if typed && want == ["code"] {
+    // goes to a vault, and the first code step after it is the one the site e-mailed.
+    if want == ["code"]
+        && let Some(done) = held.as_deref().and_then(passwordless::coded)
+    {
+        r.set_account(done);
         return Ok(Outcome::with("wall", "emailed-code"));
     }
-    let request = Request { urls, account, account_key: if typed { None } else { held.clone() }, want };
+    let theirs = held.clone().filter(|h| !passwordless::ours(h));
+    let request = Request { urls, account, account_key: theirs, want };
     let left = (start + ms(t.fill_by_ms)).saturating_duration_since(Instant::now());
     let source = source::open_for(
         host.provider().as_ref(),
@@ -1162,9 +1164,18 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         source::vault_arg(args).ok().flatten(),
     );
     let (values, key) = match source.ask(&request, ms(t.provider_ms).min(left)).await {
+        // A vault's key never reads as one a typed address holds the page under (SR-97).
+        Answer::Ok { account_key, .. } if passwordless::ours(&account_key) => {
+            return Ok(Outcome::of("provider-failed"));
+        }
         Answer::Ok { values, account_key } => (values, account_key),
         // No saved login, and the call opted in for this site's e-mailed-code sign-in (SR-97).
-        Answer::Not(outcome) => match passwordless::step(opted.as_ref(), &hosts, &request.want, &outcome) {
+        Answer::Not(outcome) => match passwordless::step(
+            passwordless::opt_in(args).ok().flatten().as_ref(),
+            &hosts,
+            &request.want,
+            &outcome,
+        ) {
             Some(address) => address,
             None => return Ok(outcome),
         },
@@ -1177,7 +1188,7 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     } else {
         Sent::Username
     };
-    if held.as_ref().is_some_and(|h| *h != key) {
+    if held.as_ref().is_some_and(|h| !passwordless::same(h, &key)) {
         return Ok(Outcome::of("refused"));
     }
     let Ok(guard) = read_guard(&guard_file) else { return Ok(Outcome::with("stopped", "guard-file")) };

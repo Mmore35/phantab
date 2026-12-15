@@ -321,22 +321,33 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
 
     // SR-97: an opted-in call types the authorized address on a site that e-mails a code, and no more.
     case!(
-        "passwordlessSite types the address on an email step with no saved login, then stops at the code",
+        "passwordlessSite types the address on an email step with no saved login, then stops at the code once",
         async {
             cx.fx.reset();
             cx.control(&json!({"answer": {"status": "none"}}));
             let r = cx.open("emailcode").await;
             let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
-            assert_eq!(cx.sign_on(&cx.lane, &r, args.clone()).await, status("next-step"));
+            assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("next-step"));
             assert_eq!(cx.requests()[0]["want"], json!(["username"]));
             assert_eq!(cx.posts().len(), 1);
             assert_eq!(cx.posts()[0].path, "/post/tocode");
             assert_eq!(cx.post_field(0, "email").as_deref(), Some(ADDRESS));
-            assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status_reason("wall", "emailed-code"));
+            // The follow-up the `next` text asks for names the page alone: the page, not the call, knows
+            // the address was typed.
+            let follow_up = json!({});
+            assert_eq!(
+                cx.sign_on(&cx.lane, &r, follow_up.clone()).await,
+                status_reason("wall", "emailed-code")
+            );
             // The key the address holds the page under is no vault's: a vault that honours a held key
             // (Bitwarden) would refuse the code step, so none is asked.
             assert_eq!(cx.requests().len(), 1, "a vault was asked on the code step");
             assert_eq!(cx.posts().len(), 1, "the code step sent nothing");
+            // A second code step (an authenticator's) is the vault's: asked with no held key.
+            assert_eq!(cx.sign_on(&cx.lane, &r, follow_up).await, status("none"));
+            assert_eq!(cx.requests().len(), 2);
+            assert_eq!(cx.requests()[1]["want"], json!(["code"]));
+            assert_eq!(cx.requests()[1]["accountKey"], Value::Null, "the address's key went to a vault");
             cx.lane.close(&r).await;
         }
     );
