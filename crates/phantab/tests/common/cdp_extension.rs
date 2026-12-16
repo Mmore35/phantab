@@ -160,7 +160,10 @@ pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser
             Ok(Ok(())) => return Arc::new(browser),
             // Dropping it kills the process: `Browser::close` would wait on the hung Chrome.
             Ok(Err(e)) => eprintln!("test Chrome {launch} failed its first window ({e}); launching another"),
-            Err(_) => eprintln!("test Chrome {launch} hung at its first window; launching another"),
+            Err(_) => {
+                eprintln!("test Chrome {launch} hung at its first window; launching another");
+                probe_stall(&browser, "first window").await;
+            }
         }
     }
     panic!("three test Chromes in a row failed their first window");

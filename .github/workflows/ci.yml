@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2]
     defaults:
       run:
         shell: bash
@@ -56,10 +56,10 @@ jobs:
           mkdir -p "$PHANTAB_PROBE_DIR"
           "$PHANTAB_TEST_CHROME" --version
           sudo -n true && echo "sudo ok"
-          PHANTAB_PROBE_LOOP_SECS=1800 cargo test -p phantab --locked --test engine_chrome probe_fresh_chrome_first_open_loop -- --nocapture 2>&1 | tee "$PHANTAB_PROBE_DIR/loop.txt" | grep -E "PROBE|panicked|did not answer|test result" || true
+          PHANTAB_PROBE_LOOP_SECS=1800 cargo test -p phantab --locked --test engine_chrome probe_fresh_chrome_first_open_loop -- --nocapture 2>&1 | tee "$PHANTAB_PROBE_DIR/loop.txt" | grep -E "PROBE|panicked|did not answer|first window|test result" || true
           ls "$PHANTAB_PROBE_DIR" | grep -c stall- || true
-          # Keep only the Chrome logs of Chromes that stalled, plus a sample of others.
-          cd "$PHANTAB_PROBE_DIR"; ls -la | head -50
+          cd "$PHANTAB_PROBE_DIR"; rm -f chrome-*.log; ls
+          grep -q "test result: ok" loop.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
