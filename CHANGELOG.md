@@ -12,6 +12,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   older service runs). An agent's phantab process now sends its client app with its heartbeat, and the
   service's reply names the service's build [131].
 
+### Fixed
+- The Chrome lanes' test Chrome is replaced when it hangs at its first window, which a fresh headless
+  Chrome on the macOS runner did about once in 800 launches, failing a case with "did not answer attach
+  in 15 s" [132].
+
 ## 0.6.16 (2026-12-16)
 
 ### Added

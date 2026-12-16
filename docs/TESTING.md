@@ -185,8 +185,9 @@ nvm's or Homebrew's newer node first for the run.
   and the engine ends the link's pages a moment later on its own event task. The case now asks again
   for up to 5 s there, so a failure at that snapshot is a real one.
 - The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
-  case each time. Two cases are listed: `engine_chrome`'s `recording_traffic_is_counted`, bounded in
-  time above, and the shared-pages case in the item before this one. Three more were listed and are
+  case each time. Three cases are listed: `engine_chrome`'s `recording_traffic_is_counted`, bounded in
+  time above, the shared-pages case in the item before this one, and lane 4's handover case in the last item
+  of these Traps. Three more were listed and are
   fixed, so a failure of any of them is now a real one. `verification`'s
   `a_check_that_clears_by_itself_never_pops_up` and
   `a_link_hands_the_check_to_another_device_and_opens_nothing_else` failed with `left: Null` when the
@@ -198,8 +199,26 @@ nvm's or Homebrew's newer node first for the run.
   rerun at the same head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun
   that fails on any case is the job's fail, and so is any other failure. The rerun is not for a PR that
   changes what these cases test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`,
-  `engine/read.rs`, `engine/guardrails.rs`, `signin/`, `crates/phantab-cdp`, the extension): its job
+  `engine/read.rs`, `engine/guardrails.rs`, `engine/handover.rs`, `engine/steps.rs`, `signin/`,
+  `crates/phantab-cdp`, the extension): its job
   passes on its first run, or its PR waits for a macOS `--chrome` run by hand that passes.
+- A fresh headless Chrome on the `ci` macOS runner (Chrome 158) hung for good around its first window,
+  about one launch in 800: a Chrome lane case failed with "The phantab bridge did not answer attach in 15
+  s", on the first `attach` of that case's own Chrome, the `createWindow` before it answered, and with the
+  case run alone too (7 of 44 macOS runs, 2026-12-10 to 2026-12-15). A spindump of one (PR 129, a probe)
+  showed Chrome's browser main thread blocked in `pthread_rwlock` write-lock on one of Chrome's own locks
+  that no other thread was using, unmoved for 28 s, while its DevTools pipe reader still read the
+  commands; Chrome's own log said nothing. The test Chrome (`launch_chrome_with`,
+  `crates/phantab/tests/common/cdp_extension.rs`) now opens, attaches to and closes a window of its own
+  first, and a Chrome that does not answer in 12 s, or answers with an error, is killed and another
+  launched: its stderr says `test Chrome <n> hung at its first window` or `test Chrome <n> failed its
+  first window (<error>)`. A failed first `attach` is now a real failure.
+- Lane 4's `a_handover_keeps_two_clients_hidden_pages_in_the_next_service` failed twice on the `ci` macOS
+  runner (PR 120's run, attempts 3 and 4) at its fill before the handover, with "the page did not confirm in
+  time, but it may still have landed": the answer the engine gives, as designed, when an input outlasts its
+  time. That runner was slow throughout those attempts: the lane's build test, which uses no Chrome, took 61
+  s and 34 s (12 to 26 s in other runs) and the lane 98 to 129 s (about 74 s); its window opened in 13.4 s
+  and 7.6 s (median 1.2 s over 27 runs). It is a listed case under the one-rerun rule above.
 
 ## 3. Checks
 `scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have
