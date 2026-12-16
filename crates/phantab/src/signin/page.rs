@@ -55,6 +55,9 @@ pub(crate) const READ_SIGN_UP: &str = include_str!("../page_js/signup_read.js");
 /// The sign-up sweep's blank: an index list into [`READ_SIGN_UP`]'s.
 pub(crate) const BLANK_SIGN_UP: &str = include_str!("../page_js/signup_blank.js");
 
+/// `browser_save_authenticator`'s read: the `otpauth:` targets of a page's links.
+pub(crate) const AUTHENTICATOR_LINKS: &str = include_str!("../page_js/authenticator_links.js");
+
 /// Every page function and lambda the call runs on a handle, pinned by [`tests`].
 #[cfg(test)]
 pub(crate) const SOURCES: &[(&str, &str)] = &[
@@ -76,6 +79,7 @@ pub(crate) const SOURCES: &[(&str, &str)] = &[
     ("signup_fill.js", FILL_SIGN_UP),
     ("signup_read.js", READ_SIGN_UP),
     ("signup_blank.js", BLANK_SIGN_UP),
+    ("authenticator_links.js", AUTHENTICATOR_LINKS),
 ];
 
 /// The hardened reads, each `(file, the plain read, phantab's text)`: reads through
@@ -287,6 +291,7 @@ mod tests {
         ("signup_fill.js", "9c9f75d77c444be775b61ea609c6976645e67d083806a55f7916e6d891145bf0"),
         ("signup_read.js", "b042a0caf1f40d8ad8dbe50d57a585b93e4732e3557f762d9be6e47982e9c920"),
         ("signup_blank.js", "bc462e20340cf6043960f0e5c71d6b5c469d03571e0ece5643bb5ee87aeec7ed"),
+        ("authenticator_links.js", "841459977c6d9b3aaaa4a2a7f30bea42b66fa62c3e2ec01c06547a72f8479451"),
     ];
 
     #[test]

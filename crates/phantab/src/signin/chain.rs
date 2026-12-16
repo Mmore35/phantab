@@ -23,6 +23,10 @@
 //! A sign-up saves to exactly one source that declared `create`: the one `vault` names, else the first
 //! pinned to the page's origin, else `saveTo`, else the first in order. A sign-up password is never
 //! written to two vaults.
+//!
+//! A setup key (`browser_save_authenticator`) goes to the login a sign-in would use, so it is routed as
+//! one (steps 1 to 3, with `update`). Only `none` goes on to the next source: past a locked or busy
+//! vault the key could end up in a login the next sign-in does not pick.
 
 use std::time::Duration;
 
@@ -33,7 +37,7 @@ use super::Outcome;
 use super::caps::Caps;
 use super::provider::Answer;
 use super::seal::Request;
-use super::source::{CreateRequest, Created, CredentialSource};
+use super::source::{CreateRequest, Created, CredentialSource, SaveKeyRequest};
 
 /// One configured source, with what the chain needs to route to it.
 pub(crate) struct Entry {
@@ -88,6 +92,24 @@ impl Chain {
         Ok(out)
     }
 
+    /// The sources one login request may go to, and the request as they take it: the held account goes back
+    /// to the source that issued it, with its own key.
+    fn route(&self, request: &Request) -> Result<(Vec<&Entry>, Request), Outcome> {
+        let origins: Vec<String> = request.urls.iter().filter_map(|u| origin_of(u)).collect();
+        let mut entries = self.allowed(&origins)?;
+        let mut key = request.account_key.clone();
+        if let Some(held) = &request.account_key {
+            match held.split_once(':') {
+                Some((prefix, rest)) if self.entries.iter().any(|e| !e.bare && e.name == prefix) => {
+                    entries.retain(|e| e.name == prefix);
+                    key = Some(rest.to_owned());
+                }
+                _ => entries.retain(|e| e.bare),
+            }
+        }
+        Ok((entries, Request { account_key: key, ..request.clone() }))
+    }
+
     /// A bare key must not read as one this chain would send to a named source.
     fn reads_as_named(&self, key: &str) -> bool {
         key.split_once(':')
@@ -103,22 +125,10 @@ impl CredentialSource for Chain {
 
     async fn ask(&self, request: &Request, budget: Duration) -> Answer {
         let deadline = Instant::now() + budget;
-        let origins: Vec<String> = request.urls.iter().filter_map(|u| origin_of(u)).collect();
-        let mut entries = match self.allowed(&origins) {
-            Ok(entries) => entries,
+        let (entries, asked) = match self.route(request) {
+            Ok(routed) => routed,
             Err(why) => return Answer::Not(why),
         };
-        // The held account goes back to the source that issued it, with its own key.
-        let mut key = request.account_key.clone();
-        if let Some(held) = &request.account_key {
-            match held.split_once(':') {
-                Some((prefix, rest)) if self.entries.iter().any(|e| !e.bare && e.name == prefix) => {
-                    entries.retain(|e| e.name == prefix);
-                    key = Some(rest.to_owned());
-                }
-                _ => entries.retain(|e| e.bare),
-            }
-        }
         let mut need = Caps::LOOKUP;
         if request.want.contains(&"code") {
             need = need.with(Caps::TOTP);
@@ -126,7 +136,6 @@ impl CredentialSource for Chain {
         if request.want.contains(&"passkey") {
             need = need.with(Caps::PASSKEY_RELEASE);
         }
-        let asked = Request { account_key: key, ..request.clone() };
         let mut best: Option<Outcome> = None;
         let cannot_release =
             need.has(Caps::PASSKEY_RELEASE) && !entries.iter().any(|e| e.source.caps().has(need));
@@ -176,6 +185,32 @@ impl CredentialSource for Chain {
             Some(entry) => entry.source.create(request, budget).await,
             None => Created::Not(Outcome::of("no-provider-create")),
         }
+    }
+
+    async fn save_key(&self, request: &SaveKeyRequest, budget: Duration) -> Outcome {
+        let deadline = Instant::now() + budget;
+        let (entries, login) = match self.route(&request.login) {
+            Ok(routed) => routed,
+            Err(why) => return why,
+        };
+        let request = SaveKeyRequest { login, key: request.key.copy(), replace: request.replace };
+        let mut answer = Outcome::of("no-provider-update");
+        for entry in entries.into_iter().filter(|e| e.source.caps().has(Caps::LOOKUP)) {
+            // A sign-in asks this vault before the next one, and it may hold the site's login. The key
+            // would then sit in a login no sign-in fills, so the caller has to name the vault.
+            if !entry.source.caps().has(Caps::UPDATE) {
+                return Outcome::of("no-provider-update");
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Outcome::of("busy");
+            }
+            answer = entry.source.save_key(&request, left).await;
+            if answer.status != "none" {
+                break;
+            }
+        }
+        answer
     }
 }
 
@@ -236,6 +271,12 @@ mod tests {
             } else {
                 Created::Not(Outcome::of("no-provider-create"))
             }
+        }
+
+        async fn save_key(&self, request: &SaveKeyRequest, _budget: Duration) -> Outcome {
+            self.asks.fetch_add(1, Ordering::SeqCst);
+            self.keys.lock().unwrap().push(request.login.account_key.clone());
+            Outcome::of(if self.answer == "ok" { "saved" } else { self.answer })
         }
     }
 
@@ -458,5 +499,47 @@ mod tests {
         assert_eq!(origin_of("https://a.test:443/").as_deref(), Some("https://a.test"));
         assert_eq!(origin_of("data:text/html,x"), None);
         assert_eq!(origin_of("not a url"), None);
+    }
+
+    /// A setup key goes where the next sign-in looks for it: only `none` lets the next vault be asked.
+    #[tokio::test]
+    async fn a_setup_key_goes_to_the_login_a_sign_in_would_use() {
+        const U: Caps = LT.with(Caps::UPDATE);
+        let save = async |c: &Chain, key: Option<&str>| {
+            let link = "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ";
+            let request = SaveKeyRequest {
+                login: request(key, &[]),
+                key: crate::signin::setup_key::SetupKey::read(link).unwrap(),
+                replace: false,
+            };
+            c.save_key(&request, Duration::from_secs(5)).await.status
+        };
+        let source = |answer, caps| std::sync::Arc::new(Fixed::new(answer, caps));
+        let asks = |s: &std::sync::Arc<Fixed>| s.asks.load(Ordering::SeqCst);
+        for first in ["none", "locked", "busy", "provider-failed", "refused", "ask-first", "ambiguous"] {
+            let (one, two) = (source(first, U), source("ok", U));
+            let c = chain(&[("one", false, &[], &one), ("two", false, &[], &two)]);
+            let want = if first == "none" { "saved" } else { first };
+            assert_eq!(save(&c, None).await, want, "{first}");
+            assert_eq!(asks(&two), usize::from(first == "none"), "{first}");
+        }
+        // A source that does not change logins is never sent the key.
+        let (reads, writes) = (source("ok", LT), source("ok", U));
+        let c = chain(&[("reads", false, &[], &reads)]);
+        assert_eq!(save(&c, None).await, "no-provider-update");
+        // One that a sign-in would ask first may hold the login: no other vault gets the key instead.
+        let c = chain(&[("reads", false, &[], &reads), ("writes", false, &[], &writes)]);
+        assert_eq!(save(&c, None).await, "no-provider-update");
+        assert_eq!((asks(&reads), asks(&writes)), (0, 0));
+        // One that comes after the login was found does not matter.
+        let c = chain(&[("writes", false, &[], &writes), ("reads", false, &[], &reads)]);
+        assert_eq!(save(&c, None).await, "saved");
+        assert_eq!(asks(&reads), 0);
+        // The account this tab signed in with goes back to its own vault, with its own key.
+        let other = source("ok", U);
+        let c = chain(&[("other", false, &[], &other), ("writes", false, &[], &writes)]);
+        assert_eq!(save(&c, Some("writes:k")).await, "saved");
+        assert_eq!(asks(&other), 0);
+        assert_eq!(writes.keys.lock().unwrap().last().unwrap().as_deref(), Some("k"));
     }
 }

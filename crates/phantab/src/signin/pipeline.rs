@@ -57,7 +57,7 @@ impl From<GuardError> for Thrown {
 }
 
 /// How long `signInAccount` holds the page to one account.
-const HELD: Duration = Duration::from_secs(600);
+pub(super) const HELD: Duration = Duration::from_secs(600);
 
 fn flag(report: &Value, name: &str) -> bool {
     report.get(name).is_some_and(truthy)

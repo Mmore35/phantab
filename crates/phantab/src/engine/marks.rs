@@ -25,14 +25,14 @@ use super::Engine;
 use super::record::Rec;
 use crate::bridge::{Profile, TabId};
 
-/// `browser_evaluate`'s answer on a page a password was filled into.
-pub(crate) const FILLED_REFUSED: &str = "evaluate refused: phantab filled a password into this page, and no script runs on a page that may still hold one. A reload of the page, or a fresh page, lifts this.";
+/// `browser_evaluate`'s answer on a page a password was filled into, or a setup key read from.
+pub(crate) const FILLED_REFUSED: &str = "evaluate refused: phantab filled a password into this page or read its setup key, and no script runs on a page that may still hold one. A reload of the page, or a fresh page, lifts this.";
 
-/// `browser_sign_in`'s or `browser_sign_up`'s answer on a page a script ran on (`what`: `sign-in` or
-/// `sign-up`).
+/// `browser_sign_in`'s, `browser_sign_up`'s or `browser_save_authenticator`'s answer on a page a script
+/// ran on (`what`: `sign-in`, `sign-up` or `authenticator setup`).
 pub(crate) fn scripted_refused(what: &str) -> String {
     format!(
-        "{what} refused: a script ran on this page (browser_evaluate), and phantab fills no password where a script may be waiting for it. Open a fresh page for the {what}."
+        "{what} refused: a script ran on this page (browser_evaluate), and phantab fills no password and reads no setup key where a script may be waiting for it. Open a fresh page for the {what}."
     )
 }
 

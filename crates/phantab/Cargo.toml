@@ -67,6 +67,9 @@ icu_properties = { version = "2", default-features = false, features = ["compile
 # screenshot mask (THREAT-MODEL SR-95): decode Chrome's PNG, paint the masks, encode it again. A masked
 # picture is PNG only: the pure-Rust JPEG encoder is under the IJG licence, which deny.toml does not allow.
 png = "0.18"
+# qr.rs (THREAT-MODEL SR-99): reads the authenticator setup key a site draws as a QR code. Plain Rust, no
+# image crate (default features off); it runs only in the `read-qr` child, since it panics on some pictures.
+rqrr = { version = "0.11", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # extension_files (SR-74): O_NOFOLLOW and O_NONBLOCK, whose values differ between macOS and Linux.

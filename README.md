@@ -84,6 +84,9 @@ has the test and the recorded runs, so you can run it yourself.
 - **Passwords stay out of the conversation.** `browser_sign_in` fills a saved login from Bitwarden or
   your own provider command, and the agent never sees the password. `browser_sign_up` makes a new
   account's password, saves it in Bitwarden and types it in, unseen too.
+- **Two-factor codes without a phone.** `browser_save_authenticator` reads the QR code of a site's
+  two-factor setup page and keeps its key in the site's Bitwarden login, without telling the agent.
+  From then on `browser_sign_in` fills that site's codes.
 
 ## Benchmark
 Measured on 2026-11-14 on a Windows PC: six agent tasks on local test pages (read an article, look up
@@ -237,10 +240,10 @@ gives each profile's `bridgeUpdate`: `{"state","code","reason"}`, with `state` o
 `closed`, `connecting` (just after the service starts), `due`, `reloading`, `launchFailed`, `timedOut`, `stillOld`, `oldFiles`, `devModeOff` and
 `devModeUnknown`. A reload is done only when a new bridge worker connects running the service's code.
 
-The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
+The 16 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
 `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`,
-`browser_screenshot`, `browser_close`, `browser_sign_in` and `browser_sign_up`, and three developer
-tools when you turn them on (below). Each tool describes itself to the agent.
+`browser_screenshot`, `browser_close`, `browser_sign_in`, `browser_sign_up` and
+`browser_save_authenticator`, and three developer tools when you turn them on (below). Each tool describes itself to the agent.
 
 A snapshot holds at most 18,000 characters of text and 180 controls. A page with more says so and
 where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or `elementsFrom` reads
@@ -512,9 +515,25 @@ at once (`docs/VAULTS.md`). `browser_sign_up` makes a new login in Bitwarden, or
 declares it can, and fills a sign-up form with it (§ When an agent makes an account for you).
 `phantab vaults status` shows the providers configured, never a value.
 
+`browser_sign_in` fills a site's authenticator code when the login holds the site's authenticator key.
+A login you made by hand often does not: the key sits only in your phone's app, and the sign-in stops
+at `wall` / `code-not-saved`. `browser_save_authenticator` closes that gap. On a site's two-factor setup
+page it reads the key from the QR code and saves it in the login; then `browser_sign_in` on the same
+page fills the code that finishes the setup. Know before you use it:
+- Setting two-factor up again on a site usually replaces the old setup, so your phone's app stops
+  giving good codes for it. The tool tells the agent to start one only when you asked for it.
+- The password and the code key are then in one place. Bitwarden's own apps work the same way, and
+  Bitwarden may ask for its paid plan before it makes codes.
+- Recovery codes a site shows are not saved. Keep them yourself.
+- A key the site writes out as text is in a snapshot, and its QR code is in a screenshot, taken before
+  the call: phantab cannot tell them from the rest of the page until it has read the key.
+- Only the built-in Bitwarden source saves a key, not a provider command. When a sign-in
+  on the page would also ask another vault, before Bitwarden or after it found no login, the call
+  answers `no-provider-update` unless `vault` names Bitwarden.
+
 ## What a sign-in answers
-`browser_sign_in` and `browser_sign_up` answer one status, sometimes with a reason. Both are fixed
-words from the lists below: nothing a page or a password manager wrote reaches the agent.
+`browser_sign_in`, `browser_sign_up` and `browser_save_authenticator` answer one status, sometimes with
+a reason. All are fixed words from the lists below: nothing a page or a password manager wrote reaches the agent.
 
 `browser_sign_in`:
 
@@ -636,6 +655,27 @@ was saved), or a `failed` with `page-ended` or `error`.
   typed in and the answer is `filled-existing`.
 - After `not-taken`, a second call types the same password and will most likely end the same way.
   Call with `regenerate` to make another, or tell the owner.
+
+`browser_save_authenticator` picks the login as a sign-in on that page would and shares `not-ready`,
+`no-provider`, `none`, `ambiguous`, `ask-first`, `locked`, `provider-failed`, `refused`, `busy`,
+`stopped`, `owner-has-page` and `failed`. Two of them differ there:
+- `refused`: also a login an organization shares with you without its password, which may hide a key
+  it already has, and a page a script ran on.
+- `provider-failed`: the vault did not confirm the key. Call again: a key that did arrive answers
+  `saved`. Do not finish the site's setup before that.
+
+It has these of its own:
+
+| Status | What it means |
+|---|---|
+| `saved` | The login holds the key this page shows, read back from the password manager. The site does not use it until its setup is finished: `browser_sign_in` on this page fills the code. |
+| `key-exists` | The login already holds another key. Nothing was changed. With the owner's word, pass `replace`: the earlier key stays in the login in a hidden field, "Earlier authenticator key". |
+| `not-a-setup` | The page shows no one key phantab can save. Reasons: `no-key` (no setup QR code or link), `several-keys` (two different ones), `not-time-based` (a counter-based key), `key-shape` (a broken link, or a key or settings phantab does not save) and `not-https`. |
+| `no-provider-update` | No configured password manager can save a key in a login, or one that cannot comes first in the sign-in order: name the one that can in `vault`, here and in `browser_sign_in`. |
+
+Its `failed` reasons are `page-moved`, `page-ended`, `blank-unconfirmed`, `debug-logging` and `error`.
+After any answer but `saved` and `key-exists`, the login is unchanged, except that `provider-failed`
+may come after the key was written.
 
 ## Questions
 **Does the agent get my existing logins?** Yes. It works in your own Chrome profile, so any site you

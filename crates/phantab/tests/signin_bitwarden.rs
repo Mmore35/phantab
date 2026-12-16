@@ -17,7 +17,9 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use phantab::bitwarden::test_seams;
-use phantab::signin::{bitwarden_ask_for_test, bitwarden_create_for_test};
+use phantab::signin::{
+    ProvidersCall, bitwarden_ask_for_test, bitwarden_create_for_test, providers_save_key_for_test,
+};
 use phantab_testkit::sign_in::{CODE, PASSWORD, USERNAME};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -1375,4 +1377,146 @@ async fn a_non_https_origin_is_refused_before_bw() {
     assert_eq!(out.0, json!({"status": "refused"}));
     assert!(out.1.is_none());
     assert!(f.commands().is_empty(), "the vault was asked: {:?}", f.commands().len());
+}
+
+// --- browser_save_authenticator's save (THREAT-MODEL SR-99) ---
+
+/// What a site's setup page shows, and the key in it. A made-up key.
+const SETUP: &str = "otpauth://totp/Site:owner?secret=GEZDGNBVGY3TQOJQGEZDGNBV&issuer=Site";
+const SETUP_KEY: &str = "GEZDGNBVGY3TQOJQGEZDGNBV";
+const EARLIER: &str = "JBSWY3DPEHPK3PXPJBSWY3DP";
+
+impl Fake {
+    async fn save_key_with(&self, extra: &Value, url: &str, replace: bool) -> Value {
+        self.save_key_for(extra, url, replace, 45_000).await
+    }
+
+    async fn save_key_for(&self, extra: &Value, url: &str, replace: bool, ms: u64) -> Value {
+        let config = provider(extra);
+        let session = pinned(&config, &self.bitwarden_dir(), SESSION);
+        let dir = self.bitwarden_dir();
+        let call =
+            ProvidersCall { config: &config, bitwarden_dir: &dir, vault: None, session: Some(&session), ms };
+        providers_save_key_for_test(&call, url, None, SETUP, replace).await
+    }
+
+    async fn save_key(&self, replace: bool) -> Value {
+        self.save_key_with(&json!({}), PAGE, replace).await
+    }
+}
+
+/// The one login, with `fields` laid over its `login` part.
+fn login_with(fields: &Value) -> Value {
+    let mut item = one_login();
+    for (name, value) in fields.as_object().unwrap() {
+        item["login"][name] = value.clone();
+    }
+    item
+}
+
+/// Whether the vault's one login now holds the setup page's key. Never prints it.
+fn holds_the_key(f: &Fake) -> bool {
+    let items = f.items();
+    items.len() == 1 && items[0]["login"]["totp"].as_str().is_some_and(|t| t.contains(SETUP_KEY))
+}
+
+#[tokio::test]
+async fn an_authenticator_key_is_saved_in_the_page_s_login_read_back_and_synced() {
+    let f = Fake::new();
+    let passkey = json!([{"credentialId": "a-passkey", "rpId": "login.site.test"}]);
+    f.control(&json!({"items": [login_with(&json!({"fido2Credentials": passkey}))]}));
+    assert_eq!(f.save_key(false).await, json!({"status": "saved"}));
+    assert_eq!(f.commands(), ["status", "list", "edit", "get", "sync"]);
+    assert_eq!(f.runs()[2]["argv"], json!(["edit", "item", ID1, "--nointeraction"]));
+    assert!(holds_the_key(&f));
+    let saved = &f.items()[0];
+    assert!(same(saved["login"]["password"].as_str().unwrap(), PASSWORD), "the password is kept");
+    assert_eq!(saved["login"]["fido2Credentials"], passkey, "the passkey is kept");
+    assert_eq!(saved["name"], "Site");
+    assert!(saved.get("fields").is_none(), "nothing was there to keep");
+    assert_not_logged(&f, SETUP_KEY);
+    // The same key once more is already there: no write.
+    let before = f.commands().len();
+    assert_eq!(f.save_key(false).await, json!({"status": "saved"}));
+    assert_eq!(f.commands()[before..], ["status", "list"]);
+}
+
+#[tokio::test]
+async fn another_saved_key_is_replaced_only_when_asked_and_is_kept() {
+    let f = Fake::new();
+    let mut item = login_with(&json!({"totp": EARLIER}));
+    item["fields"] = json!([{"name": "Note", "value": "mine", "type": 0}]);
+    f.control(&json!({"items": [item]}));
+    assert_eq!(f.save_key(false).await, json!({"status": "key-exists"}));
+    assert_eq!(f.commands(), ["status", "list"], "no write");
+    assert!(!holds_the_key(&f));
+    assert_eq!(f.save_key(true).await, json!({"status": "saved"}));
+    assert!(holds_the_key(&f));
+    let fields = f.items()[0]["fields"].clone();
+    assert_eq!(fields[0], json!({"name": "Note", "value": "mine", "type": 0}));
+    assert_eq!(fields[1]["name"], "Earlier authenticator key");
+    assert_eq!(fields[1]["type"], 1, "a hidden field");
+    assert!(same(fields[1]["value"].as_str().unwrap(), EARLIER));
+    assert_not_logged(&f, SETUP_KEY);
+    assert_not_logged(&f, EARLIER);
+}
+
+#[tokio::test]
+async fn a_key_the_vault_does_not_show_back_is_not_called_saved() {
+    let f = Fake::new();
+    f.control(&json!({"readBack": "no-key"}));
+    assert_eq!(f.save_key(false).await, json!({"status": "provider-failed"}));
+    assert_eq!(f.commands(), ["status", "list", "edit", "get"]);
+    let g = Fake::new();
+    g.control(&json!({"fail": ["edit"]}));
+    assert_eq!(g.save_key(false).await, json!({"status": "provider-failed"}));
+    assert_eq!(g.commands(), ["status", "list", "edit"]);
+    // Out of time once the write was sent: the key may be there, so it is not the `busy` of one that
+    // changed nothing.
+    for slow in ["edit", "get"] {
+        let k = Fake::new();
+        k.control(&json!({"delayMs": {slow: 60_000}}));
+        let answer = k.save_key_for(&json!({}), PAGE, false, 6_000).await;
+        assert_eq!(answer, json!({"status": "provider-failed"}), "{slow}");
+    }
+    // A sync that fails after the write still answers: the key is saved on the server.
+    let h = Fake::new();
+    h.control(&json!({"fail": ["sync"]}));
+    assert_eq!(h.save_key(false).await, json!({"status": "saved"}));
+}
+
+#[tokio::test]
+async fn a_key_is_saved_under_a_sign_in_s_own_refusals() {
+    // An organization's login whose secrets this member cannot see may hold a key: it is left alone.
+    let unseen = Fake::new();
+    let mut hidden = login_with(&json!({"password": null}));
+    hidden["organizationId"] = json!("an-organization");
+    unseen.control(&json!({"items": [hidden]}));
+    assert_eq!(unseen.save_key(true).await, json!({"status": "refused"}));
+    assert_eq!(unseen.commands(), ["status", "list"]);
+    // An organization's login this member can see is written to.
+    let shared = Fake::new();
+    let mut seen = one_login();
+    seen["organizationId"] = json!("an-organization");
+    shared.control(&json!({"items": [seen]}));
+    assert_eq!(shared.save_key(false).await, json!({"status": "saved"}));
+    // Two logins fit: neither is written to.
+    let two = Fake::new();
+    let uris = json!([{"uri": "https://login.site.test"}]);
+    two.control(&json!({"items": [login(ID1, "One", &uris), login(ID2, "Two", &uris)]}));
+    assert_eq!(two.save_key(false).await["status"], "ambiguous");
+    // No login for the page, an ask-first page, a locked vault.
+    let none = Fake::new();
+    none.control(&json!({"items": []}));
+    assert_eq!(none.save_key(false).await["status"], "none");
+    assert_eq!(
+        none.save_key_with(&json!({"askFirst": ["site.test"]}), PAGE, false).await["status"],
+        "ask-first"
+    );
+    let locked = Fake::new();
+    locked.control(&json!({"status": "locked"}));
+    assert_eq!(locked.save_key(false).await["status"], "locked");
+    for fake in [&two, &none, &locked] {
+        assert!(fake.commands().iter().all(|c| c != "edit" && c != "create"), "a refused save wrote");
+    }
 }

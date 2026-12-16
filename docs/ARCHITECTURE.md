@@ -30,6 +30,7 @@ agent ──stdio MCP──> phantab mcp ──HTTP /rpc──> phantab serve (t
 | Engine (pages, ownership, locks, handoff, recover) | `crates/phantab/src/engine/` |
 | Sign-in | `crates/phantab/src/signin/` |
 | Built-in Bitwarden source, `phantab bitwarden` | `crates/phantab/src/signin/bitwarden/`, `crates/phantab/src/bitwarden.rs`, `docs/BITWARDEN.md` |
+| QR reader, a child process (`phantab read-qr`) | `crates/phantab/src/qr.rs` |
 | In-page scripts (readFrame, findSignIn, …) | `crates/phantab/src/page_js/*.js`, `include_str!`'d into the binary |
 | Native host | `crates/phantab/src/host.rs` |
 | CLI | `crates/phantab/src/cli.rs` |
@@ -145,7 +146,7 @@ next service reloads that bridge itself. The welcome names no version since 0.6.
 | Client id env | `PHANTAB_CLIENT` |
 | Seal HKDF info | `phantab-sign-in-seal-1`, the wire contract with sign-in providers |
 | MCP server key in client configs | default `phantab` (`install --server-name` picks another); tools are then `mcp__phantab__browser_*` |
-| MCP tools | 15: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`, `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`, `browser_screenshot`, `browser_close`, `browser_sign_in`, `browser_sign_up` |
+| MCP tools | 16: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`, `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`, `browser_screenshot`, `browser_close`, `browser_sign_in`, `browser_sign_up`, `browser_save_authenticator` |
 | Provider env allow-list | includes `PHANTAB_RUNTIME` |
 
 ### Keeping results small
