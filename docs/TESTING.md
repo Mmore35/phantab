@@ -175,18 +175,6 @@ nvm's or Homebrew's newer node first for the run.
   changes now land in staging order (`Mouse::settle`, `crates/phantab-cdp/src/input.rs`), and
   `a_click_whose_release_answers_first_leaves_the_button_up` (`page/tests.rs`) answers the press late to
   hold it there. A failure of that message is now a real one.
-- `engine_chrome` failed now and then on the `ci` macOS runner with "The phantab bridge did not answer
-  attach in 15 s", a different case each time and always the first attach (tab 101) on the case's own
-  fresh Chrome: `createWindow` answered, then neither `Target.attachToTarget` nor the clean-up's
-  `Target.closeTarget` got an answer from the browser. The test stand-in holds no lock across a send and
-  its channels are unbounded, so the stall is taken for Chrome's or the runner's, cause unknown. Chrome's
-  own output is not kept (`launch_chrome_with` in `crates/phantab/tests/common/cdp_extension.rs`), so
-  keep it the next time one is chased. Not on the rerun list below.
-- `engine_real_extension`'s `a_handover_keeps_two_clients_hidden_pages_in_the_next_service` failed twice
-  (PR 120's third and fourth runs) at its first fill in a hidden window with "the page did not confirm
-  in time", on a runner slow enough that the open before it took 13 s. `unconfirmed()`
-  (`crates/phantab/src/engine/ops.rs`) hides which command timed out. Not seen on main; not on the rerun
-  list below.
 - `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
   failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
   bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every

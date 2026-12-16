@@ -249,6 +249,12 @@ pub(crate) struct Mouse {
 pub(crate) type Txn = u64;
 
 impl Mouse {
+    /// Staged changes not landed yet: a test's check that nothing is left behind.
+    #[cfg(test)]
+    pub(crate) fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
     fn state(&self) -> MouseState {
         let mut s = self.base;
         for (_, c, _) in &self.pending {

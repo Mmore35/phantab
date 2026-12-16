@@ -2407,7 +2407,8 @@ impl Page {
             let mut mouse = self.inner.mouse.lock();
             let mv = mouse.move_to(x, y, mods);
             let down = mouse.down(MouseButton::Left, 1, mods);
-            let up = mouse.up(MouseButton::Left, 1, mods);
+            // A release staged behind a refused press would never be sent or settled.
+            let up = if down.is_ok() { mouse.up(MouseButton::Left, 1, mods).ok() } else { None };
             (mv, down, up)
         };
         let down = match down {
@@ -2419,7 +2420,7 @@ impl Page {
             }
         };
         let (moved, pressed) =
-            futures_util::future::join(self.send_mouse(mv.0, mv.1), self.send_press(down, up.ok())).await;
+            futures_util::future::join(self.send_mouse(mv.0, mv.1), self.send_press(down, up)).await;
         moved.and(pressed)
     }
 
@@ -2429,9 +2430,10 @@ impl Page {
         let (down, up) = {
             let mut mouse = self.inner.mouse.lock();
             let down = mouse.down(MouseButton::Left, 1, mods);
-            (down, mouse.up(MouseButton::Left, 1, mods))
+            let up = if down.is_ok() { mouse.up(MouseButton::Left, 1, mods).ok() } else { None };
+            (down, up)
         };
-        self.send_press(down?, up.ok()).await
+        self.send_press(down?, up).await
     }
 
     /// Sends a staged press and its release together, press first.
