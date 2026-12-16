@@ -279,6 +279,18 @@ usually no picture at all: phantab detaches from the tab while you have it (belo
 yourself, `browser_show` with `release: true` gives you the tab for good: it stays open as your
 ordinary tab and leaves the agent's list.
 
+**Using the live view.** When Phantab shows a page through its viewer, the header names the site.
+Click or tap a field, then type directly or use the text box and **Type**. The eye button masks
+that box only. **Enter** sends the Enter key to the site. With the page focused, Shift+Tab moves
+focus back to the viewer controls. Use the arrows to scroll the site. On a tall phone a wide page
+may open enlarged. **Fit** reveals the edges. Zoom in with **+**, turn **Pan** on to drag the view,
+then turn it off to interact. During a check, **Whole page** shows the area around the check.
+
+Choose **Return to agent** when finished. For a site check or passkey prompt, use **Done** or
+**Not now** instead. Ask the agent to check the result in chat. If the connection drops, keep
+the view open while it reconnects. Check the field before repeating any input. Reloading loses
+the private key, so use the original link or ask for another handoff.
+
 When the agent hands you a page for a step only you can take (paying, confirming), it can ask to be
 woken when you are done, with no button to press: `browser_show` with `wakeOn: {confirm: [...], error:
 [...]}`, up to 8 plain phrases the site shows when that step went through or failed ("Order placed",

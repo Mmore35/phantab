@@ -3,6 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- The live browser viewer shows the site and the next step, with zoom, pan, phone scrolling,
+  keyboard controls and in-place reconnection. Returning control waits for pending input.
+
 ## 0.6.17 (2026-12-16)
 
 ### Added
