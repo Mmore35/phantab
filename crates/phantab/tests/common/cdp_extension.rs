@@ -153,17 +153,30 @@ pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser
 
 /// PROBE: what Chrome and this process are doing while a command waits.
 async fn probe_stall(browser: &Browser, what: &str) {
-    let dir = std::env::var("PHANTAB_PROBE_DIR").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+    let dir =
+        std::env::var("PHANTAB_PROBE_DIR").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
     let pid = browser.pid().unwrap_or(0);
     let me = std::process::id();
-    let tag = format!("{dir}/stall-{pid}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
+    let tag = format!(
+        "{dir}/stall-{pid}-{}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()
+    );
     std::fs::create_dir_all(&tag).ok();
     let mut report = format!("PROBE-STALL {what}: chrome pid {pid}, test pid {me}\n");
     let t = Instant::now();
-    let v = tokio::time::timeout(Duration::from_secs(3), browser.connection().send(None, "Browser.getVersion", json!({}))).await;
-    report += &format!("getVersion: {:?} after {:?}\n", v.map(|r| r.map(|v| v["product"].clone())), t.elapsed());
+    let v = tokio::time::timeout(
+        Duration::from_secs(3),
+        browser.connection().send(None, "Browser.getVersion", json!({})),
+    )
+    .await;
+    report +=
+        &format!("getVersion: {:?} after {:?}\n", v.map(|r| r.map(|v| v["product"].clone())), t.elapsed());
     let t = Instant::now();
-    let v = tokio::time::timeout(Duration::from_secs(3), browser.connection().send(None, "Target.getTargets", json!({}))).await;
+    let v = tokio::time::timeout(
+        Duration::from_secs(3),
+        browser.connection().send(None, "Target.getTargets", json!({})),
+    )
+    .await;
     report += &format!("getTargets: {:?} after {:?}\n", v, t.elapsed());
     report += "wire:\n";
     for l in browser.connection().probe_log().iter().rev().take(60).rev() {
@@ -178,7 +191,10 @@ async fn probe_stall(browser: &Browser, what: &str) {
          uptime; vm_stat | head -8; ls -la {tag2}; \
          for f in {tag2}/sample-{pid}.txt; do sed -n '/Call graph:/,/Total number in stack/p' $f | head -120; done"
     );
-    let out = tokio::task::spawn_blocking(move || std::process::Command::new("/bin/sh").arg("-c").arg(shell).output()).await;
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("/bin/sh").arg("-c").arg(shell).output()
+    })
+    .await;
     if let Ok(Ok(o)) = out {
         report += &String::from_utf8_lossy(&o.stdout);
         report += &String::from_utf8_lossy(&o.stderr);

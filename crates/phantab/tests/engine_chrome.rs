@@ -3673,3 +3673,34 @@ async fn a_followed_click_is_checked_on_its_element_and_reaches_into_frames() {
     assert_eq!(presses(&lane, tab).await.1, 2, "nothing pressed in the new frame document");
     lane.finish().await;
 }
+
+/// PROBE ONLY (draft PR, never merged): open and close one page in fresh Chromes, one after another,
+/// for `PHANTAB_PROBE_LOOP_SECS`, to catch the rare first-attach stall with `Ext::cdp`'s stall report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn probe_fresh_chrome_first_open_loop() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let Some(secs) = std::env::var("PHANTAB_PROBE_LOOP_SECS").ok().and_then(|s| s.parse::<u64>().ok()) else {
+        return;
+    };
+    let _turn = SERIAL.lock().await;
+    let end = Instant::now() + Duration::from_secs(secs);
+    let mut n = 0u32;
+    while Instant::now() < end {
+        let t = Instant::now();
+        let lane = Lane::start(&chrome).await;
+        let started = t.elapsed();
+        let a = lane.open("a", "/engine/basic").await;
+        let opened = t.elapsed();
+        lane.ok("close", json!({ "pageId": a }), "a").await;
+        drop(lane);
+        n += 1;
+        if n % 25 == 0 || opened - started > Duration::from_secs(3) {
+            eprintln!(
+                "PROBE loop {n}: start {started:?}, open {:?}, total {:?}",
+                opened - started,
+                t.elapsed()
+            );
+        }
+    }
+    eprintln!("PROBE loop done: {n} fresh Chromes, no stall");
+}
