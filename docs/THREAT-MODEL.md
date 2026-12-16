@@ -1973,17 +1973,19 @@ they apply; these are its own.
     A back with no front, or of a protocol outside `MIN_FRONT_PROTOCOL` to `FRONT_PROTOCOL`, exits with
     the reason. A build that is not the installed one (a dev or test build) serves in its own process,
     as before.
-  - **What the front reads.** Each line's `id` and `method` only; it passes every body on as it came
-    and logs nothing of a page. Its own methods (`phantab/*`, `notifications/phantab/*`) and its own
-    request ids (which begin with a NUL) never cross from the client to a back or from a back to the
-    client: the client's are refused (`Method not found`, `This request id is reserved.`), a cancel or
-    answer of the client's that names one of the front's ids is dropped, and only the current back may
-    ask for a switch or call the client. A client request id must be a string or an integer, the ids
-    rmcp reads as the front does, and a line must be one rmcp takes as a message (`"jsonrpc": "2.0"`,
-    no call that is an answer too); any other is refused (`Invalid Request`), so no answer goes astray
-    and no call stays in flight for ever. It drops a leading byte-order mark, as the
-    back does, and refuses any line it cannot read as one JSON object (`Parse error`, id null) without
-    passing it on, so no line reads one way to the front and another to the back.
+  - **What the front reads.** Each line's envelope (`jsonrpc`, `id`, `method`, whether it is an
+    answer), each client call whole to check it, a cancel's request id and the `initialize` exchange;
+    it passes every body on as it came and logs nothing of a page. Its own methods (`phantab/*`,
+    `notifications/phantab/*`) and its own request ids (which begin with a NUL) never cross from the
+    client to a back or from a back to the client: the client's are refused (`Method not found`,
+    `This request id is reserved.`), a cancel or answer of the client's that names one of the front's
+    ids is dropped, and only the current back may ask for a switch or call the client. It drops a
+    leading byte-order mark, as the back does, and refuses any line it cannot read as one JSON object
+    (`Parse error`, id null) without passing it on, so no line reads one way to the front and another
+    to the back. A client line must be one rmcp takes as a message (`"jsonrpc": "2.0"`, no call that is
+    an answer too), a call's id a string or an integer (rmcp reads 1.0 as 1), and the call one the
+    front's rmcp reads whole; any other is refused (`Invalid Request`) and not passed on, so each call
+    the back gets is one it answers by its id, and none stays in flight to hold a switch back.
   - **When a back asks to switch.** Only when the installed build differs from its own, the running
     service already is that build, and a switch to it has not failed in the last 10 minutes. The front
     warms the new back up beside the old one: the same `initialize` (protocol, server name and version

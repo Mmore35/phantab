@@ -8,8 +8,9 @@
 //! SR-100).
 //!
 //! The front never updates while its chat lives, so it stays small and makes no decision a back can: it
-//! reads only each line's `id` and `method` (serde skips the rest unread), passes every body through as
-//! it came, and logs nothing of a page. [`Front`] is the routing, with no I/O, so its tests drive it
+//! reads each line's envelope (`jsonrpc`, `id`, `method`, whether it is an answer; serde skips the rest
+//! unread), checks each client call reads as rmcp reads it, and reads a cancel's request id and the
+//! `initialize` exchange. It passes every body through as it came and logs nothing of a page. [`Front`] is the routing, with no I/O, so its tests drive it
 //! line by line; [`run`] connects it to the client's stdio and the backs' pipes.
 
 use std::collections::{HashMap, VecDeque};
@@ -48,6 +49,10 @@ const LIST_CHANGED: &[u8] = br#"{"jsonrpc":"2.0","method":"notifications/tools/l
 /// The answer to each call that was in flight to a back that died.
 pub(crate) const UNKNOWN_OUTCOME: &str =
     "phantab restarted; the outcome of this call is unknown — check the page before repeating it";
+
+/// The answer to each call in flight when the front stops (the client's EOF or a stop signal).
+pub(crate) const STOPPED: &str =
+    "phantab stopped; the outcome of this call is unknown — check the page before repeating it";
 
 /// The answer to each call the client sent while no back could take it, when the front gives up.
 pub(crate) const NOT_RUN: &str = "phantab stopped after restarting too often; this call did not run";
@@ -295,6 +300,14 @@ impl Front {
                 // rmcp reads an id such as 1.0 as the integer 1 and answers so, which the front would
                 // not match to the call: only the ids both read alike pass.
                 Self::refuse(&id, INVALID_REQUEST, "A request id must be a string or an integer.", out);
+            }
+            (Some(_), Some(id))
+                if serde_json::from_slice::<rmcp::model::ClientJsonRpcMessage>(&line).is_err() =>
+            {
+                // A call rmcp cannot read (a lone surrogate, params of another shape) it drops or
+                // answers with no id, so its route would never clear and no switch would find an idle
+                // instant. The front reads each call as rmcp does, and refuses what rmcp would not take.
+                Self::refuse(&id, INVALID_REQUEST, "Invalid request", out);
             }
             (Some(m), id) => {
                 if m == "initialize" {
@@ -639,8 +652,9 @@ impl Front {
         lost.sort_by_key(Value::to_string);
         self.routes.retain(|_, r| r.0 != gone);
         self.asks.retain(|_, b| *b != gone);
+        let why = if self.closing { STOPPED } else { UNKNOWN_OUTCOME };
         for id in lost {
-            Self::refuse(&id, INTERNAL_ERROR, UNKNOWN_OUTCOME, out);
+            Self::refuse(&id, INTERNAL_ERROR, why, out);
         }
         // A switch under way was to start beside this back; the next back is the installed build anyway.
         if let Some(s) = self.switch.take() {
@@ -1207,6 +1221,20 @@ mod tests {
                 )]
             );
         }
+        // And a call rmcp would drop or answer with no id: params of another shape, a `_meta` that is
+        // not an object, a lone surrogate.
+        for odd in [
+            br#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":[1]}"#.to_vec(),
+            br#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":1}}"#.to_vec(),
+            br#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"a","arguments":{"t":"\ud800"}}}"#.to_vec(),
+            b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"\xff\"}}".to_vec(),
+            br#"{"jsonrpc":"2.0","id":4,"method":"notifications/odd","params":[1]}"#.to_vec(),
+        ] {
+            assert_eq!(parsed(&f.client_line(odd.clone(), now)), vec![(
+                "client".to_owned(),
+                json!({ "jsonrpc": "2.0", "id": 4, "error": { "code": INVALID_REQUEST, "message": "Invalid request" } })
+            )], "{}", String::from_utf8_lossy(&odd));
+        }
         let note = json!({ "method": "notifications/initialized" });
         assert_eq!(parsed(&f.client_line(line(&note), now))[0].1["id"], Value::Null);
         // A line the front cannot read as one JSON object reaches no back.
@@ -1278,6 +1306,24 @@ mod tests {
         assert_eq!(f.close(now), vec![Act::Retire(1), Act::Retire(0), Act::Retire(1)]);
         assert_eq!(f.back_gone(0, true, now), Vec::<Act>::new());
         assert_eq!(f.back_gone(1, true, now), vec![Act::Exit(0)]);
+    }
+
+    #[test]
+    fn a_call_out_when_the_front_stops_is_not_called_a_restart() {
+        let now = Instant::now();
+        let mut f = started(now);
+        f.client_line(line(&json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list" })), now);
+        assert_eq!(f.close(now), vec![Act::Retire(0)]);
+        assert_eq!(
+            parsed(&f.back_gone(0, true, now)),
+            vec![
+                (
+                    "client".to_owned(),
+                    json!({ "jsonrpc": "2.0", "id": 4, "error": { "code": INTERNAL_ERROR, "message": STOPPED } })
+                ),
+                ("exit0".to_owned(), Value::Null),
+            ]
+        );
     }
 
     #[test]
