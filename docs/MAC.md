@@ -29,9 +29,14 @@ not from looking. `trials/mac/observe.mjs` checks those points in one run on an 
   on screen until it is minimized again. Seen on the Mac with the window server (lane 4, 2026-11-05,
   Chrome 156.0.8078.80, screen locked):
   - A new tab lands in it (a popup, a link to a new tab): restored for about 1.5 s. The extension
-    watches the window for 2 s and minimizes it again.
+    watches the window for 2 s and minimizes it again. The watch ends only on a read of minimized: a
+    minimize Chrome dropped is asked for again, for at most 8 s past the end. On the `ci` runner
+    (2026-12-16) a hidden window never read minimized for 3 s in a row within 15 s after a "Leave
+    site?"; a restore landing after the 2 s, or a dropped minimize, is the likely cause (the log has no
+    window states).
   - A dialog (alert, confirm, a "Leave site?" on navigation): the extension answers it at once and
-    minimizes the window again the same way. It is still on screen for about 1.5 s.
+    minimizes the window again the same way, watching 2 s from the answer too: CDP stalls around a
+    minimize, so the answer and the restore can come late. It is still on screen for about 1.5 s.
   - A "Leave site?" when the agent closes the page: through `chrome.windows.remove` the window was
     restored and stayed on screen until Chrome had closed it, about 0.5 to 2 s. **Fixed (2026-11-05):**
     the extension closes each tab of a hidden agent window with CDP's `Target.closeTarget` through
