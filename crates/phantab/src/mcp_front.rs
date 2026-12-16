@@ -66,6 +66,18 @@ struct Head {
     id: Option<Value>,
     #[serde(default)]
     method: Option<String>,
+    #[serde(default)]
+    jsonrpc: Option<Value>,
+    /// Whether the line has a `result` or an `error` key, whatever it holds.
+    #[serde(default, deserialize_with = "present")]
+    result: bool,
+    #[serde(default, deserialize_with = "present")]
+    error: bool,
+}
+
+/// True for a key that is there, null included, without building its value.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(d).map(|_| true)
 }
 
 /// The `id` and `method` of a line that is one JSON object, else `None`. An array would read as a
@@ -261,6 +273,14 @@ impl Front {
             Self::refuse(&Value::Null, PARSE_ERROR, "Parse error", out);
             return;
         };
+        if h.jsonrpc.as_ref().and_then(Value::as_str) != Some("2.0")
+            || (h.method.is_some() && (h.result || h.error))
+        {
+            // rmcp answers a line it cannot take as a message with no id, which the front would never
+            // match to a call: only lines both take alike pass.
+            Self::refuse(&h.id.unwrap_or(Value::Null), INVALID_REQUEST, "Invalid request", out);
+            return;
+        }
         match (h.method.as_deref(), h.id) {
             (Some(m), id) if m.starts_with("phantab/") || m.starts_with("notifications/phantab/") => {
                 // The front's own methods come from the front only (SR-100).
@@ -412,7 +432,9 @@ impl Front {
         let ok = answer.get("error").is_none_or(Value::is_null) && answer.get("result").is_some();
         let result = &answer["result"];
         if let Call::Restart(n) = why {
-            if n != self.current {
+            // Only the answer of the back being checked, in time: one that was ended for coming late
+            // gets nothing more.
+            if n != self.current || !self.restarting.is_some_and(|(m, by)| m == n && now < by) {
                 return;
             }
             // The restart runs whatever build is installed now: it must say what the client was told,
@@ -572,6 +594,7 @@ impl Front {
             // A restarted back that does not answer in time is ended, as one that answers wrongly; its
             // end starts the next. Once: the client's lines wait on for that one.
             self.restarting = Some((n, now + RESTARTS_OVER));
+            self.calls.retain(|_, c| !matches!(c, Call::Restart(m) if *m == n));
             out.push(Act::Retire(n));
         }
         if let Some(s) = &self.switch
@@ -639,7 +662,7 @@ impl Front {
             }
             // What the client sent since the last back died never reached one: it did not run.
             for held in std::mem::take(&mut self.held) {
-                if let Some(Head { id: Some(id), method: Some(_) }) = head(&without_bom(held)) {
+                if let Some(Head { id: Some(id), method: Some(_), .. }) = head(&without_bom(held)) {
                     Self::refuse(&id, INTERNAL_ERROR, NOT_RUN, out);
                 }
             }
@@ -1168,6 +1191,24 @@ mod tests {
                 )]
             );
         }
+        // So is a line rmcp would answer with no id: one without `"jsonrpc": "2.0"`, or a call that is
+        // an answer too.
+        for odd in [
+            json!({ "id": 4, "method": "tools/list" }),
+            json!({ "jsonrpc": "1.0", "id": 4, "method": "tools/list" }),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list", "result": null }),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/list", "error": {} }),
+        ] {
+            assert_eq!(
+                parsed(&f.client_line(line(&odd), now)),
+                vec![(
+                    "client".to_owned(),
+                    json!({ "jsonrpc": "2.0", "id": 4, "error": { "code": INVALID_REQUEST, "message": "Invalid request" } })
+                )]
+            );
+        }
+        let note = json!({ "method": "notifications/initialized" });
+        assert_eq!(parsed(&f.client_line(line(&note), now))[0].1["id"], Value::Null);
         // A line the front cannot read as one JSON object reaches no back.
         for bad in
             [b"not json".to_vec(), line(&json!([{ "jsonrpc": "2.0", "id": 3, "method": "phantab/adopt" }]))]
@@ -1313,11 +1354,23 @@ mod tests {
         );
         // One that does not answer in time is ended once.
         let mut f = started(now);
-        f.back_gone(0, true, now);
+        assert_eq!(f.due(), None);
+        let id = front_id(&f.back_gone(0, true, now), 1, "initialize");
         assert_eq!(f.due(), Some(now + WARM_UP_WITHIN));
+        let call = line(&json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call" }));
+        assert_eq!(f.client_line(call.clone(), now), Vec::<Act>::new());
         assert_eq!(f.tick(now + WARM_UP_WITHIN), vec![Act::Retire(1)]);
         assert_eq!(f.tick(now + WARM_UP_WITHIN), Vec::<Act>::new());
-        assert_eq!(f.back_gone(1, true, now)[0], Act::Spawn(2));
+        // Its answer after that, alike or not, releases nothing to it.
+        assert_eq!(f.back_line(1, answer(&id, &served("1.0.0")), now + WARM_UP_WITHIN), Vec::<Act>::new());
+        let acts = f.back_gone(1, true, now);
+        assert_eq!(acts[0], Act::Spawn(2));
+        assert!(!acts.contains(&Act::Back(2, call.clone())), "{acts:?}");
+        let id = front_id(&acts, 2, "initialize");
+        assert_eq!(
+            f.back_line(2, answer(&id, &served("1.0.0")), now),
+            vec![Act::Client(LIST_CHANGED.to_vec()), Act::Back(2, call)]
+        );
         // A front that gives up answers what never ran.
         let mut f = started(now);
         f.back_gone(0, true, now);

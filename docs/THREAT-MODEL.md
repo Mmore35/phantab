@@ -1979,7 +1979,9 @@ they apply; these are its own.
     client: the client's are refused (`Method not found`, `This request id is reserved.`), a cancel or
     answer of the client's that names one of the front's ids is dropped, and only the current back may
     ask for a switch or call the client. A client request id must be a string or an integer, the ids
-    rmcp reads as the front does; any other is refused (`Invalid Request`), so no answer goes astray. It drops a leading byte-order mark, as the
+    rmcp reads as the front does, and a line must be one rmcp takes as a message (`"jsonrpc": "2.0"`,
+    no call that is an answer too); any other is refused (`Invalid Request`), so no answer goes astray
+    and no call stays in flight for ever. It drops a leading byte-order mark, as the
     back does, and refuses any line it cannot read as one JSON object (`Parse error`, id null) without
     passing it on, so no line reads one way to the front and another to the back.
   - **When a back asks to switch.** Only when the installed build differs from its own, the running
@@ -1998,7 +2000,8 @@ they apply; these are its own.
   - **Faults.** A back that dies has each call in flight to it answered as an error whose outcome is
     unknown, never as done; the front restarts it at most 3 times in 10 minutes, then exits, answering
     each call that waited as not run. The client's lines wait until a restarted back has given, within
-    10 s, the protocol and server name the client was told; one that does not is ended in turn, and one
+    10 s, the protocol and server name the client was told; one that does not, or answers late, is
+    ended in turn, and one
     that does gets the lines and tells the client to list the tools again. The front
     ends with its client's stdin and gives its backs 5 s to end before they are killed.
   - **Left over.** Whoever can write the installed binary chooses what the next back runs, as they
