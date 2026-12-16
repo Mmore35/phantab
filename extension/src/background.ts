@@ -187,8 +187,8 @@ async function setMinimized(id: number, on: boolean): Promise<void> {
 // the service shows the window. One watch per window: a second call only extends the running one.
 // The watch ends only on a read of minimized: on the 3-core macOS ci runner (lane 4) a hidden window did not
 // stay minimized after a "Leave site?", likely a restore that landed after the watch or a minimize Chrome
-// dropped (inferred: the run logged no window states). So a minimize that settles gives the watch 2 s more,
-// and one that does not is asked for again, for at most 8 s past the end.
+// dropped (inferred: the run logged no window states). So a minimize that has not settled is asked for
+// again, for at most 8 s past the end.
 const watching = new Map<number, number>(); // windowId -> when its watch ends
 async function keepMinimized(windowId: number): Promise<void> {
   const end = Date.now() + 2000;
@@ -201,10 +201,8 @@ async function keepMinimized(windowId: number): Promise<void> {
       if (!minimizedKnown!.includes(windowId)) return;
       if (state !== 'minimized') {
         await chrome.windows.update(windowId, { state: 'minimized' });
-        if (await settledState(windowId, 'minimized') === 'minimized') {
-          watching.set(windowId, Math.max(Date.now() + 2000, watching.get(windowId)!));
-        } else if (Date.now() >= watching.get(windowId)! + 8000) return;
-        continue;
+        if (await settledState(windowId, 'minimized') !== 'minimized' && Date.now() >= watching.get(windowId)! + 8000) return;
+        continue; // read again: the watch ends only on a read of minimized
       }
       if (Date.now() >= watching.get(windowId)!) return;
       await new Promise(resolve => setTimeout(resolve, 50));
