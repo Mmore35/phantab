@@ -93,7 +93,7 @@ pub fn service_protocol_ok(protocol: &serde_json::Value) -> bool {
     protocol.as_u64().is_some_and(|p| (MIN_SERVICE_PROTOCOL..=SERVICE_PROTOCOL).contains(&p))
 }
 /// The protocol between an agent chat's `phantab mcp` front and the back it starts from the installed
-/// binary (from 0.6.17). The front lives as long as its chat and never updates, so a back
+/// binary (ARCHITECTURE § Processes and threads, `mcp_front`). The front lives as long as its chat and never updates, so a back
 /// of a later build serves every front protocol from [`MIN_FRONT_PROTOCOL`] up, as a client does a
 /// service's. `phantab update --health` reads them to say which chats switch to an install by themselves.
 pub const FRONT_PROTOCOL: u64 = 1;
@@ -105,6 +105,37 @@ pub const MIN_FRONT_PROTOCOL: u64 = 1;
 #[must_use]
 pub fn front_protocol_ok(protocol: &serde_json::Value) -> bool {
     protocol.as_u64().is_some_and(|p| (MIN_FRONT_PROTOCOL..=FRONT_PROTOCOL).contains(&p))
+}
+/// Set by a front on each back it starts: the front's [`FRONT_PROTOCOL`]. A `phantab mcp --back`
+/// without one it serves refuses to start, so the front keeps the back it has.
+pub const FRONT_ENV: &str = "PHANTAB_MCP_FRONT";
+/// Set by a front on each back it starts: the front's own build, which the back's heartbeat names.
+pub const FRONT_VERSION_ENV: &str = "PHANTAB_MCP_FRONT_VERSION";
+
+/// The installed binary in `runtime`, the one a front starts each back from.
+#[must_use]
+pub fn installed_binary(runtime: &Path) -> PathBuf {
+    runtime.join("bin").join(format!("phantab{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// This build's version, the crate's. A test build (`test-seams`, which a release build cannot turn on)
+/// takes the text of `phantab-test-version` beside its binary instead when there is one, read once at
+/// the first call, so `tests/switch.rs` runs one binary as two builds.
+#[must_use]
+pub fn build_version() -> &'static str {
+    #[cfg(feature = "test-seams")]
+    {
+        static TEST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let test = TEST.get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let text = std::fs::read_to_string(exe.parent()?.join("phantab-test-version")).ok()?;
+            Some(text.trim().to_owned()).filter(|v| !v.is_empty())
+        });
+        if let Some(v) = test {
+            return v;
+        }
+    }
+    env!("CARGO_PKG_VERSION")
 }
 /// The HTTP `Upgrade` token the native host uses to join `/bridge`. Pages cannot send a custom one.
 pub const BRIDGE_UPGRADE: &str = "phantab-bridge";

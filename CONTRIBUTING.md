@@ -106,6 +106,10 @@ The extension's `manifest.json` version is the crate's (`Cargo.toml`), and `CODE
 reloads a bridge whose code is not its version (`engine/reload.rs`). A change to
 `SERVICE_PROTOCOL`, `BRIDGE_PROTOCOL` or `FRONT_PROTOCOL` raises the matching `MIN_*_PROTOCOL` (`paths.rs`) only when the
 older peer can no longer work, so an update's old and new halves keep talking while it settles.
+An open chat switches to a new build only when the new build has every tool the old one had
+(`mcp_front.rs`): renaming or removing a tool keeps every open chat on the old build, with
+`tool-missing` in `phantab update --health`, until its client restarts. Keep a tool's name, and add
+arguments rather than change what an old one means.
 
 Maintainers push a `v*` tag, and `.github/workflows/release.yml` builds both halves on GitHub's
 Windows and macOS runners (`scripts/release.sh --extension <tag>`, then the platform's bundle script

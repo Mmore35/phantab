@@ -170,8 +170,11 @@ names the installed build.
   `client` the agent app and its version when the process said them (since 0.6.17). A process from
   before 0.6.15 says no version and is `stale`. A stale one keeps working and changes no `state`; its
   `moves` says how it gets to the new build: `switching` (it switches by itself), `restart` (restart
-  that chat's agent once), or `unknown` (the running service is too old to say). `reason` counts them
-  and names each by agent app and pid. Just after
+  that chat's agent once), or `unknown` (the running service is too old to say). A chat opened under
+  0.6.17 or later switches by itself within about a minute of the update and then counts as
+  `current`; one whose switch to the installed build failed stays on its build, working, and its
+  `moves` is `restart` (it tries again ten minutes later; the service's `status` gives the reason
+  under `mcp[].switch`). `reason` counts them and names each by agent app and pid. Just after
   the service starts, the check waits up to 35 s for the processes it already knows of to check in
   (an agent chat closed in the ten minutes before an update is among them, so the check can take the
   full 35 s then).

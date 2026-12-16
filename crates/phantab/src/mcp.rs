@@ -3,15 +3,17 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, Implementation, InitializeResult,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, Tool,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CustomNotification, CustomRequest, CustomResult,
+    ErrorCode, Implementation, InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+    Tool,
 };
-use rmcp::service::RequestContext;
-use rmcp::{ErrorData as McpError, RoleServer, ServerHandler, ServiceExt as _};
+use rmcp::service::{NotificationContext, RequestContext};
+use rmcp::{ErrorData as McpError, Peer, RoleServer, ServerHandler, ServiceExt as _};
 use serde_json::{Value, json};
 
 use crate::engine::NOT_A_SELECTOR;
@@ -22,18 +24,31 @@ use crate::runtime::rpc;
 pub const DEFAULT_SERVER_NAME: &str = "phantab";
 pub(crate) const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
+/// How often a back from a test build beats, when `PHANTAB_TEST_HEARTBEAT_MS` says (`tests/switch.rs`).
+fn heartbeat_every() -> Duration {
+    #[cfg(feature = "test-seams")]
+    if let Some(ms) = std::env::var("PHANTAB_TEST_HEARTBEAT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|ms| *ms > 0)
+    {
+        return Duration::from_millis(ms);
+    }
+    HEARTBEAT_EVERY
+}
+
 /// A heartbeat's args: this process's build, pid and start (`started`, Unix ms), the client app that
-/// started it (`client`, [`client_app`]), and its front and last switch to the installed build (`front`,
-/// `switch`; null, as this process has no front). The service lists them in its status as one agent
-/// process, never by client id (THREAT-MODEL SR-98).
-fn heartbeat_args(started: u64, client: &Value) -> Value {
+/// started it (`client`, [`client_app`]), and, for a back, its front's `{protocol, version}` and its last
+/// switch to the installed build (`front`, `switch`; null otherwise). The service lists them in its
+/// status as one agent process, never by client id (THREAT-MODEL SR-98).
+fn heartbeat_args(started: u64, client: &Value, front: &Value, switch: &Value) -> Value {
     json!({
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::paths::build_version(),
         "pid": std::process::id(),
         "started": started,
         "client": client,
-        "front": null,
-        "switch": null,
+        "front": front,
+        "switch": switch,
     })
 }
 
@@ -296,6 +311,119 @@ struct Server {
     tools: Arc<Vec<Tool>>,
     /// What this server showed its agent of each page.
     seen: Arc<Mutex<Seen>>,
+    /// Set when this process is a front's back (`phantab mcp --back`).
+    back: Option<Arc<Back>>,
+}
+
+/// How long after a switch to a build failed this back asks for it again.
+pub(crate) const SWITCH_AGAIN_AFTER: Duration = Duration::from_secs(600);
+/// The most page ids `phantab/adopt` takes, and the longest each may be: far past what a chat opens.
+const ADOPT_MAX_IDS: usize = 10_000;
+const ADOPT_MAX_ID: usize = 200;
+/// The longest version a front or a switch may name.
+const VERSION_MAX: usize = 64;
+
+/// This process as the back of a `phantab mcp` front (`mcp_front.rs`). It decides when the chat switches
+/// to the installed build, and hands the front what the chat was shown of its pages to carry across.
+#[derive(Debug)]
+struct Back {
+    /// The front's `{protocol, version}`, as the heartbeat names it.
+    front: Value,
+    /// The runtime this binary is installed in, whose install record names the build to switch to.
+    runtime: Option<PathBuf>,
+    state: Mutex<BackState>,
+}
+
+/// The last switch this back asked for: its build, and, once it failed, why and when.
+type LastSwitch = (String, Option<(&'static str, Instant)>);
+
+#[derive(Debug, Default)]
+struct BackState {
+    /// A tool call has come: `phantab/adopt` is refused from then on.
+    called: bool,
+    adopted: bool,
+    switch: Option<LastSwitch>,
+}
+
+impl Back {
+    /// The front's `{protocol, version}` from the variables it starts each back with; an error when it
+    /// speaks a protocol this build does not, so a back never runs under a front it misreads.
+    fn from_env(runtime: Option<PathBuf>) -> Result<Self, String> {
+        let protocol = std::env::var(paths::FRONT_ENV).ok().and_then(|p| p.parse::<u64>().ok());
+        let Some(protocol) = protocol.filter(|p| paths::front_protocol_ok(&json!(p))) else {
+            return Err(format!(
+                "phantab mcp --back runs only under a phantab mcp front of protocol {} to {}.",
+                paths::MIN_FRONT_PROTOCOL,
+                paths::FRONT_PROTOCOL
+            ));
+        };
+        let version =
+            std::env::var(paths::FRONT_VERSION_ENV).ok().filter(|v| !v.is_empty() && v.len() <= VERSION_MAX);
+        Ok(Self {
+            front: json!({ "protocol": protocol, "version": version }),
+            runtime,
+            state: Mutex::default(),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, BackState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The heartbeat's `switch`: `{to, failed, reason}`, or null before any.
+    fn switch_arg(&self) -> Value {
+        match &self.state().switch {
+            None => Value::Null,
+            Some((to, None)) => json!({ "to": to, "failed": false, "reason": null }),
+            Some((to, Some((reason, _)))) => json!({ "to": to, "failed": true, "reason": reason }),
+        }
+    }
+
+    /// The build to switch the chat to, after a heartbeat the service answered as running `service`.
+    fn switch_now(&self, service: Option<&str>, now: Instant) -> Option<String> {
+        let installed = crate::update::installed_version(self.runtime.as_ref()?).ok()?;
+        let mut state = self.state();
+        let to = switch_to(paths::build_version(), &installed, service, state.switch.as_ref(), now)?;
+        if !matches!(&state.switch, Some((t, None)) if *t == to) {
+            state.switch = Some((to.clone(), None));
+        }
+        Some(to)
+    }
+
+    /// The front gave a switch up (`notifications/phantab/switch_failed`): the build is not asked for
+    /// again for [`SWITCH_AGAIN_AFTER`]. A reason outside [`crate::service::SWITCH_REASONS`], or a
+    /// version too long to be one, is not taken.
+    fn failed(&self, params: Option<&Value>, now: Instant) {
+        let to = params.and_then(|p| p["to"].as_str()).filter(|t| !t.is_empty() && t.len() <= VERSION_MAX);
+        let reason = params
+            .and_then(|p| p["reason"].as_str())
+            .and_then(|r| crate::service::SWITCH_REASONS.iter().copied().find(|k| *k == r));
+        if let (Some(to), Some(reason)) = (to, reason) {
+            self.state().switch = Some((to.to_owned(), Some((reason, now))));
+        }
+    }
+}
+
+/// [`Back::switch_now`]: `installed`, when it is not this build, the service already runs it (so the
+/// new back finds a service of its own build), and no switch to it failed in the last
+/// [`SWITCH_AGAIN_AFTER`]. A build older than this one counts: a rollback is followed too.
+fn switch_to(
+    ours: &str,
+    installed: &str,
+    service: Option<&str>,
+    last: Option<&LastSwitch>,
+    now: Instant,
+) -> Option<String> {
+    if installed == ours || service != Some(installed) {
+        return None;
+    }
+    if let Some((to, Some((_, at)))) = last
+        && to == installed
+        && now.duration_since(*at) < SWITCH_AGAIN_AFTER
+    {
+        return None;
+    }
+    Some(installed.to_owned())
 }
 
 /// The methods whose `pageId` may be left out for the page the agent's last call named or opened. In
@@ -909,26 +1037,30 @@ pub(crate) fn version_numbers(v: &str) -> Vec<u64> {
 const NOT_FOR_THE_AGENT: [&str; 3] = ["mcp", "mcpSettling", "started"];
 
 /// The service's status as `browser_status` gives it: [`NOT_FOR_THE_AGENT`] out, [`mark_stale`] on.
-fn for_the_agent(status: &mut Value) {
+fn for_the_agent(status: &mut Value, front: bool) {
     if let Value::Object(m) = status {
         for key in NOT_FOR_THE_AGENT {
             m.remove(key);
         }
     }
-    mark_stale(status, env!("CARGO_PKG_VERSION"));
+    mark_stale(status, crate::paths::build_version(), front);
 }
 
 /// `serviceStale` on a status from a service built from another version than this client. A service
 /// keeps running the build it started from: an install swaps the file under a running service, and a
 /// service started a moment before the swap goes on as the old build with the new one installed. A
 /// service that names no version predates the field, so it is older. Nothing changes when they match.
-fn mark_stale(status: &mut Value, ours: &str) {
+/// With a `front`, a newer service is the installed build, and the chat moves to it by itself.
+fn mark_stale(status: &mut Value, ours: &str, front: bool) {
     let Value::Object(m) = status else { return };
     let theirs = m.get("version").and_then(Value::as_str);
     if theirs == Some(ours) {
         return;
     }
     let line = match theirs {
+        Some(v) if front && version_numbers(v) > version_numbers(ours) => format!(
+            "The browser service runs {v}; this client is {ours}. This chat switches to it within a minute."
+        ),
         Some(v) if version_numbers(v) > version_numbers(ours) => format!(
             "The browser service runs {v}; this client is {ours}. Restart the agent's MCP client to use the newer build."
         ),
@@ -1444,6 +1576,51 @@ impl Server {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// `phantab/carry`: the page ids this back has shown its chat, as shown to the service's, and the
+    /// page its last call named, for the next back to [`Server::adopt`].
+    fn carry(&self) -> Value {
+        let seen = self.seen();
+        json!({ "whole": seen.whole, "last": seen.last })
+    }
+
+    /// `phantab/adopt`: takes the ids a [`Server::carry`] gave, so the chat's short page ids and its
+    /// default page name the same pages here. Once, before any tool call; each shown id must begin the
+    /// id it stands for, so none can be made to name another page.
+    fn adopt(&self, back: &Back, params: Option<&Value>) -> Result<(), String> {
+        let mut state = back.state();
+        if state.called || state.adopted {
+            return Err("phantab/adopt comes once, before the first tool call.".to_owned());
+        }
+        let whole = params.and_then(|p| p.get("whole")).and_then(Value::as_object);
+        let Some(whole) = whole.filter(|w| w.len() <= ADOPT_MAX_IDS) else {
+            return Err("phantab/adopt takes whole, an object of at most 10000 page ids.".to_owned());
+        };
+        let mut taken = Seen::default();
+        for (short, id) in whole {
+            let id = id
+                .as_str()
+                .filter(|id| !short.is_empty() && id.len() <= ADOPT_MAX_ID && id.starts_with(short.as_str()));
+            let Some(id) = id else {
+                return Err(format!(
+                    "phantab/adopt: {} does not begin its page id.",
+                    Value::from(short.as_str())
+                ));
+            };
+            if taken.shown_as.insert(id.to_owned(), short.clone()).is_some() {
+                return Err("phantab/adopt: a page id is shown two ways.".to_owned());
+            }
+            taken.whole.insert(short.clone(), id.to_owned());
+        }
+        taken.last = match params.and_then(|p| p.get("last")) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(last)) if taken.shown_as.contains_key(last) => Some(last.clone()),
+            Some(_) => return Err("phantab/adopt: last is not one of the pages carried.".to_owned()),
+        };
+        *self.seen() = taken;
+        state.adopted = true;
+        Ok(())
+    }
+
     /// The service's id for the page an agent named `given`. A new server (a resumed conversation) has
     /// shown no page yet, so it looks among the agent's pages for the one whose id begins so; with no
     /// single one, `given` goes to the service as it is (a whole id, or one it will refuse).
@@ -1843,7 +2020,7 @@ impl Server {
             Ok(value) if follow && value.get("followToken").is_none() => failure(OLD_FOLLOW),
             Ok(mut value) => {
                 if method == "status" {
-                    for_the_agent(&mut value);
+                    for_the_agent(&mut value, self.back.is_some());
                 }
                 let (saved, counts) = saved_and_counts(method, masked, &mut value);
                 let content = if method == "screenshot" && !saved {
@@ -1894,8 +2071,9 @@ impl Server {
 
 impl ServerHandler for Server {
     fn get_info(&self) -> InitializeResult {
-        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(self.name.to_string(), env!("CARGO_PKG_VERSION")))
+        // `listChanged`: a front tells the client when a switch to another build changed the tools.
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().enable_tool_list_changed().build())
+            .with_server_info(Implementation::new(self.name.to_string(), crate::paths::build_version()))
     }
 
     fn list_tools(
@@ -1911,7 +2089,41 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        if let Some(back) = &self.back {
+            back.state().called = true;
+        }
         Ok(self.call(&request.name, request.arguments).await.into())
+    }
+
+    /// The front's `phantab/carry` and `phantab/adopt`, a back's only. A front never passes a client's
+    /// `phantab/*` on, and a server with no front has none (SR-100).
+    fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<CustomResult, McpError>> + Send + '_ {
+        let not_found = || McpError::new(ErrorCode::METHOD_NOT_FOUND, request.method.clone(), None);
+        std::future::ready(match (&self.back, request.method.as_str()) {
+            (Some(_), "phantab/carry") => Ok(CustomResult(self.carry())),
+            (Some(back), "phantab/adopt") => match self.adopt(back, request.params.as_ref()) {
+                Ok(()) => Ok(CustomResult(json!({}))),
+                Err(e) => Err(McpError::invalid_params(e, None)),
+            },
+            _ => Err(not_found()),
+        })
+    }
+
+    fn on_custom_notification(
+        &self,
+        notification: CustomNotification,
+        _context: NotificationContext<RoleServer>,
+    ) -> impl Future<Output = ()> + Send + '_ {
+        if let Some(back) = &self.back
+            && notification.method == "notifications/phantab/switch_failed"
+        {
+            back.failed(notification.params.as_ref(), Instant::now());
+        }
+        std::future::ready(())
     }
 }
 
@@ -1923,8 +2135,33 @@ fn server_name(args: &[String]) -> Result<String, String> {
     }
 }
 
-/// Serves MCP on stdio until the client goes away. `args` follow `mcp`.
+/// One heartbeat; for a back, then the switch it asks its front for, if any.
+async fn beat(
+    peer: &Peer<RoleServer>,
+    back: Option<&Back>,
+    started: u64,
+    app: &Value,
+    client: &str,
+    start: bool,
+) {
+    let (front, switch) = back.map_or((Value::Null, Value::Null), |b| (b.front.clone(), b.switch_arg()));
+    let reply = rpc("heartbeat", heartbeat_args(started, app, &front, &switch), client, start).await;
+    let Some(back) = back else { return };
+    let service = reply.as_ref().ok().and_then(|r| r.get("version")).and_then(Value::as_str);
+    if let Some(to) = back.switch_now(service, Instant::now()) {
+        let ask = CustomNotification::new("notifications/phantab/switch", Some(json!({ "to": to })));
+        let _ = peer.send_notification(ask.into()).await;
+    }
+}
+
+/// Serves MCP on stdio until the client goes away. `args` follow `mcp`. An installed `phantab mcp` is a
+/// front (`mcp_front.rs`), which serves through `phantab mcp --back` from the installed binary, so the chat
+/// follows each install; a build that is not installed serves in this process.
 pub async fn run(args: &[String]) -> i32 {
+    let (is_back, args) = match args.split_first() {
+        Some((first, rest)) if first == "--back" => (true, rest),
+        _ => (false, args),
+    };
     let name = match server_name(args) {
         Ok(n) => n,
         Err(e) => {
@@ -1932,6 +2169,33 @@ pub async fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    let runtime = std::env::current_exe().ok().and_then(|exe| paths::installed_runtime(&exe));
+    let back = if is_back {
+        match Back::from_env(runtime.clone()) {
+            Ok(b) => Some(Arc::new(b)),
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        }
+    } else {
+        None
+    };
+    if back.is_none()
+        && let Some(binary) = runtime.as_deref().map(paths::installed_binary).filter(|b| b.is_file())
+    {
+        // Each back is given this client id, so they all hold the chat's pages.
+        let client = match client_id() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("{e}");
+                return 1;
+            }
+        };
+        let code = crate::mcp_front::run(binary, args.to_vec(), client).await;
+        // stdin's reader thread would hold the runtime open; the front is done.
+        std::process::exit(code)
+    }
     // A missing or unreadable config.json lists no developer tool; the service refuses them alike.
     let dev_tools = crate::runtime::read_config().is_ok_and(|c| c.dev_tools());
     let (client, tools) = match (client_id(), tools_with(dev_tools)) {
@@ -1946,6 +2210,7 @@ pub async fn run(args: &[String]) -> i32 {
         client: client.clone().into(),
         tools: Arc::new(tools),
         seen: Arc::default(),
+        back: back.clone(),
     };
     let running = match server.serve(rmcp::transport::io::stdio()).await {
         Ok(r) => r,
@@ -1958,14 +2223,21 @@ pub async fn run(args: &[String]) -> i32 {
     // This process's build, pid, start and client app ride every heartbeat, so the service lists which
     // build each agent process runs and `phantab update --health` can name one that predates the install
     // (SR-98). `serve` returns once the client's `initialize` is in, so its `clientInfo` is known here.
-    let peer = running.peer().peer_info();
-    let this = heartbeat_args(crate::util::unix_ms(), &client_app(peer.as_deref().map(|p| &p.client_info)));
+    let peer = running.peer().clone();
+    let app = client_app(peer.peer_info().as_deref().map(|p| &p.client_info));
+    let started = crate::util::unix_ms();
     tokio::spawn(async move {
-        let mut every =
-            tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT_EVERY, HEARTBEAT_EVERY);
+        let back = back.as_deref();
+        // A back beats at once, so a switch shows in the service's list without waiting a beat; it starts
+        // no service, which the chat's first call does.
+        if back.is_some() {
+            beat(&peer, back, started, &app, &heartbeat_client, false).await;
+        }
+        let every = heartbeat_every();
+        let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         loop {
-            every.tick().await;
-            let _ = rpc("heartbeat", this.clone(), &heartbeat_client, true).await;
+            ticks.tick().await;
+            beat(&peer, back, started, &app, &heartbeat_client, true).await;
         }
     });
     tokio::select! {
@@ -1980,7 +2252,7 @@ pub async fn run(args: &[String]) -> i32 {
 }
 
 #[cfg(unix)]
-async fn stop_signal() {
+pub(crate) async fn stop_signal() {
     use tokio::signal::unix::{SignalKind, signal};
     match signal(SignalKind::terminate()) {
         Ok(mut term) => {
@@ -1996,7 +2268,7 @@ async fn stop_signal() {
 }
 
 #[cfg(not(unix))]
-async fn stop_signal() {
+pub(crate) async fn stop_signal() {
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;
     }
@@ -2011,7 +2283,7 @@ mod tests {
     #[test]
     fn a_heartbeat_names_this_build() {
         let app = client_app(Some(&Implementation::new("claude-code", "2.1.348")));
-        let args = heartbeat_args(1_700, &app);
+        let args = heartbeat_args(1_700, &app, &Value::Null, &Value::Null);
         assert_eq!(
             args,
             json!({
@@ -2024,6 +2296,88 @@ mod tests {
         assert_eq!(client_app(Some(&Implementation::new(long.as_str(), "1"))), Value::Null);
     }
 
+    fn a_back() -> Back {
+        Back { front: json!({ "protocol": 1, "version": "1.0.0" }), runtime: None, state: Mutex::default() }
+    }
+
+    /// SR-100: a back asks to switch only to an installed build that is not its own and that the service
+    /// already runs, a rollback included, and not again for a while after a switch to it failed.
+    #[test]
+    fn a_back_switches_only_to_an_installed_build_the_service_runs() {
+        let now = Instant::now();
+        assert_eq!(switch_to("1.0.0", "2.0.0", Some("2.0.0"), None, now), Some("2.0.0".to_owned()));
+        assert_eq!(switch_to("2.0.0", "1.5.0", Some("1.5.0"), None, now), Some("1.5.0".to_owned()));
+        assert_eq!(switch_to("1.0.0", "1.0.0", Some("1.0.0"), None, now), None);
+        assert_eq!(switch_to("1.0.0", "2.0.0", Some("1.0.0"), None, now), None);
+        assert_eq!(switch_to("1.0.0", "2.0.0", None, None, now), None);
+        let asked = ("2.0.0".to_owned(), None);
+        assert_eq!(switch_to("1.0.0", "2.0.0", Some("2.0.0"), Some(&asked), now), Some("2.0.0".to_owned()));
+        let failed = ("2.0.0".to_owned(), Some(("version", now)));
+        assert_eq!(switch_to("1.0.0", "2.0.0", Some("2.0.0"), Some(&failed), now), None);
+        let later = now + SWITCH_AGAIN_AFTER;
+        assert_eq!(
+            switch_to("1.0.0", "2.0.0", Some("2.0.0"), Some(&failed), later),
+            Some("2.0.0".to_owned())
+        );
+        assert_eq!(switch_to("1.0.0", "3.0.0", Some("3.0.0"), Some(&failed), now), Some("3.0.0".to_owned()));
+
+        // A front's report of a failure keeps only a known reason, never the back's own words.
+        let back = a_back();
+        back.failed(Some(&json!({ "to": "2.0.0", "reason": "see https://x" })), now);
+        assert!(back.state().switch.is_none());
+        back.failed(Some(&json!({ "to": "2.0.0", "reason": "tool-missing" })), now);
+        assert_eq!(back.state().switch, Some(("2.0.0".to_owned(), Some(("tool-missing", now)))));
+    }
+
+    /// SR-100: `phantab/adopt` takes what `phantab/carry` gave, once and before any call, and refuses a
+    /// map whose short id does not begin its page id, names a page twice, or a last page it does not hold.
+    #[test]
+    fn adopt_takes_a_carried_map_once_and_only_one_that_names_its_own_pages() {
+        let server = Server {
+            name: "phantab".into(),
+            client: "t".into(),
+            tools: Arc::new(tools().unwrap()),
+            seen: Arc::default(),
+            back: None,
+        };
+        {
+            let mut seen = server.seen();
+            let short = seen.short("0123456789abcdef");
+            seen.whole.insert(short, "0123456789abcdef".to_owned());
+            seen.last = Some("0123456789abcdef".to_owned());
+        }
+        let carried = server.carry();
+        assert_eq!(
+            carried,
+            json!({ "whole": { "01234567": "0123456789abcdef" }, "last": "0123456789abcdef" })
+        );
+
+        let refused = |params: Value| {
+            let fresh = Server { seen: Arc::default(), ..server.clone() };
+            let err = fresh.adopt(&a_back(), Some(&params)).unwrap_err();
+            assert!(fresh.seen().whole.is_empty(), "{err}");
+            err
+        };
+        assert!(refused(json!({ "whole": { "ffffffff": "0123456789abcdef" } })).contains("does not begin"));
+        assert!(refused(json!({ "whole": { "": "0123456789abcdef" } })).contains("does not begin"));
+        assert!(refused(json!({ "whole": { "0": "0123", "01": "0123" } })).contains("two ways"));
+        assert!(refused(json!({ "whole": {}, "last": "0123456789abcdef" })).contains("last"));
+        assert!(refused(json!({ "whole": [] })).contains("whole"));
+        assert!(
+            refused(json!({ "whole": { "0": "0".repeat(ADOPT_MAX_ID + 1) } })).contains("does not begin")
+        );
+
+        let back = a_back();
+        let next = Server { seen: Arc::default(), ..server.clone() };
+        next.adopt(&back, Some(&carried)).unwrap();
+        assert_eq!(next.carry(), carried);
+        assert!(next.adopt(&back, Some(&carried)).unwrap_err().contains("once"));
+        let called = a_back();
+        called.state().called = true;
+        let late = Server { seen: Arc::default(), ..server.clone() };
+        assert!(late.adopt(&called, Some(&carried)).unwrap_err().contains("once"));
+    }
+
     /// SR-98: `browser_status` shows an agent no other agent's process, nor the health check's fields.
     #[test]
     fn the_agent_status_leaves_the_process_list_out() {
@@ -2033,7 +2387,7 @@ mod tests {
         });
         let ours = env!("CARGO_PKG_VERSION");
         status["version"] = json!(ours);
-        for_the_agent(&mut status);
+        for_the_agent(&mut status, false);
         assert_eq!(status, json!({ "version": ours, "pid": 7 }));
     }
 
@@ -2060,7 +2414,7 @@ mod tests {
             if !v.is_null() {
                 status["version"] = v;
             }
-            mark_stale(&mut status, "0.6.2");
+            mark_stale(&mut status, "0.6.2", false);
             status.get("serviceStale").and_then(Value::as_str).map(str::to_owned)
         };
         assert_eq!(stale(json!("0.6.2")), None, "the same build adds nothing");
@@ -2079,7 +2433,7 @@ mod tests {
         assert!(newer.contains("Restart the agent's MCP client") && !newer.contains("shutdown"), "{newer}");
         // An answer that is not an object is left alone.
         let mut odd = json!("x");
-        mark_stale(&mut odd, "0.6.2");
+        mark_stale(&mut odd, "0.6.2", false);
         assert_eq!(odd, json!("x"));
     }
 
@@ -2112,6 +2466,7 @@ mod tests {
             client: "t".into(),
             tools: Arc::new(tools_with(true).unwrap()),
             seen: Arc::default(),
+            back: None,
         };
         let args = json!({ "pageId": "p", "function": "() => 1", "frame": "f2" }).as_object().cloned();
         let r = server.call("browser_evaluate", args).await;
@@ -2131,6 +2486,7 @@ mod tests {
             client: "t".into(),
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
+            back: None,
         };
         let args = json!({ "pageId": "p", "evil": 1 }).as_object().cloned();
         let r = server.call("browser_snapshot", args).await;
@@ -2157,6 +2513,7 @@ mod tests {
             client: "t".into(),
             tools: Arc::new(listed),
             seen: Arc::default(),
+            back: None,
         };
         let mut args = serde_json::Map::new();
         args.insert("aaa".into(), json!("x"));
@@ -2334,6 +2691,7 @@ mod tests {
             client: "t".into(),
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
+            back: None,
         };
         let refused = |args: Value| {
             let server = server.clone();
@@ -2661,6 +3019,7 @@ mod tests {
             client: "t".into(),
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
+            back: None,
         };
         assert_eq!(
             server.show(Some("p".into()), last.clone(), false),
@@ -2714,6 +3073,7 @@ mod tests {
             client: "t".into(),
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
+            back: None,
         };
         let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
         let nav: Vec<&str> = nav.iter().map(String::as_str).collect();
@@ -3051,6 +3411,7 @@ mod tests {
             client: "t".into(),
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
+            back: None,
         };
         let last = page(&["1,1 a \"A\"", "1,2 a \"B\""], "One\nTwo");
         let scrolled = page(&["1,0 a \"A\"", "1,1 a \"B\""], "One\nTwo");

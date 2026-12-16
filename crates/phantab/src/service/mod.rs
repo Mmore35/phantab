@@ -8,6 +8,7 @@
 
 mod http;
 mod pieces;
+pub(crate) use pieces::SWITCH_REASONS;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -403,7 +404,7 @@ impl Service {
         m.insert("source".into(), json!(self.source));
         m.insert("pid".into(), json!(std::process::id()));
         // The build that runs, so a client of a newer build can tell the service predates it (`serviceStale`).
-        m.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
+        m.insert("version".into(), json!(crate::paths::build_version()));
         m.insert("started".into(), json!(self.started));
         // Each agent process's build, never its client id (SR-98).
         {
@@ -447,7 +448,7 @@ impl Service {
                     // 0.6.17 answers `{ok}` alone, which names no build.
                     Method::Heartbeat => {
                         lock(&svc.mcp).heard(&client, &args, Instant::now());
-                        Ok(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
+                        Ok(json!({ "ok": true, "version": crate::paths::build_version() }))
                     }
                     Method::Disconnect => {
                         lock(&svc.mcp).gone(&client, &args);

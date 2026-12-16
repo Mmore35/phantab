@@ -64,6 +64,22 @@ which runs on the blocking pool; the one at each bridge connect stays inline. Wi
 hung Chrome never pumps, so it holds a pool thread (the pool grows) and not one of `serve`'s two
 workers. `install` runs without a runtime.
 
+`phantab mcp` run from the installed binary is a **front** (`mcp_front.rs`), so an open agent chat
+follows each install without its client restarting (THREAT-MODEL SR-100). It owns the client's stdio
+for the chat's life and starts a **back**, `<runtime>/bin/phantab mcp --back` (`mcp.rs`, the MCP
+server proper), passing each JSON-RPC line through after reading only its `id` and `method`. Each
+heartbeat the back compares its build (`paths::build_version`) with the install record's: when they
+differ and the service already runs the installed one, it sends `notifications/phantab/switch`. The
+front starts a new back from the same path, replays the client's `initialize` and `initialized`, and
+checks that the new back speaks the same protocol, has the same server name, is the build asked for and
+lists every tool the old one did. At the first instant with no call in flight it holds the client's
+lines, moves the chat's short page ids across (`phantab/carry`, then `phantab/adopt`), retires the old
+back, sends `notifications/tools/list_changed` when the tools differ, and lets the held lines go. A step
+that fails keeps the old back and tells it why (`notifications/phantab/switch_failed`), which
+`phantab update --health` shows. The front is never replaced while its chat lives, so it stays small:
+`FRONT_PROTOCOL` (`paths.rs`) is what fronts and backs of different builds agree on. A build that is not
+the installed one (a dev build, a test binary) serves in its own process with no front.
+
 ### Handover
 A running service can pass its pages to the next start, so a restart (an update's, say) costs no agent
 its page: `phantab handover` asks the running service for it, waits for that process to exit and starts

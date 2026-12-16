@@ -109,6 +109,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
 | T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L1, L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
+| T107 | An update's switch of an open chat is turned against it: the client, a page's words through the agent, or a back sends the front's own methods or ids so the front starts another program, moves the chat at a bad moment, or gives the new back pages the chat never had; or a back runs with no front. | SR-100; a same-user program that swaps the installed binary is residual R1 | L1, L3 |
 | T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1, L4 |
 
 ### B5: extension, native host and bridge
@@ -1962,6 +1963,41 @@ they apply; these are its own.
   `signin_bitwarden.rs` (saved and read back, replaced only when asked and kept, refusals),
   `signin_fake_page.rs` (the key is never answered, a page that moved or ran a script saves nothing).
   L4: `authenticator_chrome.rs`.*
+
+- **SR-100** An installed `phantab mcp` is a front (`mcp_front.rs`) that switches its chat to each new
+  install by itself (ARCHITECTURE § Processes and threads), and a switch moves no more than the chat
+  already had (T107).
+  - **What the front starts.** Only the installed binary, `<runtime>/bin/phantab`, resolved once at the
+    front's start, as `mcp --back` with the front's own arguments, the chat's client id and the front's
+    protocol (`PHANTAB_MCP_FRONT`). No message names a path, and a back's stdio are pipes the front owns.
+    A back with no front, or of a protocol outside `MIN_FRONT_PROTOCOL` to `FRONT_PROTOCOL`, exits with
+    the reason. A build that is not the installed one (a dev or test build) serves in its own process,
+    as before.
+  - **What the front reads.** Each line's `id` and `method` only; it passes every body on as it came
+    and logs nothing of a page. Its own methods (`phantab/*`, `notifications/phantab/*`) and its own
+    request ids (which begin with a NUL) never cross from the client to a back or from a back to the
+    client: the client's are refused (`Method not found`, `This request id is reserved.`), and only the
+    current back may ask for a switch or call the client.
+  - **When a back asks to switch.** Only when the installed build differs from its own, the running
+    service already is that build, and a switch to it has not failed in the last 10 minutes. The front
+    warms the new back up beside the old one: the same `initialize` (protocol, server name and version
+    checked) and every tool the old back had (`tool-missing` otherwise), within 10 s. It moves the chat
+    only when no call is in flight, holding the client's lines meanwhile; a failed step keeps the old
+    back and reports a reason from SR-98's fixed list.
+  - **What moves.** `phantab/carry` gives the old back's map of short page ids to whole ones and the
+    last page shown; `phantab/adopt` takes it once, before any tool call, with at most 10000 ids, each
+    whole id of at most 200 bytes beginning with its short one, none shown two ways, and `last` one of
+    them. The map only names pages: the service still answers only the client id's own (SR-26), and the
+    new back runs under the same client id, so a forged map reaches no page the chat could not.
+  - **Faults.** A back that dies has each call in flight to it answered as an error whose outcome is
+    unknown, never as done; the front restarts it at most 3 times in 10 minutes, then exits. The front
+    ends with its client's stdin and gives its backs 5 s to end before they are killed.
+  - **Left over.** Whoever can write the installed binary chooses what the next back runs, as they
+    choose what the next chat runs (R1).
+  *L1: `mcp_front.rs` (routing, warm-up faults, reserved methods and ids, the flip waits for the call
+  in flight, restarts), `mcp.rs` (switch gating, carry and adopt). L3: `tests/switch.rs` (a chat follows
+  each install and a rollback, a failed switch keeps the chat and says why, a back ends with its front,
+  a back needs a front, a build not installed serves alone).*
 
 ## Residual risks
 

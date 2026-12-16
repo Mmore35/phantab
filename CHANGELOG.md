@@ -11,6 +11,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   needs its client restarted once (`pieces.mcp[].moves`: `switching`, `restart`, or `unknown` while an
   older service runs). An agent's phantab process now sends its client app with its heartbeat, and the
   service's reply names the service's build [131].
+- An agent chat moves to each new phantab build by itself, within about a minute of `phantab update`
+  or a rollback, keeping its pages, with no client restart. The installed `phantab mcp` stays running
+  as a small front that starts the MCP server proper as a back from the installed binary, warms a new
+  back up beside the old one when an install changes the build, and moves the chat at an instant with
+  no call in flight. A switch that fails keeps the chat on its build and says why in `phantab update
+  --health`. A chat opened before this release needs its agent restarted once [132].
 
 ## 0.6.16 (2026-12-16)
 
