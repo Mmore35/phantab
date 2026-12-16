@@ -200,6 +200,22 @@ nvm's or Homebrew's newer node first for the run.
   changes what these cases test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`,
   `engine/read.rs`, `engine/guardrails.rs`, `signin/`, `crates/phantab-cdp`, the extension): its job
   passes on its first run, or its PR waits for a macOS `--chrome` run by hand that passes.
+- A fresh headless Chrome on the `ci` macOS runner (Chrome 158) hung for good around its first window, about
+  one launch in 800: a Chrome lane case failed with "The phantab bridge did not answer attach in 15 s", on
+  the first `attach` of that case's own Chrome, the `createWindow` before it answered, and with the case run
+  alone too (7 of 44 macOS runs, 2026-12-10 to 2026-12-15). A spindump of one (PR 129, a probe) showed
+  Chrome's browser main thread blocked in `pthread_rwlock` write-lock on one of Chrome's own locks that no
+  other thread was using, unmoved for 28 s, while its DevTools pipe reader still read the commands; Chrome's
+  own log said nothing. The test Chrome (`launch_chrome_with`,
+  `crates/phantab/tests/common/cdp_extension.rs`) now opens, attaches to and closes a window of its own
+  first, and a Chrome that does not answer in 8 s is killed and another launched; its stderr says `hung at
+  its first window`. A failed first `attach` is now a real failure.
+- Lane 4's `a_handover_keeps_two_clients_hidden_pages_in_the_next_service` failed twice on the `ci` macOS
+  runner (PR 120's run, attempts 3 and 4) at its fill before the handover, with "the page did not confirm in
+  time, but it may still have landed": the answer the engine gives, as designed, when an input outlasts its
+  time. That runner was slow throughout those attempts: the lane's build test, which uses no Chrome, took 61
+  s and 34 s (12 to 26 s in other runs) and the lane 98 to 129 s (about 74 s); its window opened in 13.4 s
+  and 7.6 s (median 1.2 s over 27 runs). It is a listed case under the one-rerun rule above.
 
 ## 3. Checks
 `scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have

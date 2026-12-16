@@ -137,6 +137,12 @@ pub async fn launch_chrome(executable: &Path) -> Arc<Browser> {
 }
 
 /// [`launch_chrome`], with `more` switches, such as a screen's device scale.
+///
+/// A fresh headless Chrome on a macOS runner now and then hangs for good around its first window: its
+/// browser main thread waits on one of Chrome's own locks that nothing releases (a spindump of one,
+/// docs/TESTING.md § Traps), so the test's first `attach` went unanswered ("did not answer attach in
+/// 15 s"), about one launch in 800. So each Chrome first opens, attaches to and closes a window of its
+/// own; one that does not answer in [`FIRST_WINDOW_TIMEOUT`] is killed and another launched.
 pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser> {
     let mut args = vec!["--no-first-run".to_owned()];
     args.extend(more.iter().map(|&a| a.to_owned()));
@@ -148,7 +154,38 @@ pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser
     }
     let options =
         LaunchOptions { executable: executable.to_path_buf(), headless: true, user_data_dir: None, args };
-    Arc::new(Browser::launch(options).await.expect("headless Chrome starts"))
+    for launch in 1..=3 {
+        let browser = Browser::launch(options.clone()).await.expect("headless Chrome starts");
+        match tokio::time::timeout(FIRST_WINDOW_TIMEOUT, first_window(&browser)).await {
+            Ok(Ok(())) => return Arc::new(browser),
+            // Dropping it kills the process: `Browser::close` would wait on the hung Chrome.
+            Ok(Err(e)) => eprintln!("test Chrome {launch} failed its first window ({e}); launching another"),
+            Err(_) => eprintln!("test Chrome {launch} hung at its first window; launching another"),
+        }
+    }
+    panic!("three test Chromes in a row failed their first window");
+}
+
+/// How long a fresh Chrome may take to open, attach to and close its first window: well past the
+/// slowest seen on a busy runner (about 1 s), well short of the bridge's 15 s.
+const FIRST_WINDOW_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Opens, attaches to and closes a window, as a test's first `createWindow` and `attach` do, and waits
+/// until Chrome no longer lists it, so no test sees it.
+async fn first_window(browser: &Browser) -> Result<(), CdpError> {
+    let conn = browser.connection();
+    let created =
+        conn.send(None, "Target.createTarget", json!({ "url": "about:blank", "newWindow": true })).await?;
+    let target = created["targetId"].clone();
+    conn.send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await?;
+    conn.send(None, "Target.closeTarget", json!({ "targetId": target })).await?;
+    loop {
+        let all = conn.send(None, "Target.getTargets", json!({})).await?;
+        if !all["targetInfos"].as_array().is_some_and(|a| a.iter().any(|t| t["targetId"] == target)) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 /// PROBE: what Chrome and this process are doing while a command waits.
