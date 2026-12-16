@@ -83,7 +83,7 @@ impl Gh {
         cmd
     }
 
-    fn run(&self, what: &str, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>> {
+    pub(super) fn run(&self, what: &str, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>> {
         let out =
             self.command().args(args).output().with_context(|| format!("Could not run gh to {what}"))?;
         if !out.status.success() {

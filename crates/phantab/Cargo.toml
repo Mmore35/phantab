@@ -15,6 +15,7 @@ name = "phantab"
 path = "src/main.rs"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 phantab-cdp = { path = "../phantab-cdp" }
 phantab-window = { path = "../phantab-window" }
 tokio = { version = "1", features = ["full"] }

@@ -180,7 +180,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T84 | A `cargo test` build of phantab, with the `test-seams` overrides compiled in, is installed or released as the real one. | SR-73 | L1 (`tests/install.rs`, `scripts/check.sh`, `scripts/release.sh`) |
 | T85 | An npm package runs an install script on a build machine, or a compromised dev package (the TypeScript compiler, which writes the shipped JS) is never audited. | SR-56 | L1 (`scripts/check.sh`, `scripts/release.sh`) |
 | T89 | An action the release workflow runs is changed under its tag (`@v4` moved to other code), and the changed code builds or uploads the release. | SR-56 | L1 (`tests/install.rs`) |
-| T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, another repository named in its place, or a release built from a tag whose `release.yml` was changed. | SR-54: the latest published release of the configured repository only; GitHub's digest, the `.sha256`, the build attestation (the signer's identity matched exactly) and `SHA256SUMS.txt` checked before anything installs. A changed `release.yml` at a pushed tag still attests: R24 | L1 (`tests/update.rs`, `update::release::tests`) |
+| T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, another repository named in its place, or a release built from a tag whose `release.yml` was changed. | SR-54: only the configured repository's latest or highest age-eligible stable upgrade; GitHub's digest, the `.sha256`, the build attestation (the signer's identity matched exactly) and `SHA256SUMS.txt` checked before anything installs. A changed `release.yml` at a pushed tag still attests: R24 | L1 (`tests/update.rs`, `update::release::tests`) |
 
 ### Window control (part of A7)
 
@@ -248,7 +248,7 @@ Each maps to a numbered requirement.
   Medium no-read/write/execute-up label. macOS: `0700`, owned by the user. Set and checked at every
   service start. SR-10.
 - **Binary replacement on update.** Only `phantab update`, run by the owner or a scheduler of theirs,
-  downloads code: the latest published release, its build attestation checked. Its install writes
+  downloads code. It verifies the selected stable release and its build attestation. Its install writes
   beside, verifies, renames the running exe aside (Windows) and renames the new one in; the old service
   then hands its pages over, or keeps running until a later run. SR-54.
 
@@ -1819,8 +1819,11 @@ they apply; these are its own.
 
 ### Update and supply chain
 - **SR-54** Only `phantab update` downloads code, and only when the owner, or a scheduler of theirs,
-  runs it; the service, the MCP server and the native host never do. It takes only the latest
-  published release (never a draft or a pre-release) of the configured repository (`updateRepository`
+  runs it; the service, the MCP server and the native host never do. It takes the latest
+  published release or, with `--min-age`, the highest stable upgrade old enough by GitHub's clock
+  since publication and both platform asset uploads. It rechecks the selected release ID, tag,
+  timestamps, asset IDs and digests after download. Blocked launches never trigger a search for
+  older builds. Both modes use only published releases (never drafts or pre-releases) of the configured repository (`updateRepository`
   in `config.json`, `owner/name`; the project's by default), and installs its platform bundle only when
   the zip matches both GitHub's digest of the asset and the `.sha256` beside it, `gh attestation verify`
   finds a build provenance attestation made by that repository's `release.yml` from the release's tag on
