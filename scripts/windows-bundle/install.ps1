@@ -114,14 +114,20 @@ function Invoke-Program($file, $arguments) {
 # The programs this script runs, each with its hash from SHA256SUMS.txt: what an allow rule names. A hash
 # rule covers the file wherever it sits (this folder and %LOCALAPPDATA%\phantab\bin alike); a path rule for
 # the installed copy alone would not cover the bundled copy the install runs from here.
-function Get-Hashes {
+function Get-Hashes([switch]$PhantabOnly) {
     $lines = @()
     $sums = Join-Path $here 'SHA256SUMS.txt'
     if (Test-Path -LiteralPath $sums) {
         foreach ($line in Get-Content -LiteralPath $sums) {
             $parts = $line -split '  ', 2
-            if ($parts.Count -eq 2 -and $parts[1] -like '*.exe') { $lines += "      $($parts[1])  SHA-256 $($parts[0])" }
+            if ($parts.Count -eq 2 -and $parts[1] -like '*.exe' -and (-not $PhantabOnly -or $parts[1] -eq 'phantab.exe')) {
+                $lines += "      $($parts[1])  SHA-256 $($parts[0])"
+            }
         }
+    }
+    if ($PhantabOnly) {
+        return "`n    Its SHA-256 hash, for an allow rule:`n$($lines -join "`n")`n" +
+            '    A hash rule must be redone for each new version.'
     }
     return " The programs it runs, by SHA-256 hash:`n$($lines -join "`n")`n" +
         '    unsigned-check.exe is only this test: where phantab.exe alone is allowed, run this again with -SkipCheck. ' +
@@ -184,10 +190,36 @@ function Get-Explanation($result, $exe) {
     return "It did not run, for a reason this script does not recognise: $($result.text)"
 }
 
+# phantab.exe refused after the test program ran from both places. Nothing here stops unsigned programs in
+# general, so the guesses above (AppLocker or WDAC, -SkipCheck) would point the wrong way: something names
+# phantab.exe itself, and skipping the test cannot get it past that.
+function Get-ItselfExplanation($result, $exe) {
+    $t = "$($result.text) exit=$($result.code)"
+    $cause = 'This script cannot tell which part of Windows refused it: antivirus, an attack surface ' +
+        'reduction rule, an AppLocker or App Control rule that names phantab.exe, or Smart App Control.'
+    $hashes = Get-Hashes -PhantabOnly
+    if (-not (Test-Path -LiteralPath $exe)) {
+        $cause = 'The file disappeared: antivirus (Defender or another) quarantined it.'
+    } elseif ($t -match 'Smart App Control' -or ($t -match 'Application Control|4551|800711C7' -and (Test-SmartAppControlOn))) {
+        $cause = 'Smart App Control blocked it. It has no per-app exception: only a signed build, or Smart App ' +
+            'Control turned off, gets past it.'
+        $hashes = ''
+    }
+    return 'Windows is blocking phantab.exe itself from running. The test program ran from this folder and ' +
+        'from %LOCALAPPDATA%, so this is not a rule against unsigned programs in general. ' + $cause +
+        "`n    Skipping the check (-SkipCheck) will not help: phantab.exe is the program Chrome and Claude Code " +
+        'start, and Windows would refuse it the same way. Nothing was installed, and an existing phantab ' +
+        'install was not touched.' +
+        "`n    Windows records which rule it was in Event Viewer, under Applications and Services Logs > " +
+        'Microsoft > Windows: Windows Defender > Operational (1116 antivirus, 1121 attack surface reduction), ' +
+        'AppLocker > EXE and DLL, and CodeIntegrity > Operational (App Control, Smart App Control).' + $hashes
+}
+
 # Runs $exe and checks that it exited 0 and printed $expect: a refusal can exit 0 too (cmd.exe can, after
 # printing its own error). Returns $null when it ran, else what blocked it, so the caller can clean up
 # before it stops. -ViaCmd is how Chrome starts a native host by default: %COMSPEC% /d /s /c "<path>" <args>.
-function Test-Runs($label, $exe, $arguments, $expect, [switch]$ViaCmd) {
+# -Itself: $exe is phantab.exe, run after the test program passed, so a refusal is explained as one aimed at it.
+function Test-Runs($label, $exe, $arguments, $expect, [switch]$ViaCmd, [switch]$Itself) {
     if ($ViaCmd) {
         $result = Invoke-Program "$env:SystemRoot\System32\cmd.exe" "/d /s /c `"`"$exe`" $arguments`""
     } else {
@@ -199,6 +231,8 @@ function Test-Runs($label, $exe, $arguments, $expect, [switch]$ViaCmd) {
     }
     Say "  FAILED: $label"
     if ($result.text) { Say "    Windows said: $($result.text)" }
+    # A program that ran but printed something else was not refused: the general explanation says so.
+    if ($Itself -and -not $result.ok) { return (Get-ItselfExplanation $result $exe) }
     return (Get-Explanation $result $exe)
 }
 
@@ -320,7 +354,7 @@ if ($SkipCheck) {
     $why = Test-Runs 'unsigned-check.exe from %LOCALAPPDATA%, started the way Chrome starts phantab' $probe '' $okCheck -ViaCmd:(-not $direct)
     Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
     if ($why) { Stop-Install $why }
-    $why = Test-Runs 'phantab.exe itself' $bundled 'install --help' $okHelp
+    $why = Test-Runs 'phantab.exe itself' $bundled 'install --help' $okHelp -Itself
     if ($why) { Stop-Install $why }
 }
 if ($CheckOnly) {

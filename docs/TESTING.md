@@ -360,7 +360,8 @@ that tag's binary and unpacked extension with `install.ps1`, a tiny unsigned tes
 cuts PATH to System32 (no cargo, rustc, node, gcc or npm), points `USERPROFILE` and `LOCALAPPDATA` at a
 temp folder with a fake Chrome user-data dir (two profiles; `Profile 7` last used), and passes
 `-NativeHostKey` so the native host goes under a scratch HKCU key. It checks that a changed file is
-refused, then runs `-CheckOnly`, an install, a second install and `-Uninstall -RemoveFiles`, each in a
+refused, then runs `-CheckOnly`, `-CheckOnly` on a copy whose `phantab.exe` this user may not execute
+(the message must say Windows blocks phantab itself and that `-SkipCheck` will not help), an install, a second install and `-Uninstall -RemoveFiles`, each in a
 session lowered to Constrained Language Mode (what AppLocker or WDAC gives an unsigned script; Windows
 11 ignores `__PSLockdownPolicy` in a process environment, so the session sets its own mode), and
 asserts the binary, extension, registration, profile binding, BOM-less `.claude.json`, MCP and Codex

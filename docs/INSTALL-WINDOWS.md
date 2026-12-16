@@ -61,7 +61,8 @@ Then right-click → **Extract All**, anywhere in your user folder (Downloads is
 `phantab-windows-x64` folder, checks every file's hash and that Windows lets an unsigned program run
 from there and from `%LOCALAPPDATA%` the way Chrome starts phantab, installs nothing, and on a refusal
 says what blocked the run and prints the SHA-256 hashes of `phantab.exe` and `unsigned-check.exe`
-(`-SkipCheck` on the install skips the test program).
+(`-SkipCheck` on the install skips the test program; it cannot help when Windows refuses `phantab.exe`
+itself, and the check then says so).
 
 ## 3. Install: three steps
 1. Open PowerShell in the extracted `phantab-windows-x64` folder (type `powershell` in Explorer's
