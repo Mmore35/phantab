@@ -707,7 +707,7 @@ fn health_passes_when_the_service_runs_the_installed_build() {
 
 /// `--health` names each agent process on another build by the client app its heartbeat named, and says
 /// one with no front needs its client restarted, without failing (THREAT-MODEL SR-98). The heartbeats
-/// are sent as a chat's `phantab mcp` sends them; the client id is never shown.
+/// are written here in the shape a chat's `phantab mcp` sends; the client id is never shown.
 #[test]
 fn health_names_an_older_agent_process_by_its_client_app() {
     let s = Setup::new();

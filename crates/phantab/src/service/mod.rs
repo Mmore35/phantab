@@ -444,7 +444,7 @@ impl Service {
                     Method::Status => Ok(svc.status()),
                     // The reply names this service's build, so an agent process learns which build the
                     // service runs with no call of its own (ARCHITECTURE § Pieces). A service before
-                    // 0.6.17 answers `{ok}` alone, and a process reads that as unknown.
+                    // 0.6.17 answers `{ok}` alone, which names no build.
                     Method::Heartbeat => {
                         lock(&svc.mcp).heard(&client, &args, Instant::now());
                         Ok(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))

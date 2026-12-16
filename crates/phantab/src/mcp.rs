@@ -2006,7 +2006,8 @@ async fn stop_signal() {
 mod tests {
     use super::*;
 
-    /// SR-98: a heartbeat names this process's build, pid and start, and the service takes them as one.
+    /// SR-98: a heartbeat names this process's build, pid, start and client app, and the service takes
+    /// them as one.
     #[test]
     fn a_heartbeat_names_this_build() {
         let app = client_app(Some(&Implementation::new("claude-code", "2.1.348")));

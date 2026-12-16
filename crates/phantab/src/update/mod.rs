@@ -849,10 +849,10 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
 ///   without someone: a reload that failed, Developer mode off or unknown, old files.
 ///
 /// An agent process on another build changes no state: it keeps working, and moves on by itself or when
-/// its client restarts it ([`moves`]). `reason` names them, by client app and pid where they said. Just after the service's start, the answer waits until
-/// every agent process the service already knows of (a handover's, or one that called it) has checked in
-/// (`mcpSettling`, at most a heartbeat). One that has not called a service started cold is listed from
-/// its first heartbeat, within 30 s.
+/// its client restarts it ([`moves`]). `reason` names them, by client app and pid where they said.
+/// Just after the service's start, the answer waits until every agent process the service already
+/// knows of (a handover's, or one that called it) has checked in (`mcpSettling`, at most a heartbeat).
+/// One that has not called a service started cold is listed from its first heartbeat, within 30 s.
 #[allow(clippy::print_stdout)] // stdout is the result
 async fn health() -> i32 {
     let runtime = paths::runtime_dir();

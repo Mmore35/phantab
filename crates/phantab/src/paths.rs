@@ -93,7 +93,7 @@ pub fn service_protocol_ok(protocol: &serde_json::Value) -> bool {
     protocol.as_u64().is_some_and(|p| (MIN_SERVICE_PROTOCOL..=SERVICE_PROTOCOL).contains(&p))
 }
 /// The protocol between an agent chat's `phantab mcp` front and the back it starts from the installed
-/// binary (ARCHITECTURE § Processes). The front lives as long as its chat and never updates, so a back
+/// binary (from 0.6.17). The front lives as long as its chat and never updates, so a back
 /// of a later build serves every front protocol from [`MIN_FRONT_PROTOCOL`] up, as a client does a
 /// service's. `phantab update --health` reads them to say which chats switch to an install by themselves.
 pub const FRONT_PROTOCOL: u64 = 1;
