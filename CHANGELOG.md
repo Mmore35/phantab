@@ -19,6 +19,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   the agent the account's authenticator key.
 
 ### Fixed
+- A click whose release Chrome answered before its press no longer leaves the mouse button recorded as
+  held, which made every later click fail with "'left' is already pressed." until the mouse was reset.
 - The follow-click test moves its button with the pointer so a slow runner no longer mistakes movement for a cover.
 - When the Windows install check finds that Windows blocks `phantab.exe` itself while it lets the test
   program run, `install.ps1` now says so, and that `-SkipCheck` will not help. It names the Event Viewer

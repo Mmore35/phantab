@@ -1033,6 +1033,23 @@ async fn mouse_click_sends_move_press_release() {
     rig.page.mouse_click(1.0, 1.0).await.unwrap();
 }
 
+// Chrome may answer a release before its press (they can go to different renderers): the button still
+// ends up released, so the next click is not refused with "'left' is already pressed.".
+#[tokio::test]
+async fn a_click_whose_release_answers_first_leaves_the_button_up() {
+    let rig = Rig::new(handler(|_, m, p| {
+        (m == "Input.dispatchMouseEvent" && p["type"] == "mousePressed")
+            .then(|| Reply::Later(Duration::from_millis(50), json!({})))
+    }))
+    .await;
+    rig.page.mouse_click(10.0, 20.0).await.unwrap();
+    rig.page.mouse_click(11.0, 21.0).await.unwrap();
+    rig.page.mouse_press_release().await.unwrap();
+    let (_, mv) = rig.mock.last("Input.dispatchMouseEvent").unwrap();
+    assert_eq!(mv["type"], "mouseReleased");
+    assert_eq!(mv["buttons"], 0);
+}
+
 #[tokio::test]
 async fn type_text_presses_layout_keys_and_inserts_the_rest() {
     let rig = Rig::new(handler(|_, _, _| None)).await;

@@ -2380,8 +2380,23 @@ impl Page {
     // ---- input -------------------------------------------------------------------------------------
 
     async fn send_mouse(&self, txn: Txn, params: Value) -> Result<(), CdpError> {
+        /// Settles on drop as well: a mouse command abandoned before its answer (its caller timed out)
+        /// keeps its change, which later commands were already built on, instead of holding back every
+        /// change staged after it.
+        struct Settle<'a> {
+            mouse: &'a Mutex<Mouse>,
+            txn: Txn,
+            ok: bool,
+        }
+        impl Drop for Settle<'_> {
+            fn drop(&mut self) {
+                self.mouse.lock().settle(self.txn, self.ok);
+            }
+        }
+        let mut settle = Settle { mouse: &self.inner.mouse, txn, ok: true };
         let r = self.send("Input.dispatchMouseEvent", params).await;
-        self.inner.mouse.lock().settle(txn, r.is_ok());
+        settle.ok = r.is_ok();
+        drop(settle);
         r.map(drop)
     }
 
