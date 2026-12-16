@@ -199,6 +199,47 @@ It follows `Mmore35/phantab`. A fork can name its own in `%LOCALAPPDATA%\phantab
 repository's releases must come from its own copy of `.github/workflows/release.yml`. Otherwise the
 attestation check refuses every release.
 
+**Waiting for a release to age.** A daily job can run this PowerShell script as the installed user
+with a signed-in `gh`. The scheduler decides where to send warnings. Read stdout even on exit 1.
+
+```powershell
+$line = & "$env:LOCALAPPDATA\phantab\bin\phantab.exe" update --min-age 48h
+$status = $LASTEXITCODE
+$result = $line | ConvertFrom-Json
+if ($result.code -eq 'execution_blocked' -and $result.firstOccurrence) {
+    Write-Warning $result.reason
+}
+$line
+exit $status
+```
+
+Use a positive whole number of hours. At exactly 48 hours a release qualifies. With a six-hour-old
+latest and a 50-hour-old previous version, the previous version wins if it is an upgrade. Phantab
+uses GitHub's clock and the latest of publication, platform zip upload and checksum upload. Replacing
+either file restarts the wait. This delays security fixes too. Omit the option to follow GitHub's
+latest release immediately. Run `--health` separately.
+
+The age-filtered command adds a stable `code`. On selection, `latest` is the highest stable tag and
+`selected` the chosen upgrade. It never tries an older version after a failure.
+
+| Code | State and exit | What to do |
+|---|---|---|
+| `up_to_date`, `installed` | current or updated, 0 | No further install needed. |
+| `waiting_for_age` | skipped, 0 | Check again at or after `nextEligibleAt` (UTC). |
+| `waiting_for_idle`, `handover_deferred` | pending, 0 | A browser activity or another handover issue remains. Retry later, even when no newer release qualifies. |
+| `update_in_progress`, `quarantined` | skipped, 0 | Another run holds the lock or the release failed three times. |
+| `execution_blocked` | error, 1 | Alert only on `firstOccurrence: true`. The existing install is kept or restored. |
+| `recovery_required`, `check_failed` | error, 1 | Read `reason`. Resolve a failed rollback before updating again. |
+
+When the OS refuses to launch the verified installer, age-filtered runs remember its zip digest
+per repository and platform in `updates/blocked.json`. They report the same block without downloading
+or launching it again. This does not count toward the three failures. A different digest gets a
+fresh attempt. After resolving the restriction, run `phantab update --min-age 48h --retry-blocked`.
+This retries once with all age and verification checks intact. The updater cannot detect policy
+changes automatically. It never bypasses OS policy. A blocked or quarantined build still lets
+the service finish a previous handover to the installed version. When that handover completes or
+is deferred, its result appears under `handover` alongside the original block or quarantine.
+
 **On a schedule.** It does nothing while you are up to date, so any scheduler can run it, for instance
 Task Scheduler, once a day, set up from PowerShell:
 
