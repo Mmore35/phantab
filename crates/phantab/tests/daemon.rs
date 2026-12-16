@@ -224,7 +224,7 @@ fn routes_headers_and_request_checks() {
     let empty = json!({ "method": "status", "client": "" }).to_string();
     assert_eq!(call(empty.as_bytes()).json(), json!({ "error": "Invalid method or client" }));
     let longest = json!({ "method": "heartbeat", "client": "x".repeat(150) }).to_string();
-    assert_eq!(call(longest.as_bytes()).json(), json!({ "result": { "ok": true } }));
+    assert_eq!(call(longest.as_bytes()).json()["result"]["ok"], json!(true));
     assert_eq!(call(b"").json(), json!({ "error": "Unexpected end of JSON input" }));
     let big = vec![b' '; 65_537];
     let too_large = call(&big);
@@ -260,7 +260,11 @@ fn routes_headers_and_request_checks() {
     assert_eq!((mcp.len(), &mcp[0]["version"]), (1, &Value::Null), "{status}");
     assert!(!status.to_string().contains(&"x".repeat(150)), "{status}");
     assert_eq!(status["version"], json!(env!("CARGO_PKG_VERSION")));
-    assert_eq!(svc.rpc("heartbeat", &json!({}), "test"), json!({ "result": { "ok": true } }));
+    // The reply names the service's build, for a back to compare with the installed one.
+    assert_eq!(
+        svc.rpc("heartbeat", &json!({}), "test"),
+        json!({ "result": { "ok": true, "version": env!("CARGO_PKG_VERSION") } })
+    );
     assert_eq!(svc.rpc("disconnect", &json!({}), "test"), json!({ "result": { "retainedForResume": true } }));
     assert_eq!(svc.rpc("release", &json!({}), "test"), json!({ "result": { "released": true } }));
     assert_eq!(svc.rpc("pages", &json!({}), "test"), json!({ "result": [] }));

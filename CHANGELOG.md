@@ -3,6 +3,15 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- `phantab update --health` names each agent chat still on an older build by its agent app and pid
+  (`claude-code 2.1.348 (pid 1234)`), and says whether it switches to the installed build by itself or
+  needs its client restarted once (`pieces.mcp[].moves`: `switching`, `restart`, or `unknown` while an
+  older service runs). An agent's phantab process now sends its client app with its heartbeat, and the
+  service's reply names the service's build [131].
+
 ## 0.6.16 (2026-12-16)
 
 ### Added

@@ -92,6 +92,20 @@ pub const MIN_BRIDGE_PROTOCOL: u64 = 1;
 pub fn service_protocol_ok(protocol: &serde_json::Value) -> bool {
     protocol.as_u64().is_some_and(|p| (MIN_SERVICE_PROTOCOL..=SERVICE_PROTOCOL).contains(&p))
 }
+/// The protocol between an agent chat's `phantab mcp` front and the back it starts from the installed
+/// binary (from 0.6.17). The front lives as long as its chat and never updates, so a back
+/// of a later build serves every front protocol from [`MIN_FRONT_PROTOCOL`] up, as a client does a
+/// service's. `phantab update --health` reads them to say which chats switch to an install by themselves.
+pub const FRONT_PROTOCOL: u64 = 1;
+/// The oldest front protocol a back still serves. Raised only when a back can no longer serve an older
+/// front: every chat on such a front then needs its client restarted once (CONTRIBUTING.md).
+pub const MIN_FRONT_PROTOCOL: u64 = 1;
+
+/// Whether a front's `protocol` (compared as JSON) is one this build's back serves.
+#[must_use]
+pub fn front_protocol_ok(protocol: &serde_json::Value) -> bool {
+    protocol.as_u64().is_some_and(|p| (MIN_FRONT_PROTOCOL..=FRONT_PROTOCOL).contains(&p))
+}
 /// The HTTP `Upgrade` token the native host uses to join `/bridge`. Pages cannot send a custom one.
 pub const BRIDGE_UPGRADE: &str = "phantab-bridge";
 
@@ -159,5 +173,17 @@ mod tests {
         assert!(!service_protocol_ok(&serde_json::json!(SERVICE_PROTOCOL + 1)));
         assert!(!service_protocol_ok(&serde_json::json!(SERVICE_PROTOCOL.to_string())));
         assert!(!service_protocol_ok(&serde_json::Value::Null));
+    }
+
+    /// A back serves every front protocol from the oldest still served to its own, and no other.
+    #[test]
+    fn a_back_takes_the_served_range_of_front_protocols() {
+        for p in MIN_FRONT_PROTOCOL..=FRONT_PROTOCOL {
+            assert!(front_protocol_ok(&serde_json::json!(p)), "{p}");
+        }
+        assert!(!front_protocol_ok(&serde_json::json!(MIN_FRONT_PROTOCOL - 1)));
+        assert!(!front_protocol_ok(&serde_json::json!(FRONT_PROTOCOL + 1)));
+        assert!(!front_protocol_ok(&serde_json::json!(FRONT_PROTOCOL.to_string())));
+        assert!(!front_protocol_ok(&serde_json::Value::Null));
     }
 }

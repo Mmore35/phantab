@@ -122,10 +122,13 @@ new worker on old code, or none within 60 s are each a failure of their own, and
 `bridgeUpdate` per profile, which `phantab update --health` reads. For `CONNECTING` (30 s) after the
 service starts, a profile with no link is `connecting`, not `closed`: a bridge connects within seconds
 of a start, and health run just after a handover must wait for it. Each MCP process sends its build,
-pid and start with its 30 s heartbeat; status lists those heard in the last 75 s under `mcp`, never by
-client id, and `mcpSettling` while the service is younger than a heartbeat and a client it knows of
-(a handover's, or one that called) has not beaten yet. Health reads both, and `browser_status` drops
-them. A bridge from before handovers
+pid, start, client app (MCP `initialize`'s `clientInfo`), front and last switch (`front`, `switch`; null
+until a process has a front, `FRONT_PROTOCOL` in `paths.rs`) with its 30 s heartbeat, and the reply names
+the service's build (a service before 0.6.17 answers `{ok}` alone). Status lists those heard in the
+last 75 s under `mcp`, never by client id, and `mcpSettling` while the service is younger than a
+heartbeat and a client it knows of (a handover's, or one that called) has not beaten yet. Health reads
+both, and marks each process on another build `switching`, `restart` or, when the service lists no
+`front` at all, `unknown`; `browser_status` drops them. A bridge from before handovers
 (no `handover` op) cannot pass its agent pages on, so the handover is refused until they close, and the
 next service reloads that bridge itself. The welcome names no version since 0.6.9, so no bridge reloads itself
 (0.6.3 to 0.6.8 did when it named another version, and turned themselves off with Developer mode off).

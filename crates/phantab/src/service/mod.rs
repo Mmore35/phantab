@@ -442,9 +442,12 @@ impl Service {
             let work = async move {
                 match method {
                     Method::Status => Ok(svc.status()),
+                    // The reply names this service's build, so an agent process learns which build the
+                    // service runs with no call of its own (ARCHITECTURE § Pieces). A service before
+                    // 0.6.17 answers `{ok}` alone, which names no build.
                     Method::Heartbeat => {
                         lock(&svc.mcp).heard(&client, &args, Instant::now());
-                        Ok(json!({ "ok": true }))
+                        Ok(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
                     }
                     Method::Disconnect => {
                         lock(&svc.mcp).gone(&client, &args);
@@ -1029,8 +1032,16 @@ mod tests {
     async fn status_lists_each_agent_process_by_its_build_and_never_its_client() {
         let svc = idle_service("t");
         let client = "session:0f1e2d3c-secret".to_owned();
-        let beat = json!({ "version": "0.6.15", "pid": 4242, "started": 1_700 });
-        svc.dispatch(Method::Heartbeat, beat, client.clone()).await.unwrap();
+        let beat = json!({
+            "version": "0.6.15", "pid": 4242, "started": 1_700,
+            "client": { "name": "claude-code", "version": "2.1.348" }, "front": null, "switch": null,
+        });
+        let reply = svc.dispatch(Method::Heartbeat, beat, client.clone()).await.unwrap();
+        assert_eq!(
+            reply,
+            json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
+            "the reply names the build"
+        );
         // One from before 0.6.15 sends nothing and is listed with no version.
         svc.dispatch(Method::Heartbeat, json!({}), "session:older".into()).await.unwrap();
         let status = svc.dispatch(Method::Status, json!({}), "cli:x".into()).await.unwrap();
@@ -1041,6 +1052,8 @@ mod tests {
             (&mcp[0]["version"], &mcp[0]["pid"], &mcp[0]["started"]),
             (&json!("0.6.15"), &json!(4242), &json!(1_700))
         );
+        assert_eq!(mcp[0]["client"], json!({ "name": "claude-code", "version": "2.1.348" }));
+        assert_eq!((&mcp[0]["front"], &mcp[1]["client"]), (&Value::Null, &Value::Null));
         assert_eq!(mcp[1]["version"], Value::Null);
         assert!(!status.to_string().contains("session:"), "{status}");
 
