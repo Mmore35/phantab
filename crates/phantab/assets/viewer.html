@@ -32,7 +32,17 @@ function show(v){
     notice.textContent=passkey?'The site wants your passkey. Confirm it in the pop-up on your computer (Bitwarden, Windows Hello or Touch ID), then press Done. Away from it? Pick another way to sign in on the page below. The agent waits.':checking?'A site wants to check that a person is here. Do its check below, then press Done. The agent waits.':'You control the original page. The agent is paused. Tap or click the page, then type below or use your keyboard.';}
   $('#zoom').hidden=!checking||(!v.zoomed&&!whole);$('#zoom').textContent=whole?'Zoom in':'Whole page';
 }
-async function frame(){if(ended||busy)return;busy=true;try{show(await rpc('frame',{whole}));}catch(e){end(e.message==='This handoff has ended.'?(checking?'All done. The agent has the page back; you can close this.':'Nothing is waiting for you.'):e.message);}finally{busy=false;}}
+const checkEnded='This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page.';
+async function frame(){
+  if(ended||busy)return;busy=true;
+  try{const v=await rpc('frame',{whole});if(!ended)show(v);}
+  catch(e){
+    if(ended)return;
+    if(e.message!=='This handoff has ended.')end(e.message);
+    else if(!checking)end('Nothing is waiting for you.');
+    else end(passkey?'All done. The agent has the page back; you can close this.':checkEnded);
+  }finally{busy=false;}
+}
 // In order, one at a time: a press, its moves and its release must reach the page as the owner made them.
 let chain=Promise.resolve(),pending=0;
 function act(a,p){if(ended)return;pending++;chain=chain.then(()=>rpc(a,p)).catch(e=>{if(!ended)notice.textContent=e.message;}).finally(()=>pending--);}
@@ -48,8 +58,8 @@ $('#type').onclick=()=>{const el=$('#entry');act('type',{text:el.value});el.valu
 $('#enter').onclick=()=>act('press',{key:'Enter'});
 $('#tab').onclick=()=>act('press',{key:'Tab'});
 $('#zoom').onclick=()=>{whole=!whole;frame();};
-$('#done').onclick=async()=>{try{await rpc('done');end('Thanks. The agent has the page back; you can close this.');}catch(e){notice.textContent=e.message;}};
-$('#later').onclick=async()=>{try{await rpc('decline');end('OK. The agent will carry on without it; you can close this.');}catch(e){notice.textContent=e.message;}};
+$('#done').onclick=async()=>{try{await rpc('done');end(passkey?'Thanks. The agent has the page back; you can close this.':checkEnded);}catch(e){if(!ended)notice.textContent=e.message;}};
+$('#later').onclick=async()=>{try{await rpc('decline');end('OK. The agent will carry on without it; you can close this.');}catch(e){if(!ended)notice.textContent=e.message;}};
 $('#back').onclick=async()=>{try{await rpc('handback');end('Returned to the agent. You can close this view.');}catch(e){notice.textContent=e.message;}};
 if(!token)end('Nothing is waiting for you.');else{setInterval(frame,300);frame();}
 </script></body></html>

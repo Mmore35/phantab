@@ -2,8 +2,8 @@
 //!
 //! When a site puts a "are you human" check in front of a page, Phantab stops writing to it, gives the
 //! check a few seconds to clear by itself, and then shows the page to the owner, here and (with
-//! `remoteViewer`) through a link the agent posts in its chat. Once the check clears, a hand-off Phantab
-//! started hands itself back: the window hides again and the agent carries on.
+//! `remoteViewer`) through a link the agent posts in its chat. Once the check ends, a hand-off Phantab
+//! started hands itself back. Only the resulting page can say whether the site accepted the check.
 //!
 //! A site asking for the owner's passkey takes the same hand-off, of kind `passkey`: only he
 //! can give one, in Bitwarden's pop-up or the OS's, and it ends once the page has its answer or moves on.
@@ -77,7 +77,7 @@ fn classify(state: &Value, visible_frame: bool) -> Seen {
     let n = |k: &str| state.pointer(k).and_then(Value::as_u64).unwrap_or(0);
     let (total, empty, usable) = (n("/fields/total"), n("/fields/empty"), n("/usable"));
     let says = |k: &str| state.get(k).and_then(Value::as_bool).unwrap_or(false);
-    // Every response field filled: the check is solved, whatever the page still looks like.
+    // Filled response fields end the hand-off even if the box remains. The site may reject the response.
     if total > 0 && empty == 0 {
         return Seen::Nothing;
     }
@@ -901,13 +901,13 @@ fn next_line(kind: CheckKind, state: CheckState, link: bool) -> &'static str {
             "A site is checking that a human is here. Leave this page alone for a moment and carry on with other sites; browser_wait {pageId, verification: true} returns once it clears or the owner has it."
         }
         (CheckState::WithOwner, true) => {
-            "The owner has the check. Post the link once in your chat, as a plain line: \"A site needs you to confirm you're human: <link>\". Don't repeat it. Before you end your turn, start the wake command as a background command (in PowerShell, put & before it): it exits the moment the check ends, and your harness wakes you then. On waking, carry on with this page at once, since a solved check expires in about two minutes. While your turn lasts, browser_wait {pageId, verification: true} also returns once it clears."
+            "The owner has the check. Post the link once in your chat, as a plain line: \"A site needs you to confirm you're human: <link>\". Don't repeat it. Before you end your turn, start the wake command as a background command (in PowerShell, put & before it): it exits the moment the check ends, and your harness wakes you then. On waking, check the outcome at once. If the state is cleared, take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying. While your turn lasts, browser_wait {pageId, verification: true} also returns when the check ends."
         }
         (CheckState::WithOwner, false) => {
             "The check is open in the owner's Chrome. browser_wait {pageId, verification: true} returns once it clears; carry on with other sites meanwhile."
         }
         (CheckState::Cleared, _) => {
-            "The check cleared and the page is yours again. Snapshot it and carry on."
+            "The check ended. The site may still have rejected it. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
         }
         (CheckState::Declined, _) => {
             "The owner chose not to solve this check now. Leave this site for now and tell the owner what is waiting on it."
