@@ -209,10 +209,11 @@ test('a dialog answered in a minimized agent window minimizes it again', async t
   for (let i = 0; i < 250; i++) { await settle(); t.mock.timers.tick(10); } // and its watch ends too
 });
 
-// macOS ci runner, lane 4 (2026-12-16): after a "Leave site?" on a navigation, the hidden window read
-// otherwise than minimized for the 15 s the test watched it. Chrome stops answering CDP for a second or two
-// around a minimize animation (docs/MAC.md), so the answer to the dialog can come late, and the restore
-// Chrome makes to draw it after the watch counted from the dialog's opening had ended.
+// macOS ci runner, lane 4 (2026-12-16): after a "Leave site?" on a navigation, the hidden window never read
+// minimized for 3 s in a row within the 15 s the test watched it (no states were logged: what follows is
+// the likely cause, modelled here). Chrome stops answering CDP for a second or two around a minimize
+// animation (docs/MAC.md), so the answer to the dialog can come late, and the restore Chrome makes to draw
+// it after the watch counted from the dialog's opening had ended.
 async function hiddenDialog(t, sendLag = {}) {
   const { fake, windowId, tabId } = await minimizedAgentWindow(t);
   for (let i = 0; i < 250; i++) { await settle(); t.mock.timers.tick(10); } // the creation watch is over

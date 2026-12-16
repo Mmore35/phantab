@@ -185,9 +185,10 @@ async function setMinimized(id: number, on: boolean): Promise<void> {
 // For 2 s after a minimized agent window is made, a tab lands in it or a dialog in it is answered, minimizes
 // it again whenever it reads otherwise, each time waiting until the minimize has settled. Stops at once if
 // the service shows the window. One watch per window: a second call only extends the running one.
-// The watch ends only on a read of minimized: on the 3-core macOS ci runner (lane 4) a restore landed as the
-// watch ended, or its minimize was dropped, and the hidden window stayed on screen. So a minimize that
-// settles gives the watch 2 s more, and one that does not is asked for again, for at most 8 s past the end.
+// The watch ends only on a read of minimized: on the 3-core macOS ci runner (lane 4) a hidden window did not
+// stay minimized after a "Leave site?", likely a restore that landed after the watch or a minimize Chrome
+// dropped (inferred: the run logged no window states). So a minimize that settles gives the watch 2 s more,
+// and one that does not is asked for again, for at most 8 s past the end.
 const watching = new Map<number, number>(); // windowId -> when its watch ends
 async function keepMinimized(windowId: number): Promise<void> {
   const end = Date.now() + 2000;
