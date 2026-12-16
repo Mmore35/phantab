@@ -153,6 +153,7 @@ try {
     # and deleting it still work.
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     & icacls (Join-Path $denied 'phantab.exe') /deny "*$($sid):(X)" | Out-Null
+    Check ($LASTEXITCODE -eq 0) "icacls denies this user execute on the copy's phantab.exe"
     $said = Invoke-Clm (Join-Path $denied 'install.ps1') '-CheckOnly' *>&1 | Out-String
     Check ($LASTEXITCODE -eq 1 -and $said -match 'ok: unsigned-check.exe from %LOCALAPPDATA%' -and
         $said -match 'blocking phantab\.exe itself' -and $said -match '-SkipCheck\) will not help') `

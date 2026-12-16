@@ -16,10 +16,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   the agent the account's authenticator key.
 
 ### Fixed
-- When the Windows install check finds that Windows blocks `phantab.exe` itself while its test program
-  runs, `install.ps1` now says so, and that `-SkipCheck` will not help. It names the Event Viewer logs
-  that record which rule it was, and says nothing was installed. Before, it guessed AppLocker or WDAC
-  and pointed at `-SkipCheck`.
+- When the Windows install check finds that Windows blocks `phantab.exe` itself while it lets the test
+  program run, `install.ps1` now says so, and that `-SkipCheck` will not help. It names the Event Viewer
+  logs that record which rule it was, and says nothing was installed. Before, it guessed AppLocker or
+  WDAC and pointed at `-SkipCheck`.
 
 ## 0.6.15 (2026-12-15)
 

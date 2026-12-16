@@ -196,7 +196,8 @@ function Get-Explanation($result, $exe) {
 function Get-ItselfExplanation($result, $exe) {
     $t = "$($result.text) exit=$($result.code)"
     $cause = 'This script cannot tell which part of Windows refused it: antivirus, an attack surface ' +
-        'reduction rule, an AppLocker or App Control rule that names phantab.exe, or Smart App Control.'
+        'reduction rule, an AppLocker or App Control rule that names phantab.exe, Smart App Control, or the ' +
+        "file's own permissions."
     $hashes = Get-Hashes -PhantabOnly
     if (-not (Test-Path -LiteralPath $exe)) {
         $cause = 'The file disappeared: antivirus (Defender or another) quarantined it.'
@@ -210,9 +211,10 @@ function Get-ItselfExplanation($result, $exe) {
         "`n    Skipping the check (-SkipCheck) will not help: phantab.exe is the program Chrome and Claude Code " +
         'start, and Windows would refuse it the same way. Nothing was installed, and an existing phantab ' +
         'install was not touched.' +
-        "`n    Windows records which rule it was in Event Viewer, under Applications and Services Logs > " +
+        "`n    Windows usually records which rule it was in Event Viewer, under Applications and Services Logs > " +
         'Microsoft > Windows: Windows Defender > Operational (1116 antivirus, 1121 attack surface reduction), ' +
-        'AppLocker > EXE and DLL, and CodeIntegrity > Operational (App Control, Smart App Control).' + $hashes
+        'AppLocker > EXE and DLL, and CodeIntegrity > Operational (App Control, Smart App Control). Another ' +
+        'antivirus keeps its own log.' + $hashes
 }
 
 # Runs $exe and checks that it exited 0 and printed $expect: a refusal can exit 0 too (cmd.exe can, after
@@ -231,8 +233,11 @@ function Test-Runs($label, $exe, $arguments, $expect, [switch]$ViaCmd, [switch]$
     }
     Say "  FAILED: $label"
     if ($result.text) { Say "    Windows said: $($result.text)" }
-    # A program that ran but printed something else was not refused: the general explanation says so.
-    if ($Itself -and -not $result.ok) { return (Get-ItselfExplanation $result $exe) }
+    # Refused means it never started: Start-Process threw, so no exit code, or the file is gone. A phantab.exe
+    # that started and then exited non-zero or printed something else was not refused by Windows.
+    if ($Itself -and ($null -eq $result.code -or -not (Test-Path -LiteralPath $exe))) {
+        return (Get-ItselfExplanation $result $exe)
+    }
     return (Get-Explanation $result $exe)
 }
 
