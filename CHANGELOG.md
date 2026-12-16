@@ -18,6 +18,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A snapshot writes a link that opens an authenticator app as `otpauth:` alone. Before, its address gave
   the agent the account's authenticator key.
 
+### Fixed
+- The follow-click test moves its button with the pointer so a slow runner no longer mistakes movement for a cover.
+
 ## 0.6.15 (2026-12-15)
 
 ### Added
