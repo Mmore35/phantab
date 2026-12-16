@@ -230,6 +230,9 @@ fn a_switch_that_fails_keeps_the_chat_and_says_why() {
     assert_eq!(still["switch"]["failed"], json!(true), "no new try within ten minutes");
     let state = chat.status(2);
     assert!(state["serviceStale"].as_str().unwrap().contains("runs 3.0.0; this client is 1.0.0"), "{state}");
+    // The chat goes first: a back that outlives the service starts another from its own binary.
+    drop(chat);
+    assert!(common::wait_until(WITHIN, || !common::alive(back)), "the back ends with its chat");
     drop(service);
 }
 
