@@ -60,10 +60,20 @@ struct Inner {
     next_id: AtomicU64,
     routes: Mutex<Routes>,
     closed: watch::Sender<Option<String>>,
+    probe: Mutex<(std::time::Instant, std::collections::VecDeque<(std::time::Instant, String)>)>,
 }
 
 impl Inner {
+    fn note(&self, s: String) {
+        let mut p = self.probe.lock();
+        if p.1.len() >= 300 {
+            p.1.pop_front();
+        }
+        p.1.push_back((std::time::Instant::now(), s));
+    }
+
     fn dispatch(&self, text: &str) {
+        self.note(format!("in {}", text.chars().take(220).collect::<String>()));
         // A message that is not an object has no id or method, so it is dropped either way.
         let mut msg = match serde_json::from_str(text) {
             Ok(Value::Object(m)) => m,
@@ -200,6 +210,12 @@ impl Feed {
     }
 
     /// The wire ended: fails everything in flight and tells every page.
+    pub(crate) fn note(&self, s: String) {
+        if let Some(inner) = self.0.upgrade() {
+            inner.note(s);
+        }
+    }
+
     pub(crate) fn end(&self, reason: &str) {
         if let Some(inner) = self.0.upgrade() {
             inner.shutdown(reason);
@@ -236,9 +252,16 @@ impl Connection {
             next_id: AtomicU64::new(1),
             routes: Mutex::new(Routes::default()),
             closed: watch::Sender::new(None),
+            probe: Mutex::new((std::time::Instant::now(), std::collections::VecDeque::new())),
         });
         let feed = Feed(Arc::downgrade(&inner));
         (Connection { inner }, out_rx, feed)
+    }
+
+    /// PROBE: the last wire events, ms since the connection began.
+    pub fn probe_log(&self) -> Vec<String> {
+        let p = self.inner.probe.lock();
+        p.1.iter().map(|(t, s)| format!("{:>8} {s}", t.duration_since(p.0).as_millis())).collect()
     }
 
     /// The WebSocket URL this connection was opened with; `None` on a pipe.
@@ -309,6 +332,7 @@ impl Transport for Connection {
         }
         // serde_json escapes control characters, so the text never holds the pipe's NUL terminator.
         let text = Value::Object(msg).to_string();
+        self.inner.note(format!("queued {id} {method} {}", session.map(SessionId::as_str).unwrap_or("-")));
         if self.inner.out.send(Outgoing::Text(text)).is_err() {
             return Err(CdpError::Closed(
                 self.inner.closed_reason().unwrap_or_else(|| "Connection closed".into()),

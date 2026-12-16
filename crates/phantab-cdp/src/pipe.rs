@@ -77,7 +77,10 @@ impl Connection {
             while let Some(m) = out_rx.blocking_recv() {
                 match m {
                     Outgoing::Text(text) => {
-                        if let Err(e) = writer.write_all(&frame(&text)).and_then(|()| writer.flush()) {
+                        writer_feed.note(format!("writing {} bytes", text.len() + 1));
+                        let r = writer.write_all(&frame(&text)).and_then(|()| writer.flush());
+                        writer_feed.note(format!("written ok={}", r.is_ok()));
+                        if let Err(e) = r {
                             // A broken pipe is Chrome's end gone, the same end the reader reports, so it is
                             // named the same: which thread sees it first is a race (a send racing an exit).
                             let reason = if e.kind() == ErrorKind::BrokenPipe {
@@ -102,7 +105,10 @@ impl Connection {
                 let n = match reader.read(&mut chunk) {
                     // Chrome closed its end: it exited, or was killed.
                     Ok(0) => break "Pipe closed".to_owned(),
-                    Ok(n) => n,
+                    Ok(n) => {
+                        feed.note(format!("read {n} bytes"));
+                        n
+                    }
                     Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                     Err(e) if e.kind() == ErrorKind::BrokenPipe => break "Pipe closed".to_owned(),
                     Err(e) => break format!("Pipe read failed: {e}"),

@@ -140,9 +140,51 @@ pub async fn launch_chrome(executable: &Path) -> Arc<Browser> {
 pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser> {
     let mut args = vec!["--no-first-run".to_owned()];
     args.extend(more.iter().map(|&a| a.to_owned()));
+    if let Ok(dir) = std::env::var("PHANTAB_PROBE_DIR") {
+        let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        args.push("--enable-logging".to_owned());
+        args.push("--v=0".to_owned());
+        args.push(format!("--log-file={dir}/chrome-{n}.log"));
+    }
     let options =
         LaunchOptions { executable: executable.to_path_buf(), headless: true, user_data_dir: None, args };
     Arc::new(Browser::launch(options).await.expect("headless Chrome starts"))
+}
+
+/// PROBE: what Chrome and this process are doing while a command waits.
+async fn probe_stall(browser: &Browser, what: &str) {
+    let dir = std::env::var("PHANTAB_PROBE_DIR").unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+    let pid = browser.pid().unwrap_or(0);
+    let me = std::process::id();
+    let tag = format!("{dir}/stall-{pid}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
+    std::fs::create_dir_all(&tag).ok();
+    let mut report = format!("PROBE-STALL {what}: chrome pid {pid}, test pid {me}\n");
+    let t = Instant::now();
+    let v = tokio::time::timeout(Duration::from_secs(3), browser.connection().send(None, "Browser.getVersion", json!({}))).await;
+    report += &format!("getVersion: {:?} after {:?}\n", v.map(|r| r.map(|v| v["product"].clone())), t.elapsed());
+    let t = Instant::now();
+    let v = tokio::time::timeout(Duration::from_secs(3), browser.connection().send(None, "Target.getTargets", json!({}))).await;
+    report += &format!("getTargets: {:?} after {:?}\n", v, t.elapsed());
+    report += "wire:\n";
+    for l in browser.connection().probe_log().iter().rev().take(60).rev() {
+        report += &format!("  {l}\n");
+    }
+    let tag2 = tag.clone();
+    let shell = format!(
+        "ps -axo pid,ppid,pcpu,state,etime,comm > {tag2}/ps.txt 2>&1; \
+         for p in {pid} $(pgrep -P {pid}); do (sample $p 2 -mayDie -file {tag2}/sample-$p.txt >/dev/null 2>&1 || sudo -n sample $p 2 -mayDie -file {tag2}/sample-$p.txt >/dev/null 2>&1) & done; \
+         sample {me} 1 -file {tag2}/sample-test-{me}.txt >/dev/null 2>&1 & \
+         sudo -n spindump {pid} 2 -file {tag2}/spindump-{pid}.txt >/dev/null 2>&1 & wait; \
+         uptime; vm_stat | head -8; ls -la {tag2}; \
+         for f in {tag2}/sample-{pid}.txt; do sed -n '/Call graph:/,/Total number in stack/p' $f | head -120; done"
+    );
+    let out = tokio::task::spawn_blocking(move || std::process::Command::new("/bin/sh").arg("-c").arg(shell).output()).await;
+    if let Ok(Ok(o)) = out {
+        report += &String::from_utf8_lossy(&o.stdout);
+        report += &String::from_utf8_lossy(&o.stderr);
+    }
+    std::fs::write(format!("{tag}/report.txt"), &report).ok();
+    eprintln!("{report}");
 }
 
 fn lock(s: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
@@ -367,7 +409,22 @@ struct Ext {
 
 impl Ext {
     async fn cdp(&self, session: Option<&SessionId>, method: &str, params: Value) -> Result<Value, String> {
-        self.browser.connection().send(session, method, params).await.map_err(|e| relay_error(&e))
+        let started = Instant::now();
+        let mut fut = Box::pin(self.browser.connection().send(session, method, params));
+        let first = tokio::time::timeout(Duration::from_secs(5), &mut fut).await;
+        let r = match first {
+            Ok(r) => r,
+            Err(_) => {
+                let browser = Arc::clone(&self.browser);
+                let what = format!("{method} {}", session.map(SessionId::as_str).unwrap_or("-"));
+                let probe = tokio::spawn(async move { probe_stall(&browser, &what).await });
+                let r = fut.await;
+                eprintln!("PROBE {method} answered after {:?}: ok={}", started.elapsed(), r.is_ok());
+                let _ = probe.await;
+                r
+            }
+        };
+        r.map_err(|e| relay_error(&e))
     }
 
     fn target(&self, tab: i64) -> Result<String, String> {
