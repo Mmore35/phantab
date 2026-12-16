@@ -208,3 +208,41 @@ test('a dialog answered in a minimized agent window minimizes it again', async t
   assert.deepEqual(fake.callsOf('windows.update'), [[windowId, { state: 'minimized' }]]);
   for (let i = 0; i < 250; i++) { await settle(); t.mock.timers.tick(10); } // and its watch ends too
 });
+
+// macOS ci runner, lane 4 (2026-12-16): after a "Leave site?" on a navigation, the hidden window read
+// otherwise than minimized for the 15 s the test watched it. Chrome stops answering CDP for a second or two
+// around a minimize animation (docs/MAC.md), so the answer to the dialog can come late, and the restore
+// Chrome makes to draw it after the watch counted from the dialog's opening had ended.
+async function hiddenDialog(t, sendLag = {}) {
+  const { fake, windowId, tabId } = await minimizedAgentWindow(t);
+  for (let i = 0; i < 250; i++) { await settle(); t.mock.timers.tick(10); } // the creation watch is over
+  await fake.op('attach', { tabId });
+  fake.state.sendLag = sendLag;
+  fake.calls.length = 0;
+  fake.chrome.debugger.onEvent.fire({ tabId }, 'Page.javascriptDialogOpening', { type: 'beforeunload', message: '' });
+  await settle();
+  return { fake, windowId };
+}
+async function runFor(t, ms) { for (let elapsed = 0; elapsed < ms; elapsed += 10) { await settle(); t.mock.timers.tick(10); } }
+
+test('a restore that lands after a late answer to a hidden dialog is minimized again', async t => {
+  const { fake, windowId } = await hiddenDialog(t, { 'Page.handleJavaScriptDialog': 1000 });
+  await runFor(t, 2500);
+  fake.state.windows.get(windowId).state = 'normal'; // 1.5 s after the answer
+  await runFor(t, 1000);
+  assert.equal(fake.state.windows.get(windowId).state, 'minimized', 'the hidden window is off the screen again');
+  assert.deepEqual(fake.callsOf('windows.update'), [[windowId, { state: 'minimized' }]]);
+  await runFor(t, 5000); // its watch ends
+});
+
+test('a minimize that Chrome dropped at the end of the watch is asked for again', async t => {
+  const { fake, windowId } = await hiddenDialog(t);
+  await runFor(t, 1900);
+  fake.state.stateLag = { minimized: Infinity }; // the restore's animation swallows the minimize
+  fake.state.windows.get(windowId).state = 'normal';
+  await runFor(t, 2500);
+  fake.state.stateLag = {};
+  await runFor(t, 3000);
+  assert.equal(fake.state.windows.get(windowId).state, 'minimized', 'the hidden window is off the screen again');
+  await runFor(t, 5000); // its watch ends
+});
