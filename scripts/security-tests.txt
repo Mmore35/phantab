@@ -192,3 +192,10 @@ all signin_fake_page a_vault_that_refuses_a_setup_key_leaves_it_hidden
 all signin_bitwarden another_saved_key_is_replaced_only_when_asked_and_is_kept
 all signin_bitwarden a_key_the_vault_does_not_show_back_is_not_called_saved
 all signin_bitwarden a_key_is_saved_under_a_sign_in_s_own_refusals
+
+# The client, a page's words through the agent, or a back turns an update's chat switch against the
+# chat: the front's own methods and ids, a forged page map, a back with no front (SR-100).
+all lib mcp_front::tests::the_fronts_own_methods_and_ids_never_cross_from_the_client
+all lib mcp::tests::adopt_takes_a_carried_map_once_and_only_one_that_names_its_own_pages
+all lib mcp::tests::a_back_switches_only_to_an_installed_build_the_service_runs
+all switch a_back_needs_a_front

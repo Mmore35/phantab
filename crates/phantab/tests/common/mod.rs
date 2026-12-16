@@ -66,7 +66,12 @@ impl Runtime {
     /// The binary with only this runtime in its environment. LOCALAPPDATA and HOME move too, so a
     /// fallback can never reach the owner's folders.
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(BIN);
+        self.command_of(Path::new(BIN), args)
+    }
+
+    /// [`Runtime::command`] for another copy of the binary, such as one placed as installed.
+    pub fn command_of(&self, program: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(program);
         cmd.args(args);
         for k in SCRUB {
             cmd.env_remove(k);

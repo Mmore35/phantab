@@ -14,6 +14,7 @@ pub mod hello;
 pub mod host;
 pub mod install;
 pub mod mcp;
+mod mcp_front;
 pub mod mode;
 pub mod page_js;
 pub mod panic_hook;

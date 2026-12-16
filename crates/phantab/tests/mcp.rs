@@ -95,6 +95,8 @@ fn tools_list_matches_the_golden_file_byte_for_byte() {
     let init: Value = serde_json::from_str(&mcp.initialize()).unwrap();
     assert_eq!(init["result"]["protocolVersion"], json!("2025-06-18"));
     assert!(init["result"]["capabilities"]["tools"].is_object());
+    // A front tells the client when a switch to another build changed the tools (tests/switch.rs).
+    assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], json!(true));
     assert_eq!(init["result"]["serverInfo"]["name"], json!("phantab"));
     assert_eq!(init["result"]["serverInfo"]["version"], json!(env!("CARGO_PKG_VERSION")));
 

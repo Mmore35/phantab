@@ -422,6 +422,7 @@ exists.
 | `phantab update` is handed a release this repository's workflow did not build (a swapped zip, no attestation, files off their sums, a zip holding more than its folder or a link, a draft), or an install that changed since it was written | `update`, `lib` |
 | An agent reads a request's cookie or authorization header, or reaches the developer tools with `devTools` off | `cdp` (phantab-cdp's unit tests), `lib`, `bridge`, `mcp`, the extension's `ops` and `events` tests, `engine_chrome` (real Chrome) |
 | A page shows a setup key of its own, or a picture made to break the QR reader; an agent or a script gets between a setup page and the vault | `signin_fake_page`, `signin_bitwarden`, `lib`, `authenticator_chrome` (real Chrome) |
+| The client or a back sends an update's switch the front's own methods or ids, a forged page map, or starts a back with no front | `lib`, `switch` |
 | An agent's script and a password phantab filled share a page, in either order | `lib`, `signin_fake_page`, `engine_chrome` (real Chrome) |
 | An agent, or any shell without the owner at it, restarts the owner's Chrome | `cli_host`, `lib` |
 
