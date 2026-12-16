@@ -3,8 +3,11 @@
 //!
 //! Each MCP process sends its build, pid and start time with every heartbeat ([`crate::mcp`]); one from
 //! before 0.6.15 sends nothing, and is listed with no version, which is how the health check tells an
-//! older build. The list names no client id: those are session ids (SR-26, R4), and `status` answers
-//! every token holder.
+//! older build. Since 0.6.17 it also sends its client app (`client`, from MCP `initialize`), its front
+//! (`front`, null for a process with none) and its last switch to the installed build (`switch`), so the
+//! health check can say which chats switch by themselves and which need their client restarted. The
+//! list names no client id: those are session ids (SR-26, R4), and `status` answers every token holder.
+//! Every field is checked here, and one that fails is listed as null.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -29,6 +32,9 @@ const MOST: usize = 64;
 struct Heard {
     version: Option<String>,
     started: Option<u64>,
+    client: Value,
+    front: Value,
+    switch: Value,
     seen: Instant,
 }
 
@@ -38,12 +44,64 @@ pub(crate) struct McpProcesses {
     by: HashMap<(String, u32), Heard>,
 }
 
-/// A build as a version string: 1 to 32 of `0-9 A-Z a-z . + -`. Anything else is no version.
+/// `args`' `version`, as [`version_str`].
 fn version_of(args: &Value) -> Option<String> {
-    let v = args.get("version")?.as_str()?;
+    version_str(args.get("version")?)
+}
+
+/// A build as a version string: 1 to 32 of `0-9 A-Z a-z . + -`. Anything else is no version.
+fn version_str(v: &Value) -> Option<String> {
+    let v = v.as_str()?;
     let ok =
         (1..=32).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
     ok.then(|| v.to_owned())
+}
+
+/// A client app's name as `initialize`'s `clientInfo` gives it: 1 to 64 of `0-9 A-Z a-z . + - _` and
+/// space, trimmed. Anything else is no name.
+fn name_of(v: &Value) -> Option<String> {
+    let v = v.as_str()?.trim();
+    let ok =
+        (1..=64).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-._ ".contains(&b));
+    ok.then(|| v.to_owned())
+}
+
+/// The client app `{name, version}` a process sends, each checked, or null when neither passes.
+fn client_of(args: &Value) -> Value {
+    let c = &args["client"];
+    let name = name_of(&c["name"]);
+    let version = version_of(c);
+    if name.is_none() && version.is_none() {
+        return Value::Null;
+    }
+    json!({ "name": name, "version": version })
+}
+
+/// The front `{protocol, version}` a process sends: its protocol a number from 1 to 1000, else null
+/// (no front, or one this cannot read).
+fn front_of(args: &Value) -> Value {
+    let f = &args["front"];
+    match f.get("protocol").and_then(Value::as_u64).filter(|p| (1..=1000).contains(p)) {
+        Some(protocol) => json!({ "protocol": protocol, "version": version_of(f) }),
+        None => Value::Null,
+    }
+}
+
+/// Why a back's switch to the installed build failed: one fixed code, never the back's own words, as
+/// `status` shows it to every token holder (SR-98).
+pub(crate) const SWITCH_REASONS: [&str; 7] =
+    ["spawn", "init", "timeout", "name", "tool-missing", "version", "carry"];
+
+/// A process's last switch `{to, failed, reason}`: `to` a version, `failed` whether it failed, `reason`
+/// one of [`SWITCH_REASONS`] or null. Null when there is no valid `to`.
+fn switch_of(args: &Value) -> Value {
+    let s = &args["switch"];
+    let Some(to) = s.get("to").and_then(version_str) else {
+        return Value::Null;
+    };
+    let failed = s.get("failed").and_then(Value::as_bool).unwrap_or(false);
+    let reason = s.get("reason").and_then(Value::as_str).filter(|r| SWITCH_REASONS.contains(r));
+    json!({ "to": to, "failed": failed, "reason": reason })
 }
 
 fn pid_of(args: &Value) -> Option<u32> {
@@ -51,7 +109,8 @@ fn pid_of(args: &Value) -> Option<u32> {
 }
 
 impl McpProcesses {
-    /// A heartbeat from `client` with `args` (`{version, pid, started}`, each optional).
+    /// A heartbeat from `client` with `args` (`{version, pid, started, client, front, switch}`, each
+    /// optional).
     pub(crate) fn heard(&mut self, client: &str, args: &Value, now: Instant) {
         let key = (client.to_owned(), pid_of(args).unwrap_or(0));
         let started = args.get("started").and_then(Value::as_u64);
@@ -61,7 +120,15 @@ impl McpProcesses {
         {
             self.by.remove(&oldest);
         }
-        self.by.insert(key, Heard { version: version_of(args), started, seen: now });
+        let heard = Heard {
+            version: version_of(args),
+            started,
+            client: client_of(args),
+            front: front_of(args),
+            switch: switch_of(args),
+            seen: now,
+        };
+        self.by.insert(key, heard);
     }
 
     /// `client`'s `disconnect`: its process with that pid, or every one of its processes when it sent
@@ -88,7 +155,8 @@ impl McpProcesses {
     }
 
     /// The processes heard within [`MCP_GONE_AFTER`] of `now`, earliest started first: `{version, pid,
-    /// started, lastSeenMs}`, `null` for what a process did not send. Drops the rest.
+    /// started, lastSeenMs, client, front, switch}`, `null` for what a process did not send. Drops the
+    /// rest.
     pub(crate) fn listed(&mut self, now: Instant) -> Value {
         self.by.retain(|_, h| now.saturating_duration_since(h.seen) <= MCP_GONE_AFTER);
         let mut rows: Vec<(&(String, u32), &Heard)> = self.by.iter().collect();
@@ -103,6 +171,9 @@ impl McpProcesses {
                         "pid": (*pid > 0).then_some(*pid),
                         "started": h.started,
                         "lastSeenMs": ms,
+                        "client": h.client,
+                        "front": h.front,
+                        "switch": h.switch,
                     })
                 })
                 .collect(),
@@ -126,9 +197,9 @@ mod tests {
         assert_eq!(
             listed,
             json!([
-                { "version": "0.6.15", "pid": 41, "started": 1000, "lastSeenMs": 0 },
-                { "version": "0.6.15", "pid": 40, "started": 2000, "lastSeenMs": 0 },
-                { "version": null, "pid": null, "started": null, "lastSeenMs": 0 },
+                { "version": "0.6.15", "pid": 41, "started": 1000, "lastSeenMs": 0, "client": null, "front": null, "switch": null },
+                { "version": "0.6.15", "pid": 40, "started": 2000, "lastSeenMs": 0, "client": null, "front": null, "switch": null },
+                { "version": null, "pid": null, "started": null, "lastSeenMs": 0, "client": null, "front": null, "switch": null },
             ])
         );
         assert!(!listed.to_string().contains("secret"), "{listed}");
@@ -181,5 +252,81 @@ mod tests {
         let listed = m.listed(now + Duration::from_secs(1));
         assert_eq!(listed.as_array().unwrap().len(), MOST);
         assert!(listed.as_array().unwrap().iter().any(|e| e["pid"] == 200), "the latest is kept");
+    }
+
+    /// A process names its client app, its front and its last switch; each is listed as sent once it
+    /// passes its check, and never with the client id.
+    #[test]
+    fn a_process_lists_its_client_app_front_and_switch() {
+        let now = Instant::now();
+        let mut m = McpProcesses::default();
+        let beat = json!({
+            "version": "0.6.17", "pid": 9, "started": 5,
+            "client": { "name": "claude-code", "version": "2.1.348" },
+            "front": { "protocol": 1, "version": "0.6.17" },
+            "switch": { "to": "0.6.18", "failed": true, "reason": "tool-missing" },
+        });
+        m.heard("session:secret", &beat, now);
+        let listed = m.listed(now);
+        assert_eq!(listed[0]["client"], json!({ "name": "claude-code", "version": "2.1.348" }));
+        assert_eq!(listed[0]["front"], json!({ "protocol": 1, "version": "0.6.17" }));
+        assert_eq!(listed[0]["switch"], json!({ "to": "0.6.18", "failed": true, "reason": "tool-missing" }));
+        assert!(!listed.to_string().contains("secret"), "{listed}");
+    }
+
+    /// An odd or oversize client name, a front with no readable protocol, and a switch reason that is
+    /// not one of the fixed codes are listed as null; a process before 0.6.17 sends none of them.
+    #[test]
+    fn the_new_fields_are_checked_like_the_version() {
+        let now = Instant::now();
+        let row = |beat: Value| {
+            let mut m = McpProcesses::default();
+            m.heard("session:x", &beat, now);
+            m.listed(now)[0].clone()
+        };
+        let old = row(json!({ "version": "0.6.15", "pid": 3 }));
+        assert_eq!(
+            (&old["client"], &old["front"], &old["switch"]),
+            (&Value::Null, &Value::Null, &Value::Null)
+        );
+
+        let long = "c".repeat(65);
+        for name in [json!("<script>"), json!(long), json!(7), json!("  "), json!("line\nbreak")] {
+            let r = row(json!({ "client": { "name": name, "version": "1.0" } }));
+            assert_eq!(r["client"], json!({ "name": null, "version": "1.0" }), "{name}");
+        }
+        let r = row(json!({ "client": { "name": " Visual Studio Code ", "version": "1.0 beta" } }));
+        assert_eq!(r["client"], json!({ "name": "Visual Studio Code", "version": null }));
+        assert_eq!(row(json!({ "client": { "name": 1, "version": [] } }))["client"], Value::Null);
+        assert_eq!(row(json!({ "client": "claude-code" }))["client"], Value::Null);
+
+        for front in [
+            json!(null),
+            json!({}),
+            json!({ "protocol": 0 }),
+            json!({ "protocol": 1001 }),
+            json!({ "protocol": "1" }),
+            json!(1),
+        ] {
+            assert_eq!(row(json!({ "front": front }))["front"], Value::Null, "{front}");
+        }
+        let r = row(json!({ "front": { "protocol": 2, "version": "x y" } }));
+        assert_eq!(r["front"], json!({ "protocol": 2, "version": null }));
+
+        let r = row(
+            json!({ "switch": { "to": "0.6.18", "failed": true, "reason": "the new back said: <secret page text>" } }),
+        );
+        assert_eq!(r["switch"], json!({ "to": "0.6.18", "failed": true, "reason": null }));
+        for code in SWITCH_REASONS {
+            let r = row(json!({ "switch": { "to": "0.6.18", "failed": true, "reason": code } }));
+            assert_eq!(r["switch"]["reason"], code);
+        }
+        for switch in
+            [json!({ "failed": true }), json!({ "to": "0.6 18" }), json!({ "to": 18 }), json!("0.6.18")]
+        {
+            assert_eq!(row(json!({ "switch": switch }))["switch"], Value::Null, "{switch}");
+        }
+        let r = row(json!({ "switch": { "to": "0.6.18", "failed": "yes" } }));
+        assert_eq!(r["switch"], json!({ "to": "0.6.18", "failed": false, "reason": null }));
     }
 }

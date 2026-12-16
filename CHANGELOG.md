@@ -5,6 +5,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Added
+- `phantab update --health` names each agent chat still on an older build by its agent app and pid
+  (`claude-code 2.1.348 (pid 1234)`), and says whether it switches to the installed build by itself or
+  needs its client restarted once (`pieces.mcp[].moves`: `switching`, `restart`, or `unknown` while an
+  older service runs). An agent's phantab process now sends its client app with its heartbeat, and the
+  service's reply names the service's build [131].
+
 ### Fixed
 - The Chrome lanes' test Chrome is replaced when it hangs at its first window, which a fresh headless
   Chrome on the macOS runner did about once in 800 launches, failing a case with "did not answer attach

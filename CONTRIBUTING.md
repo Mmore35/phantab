@@ -104,7 +104,7 @@ by hand on that platform at the same head still counts for a job the workflow ca
 The extension's `manifest.json` version is the crate's (`Cargo.toml`), and `CODE_VERSION` in
 `extension/src/background.ts` is the manifest's: a test fails when they differ, and the service
 reloads a bridge whose code is not its version (`engine/reload.rs`). A change to
-`SERVICE_PROTOCOL` or `BRIDGE_PROTOCOL` raises the matching `MIN_*_PROTOCOL` (`paths.rs`) only when the
+`SERVICE_PROTOCOL`, `BRIDGE_PROTOCOL` or `FRONT_PROTOCOL` raises the matching `MIN_*_PROTOCOL` (`paths.rs`) only when the
 older peer can no longer work, so an update's old and new halves keep talking while it settles.
 
 Maintainers push a `v*` tag, and `.github/workflows/release.yml` builds both halves on GitHub's

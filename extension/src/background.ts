@@ -182,9 +182,13 @@ async function setMinimized(id: number, on: boolean): Promise<void> {
   minimizedKnown = [...ids];
   await chrome.storage.session.set({ minimized: minimizedKnown });
 }
-// For 2 s after a minimized agent window is made or a tab lands in it, minimizes it again whenever it reads
-// otherwise, each time waiting until the minimize has settled. Stops at once if the service shows the
-// window. One watch per window: a second call only extends the running one.
+// For 2 s after a minimized agent window is made, a tab lands in it or a dialog in it is answered, minimizes
+// it again whenever it reads otherwise, each time waiting until the minimize has settled. Stops at once if
+// the service shows the window. One watch per window: a second call only extends the running one.
+// The watch ends only on a read of minimized: on the 3-core macOS ci runner (lane 4) a hidden window did not
+// stay minimized after a "Leave site?", likely a restore that landed after the watch or a minimize Chrome
+// dropped (inferred: the run logged no window states). So a minimize that has not settled is asked for
+// again, for at most 8 s past the end.
 const watching = new Map<number, number>(); // windowId -> when its watch ends
 async function keepMinimized(windowId: number): Promise<void> {
   const end = Date.now() + 2000;
@@ -197,7 +201,8 @@ async function keepMinimized(windowId: number): Promise<void> {
       if (!minimizedKnown!.includes(windowId)) return;
       if (state !== 'minimized') {
         await chrome.windows.update(windowId, { state: 'minimized' });
-        await settledState(windowId, 'minimized');
+        if (await settledState(windowId, 'minimized') !== 'minimized' && Date.now() >= watching.get(windowId)! + 8000) return;
+        continue; // read again: the watch ends only on a read of minimized
       }
       if (Date.now() >= watching.get(windowId)!) return;
       await new Promise(resolve => setTimeout(resolve, 50));
@@ -733,13 +738,17 @@ function watchForeign(tabId: number, method: string, params: CdpParams): void {
 async function answerHiddenDialog(source: chrome.debugger.DebuggerSession, type: string | undefined): Promise<void> {
   const windowId = (await chrome.tabs.get(source.tabId!)).windowId;
   if ((await agentWindows())[windowId] !== false) return;
-  const kept = (await minimizedWindows()).has(windowId) ? keepMinimized(windowId) : Promise.resolve();
+  const minimized = (await minimizedWindows()).has(windowId);
+  const kept = minimized ? keepMinimized(windowId) : Promise.resolve();
   const target = source.sessionId ? { tabId: source.tabId, sessionId: source.sessionId } : { tabId: source.tabId };
   const next = nextAnswers.get(source.tabId!);
   nextAnswers.delete(source.tabId!);
   const answer = next ?? { accept: type === 'beforeunload' || type === 'alert' };
   await chrome.debugger.sendCommand(target, 'Page.handleJavaScriptDialog', answer);
-  await kept;
+  // CDP stalls around a minimize animation (docs/MAC.md), so the answer can come late, and the restore Chrome
+  // makes to draw the dialog after it: the watch runs 2 s from the answer too.
+  const after = minimized ? keepMinimized(windowId) : Promise.resolve();
+  await Promise.all([kept, after]);
 }
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId!;

@@ -1914,12 +1914,16 @@ they apply; these are its own.
   compiles in. *L1 (`tests/install.rs`: a test build refuses, holds the words, and release.sh gates on
   them; `scripts/check.sh`; `scripts/release.sh`).*
 - **SR-98** The service's `status` lists the agent (MCP) processes it hears from (`service/pieces.rs`)
-  by build, pid and start only, never by client id: a client id names a session's pages (SR-26), and
-  `status` answers every token holder, so the list must not hand one agent another's id (T24). What a
-  heartbeat sends is checked (a version of 1 to 32 of `0-9 A-Z a-z . + -`, a pid that fits 32 bits),
-  the list keeps at most 64 processes and drops one unheard for 75 s, and `browser_status` leaves it
-  out of the agent's answer. *L1: `service/pieces.rs` and `service/mod.rs` tests, the status names no
-  client id; `mcp.rs` test, the agent's status has no list.*
+  by build, pid, start, client app, front and last switch only, never by client id: a client id names
+  a session's pages (SR-26), and `status` answers every token holder, so the list must not hand one
+  agent another's id (T24). What a heartbeat sends is checked, and what fails is listed as null: a
+  version of 1 to 32 of `0-9 A-Z a-z . + -`, a pid that fits 32 bits, a client app name of 1 to 64 of
+  `0-9 A-Z a-z . + - _` and space (from MCP `initialize`'s `clientInfo`, which the agent's client
+  chooses), a front protocol from 1 to 1000, and a switch reason only from a fixed list of codes, never
+  a back's own words. The list keeps at most 64 processes and drops one unheard for 75 s, and
+  `browser_status` leaves it out of the agent's answer. *L1: `service/pieces.rs` and `service/mod.rs`
+  tests, the status names no client id and odd fields are null; `mcp.rs` test, the agent's status has
+  no list; L3: `tests/update.rs`, health names a chat by client app and never by id.*
 - **SR-99** `browser_save_authenticator` (`signin/authenticator.rs`) keeps a site's authenticator key and
   never answers it (T106).
   - **Where the key comes from.** An `otpauth://totp` link in the page's own document, else a QR code in

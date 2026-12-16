@@ -22,10 +22,31 @@ use crate::runtime::rpc;
 pub const DEFAULT_SERVER_NAME: &str = "phantab";
 pub(crate) const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
 
-/// A heartbeat's args: this process's build, pid and start (`started`, Unix ms). The service lists them
-/// in its status as one agent process, never by client id (THREAT-MODEL SR-98).
-fn heartbeat_args(started: u64) -> Value {
-    json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "started": started })
+/// A heartbeat's args: this process's build, pid and start (`started`, Unix ms), the client app that
+/// started it (`client`, [`client_app`]), and its front and last switch to the installed build (`front`,
+/// `switch`; null, as this process has no front). The service lists them in its status as one agent
+/// process, never by client id (THREAT-MODEL SR-98).
+fn heartbeat_args(started: u64, client: &Value) -> Value {
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+        "started": started,
+        "client": client,
+        "front": null,
+        "switch": null,
+    })
+}
+
+/// The client app's `{name, version}` from its MCP `initialize` (`clientInfo`), for `phantab update
+/// --health` to name a chat by. The service checks both and lists what fails as null; one longer than
+/// a heartbeat should carry is not sent at all.
+fn client_app(info: Option<&Implementation>) -> Value {
+    match info {
+        Some(i) if i.name.len() <= 256 && i.version.len() <= 256 => {
+            json!({ "name": i.name, "version": i.version })
+        }
+        _ => Value::Null,
+    }
 }
 
 /// `(method, description, properties, required)`, in the order `tools/list` gives them (ARCHITECTURE §
@@ -1934,9 +1955,11 @@ pub async fn run(args: &[String]) -> i32 {
         }
     };
     let heartbeat_client = client.clone();
-    // This process's build, pid and start ride every heartbeat, so the service lists which build each
-    // agent process runs and `phantab update --health` can name one that predates the install (SR-98).
-    let this = heartbeat_args(crate::util::unix_ms());
+    // This process's build, pid, start and client app ride every heartbeat, so the service lists which
+    // build each agent process runs and `phantab update --health` can name one that predates the install
+    // (SR-98). `serve` returns once the client's `initialize` is in, so its `clientInfo` is known here.
+    let peer = running.peer().peer_info();
+    let this = heartbeat_args(crate::util::unix_ms(), &client_app(peer.as_deref().map(|p| &p.client_info)));
     tokio::spawn(async move {
         let mut every =
             tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT_EVERY, HEARTBEAT_EVERY);
@@ -1983,14 +2006,22 @@ async fn stop_signal() {
 mod tests {
     use super::*;
 
-    /// SR-98: a heartbeat names this process's build, pid and start, and the service takes them as one.
+    /// SR-98: a heartbeat names this process's build, pid, start and client app, and the service takes
+    /// them as one.
     #[test]
     fn a_heartbeat_names_this_build() {
-        let args = heartbeat_args(1_700);
+        let app = client_app(Some(&Implementation::new("claude-code", "2.1.348")));
+        let args = heartbeat_args(1_700, &app);
         assert_eq!(
             args,
-            json!({ "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "started": 1_700 })
+            json!({
+                "version": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "started": 1_700,
+                "client": { "name": "claude-code", "version": "2.1.348" }, "front": null, "switch": null,
+            })
         );
+        assert_eq!(client_app(None), Value::Null);
+        let long = "c".repeat(257);
+        assert_eq!(client_app(Some(&Implementation::new(long.as_str(), "1"))), Value::Null);
     }
 
     /// SR-98: `browser_status` shows an agent no other agent's process, nor the health check's fields.

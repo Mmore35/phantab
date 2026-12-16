@@ -29,6 +29,7 @@ mod age;
 mod release;
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -847,11 +848,11 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
 /// - `error` (exit 1): a service on another build after 30 s, or a bridge that will not run this code
 ///   without someone: a reload that failed, Developer mode off or unknown, old files.
 ///
-/// An agent process on another build changes no state: it keeps working, and moves on when its client
-/// restarts it. `reason` names how many there are. Just after the service's start, the answer waits until
-/// every agent process the service already knows of (a handover's, or one that called it) has checked in
-/// (`mcpSettling`, at most a heartbeat). One that has not called a service started cold is listed from
-/// its first heartbeat, within 30 s.
+/// An agent process on another build changes no state: it keeps working, and moves on by itself or when
+/// its client restarts it ([`moves`]). `reason` names them, by client app and pid where they said.
+/// Just after the service's start, the answer waits until every agent process the service already
+/// knows of (a handover's, or one that called it) has checked in (`mcpSettling`, at most a heartbeat).
+/// One that has not called a service started cold is listed from its first heartbeat, within 30 s.
 #[allow(clippy::print_stdout)] // stdout is the result
 async fn health() -> i32 {
     let runtime = paths::runtime_dir();
@@ -1011,8 +1012,10 @@ async fn service_status(
 ///   (or one this build cannot talk to: no version), `notRunning` with no status, and `notAnswering`
 ///   when it stopped answering during the check ([`healthy`] sets that one);
 /// - `bridges`: each Chrome profile's `bridgeUpdate` by its folder, as [`bridge_updates`];
-/// - `mcp`: each agent process the service has heard from, `{state, version, pid, started}`, `current`
-///   on the installed build, else `stale` (`version` null: a build before 0.6.15, which does not say).
+/// - `mcp`: each agent process the service has heard from, `{state, version, pid, started, client}`,
+///   `current` on the installed build, else `stale` (`version` null: a build before 0.6.15, which does
+///   not say). `client` is its client app `{name, version}`, or null. A `stale` one also has `moves`,
+///   as [`moves`] says.
 fn pieces(status: Option<&Value>, installed: &str) -> Value {
     let Some(status) = status else {
         return json!({ "service": { "state": "notRunning" }, "bridges": {}, "mcp": [] });
@@ -1026,7 +1029,14 @@ fn pieces(status: Option<&Value>, installed: &str) -> Value {
         .flatten()
         .map(|p| {
             let v = p.get("version").and_then(Value::as_str);
-            json!({ "state": on(v), "version": v, "pid": p.get("pid"), "started": p.get("started") })
+            let client = p.get("client").cloned().unwrap_or(Value::Null);
+            let mut row = json!({
+                "state": on(v), "version": v, "pid": p.get("pid"), "started": p.get("started"), "client": client,
+            });
+            if row["state"] == "stale" {
+                row["moves"] = json!(moves(p, installed));
+            }
+            row
         })
         .collect();
     json!({
@@ -1041,7 +1051,24 @@ fn pieces(status: Option<&Value>, installed: &str) -> Value {
     })
 }
 
-/// The sentence `reason` gains when agent processes run another build than `installed`, if any do.
+/// How an agent process of the service's `status` on another build than `installed` gets to it:
+/// - `switching`: its front speaks a protocol the installed back serves, and no switch to `installed`
+///   failed, so it switches by itself at its first idle moment once the service runs `installed`;
+/// - `restart`: it says it has no front (a build before 0.6.17), its front is one the installed back no
+///   longer serves, or its switch to `installed` failed: its client must restart it once;
+/// - `unknown`: the service does not list `front` at all (a service before 0.6.17, as during a rollback
+///   or a handover held back). A missing field is never read as needing a restart.
+fn moves(p: &Value, installed: &str) -> &'static str {
+    let Some(front) = p.get("front") else {
+        return "unknown";
+    };
+    let switch = &p["switch"];
+    let failed = switch["to"].as_str() == Some(installed) && switch["failed"].as_bool() == Some(true);
+    if paths::front_protocol_ok(&front["protocol"]) && !failed { "switching" } else { "restart" }
+}
+
+/// The sentence `reason` gains when agent processes run another build than `installed`, if any do: how
+/// many, on which builds, then which switch by themselves and which need their client restarted.
 fn older_agents(pieces: &Value, installed: &str) -> Option<String> {
     let stale: Vec<&Value> = pieces["mcp"].as_array()?.iter().filter(|p| p["state"] == "stale").collect();
     if stale.is_empty() {
@@ -1051,14 +1078,38 @@ fn older_agents(pieces: &Value, installed: &str) -> Option<String> {
         stale.iter().map(|p| p["version"].as_str().unwrap_or("a build before 0.6.15")).collect();
     builds.sort_unstable();
     builds.dedup();
-    let (count, them) = match stale.len() {
-        1 => ("1 agent connection runs".to_owned(), "it moves"),
-        n => (format!("{n} agent connections run"), "each moves"),
+    let count = match stale.len() {
+        1 => "1 agent connection runs".to_owned(),
+        n => format!("{n} agent connections run"),
     };
-    Some(format!(
-        "{count} {}, not the installed {installed}: {them} on when its client restarts it.",
-        builds.join(", ")
-    ))
+    let mut said = format!("{count} {}, not the installed {installed}.", builds.join(", "));
+    for (mark, heading) in [
+        ("switching", "Switches to it by itself"),
+        ("restart", "Needs its client restarted once"),
+        ("unknown", "Switches by itself or needs its client restarted (the running service does not say)"),
+    ] {
+        let named: Vec<String> =
+            stale.iter().filter(|p| p["moves"] == mark).map(|p| agent_named(p)).collect();
+        if !named.is_empty() {
+            let _ = write!(said, " {heading}: {}.", named.join(", "));
+        }
+    }
+    Some(said)
+}
+
+/// An agent process as [`older_agents`] names it: its client app and that app's version where it said
+/// them, else "an agent", then its pid where it said one.
+fn agent_named(p: &Value) -> String {
+    let app = &p["client"];
+    let mut named = match (app["name"].as_str(), app["version"].as_str()) {
+        (Some(name), Some(version)) => format!("{name} {version}"),
+        (Some(name), None) => name.to_owned(),
+        _ => "an agent".to_owned(),
+    };
+    if let Some(pid) = p["pid"].as_u64() {
+        let _ = write!(named, " (pid {pid})");
+    }
+    named
 }
 
 /// Each profile's `bridgeUpdate` in a status, by its folder: the usual profile's under `profile` (its
@@ -1223,9 +1274,9 @@ mod tests {
             "version": "0.7.0", "pid": 7, "started": 1_000, "profile": "P",
             "bridgeUpdate": { "state": "current", "code": "0.7.0" },
             "mcp": [
-                { "version": "0.7.0", "pid": 11, "started": 900, "lastSeenMs": 3 },
-                { "version": "0.6.9", "pid": 12, "started": 800, "lastSeenMs": 4 },
-                { "version": null, "pid": null, "started": null, "lastSeenMs": 5 },
+                { "version": "0.7.0", "pid": 11, "started": 900, "lastSeenMs": 3, "client": null, "front": null, "switch": null },
+                { "version": "0.6.9", "pid": 12, "started": 800, "lastSeenMs": 4, "client": null, "front": null, "switch": null },
+                { "version": null, "pid": null, "started": null, "lastSeenMs": 5, "client": null, "front": null, "switch": null },
             ],
         });
         let fake = Fake { status: Some(running), ..Fake::running("") };
@@ -1237,21 +1288,76 @@ mod tests {
                 "service": { "state": "current", "version": "0.7.0", "pid": 7, "started": 1_000 },
                 "bridges": { "P": { "state": "current", "code": "0.7.0" } },
                 "mcp": [
-                    { "state": "current", "version": "0.7.0", "pid": 11, "started": 900 },
-                    { "state": "stale", "version": "0.6.9", "pid": 12, "started": 800 },
-                    { "state": "stale", "version": null, "pid": null, "started": null },
+                    { "state": "current", "version": "0.7.0", "pid": 11, "started": 900, "client": null },
+                    { "state": "stale", "version": "0.6.9", "pid": 12, "started": 800, "client": null, "moves": "restart" },
+                    { "state": "stale", "version": null, "pid": null, "started": null, "client": null, "moves": "restart" },
                 ],
             })
         );
         assert_eq!(
             answer["reason"],
             "The browser service and every connected bridge run 0.7.0. 2 agent connections run 0.6.9, a build \
-             before 0.6.15, not the installed 0.7.0: each moves on when its client restarts it."
+             before 0.6.15, not the installed 0.7.0. Needs its client restarted once: an agent (pid 12), an agent."
         );
-        let one = json!({ "version": "0.7.0", "mcp": [{ "version": "0.6.9" }] });
+        let one = json!({ "version": "0.7.0", "mcp": [{ "version": "0.6.9", "front": null }] });
         let fake = Fake { status: Some(one), ..Fake::running("") };
         let reason = health_of(&fake)["reason"].as_str().unwrap().to_owned();
-        assert!(reason.ends_with("1 agent connection runs 0.6.9, not the installed 0.7.0: it moves on when its client restarts it."), "{reason}");
+        assert!(
+            reason.ends_with("1 agent connection runs 0.6.9, not the installed 0.7.0. Needs its client restarted once: an agent."),
+            "{reason}"
+        );
+    }
+
+    /// Each agent process on another build is marked by how it gets to the installed one, and named by
+    /// its client app: one whose front the installed back serves switches by itself; one with no front,
+    /// a front too old, or a failed switch to this build needs a restart; one a service before 0.6.17
+    /// lists (no `front` at all) is unknown, never read as needing a restart. None changes the state.
+    #[test]
+    fn health_says_which_agent_processes_switch_by_themselves() {
+        let front = json!({ "protocol": paths::FRONT_PROTOCOL, "version": "0.6.17" });
+        let too_old = json!({ "protocol": paths::MIN_FRONT_PROTOCOL - 1, "version": "0.6.17" });
+        let claude = json!({ "name": "claude-code", "version": "2.1.348" });
+        let running = json!({
+            "version": "0.7.0", "profile": "P",
+            "bridgeUpdate": { "state": "current", "code": "0.7.0" },
+            "mcp": [
+                { "version": "0.7.0", "pid": 10, "client": claude, "front": front, "switch": null },
+                { "version": "0.6.17", "pid": 11, "client": claude, "front": front, "switch": null },
+                // A switch to an earlier install failed; this build is still tried.
+                { "version": "0.6.17", "pid": 12, "client": { "name": "codex", "version": null }, "front": front,
+                  "switch": { "to": "0.6.18", "failed": true, "reason": "init" } },
+                { "version": "0.6.17", "pid": 13, "client": claude, "front": front,
+                  "switch": { "to": "0.7.0", "failed": true, "reason": "tool-missing" } },
+                { "version": "0.6.17", "pid": 14, "client": null, "front": too_old, "switch": null },
+                { "version": "0.6.16", "pid": 15, "client": { "name": "codex", "version": "0.9" }, "front": null, "switch": null },
+                { "version": null, "pid": 16 },
+            ],
+        });
+        let fake = Fake { status: Some(running), ..Fake::running("") };
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current", "{answer}");
+        let marks: Vec<Value> =
+            answer["pieces"]["mcp"].as_array().unwrap().iter().map(|p| p["moves"].clone()).collect();
+        // The current process has no mark. The last stands for one listed by an older service.
+        let want = [
+            Value::Null,
+            json!("switching"),
+            json!("switching"),
+            json!("restart"),
+            json!("restart"),
+            json!("restart"),
+            json!("unknown"),
+        ];
+        assert_eq!(marks, want, "{answer}");
+        assert_eq!(answer["pieces"]["mcp"][1]["client"], claude);
+        assert_eq!(
+            answer["reason"],
+            "The browser service and every connected bridge run 0.7.0. 6 agent connections run 0.6.16, 0.6.17, \
+             a build before 0.6.15, not the installed 0.7.0. Switches to it by itself: claude-code 2.1.348 (pid 11), \
+             codex (pid 12). Needs its client restarted once: claude-code 2.1.348 (pid 13), an agent (pid 14), \
+             codex 0.9 (pid 15). Switches by itself or needs its client restarted (the running service does not \
+             say): an agent (pid 16)."
+        );
     }
 
     /// Just after the service's start, the answer waits until every agent process has checked in.
