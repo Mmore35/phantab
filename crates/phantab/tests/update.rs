@@ -705,6 +705,48 @@ fn health_passes_when_the_service_runs_the_installed_build() {
     assert_eq!(said["pieces"]["mcp"], json!([]), "no agent process here: {said}");
 }
 
+/// `--health` names each agent process on another build by the client app its heartbeat named, and says
+/// one with no front needs its client restarted, without failing (THREAT-MODEL SR-98). The heartbeats
+/// are sent as a chat's `phantab mcp` sends them; the client id is never shown.
+#[test]
+fn health_names_an_older_agent_process_by_its_client_app() {
+    let s = Setup::new();
+    let text = std::fs::read_to_string(s.rt.path().join("registration-v2.json")).unwrap();
+    std::fs::write(
+        s.rt.path().join("registration-v2.json"),
+        text.replace("\"0.1.0\"", &format!("\"{}\"", env!("CARGO_PKG_VERSION"))),
+    )
+    .unwrap();
+    let service = s.rt.serve();
+    let beat = json!({
+        "version": "0.6.15", "pid": 4242, "started": 1_700,
+        "client": { "name": "claude-code", "version": "2.1.348" }, "front": null, "switch": null,
+    });
+    assert_eq!(
+        service.rpc("heartbeat", &beat, "session:secret-chat")["result"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    // One from before 0.6.15 sends nothing.
+    service.rpc("heartbeat", &json!({}), "session:secret-older");
+    let out = s.update_command(&["--health"], &s.path()).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(said["state"], "current", "{said}");
+    let reason = said["reason"].as_str().unwrap();
+    assert!(
+        reason.ends_with(&format!(
+            "2 agent connections run 0.6.15, a build before 0.6.15, not the installed {}. Needs its client \
+             restarted once: claude-code 2.1.348 (pid 4242), an agent.",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{reason}"
+    );
+    let mcp = said["pieces"]["mcp"].as_array().unwrap();
+    assert_eq!(mcp[0]["client"], json!({ "name": "claude-code", "version": "2.1.348" }), "{said}");
+    assert_eq!((&mcp[0]["moves"], &mcp[1]["moves"]), (&json!("restart"), &json!("restart")), "{said}");
+    assert!(!out.stdout.windows(6).any(|w| w == b"secret"), "{said}");
+}
+
 #[test]
 fn an_unknown_argument_is_a_usage_error() {
     let s = Setup::new();
