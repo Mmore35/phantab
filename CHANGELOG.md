@@ -3,6 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- The Chrome lanes' test Chrome is replaced when it hangs at its first window, which a fresh headless
+  Chrome on the macOS runner did about once in 800 launches, failing a case with "did not answer attach
+  in 15 s" [130].
+
 ## 0.6.16 (2026-12-16)
 
 ### Added
