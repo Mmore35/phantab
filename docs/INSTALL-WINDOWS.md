@@ -235,7 +235,9 @@ per repository and platform in `updates/blocked.json`. They report the same bloc
 or launching it again. This does not count toward the three failures. A different digest gets a
 fresh attempt. After resolving the restriction, run `phantab update --min-age 48h --retry-blocked`.
 This retries once with all age and verification checks intact. The updater cannot detect policy
-changes automatically. It never bypasses OS policy.
+changes automatically. It never bypasses OS policy. A blocked or quarantined build still lets
+the service finish a previous handover to the installed version. When that handover completes or
+is deferred, its result appears under `handover` alongside the original block or quarantine.
 
 **On a schedule.** It does nothing while you are up to date, so any scheduler can run it, for instance
 Task Scheduler, once a day, set up from PowerShell:

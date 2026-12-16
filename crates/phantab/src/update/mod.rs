@@ -373,7 +373,8 @@ fn launch_error(program: &Path, e: std::io::Error) -> anyhow::Error {
 /// Runs `program install <flags>`, its output going to our stderr (the log), never our stdout.
 fn run_install(program: &Path, flags: &[String]) -> Result<()> {
     #[cfg(feature = "test-seams")]
-    if std::env::var_os("PHANTAB_TEST_DENY_UPDATE").is_some()
+    if let Ok(deny) = std::env::var("PHANTAB_TEST_DENY_UPDATE")
+        && (deny == "1" || flags.windows(2).any(|pair| pair[0] == "--server-name" && pair[1] == deny))
         && program.components().any(|part| part.as_os_str() == "unpacked")
     {
         return Err(launch_error(program, std::io::ErrorKind::PermissionDenied.into()));
@@ -623,6 +624,15 @@ async fn checked_update(
     )
     .await?;
     if options.is_some() {
+        // A blocked or quarantined candidate may persist for weeks. Give the service a
+        // chance to finish a previous handover without hiding the candidate's outcome.
+        if answer["code"] == "execution_blocked" || answer["state"] == "skipped" {
+            let mut handover = resume(service, &installed, Some(newest), None).await;
+            if handover["state"] != "current" {
+                handover["code"] = json!(outcome(&handover));
+                answer["handover"] = handover;
+            }
+        }
         answer["latest"] = json!(newest);
         answer["selected"] = json!(tag);
     }
@@ -1091,6 +1101,16 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_launch_denials_are_distinct_from_missing_files() {
+        let launch = |code| launch_error(Path::new("phantab.exe"), std::io::Error::from_raw_os_error(code));
+        for code in [5, 577, 1260] {
+            assert!(launch(code).is::<Denied>(), "Windows error {code}");
+        }
+        assert!(!launch(2).is::<Denied>());
+    }
 
     #[test]
     fn age_wait_still_completes_or_defers_handover() {

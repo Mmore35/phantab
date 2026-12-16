@@ -815,6 +815,7 @@ fn remembered_block_stops_before_download_until_explicit_retry() {
     s.api("page-1", &json!([row]), false);
     s.api("id-42", &row, false);
     let dir = s.rt.path().join("updates");
+    let mut old = s.rt.serve();
     let out = s
         .update_command(&["--min-age", "48h"], &s.path())
         .env("PHANTAB_TEST_DENY_UPDATE", "1")
@@ -824,19 +825,80 @@ fn remembered_block_stops_before_download_until_explicit_retry() {
     assert_eq!(status, 1);
     assert_eq!(first["code"], "execution_blocked", "{first}");
     assert_eq!(first["firstOccurrence"], true);
+    assert_eq!(first["handover"]["to"], "0.1.0");
+    assert!(old.wait_exit(Duration::from_secs(15)).is_some());
     assert_eq!(s.installed_version(), "0.1.0");
     assert!(!dir.join("transaction.json").exists());
     assert!(!dir.join("failures.json").exists());
+    let mut stale = s.rt.serve();
     let calls = s.gh_calls().len();
     let (v, exit) = s.aged();
     assert_eq!(exit, 1);
     assert_eq!(v["code"], "execution_blocked");
     assert_eq!(v["firstOccurrence"], false);
+    assert_eq!(v["handover"]["to"], "0.1.0");
+    assert!(stale.wait_exit(Duration::from_secs(15)).is_some());
     assert_eq!(s.gh_calls().len(), calls + 1);
     assert_eq!(s.installs(), Vec::<Install>::new());
     let out = s.update_command(&["--retry-blocked", "--min-age", "48h"], &s.path()).output().unwrap();
     assert_eq!(answer(&out).0["code"], "installed");
     assert_eq!(s.installed_version(), "0.2.0");
+}
+
+#[test]
+fn second_launch_denied_restores_both_clients_before_remembering_the_block() {
+    let s = Setup::new();
+    let trial = s.add_client("trial");
+    let row = s.candidate(TAG, "2026-12-10T00:00:00Z");
+    s.api("page-1", &json!([row]), false);
+    s.api("id-42", &row, false);
+    let out = s
+        .update_command(&["--min-age", "48h"], &s.path())
+        .env("PHANTAB_TEST_DENY_UPDATE", "trial")
+        .output()
+        .unwrap();
+    let (v, status) = answer(&out);
+    assert_eq!(status, 1);
+    assert_eq!(v["code"], "execution_blocked", "{v}");
+    assert_eq!(v["firstOccurrence"], true);
+    assert_eq!(
+        s.installs(),
+        [
+            ("bundle".to_owned(), s.flags_for("phantab", &s.claude)),
+            ("rollback".to_owned(), s.flags_for("phantab", &s.claude)),
+            ("rollback".to_owned(), s.flags_for("trial", &trial)),
+        ]
+    );
+    assert_eq!(s.installed_version(), "0.1.0");
+    assert_eq!(s.journal(), None);
+    assert_eq!(s.failures(), json!({}));
+    assert_eq!(s.aged().0["firstOccurrence"], false);
+    assert_eq!(s.installs().len(), 3);
+}
+
+#[test]
+fn failed_recovery_takes_priority_over_a_denied_second_launch() {
+    let s = Setup::new();
+    s.add_client("trial");
+    s.control(&json!({"version":"0.2.0"}), &json!({"version":"0.1.0","fail":true}));
+    let row = s.candidate(TAG, "2026-12-10T00:00:00Z");
+    s.api("page-1", &json!([row]), false);
+    s.api("id-42", &row, false);
+    let out = s
+        .update_command(&["--min-age", "48h"], &s.path())
+        .env("PHANTAB_TEST_DENY_UPDATE", "trial")
+        .output()
+        .unwrap();
+    let calls = s.gh_calls();
+    for (v, exit) in [answer(&out), s.aged()] {
+        assert_eq!(exit, 1);
+        assert_eq!(v["code"], "recovery_required", "{v}");
+        assert!(v["reason"].as_str().unwrap().contains("transaction.json"));
+    }
+    assert!(s.journal().is_some());
+    assert!(!s.rt.path().join("updates/blocked.json").exists());
+    assert_eq!(s.gh_calls(), calls);
+    assert_eq!(s.installs().len(), 3);
 }
 
 #[test]
@@ -899,4 +961,22 @@ fn december_releases_pick_0611_and_ignore_an_unrelated_upload() {
     let downloads: Vec<_> = s.gh_calls().into_iter().filter(|a| a[0] == "release").collect();
     assert_eq!(downloads.len(), 1);
     assert_eq!(downloads[0][2], "v0.6.11");
+}
+
+#[test]
+fn quarantine_still_retries_an_earlier_handover() {
+    let s = Setup::new();
+    let mut stale = s.rt.serve();
+    let row = s.candidate(TAG, "2026-12-10T00:00:00Z");
+    s.api("page-1", &json!([row]), false);
+    let dir = s.rt.path().join("updates");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("failures.json"), json!({ TAG: 3 }).to_string()).unwrap();
+    let (v, exit) = s.aged();
+    assert_eq!(exit, 0);
+    assert_eq!(v["code"], "quarantined");
+    assert_eq!(v["handover"]["to"], "0.1.0");
+    assert!(stale.wait_exit(Duration::from_secs(15)).is_some());
+    assert_eq!(s.gh_calls().len(), 1);
+    assert_eq!(s.installs(), [] as [Install; 0]);
 }
