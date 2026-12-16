@@ -16,7 +16,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   as a small front that starts the MCP server proper as a back from the installed binary, warms a new
   back up beside the old one when an install changes the build, and moves the chat at an instant with
   no call in flight. A switch that fails keeps the chat on its build and says why in `phantab update
-  --health`. A chat opened before this release needs its agent restarted once [132].
+  --health`. A chat opened before this release needs its agent restarted once [133].
 
 ## 0.6.16 (2026-12-16)
 
