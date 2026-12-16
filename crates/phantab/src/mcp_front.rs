@@ -49,6 +49,9 @@ const LIST_CHANGED: &[u8] = br#"{"jsonrpc":"2.0","method":"notifications/tools/l
 pub(crate) const UNKNOWN_OUTCOME: &str =
     "phantab restarted; the outcome of this call is unknown — check the page before repeating it";
 
+/// The answer to each call the client sent while no back could take it, when the front gives up.
+pub(crate) const NOT_RUN: &str = "phantab stopped after restarting too often; this call did not run";
+
 /// JSON-RPC's own error codes.
 const METHOD_NOT_FOUND: i64 = -32_601;
 const INVALID_REQUEST: i64 = -32_600;
@@ -165,7 +168,10 @@ pub(crate) struct Front {
     /// Each call the front made, by its id.
     calls: HashMap<String, Call>,
     switch: Option<Switch>,
-    /// The client's lines held while the chat moves to a new back.
+    /// A back started after the last one died whose `initialize` answer is not checked yet, and by
+    /// when it must come: the client's lines wait for it, so none reaches a back that may not serve.
+    restarting: Option<(u64, Instant)>,
+    /// The client's lines held while the chat moves to a new back, or a restarted one is checked.
     held: VecDeque<Vec<u8>>,
     restarts: VecDeque<Instant>,
     /// From the client's EOF or a stop signal on: no back is started again, and the front exits once
@@ -189,6 +195,7 @@ impl Front {
             asks: HashMap::new(),
             calls: HashMap::new(),
             switch: None,
+            restarting: None,
             held: VecDeque::new(),
             restarts: VecDeque::new(),
             closing: false,
@@ -198,11 +205,16 @@ impl Front {
 
     /// When [`Front::tick`] is next due.
     pub(crate) fn due(&self) -> Option<Instant> {
-        self.switch.as_ref().and_then(|s| s.by)
+        let restart = self.restarting.map(|r| r.1);
+        match (self.switch.as_ref().and_then(|s| s.by), restart) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn holding(&self) -> bool {
-        self.switch.as_ref().is_some_and(|s| matches!(s.stage, Stage::Carry | Stage::Adopt))
+        self.restarting.is_some()
+            || self.switch.as_ref().is_some_and(|s| matches!(s.stage, Stage::Carry | Stage::Adopt))
     }
 
     fn call(&mut self, back: u64, method: &str, params: Option<Value>, why: Call, out: &mut Vec<Act>) {
@@ -259,6 +271,11 @@ impl Front {
             (Some(_), Some(id)) if id.as_str().is_some_and(|s| s.starts_with(FRONT_ID)) => {
                 Self::refuse(&id, INVALID_REQUEST, "This request id is reserved.", out);
             }
+            (Some(_), Some(id)) if !id.is_string() && !id.is_i64() => {
+                // rmcp reads an id such as 1.0 as the integer 1 and answers so, which the front would
+                // not match to the call: only the ids both read alike pass.
+                Self::refuse(&id, INVALID_REQUEST, "A request id must be a string or an integer.", out);
+            }
             (Some(m), id) => {
                 if m == "initialize" {
                     self.init =
@@ -269,12 +286,16 @@ impl Front {
                 }
                 let cancel = m == "notifications/cancelled";
                 let back = if cancel {
+                    let named = serde_json::from_slice::<Value>(&line)
+                        .map(|v| v["params"]["requestId"].clone())
+                        .unwrap_or_default();
+                    if named.as_str().is_some_and(|s| s.starts_with(FRONT_ID)) {
+                        // The front's own calls are not the client's to cancel (SR-100).
+                        return;
+                    }
                     // A cancelled call gets no answer, so it is no longer in flight: a switch waiting
                     // for an idle instant must not wait on it.
-                    serde_json::from_slice::<Value>(&line)
-                        .ok()
-                        .and_then(|v| self.routes.remove(&v["params"]["requestId"].to_string()).map(|r| r.0))
-                        .unwrap_or(to)
+                    self.routes.remove(&named.to_string()).map_or(to, |r| r.0)
                 } else {
                     to
                 };
@@ -287,7 +308,11 @@ impl Front {
                 }
             }
             (None, Some(id)) => {
-                // The client's answer to a back's call goes to that back.
+                // The client's answer to a back's call goes to that back; the front calls the client
+                // never, so an answer that names one of its ids goes nowhere (SR-100).
+                if id.as_str().is_some_and(|s| s.starts_with(FRONT_ID)) {
+                    return;
+                }
                 let back = self.asks.remove(&id.to_string()).unwrap_or(to);
                 out.push(Act::Back(back, line));
             }
@@ -359,7 +384,12 @@ impl Front {
 
     /// The back asked to switch to `to`, the installed build.
     fn begin(&mut self, to: &str, now: Instant, out: &mut Vec<Act>) {
-        if self.switch.is_some() || self.closing || !self.initialized || self.served.is_none() {
+        if self.switch.is_some()
+            || self.restarting.is_some()
+            || self.closing
+            || !self.initialized
+            || self.served.is_none()
+        {
             return;
         }
         let Some(init) = self.init.clone() else { return };
@@ -391,11 +421,17 @@ impl Front {
                 result["protocolVersion"] == s.protocol && result["serverInfo"]["name"] == s.name
             });
             if !ok || !alike {
-                // It will not serve this client: end it, which starts the next (or ends the front).
+                // It will not serve this client: end it, which starts the next (or ends the front). The
+                // client's lines wait on for that one.
+                self.restarting = Some((n, now + RESTARTS_OVER));
                 out.push(Act::Retire(n));
-            } else if self.initialized {
+                return;
+            }
+            self.restarting = None;
+            if self.initialized {
                 out.push(Act::Client(LIST_CHANGED.to_vec()));
             }
+            self.release(now, out);
             return;
         }
         let Some(s) = self.switch.as_mut() else { return };
@@ -530,6 +566,14 @@ impl Front {
     /// A deadline may have passed.
     pub(crate) fn tick(&mut self, now: Instant) -> Vec<Act> {
         let mut out = Vec::new();
+        if let Some((n, by)) = self.restarting
+            && now >= by
+        {
+            // A restarted back that does not answer in time is ended, as one that answers wrongly; its
+            // end starts the next. Once: the client's lines wait on for that one.
+            self.restarting = Some((n, now + RESTARTS_OVER));
+            out.push(Act::Retire(n));
+        }
         if let Some(s) = &self.switch
             && s.by.is_some_and(|by| now >= by)
         {
@@ -580,6 +624,7 @@ impl Front {
             out.push(Act::Retire(s.back));
             self.drop_switch_calls();
         }
+        self.restarting = None;
         if self.closing {
             self.held.clear();
             return;
@@ -592,6 +637,12 @@ impl Front {
             for b in &self.live {
                 out.push(Act::Retire(*b));
             }
+            // What the client sent since the last back died never reached one: it did not run.
+            for held in std::mem::take(&mut self.held) {
+                if let Some(Head { id: Some(id), method: Some(_) }) = head(&without_bom(held)) {
+                    Self::refuse(&id, INTERNAL_ERROR, NOT_RUN, out);
+                }
+            }
             out.push(Act::Exit(1));
             return;
         }
@@ -602,6 +653,7 @@ impl Front {
         self.current = back;
         out.push(Act::Spawn(back));
         if let Some(init) = self.init.clone() {
+            self.restarting = Some((back, now + WARM_UP_WITHIN));
             self.call(back, "initialize", Some(init), Call::Restart(back), out);
             if self.initialized {
                 Self::notify(back, "notifications/initialized", None, out);
@@ -1100,6 +1152,22 @@ mod tests {
         // A line with one is routed as the same line without it.
         let list = json!({ "jsonrpc": "2.0", "id": 6, "method": "tools/list" });
         assert_eq!(f.client_line(bom(&list), now), vec![Act::Back(0, line(&list))]);
+        // Nor do its ids cross in a cancel or an answer.
+        let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": taken } });
+        assert_eq!(f.client_line(line(&cancel), now), Vec::<Act>::new());
+        assert_eq!(f.client_line(answer(&taken, &json!({})), now), Vec::<Act>::new());
+        // An id rmcp would read otherwise than the front is refused.
+        for odd in [json!(1.0), json!(1e2), json!(u64::MAX), json!(true), json!({})] {
+            let acts =
+                f.client_line(line(&json!({ "jsonrpc": "2.0", "id": odd, "method": "tools/list" })), now);
+            assert_eq!(
+                parsed(&acts),
+                vec![(
+                    "client".to_owned(),
+                    json!({ "jsonrpc": "2.0", "id": odd, "error": { "code": INVALID_REQUEST, "message": "A request id must be a string or an integer." } })
+                )]
+            );
+        }
         // A line the front cannot read as one JSON object reaches no back.
         for bad in
             [b"not json".to_vec(), line(&json!([{ "jsonrpc": "2.0", "id": 3, "method": "phantab/adopt" }]))]
@@ -1223,6 +1291,52 @@ mod tests {
         );
         assert_eq!(f.back_line(0, ask, now)[0], Act::Spawn(2));
         assert_eq!(f.back_line(0, answer(&carry, &json!({})), now), Vec::<Act>::new());
+    }
+
+    #[test]
+    fn the_client_waits_for_a_restarted_back_to_be_checked() {
+        let now = Instant::now();
+        let mut f = started(now);
+        let acts = f.back_gone(0, true, now);
+        let id = front_id(&acts, 1, "initialize");
+        let call = line(&json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call" }));
+        assert_eq!(f.client_line(call.clone(), now), Vec::<Act>::new());
+        // One that says otherwise is ended, and the call waits for the next.
+        let other = json!({ "protocolVersion": "2024-11-05", "serverInfo": { "name": "phantab", "version": "1.0.0" } });
+        assert_eq!(f.back_line(1, answer(&id, &other), now), vec![Act::Retire(1)]);
+        let acts = f.back_gone(1, true, now);
+        assert!(!acts.contains(&Act::Back(2, call.clone())), "{acts:?}");
+        let id = front_id(&acts, 2, "initialize");
+        assert_eq!(
+            f.back_line(2, answer(&id, &served("1.0.0")), now),
+            vec![Act::Client(LIST_CHANGED.to_vec()), Act::Back(2, call)]
+        );
+        // One that does not answer in time is ended once.
+        let mut f = started(now);
+        f.back_gone(0, true, now);
+        assert_eq!(f.due(), Some(now + WARM_UP_WITHIN));
+        assert_eq!(f.tick(now + WARM_UP_WITHIN), vec![Act::Retire(1)]);
+        assert_eq!(f.tick(now + WARM_UP_WITHIN), Vec::<Act>::new());
+        assert_eq!(f.back_gone(1, true, now)[0], Act::Spawn(2));
+        // A front that gives up answers what never ran.
+        let mut f = started(now);
+        f.back_gone(0, true, now);
+        let call = line(&json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call" }));
+        let note = line(&json!({ "jsonrpc": "2.0", "method": "notifications/message" }));
+        f.client_line(call, now);
+        f.client_line(note, now);
+        f.back_gone(1, true, now);
+        f.back_gone(2, true, now);
+        assert_eq!(
+            parsed(&f.back_gone(3, true, now)),
+            vec![
+                (
+                    "client".to_owned(),
+                    json!({ "jsonrpc": "2.0", "id": 9, "error": { "code": INTERNAL_ERROR, "message": NOT_RUN } })
+                ),
+                ("exit1".to_owned(), Value::Null),
+            ]
+        );
     }
 
     #[test]

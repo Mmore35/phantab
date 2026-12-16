@@ -1976,8 +1976,10 @@ they apply; these are its own.
   - **What the front reads.** Each line's `id` and `method` only; it passes every body on as it came
     and logs nothing of a page. Its own methods (`phantab/*`, `notifications/phantab/*`) and its own
     request ids (which begin with a NUL) never cross from the client to a back or from a back to the
-    client: the client's are refused (`Method not found`, `This request id is reserved.`), and only the
-    current back may ask for a switch or call the client. It drops a leading byte-order mark, as the
+    client: the client's are refused (`Method not found`, `This request id is reserved.`), a cancel or
+    answer of the client's that names one of the front's ids is dropped, and only the current back may
+    ask for a switch or call the client. A client request id must be a string or an integer, the ids
+    rmcp reads as the front does; any other is refused (`Invalid Request`), so no answer goes astray. It drops a leading byte-order mark, as the
     back does, and refuses any line it cannot read as one JSON object (`Parse error`, id null) without
     passing it on, so no line reads one way to the front and another to the back.
   - **When a back asks to switch.** Only when the installed build differs from its own, the running
@@ -1994,15 +1996,16 @@ they apply; these are its own.
     them. The map only names pages: the service still answers only the client id's own (SR-26), and the
     new back runs under the same client id, so a forged map reaches no page the chat could not.
   - **Faults.** A back that dies has each call in flight to it answered as an error whose outcome is
-    unknown, never as done; the front restarts it at most 3 times in 10 minutes, then exits. A restarted
-    back must give the protocol and server name the client was told, or it is ended in turn; one that
-    does tells the client to list the tools again. The front
+    unknown, never as done; the front restarts it at most 3 times in 10 minutes, then exits, answering
+    each call that waited as not run. The client's lines wait until a restarted back has given, within
+    10 s, the protocol and server name the client was told; one that does not is ended in turn, and one
+    that does gets the lines and tells the client to list the tools again. The front
     ends with its client's stdin and gives its backs 5 s to end before they are killed.
   - **Left over.** Whoever can write the installed binary chooses what the next back runs, as they
     choose what the next chat runs (R1).
   *L1: `mcp_front.rs` (routing, warm-up faults, reserved methods and ids, the flip waits for the call
   in flight, a cancelled call and the idle deadline, byte-order marks and unreadable lines, late
-  answers, restarts checked against the client's `initialize`), `mcp.rs` (switch gating, carry and adopt). L3: `tests/switch.rs` (a chat follows
+  answers, odd ids, restarts checked against the client's `initialize` before any line reaches them), `mcp.rs` (switch gating, carry and adopt). L3: `tests/switch.rs` (a chat follows
   each install and a rollback, a failed switch keeps the chat and says why, a back ends with its front,
   a back needs a front, a build not installed serves alone).*
 
