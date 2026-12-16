@@ -1033,6 +1033,57 @@ async fn mouse_click_sends_move_press_release() {
     rig.page.mouse_click(1.0, 1.0).await.unwrap();
 }
 
+// Chrome may answer a release before its press (they can go to different renderers): the button still
+// ends up released, so the next click is not refused with "'left' is already pressed.".
+#[tokio::test]
+async fn a_click_whose_release_answers_first_leaves_the_button_up() {
+    let rig = Rig::new(handler(|_, m, p| {
+        (m == "Input.dispatchMouseEvent" && p["type"] == "mousePressed")
+            .then(|| Reply::Later(Duration::from_millis(50), json!({})))
+    }))
+    .await;
+    rig.page.mouse_click(10.0, 20.0).await.unwrap();
+    rig.page.mouse_click(11.0, 21.0).await.unwrap();
+    rig.page.mouse_press_release().await.unwrap();
+    let (_, mv) = rig.mock.last("Input.dispatchMouseEvent").unwrap();
+    assert_eq!(mv["type"], "mouseReleased");
+    assert_eq!(mv["buttons"], 0);
+    assert_eq!(rig.page.inner.mouse.lock().pending_len(), 0);
+}
+
+// A mouse command dropped before its answer (its caller timed out) still settles, so the changes staged
+// after it land instead of piling up behind it.
+#[tokio::test]
+async fn a_mouse_command_dropped_before_its_answer_holds_nothing_back() {
+    let hang = AtomicBool::new(true);
+    let rig = Rig::new(handler(move |_, m, p| {
+        (m == "Input.dispatchMouseEvent" && p["type"] == "mouseMoved" && hang.swap(false, Ordering::SeqCst))
+            .then_some(Reply::Hang)
+    }))
+    .await;
+    assert!(timeout(Duration::from_millis(50), rig.page.mouse_move(3.0, 4.0)).await.is_err());
+    assert_eq!(rig.page.inner.mouse.lock().pending_len(), 0);
+    rig.page.mouse_click(5.0, 6.0).await.unwrap();
+    rig.page.mouse_move(7.0, 8.0).await.unwrap();
+    assert_eq!(rig.page.inner.mouse.lock().pending_len(), 0);
+}
+
+// A click refused because the button is held stages no release it would never send.
+#[tokio::test]
+async fn a_refused_click_leaves_no_release_behind() {
+    let rig = Rig::new(handler(|_, _, _| None)).await;
+    rig.page.mouse_down(1.0, 1.0).await.unwrap();
+    let err = rig.page.mouse_click(2.0, 2.0).await.unwrap_err();
+    assert_eq!(err.to_string(), "'left' is already pressed.");
+    assert!(rig.page.mouse_press_release().await.is_err());
+    rig.page.mouse_move(3.0, 3.0).await.unwrap();
+    assert_eq!(rig.page.inner.mouse.lock().pending_len(), 0);
+    // The button is still recorded as held, so its release goes out.
+    rig.page.mouse_up(3.0, 3.0).await.unwrap();
+    let (_, up) = rig.mock.last("Input.dispatchMouseEvent").unwrap();
+    assert_eq!(up["type"], "mouseReleased");
+}
+
 #[tokio::test]
 async fn type_text_presses_layout_keys_and_inserts_the_rest() {
     let rig = Rig::new(handler(|_, _, _| None)).await;

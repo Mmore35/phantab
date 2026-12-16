@@ -168,11 +168,13 @@ nvm's or Homebrew's newer node first for the run.
   Permission denied`), and the Chrome lanes before it fail by the dozen, docs-only heads too. Before
   rerunning, stop any process whose path is the worktree's `target\debug\phantab.exe` (not the
   installed one under `%LOCALAPPDATA%\phantab`).
-- `cdp::real_chrome` failed once on the `ci` macOS runner with `Other("'left' is already pressed.")`
-  from `page.mouse_click` in its out-of-process-frame click retry (`crates/phantab-cdp/tests/chrome.rs`),
-  at a head whose only `phantab-cdp` change was `network_idle`'s limit. The same head passed a Mac's
-  full `--chrome --real-extension` run and `cargo test -p phantab-cdp --test chrome` five times out of
-  five. A PR that changes `crates/phantab-cdp` gets no ci rerun, so take it to a macOS run by hand.
+- `cdp::real_chrome` failed now and then on the `ci` macOS runner with `'left' is already pressed.` in
+  its clicks on out-of-process frames under a fractional transform (`crates/phantab-cdp/tests/chrome.rs`),
+  the click before it having passed. Chrome answered that click's release before its press, and the
+  mouse kept its changes in answer order, so the press landed last and the button stayed held. Kept
+  changes now land in staging order (`Mouse::settle`, `crates/phantab-cdp/src/input.rs`), and
+  `a_click_whose_release_answers_first_leaves_the_button_up` (`page/tests.rs`) answers the press late to
+  hold it there. A failure of that message is now a real one.
 - `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
   failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
   bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every

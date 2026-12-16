@@ -232,10 +232,16 @@ struct Change {
 /// Mouse state with puppeteer's transactions: each operation stages its change at once, so operations
 /// issued together (a click's move, press and release) build on each other, and the change is kept only
 /// if its command succeeds.
+///
+/// Kept changes land in the order they were staged, not the order their commands answer: Chrome may
+/// answer a release before its press (the two can go to different renderers, an out-of-process frame
+/// under a transform among them), and applying the press last would leave the button held, so every
+/// later click refused with "'left' is already pressed.".
 #[derive(Debug, Default)]
 pub(crate) struct Mouse {
     base: MouseState,
-    pending: Vec<(u64, Change)>,
+    /// Staged changes in staging order, each with its id and whether its command has succeeded.
+    pending: Vec<(u64, Change, bool)>,
     next: u64,
 }
 
@@ -243,9 +249,15 @@ pub(crate) struct Mouse {
 pub(crate) type Txn = u64;
 
 impl Mouse {
+    /// Staged changes not landed yet: a test's check that nothing is left behind.
+    #[cfg(test)]
+    pub(crate) fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
     fn state(&self) -> MouseState {
         let mut s = self.base;
-        for (_, c) in &self.pending {
+        for (_, c, _) in &self.pending {
             apply(&mut s, *c);
         }
         s
@@ -253,17 +265,22 @@ impl Mouse {
 
     fn stage(&mut self, change: Change) -> Txn {
         self.next += 1;
-        self.pending.push((self.next, change));
+        self.pending.push((self.next, change, false));
         self.next
     }
 
-    /// Keeps the change if the command succeeded, drops it otherwise.
+    /// Keeps the change if the command succeeded, drops it otherwise. A kept change waits for the ones
+    /// staged before it to settle, then lands on the base after them.
     pub(crate) fn settle(&mut self, txn: Txn, ok: bool) {
-        if let Some(i) = self.pending.iter().position(|(id, _)| *id == txn) {
-            let (_, change) = self.pending.remove(i);
-            if ok {
-                apply(&mut self.base, change);
-            }
+        let Some(i) = self.pending.iter().position(|(id, _, _)| *id == txn) else { return };
+        if ok {
+            self.pending[i].2 = true;
+        } else {
+            self.pending.remove(i);
+        }
+        let done = self.pending.iter().take_while(|(_, _, done)| *done).count();
+        for (_, change, _) in self.pending.drain(..done) {
+            apply(&mut self.base, change);
         }
     }
 
@@ -495,6 +512,40 @@ mod tests {
         }
         assert_eq!(m.state(), MouseState::default());
         assert_eq!(m.up(MouseButton::Left, 1, 0).unwrap_err().to_string(), "'left' is not pressed.");
+    }
+
+    #[test]
+    fn a_release_answered_before_its_press_still_releases() {
+        let mut m = Mouse::default();
+        let (t1, _) = m.move_to(5.0, 6.0, 0);
+        let (t2, _) = m.down(MouseButton::Left, 1, 0).unwrap();
+        let (t3, _) = m.up(MouseButton::Left, 1, 0).unwrap();
+        // Chrome answers the release, then the move, then the press.
+        m.settle(t3, true);
+        assert_eq!(m.state(), MouseState { x: 5.0, y: 6.0, buttons: 0 });
+        m.settle(t1, true);
+        m.settle(t2, true);
+        assert_eq!(m.state(), MouseState { x: 5.0, y: 6.0, buttons: 0 });
+        assert!(m.pending.is_empty());
+        assert!(m.down(MouseButton::Left, 1, 0).is_ok());
+    }
+
+    #[test]
+    fn a_failed_press_settled_after_its_release_leaves_the_release() {
+        let mut m = Mouse::default();
+        let (t1, _) = m.down(MouseButton::Left, 1, 0).unwrap();
+        let (t2, _) = m.up(MouseButton::Left, 1, 0).unwrap();
+        m.settle(t2, true);
+        m.settle(t1, false);
+        assert_eq!(m.state().buttons, 0);
+        assert!(m.pending.is_empty());
+        // And a release that failed after its press landed keeps the button held, as before.
+        let (t3, _) = m.down(MouseButton::Left, 1, 0).unwrap();
+        let (t4, _) = m.up(MouseButton::Left, 1, 0).unwrap();
+        m.settle(t4, false);
+        m.settle(t3, true);
+        assert_eq!(m.state().buttons, 1);
+        assert!(m.pending.is_empty());
     }
 
     #[test]

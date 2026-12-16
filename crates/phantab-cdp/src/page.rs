@@ -2380,8 +2380,23 @@ impl Page {
     // ---- input -------------------------------------------------------------------------------------
 
     async fn send_mouse(&self, txn: Txn, params: Value) -> Result<(), CdpError> {
+        /// Settles on drop as well: a mouse command abandoned before its answer (its caller timed out)
+        /// keeps its change, which later commands were already built on, instead of holding back every
+        /// change staged after it.
+        struct Settle<'a> {
+            mouse: &'a Mutex<Mouse>,
+            txn: Txn,
+            ok: bool,
+        }
+        impl Drop for Settle<'_> {
+            fn drop(&mut self) {
+                self.mouse.lock().settle(self.txn, self.ok);
+            }
+        }
+        let mut settle = Settle { mouse: &self.inner.mouse, txn, ok: true };
         let r = self.send("Input.dispatchMouseEvent", params).await;
-        self.inner.mouse.lock().settle(txn, r.is_ok());
+        settle.ok = r.is_ok();
+        drop(settle);
         r.map(drop)
     }
 
@@ -2392,7 +2407,8 @@ impl Page {
             let mut mouse = self.inner.mouse.lock();
             let mv = mouse.move_to(x, y, mods);
             let down = mouse.down(MouseButton::Left, 1, mods);
-            let up = mouse.up(MouseButton::Left, 1, mods);
+            // A release staged behind a refused press would never be sent or settled.
+            let up = if down.is_ok() { mouse.up(MouseButton::Left, 1, mods).ok() } else { None };
             (mv, down, up)
         };
         let down = match down {
@@ -2404,7 +2420,7 @@ impl Page {
             }
         };
         let (moved, pressed) =
-            futures_util::future::join(self.send_mouse(mv.0, mv.1), self.send_press(down, up.ok())).await;
+            futures_util::future::join(self.send_mouse(mv.0, mv.1), self.send_press(down, up)).await;
         moved.and(pressed)
     }
 
@@ -2414,9 +2430,10 @@ impl Page {
         let (down, up) = {
             let mut mouse = self.inner.mouse.lock();
             let down = mouse.down(MouseButton::Left, 1, mods);
-            (down, mouse.up(MouseButton::Left, 1, mods))
+            let up = if down.is_ok() { mouse.up(MouseButton::Left, 1, mods).ok() } else { None };
+            (down, up)
         };
-        self.send_press(down?, up.ok()).await
+        self.send_press(down?, up).await
     }
 
     /// Sends a staged press and its release together, press first.
