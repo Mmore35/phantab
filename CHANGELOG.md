@@ -8,6 +8,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Added
 - The live browser viewer shows the site and the next step, with zoom, pan, phone scrolling,
   keyboard controls and in-place reconnection. Returning control waits for pending input.
+
+## 0.6.17 (2026-12-16)
+
+### Added
 - `phantab update --health` names each agent chat still on an older build by its agent app and pid
   (`claude-code 2.1.348 (pid 1234)`), and says whether it switches to the installed build by itself or
   needs its client restarted once (`pieces.mcp[].moves`: `switching`, `restart`, or `unknown` while an
@@ -24,6 +28,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The Chrome lanes' test Chrome is replaced when it hangs at its first window, which a fresh headless
   Chrome on the macOS runner did about once in 800 launches, failing a case with "did not answer attach
   in 15 s" [132].
+- On macOS, an agent window hidden while a page asked "Leave site?" is minimized again when Chrome
+  restores it late to draw the dialog, so it is no longer left on the screen [130].
 
 ## 0.6.16 (2026-12-16)
 
