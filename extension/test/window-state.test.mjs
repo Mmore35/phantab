@@ -247,3 +247,21 @@ test('a minimize that Chrome dropped at the end of the watch is asked for again'
   assert.equal(fake.state.windows.get(windowId).state, 'minimized', 'the hidden window is off the screen again');
   await runFor(t, 5000); // its watch ends
 });
+
+test('a window Chrome will not minimize ends the watch 8 s past its end', async t => {
+  const { fake, windowId } = await hiddenDialog(t);
+  await runFor(t, 1900);
+  fake.state.stateLag = { minimized: Infinity };
+  fake.state.windows.get(windowId).state = 'normal';
+  try {
+    await runFor(t, 12000);
+    const asked = fake.callsOf('windows.update').length;
+    assert.ok(asked > 1, `the minimize is asked for again (${asked} asks)`);
+    await runFor(t, 10000);
+    assert.equal(fake.callsOf('windows.update').length, asked, 'the watch has ended');
+  } finally { // a watch still running would keep the test process alive: a minimize that lands ends it
+    fake.state.stateLag = {};
+    fake.state.windows.get(windowId).state = 'minimized';
+    await runFor(t, 1000);
+  }
+});
