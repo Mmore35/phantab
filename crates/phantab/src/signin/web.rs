@@ -3,6 +3,7 @@
 
 use base64::Engine as _;
 use url::Url;
+use zeroize::Zeroizing;
 
 use super::secret::Secret;
 
@@ -158,6 +159,25 @@ fn percent_encode(input: &str, keep: impl Fn(u8) -> bool) -> String {
         }
     }
     out
+}
+
+/// `text` with its percent escapes read, in one buffer that is zeroized; `None` when an escape is cut
+/// short or the bytes are not UTF-8.
+pub(crate) fn percent_decoded(text: &str) -> Option<Zeroizing<String>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(text.len()));
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let digit = |b: Option<u8>| char::from(b?).to_digit(16);
+            let (high, low) = (digit(bytes.next())?, digit(bytes.next())?);
+            out.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            out.push(b);
+        }
+    }
+    let mut decoded = Zeroizing::new(String::with_capacity(out.len()));
+    decoded.push_str(std::str::from_utf8(&out).ok()?);
+    Some(decoded)
 }
 
 /// `encodeURIComponent` (a Rust string has no lone surrogate, the one input it throws on).

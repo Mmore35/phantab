@@ -726,7 +726,17 @@ mod tests {
         let on = |page: &str| Some(Turn::Page { client: "mcp:a".into(), page: page.into() });
         assert_eq!(Method::from_name("check_wait"), Some(Method::CheckWait));
         assert_eq!(Method::from_name("sign_up"), Some(Method::Engine(EngineMethod::SignUp)));
-        for m in ["status", "heartbeat", "wait", "sign_in", "sign_in_passkey", "sign_up", "check_wait"] {
+        let at_once = [
+            "status",
+            "heartbeat",
+            "wait",
+            "sign_in",
+            "sign_in_passkey",
+            "sign_up",
+            "save_authenticator",
+            "check_wait",
+        ];
+        for m in at_once {
             assert_eq!(turn(m), None, "{m}");
         }
         for m in ["snapshot", "screenshot", "screenshot_masked", "act"] {

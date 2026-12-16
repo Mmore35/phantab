@@ -205,6 +205,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T73 | A login for a sensitive site is filled without the owner's go-ahead. | SR-66 | L1, L3 |
 | T74 | A login fills another site's form: one saved for `http`, a pattern, a host on a shared suffix (`a.github.io` for `b.github.io`), an IP or `localhost` service, or a lookalike name; or the wrong one of several logins is picked. A subdomain of the saved site is the same site, as in Bitwarden (a deliberate choice, R6). | SR-67 | L1, L3 |
 | T105 | An agent's opt-in for a site that e-mails a code (`passwordlessSite`) types an address into another site's form, into a password or sign-up form, over a saved login, or reaches for the code itself. | SR-97 | L1, L4 |
+| T106 | Saving a site's authenticator key (`browser_save_authenticator`) shows the key to the agent or a log, saves another site's key or one a script drew, loses the key the login had, or lets a picture from a page break the service. | SR-99 | L1, L3, L4 |
 | T75 | Every candidate's password from `bw list items` stays in service memory. | SR-65; the rest is residual R17 | L1 |
 | T76 | `bw`'s text (an error, a prompt, an email) reaches the agent or a log. | SR-40, SR-65 | L3 |
 
@@ -1916,6 +1917,44 @@ they apply; these are its own.
   the list keeps at most 64 processes and drops one unheard for 75 s, and `browser_status` leaves it
   out of the agent's answer. *L1: `service/pieces.rs` and `service/mod.rs` tests, the status names no
   client id; `mcp.rs` test, the agent's status has no list.*
+- **SR-99** `browser_save_authenticator` (`signin/authenticator.rs`) keeps a site's authenticator key and
+  never answers it (T106).
+  - **Where the key comes from.** An `otpauth://totp` link in the page's own document, else a QR code in
+    phantab's own picture of the tab. A key written as plain text is not taken, nor is one the agent
+    passes: the tool has no argument for it. Two different keys are `several-keys`, never a choice. An
+    `https` page only (loopback in tests).
+  - **What the agent sees.** Fixed words. The key, in each form a page writes it, joins the tab's echo
+    digests (SR-45) before the vault is asked, so later answers are redacted and screenshots of the tab
+    refused whatever the save answers. A snapshot writes an `otpauth:` link as its scheme alone, before
+    the call too (`engine/read.rs`). The picture, the decoded links and the key are wiped after use.
+  - **Scripts.** A document an agent's script ran on is refused, and one a key was read from runs no
+    script after it (SR-90). Scripts, the page's address and its mark are checked again after the key is
+    read, so a page loaded anew at the same address meanwhile is marked too.
+  - **The decoder is contained.** The picture is decoded in a child of phantab (`read-qr`), fed on
+    stdin, with nothing of the service's environment, for at most 15 s and 64 million pixels; a crash or
+    a hang is "no code seen". It runs outside the engine's turn, so it holds up no other page, and one
+    picture is decoded at a time. A page over 16 million CSS pixels is pictured only as the window shows
+    it.
+  - **The save.** The login is the one a sign-in there would fill, with the same matching, ask-first,
+    reprompt and guard-file refusals (SR-66, SR-67). A vault that cannot save a key and that a sign-in
+    asks first ends the call, so the key is never put in a login a sign-in would not use. Another key
+    already there is `key-exists`; with `replace` it moves to a hidden field of the same login. The
+    login goes to `bw` on stdin, and `saved` is answered only after a read-back holds the key.
+  - **Left over.** Before the call phantab cannot tell the key from the rest of the page: one the site
+    prints as text is in an earlier snapshot, and its QR code in an earlier screenshot. A QR code or
+    link that another user put on the site's own page counts as the site's. A key the site never
+    accepted stays in the login, and later sign-ins fill codes the site refuses, until the owner removes
+    it or saves another. Wiping memory is best effort: the browser and the CLI hold copies of their own.
+    A frame's picture is part of the tab's picture, so an advertisement could show a QR code with a key
+    of its own: beside the site's it is `several-keys`; alone, the login gets a key the site does not
+    take, the site's setup does not finish, and an earlier key is still in the login. The tool cannot
+    tell whether the owner agreed to set two-factor up again: the step that starts it on the site is a
+    sensitive one (SR-77), and the tool's text says to ask. Password and code key in one vault is the
+    owner's choice, as in Bitwarden's own apps.
+  *L1: `signin/setup_key.rs`, `signin/authenticator.rs`, `qr.rs`, `engine/tests.rs`, `mcp.rs`. L3:
+  `signin_bitwarden.rs` (saved and read back, replaced only when asked and kept, refusals),
+  `signin_fake_page.rs` (the key is never answered, a page that moved or ran a script saves nothing).
+  L4: `authenticator_chrome.rs`.*
 
 ## Residual risks
 

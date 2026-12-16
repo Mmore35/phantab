@@ -26,7 +26,7 @@ use crate::engine_api::EngineError;
 use crate::signin::Echo;
 
 /// The agent's answer to a screenshot of a marked tab.
-pub(crate) const SCREENSHOT_REFUSED: &str = "Screenshot refused: a sign-in on this tab saw the site show the password or code back on the page, and an image of it cannot be redacted. Use a snapshot, which phantab redacts. Screenshots of this tab work again once it closes.";
+pub(crate) const SCREENSHOT_REFUSED: &str = "Screenshot refused: this tab showed a secret (the password or code of a sign-in, or the setup key browser_save_authenticator read), and an image of it cannot be redacted. Use a snapshot, which phantab redacts. Screenshots of this tab work again once it closes.";
 
 /// How far past each end of a part of a text a read has to reach, in UTF-16 units, for [`spans`] to
 /// find a form that lies across the cut: the longest form any echo holds (in bytes, which are never

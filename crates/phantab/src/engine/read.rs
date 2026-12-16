@@ -663,11 +663,22 @@ fn place(e: &Value, f: &FrameRead, view: (f64, f64)) -> Value {
     Value::Object(e)
 }
 
+/// The scheme of the link a site's two-factor setup page opens an authenticator app with.
+const AUTHENTICATOR_SCHEME: &str = "otpauth:";
+
 /// A link on its frame's own origin, written as its path (`/a?b#c`): a snapshot is read by a model, and
 /// a page's links repeat its origin in every one of them. This is done here, not in `read_frame.js`, so
 /// the page runs the frame script unchanged (SR-34). A link elsewhere, or a frame with an opaque
-/// origin (`null`), keeps its whole URL.
+/// origin (`null`), keeps its whole URL. A two-factor setup link is written as its scheme alone: the rest
+/// is the account's authenticator key (SR-99).
 fn link_path(e: &mut Map<String, Value>, frame_origin: &str) {
+    if let Some(Value::String(href)) = e.get_mut("href")
+        && let Some(scheme) = href.get(..AUTHENTICATOR_SCHEME.len())
+        && scheme.eq_ignore_ascii_case(AUTHENTICATOR_SCHEME)
+    {
+        AUTHENTICATOR_SCHEME.clone_into(href);
+        return;
+    }
     if frame_origin == "null" {
         return;
     }
@@ -1124,6 +1135,34 @@ mod tests {
             unreachable!()
         };
         assert_eq!(combine(&opaque, "null", &[], [0, 0], &[])["elements"][0]["href"], json!("null/x"));
+    }
+
+    #[test]
+    fn a_two_factor_setup_link_is_written_without_its_key() {
+        let link = || {
+            json!({ "elements": [
+                { "tag": "a", "href": "otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ" },
+                { "tag": "a", "href": "OTPAUTH://totp/x?secret=GEZDGNBVGY3TQOJQ" },
+            ] })
+        };
+        let Value::Object(main) = link() else { unreachable!() };
+        let Value::Object(data) = link() else { unreachable!() };
+        for origin in ["https://m.example", "null"] {
+            let results = [Some(Some(FrameRead {
+                data: data.clone(),
+                id: FrameId("f".into()),
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+                origin: origin.into(),
+            }))];
+            let out = combine(&main, origin, &results, [1, 0], &[]);
+            let elements = out["elements"].as_array().unwrap();
+            assert_eq!(elements.len(), 4);
+            assert!(elements.iter().all(|e| e["href"] == "otpauth:"), "{origin}");
+            assert!(!json!(out).to_string().contains("GEZDGNBV"), "{origin}");
+        }
     }
 
     #[test]

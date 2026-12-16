@@ -20,7 +20,7 @@ use crate::signin::secret::{Scrubbed, Secret};
 use crate::signin::source::{CreateRequest, Saved};
 
 /// What a failed `bw` command answers: as a sign-in's do.
-fn failed(ran: &Ran) -> Outcome {
+pub(super) fn failed(ran: &Ran) -> Outcome {
     match ran {
         Ran::TimedOut => Outcome::of("busy"),
         Ran::Unpinned => Outcome::of("locked"),
@@ -29,7 +29,11 @@ fn failed(ran: &Ran) -> Outcome {
 }
 
 /// One `bw` command's JSON output, scrubbed when it is dropped.
-async fn json_of(c: &super::config::Config, call: &Call<'_>, deadline: Instant) -> Result<Scrubbed, Outcome> {
+pub(super) async fn json_of(
+    c: &super::config::Config,
+    call: &Call<'_>,
+    deadline: Instant,
+) -> Result<Scrubbed, Outcome> {
     let raw = match cli::run(c, call, deadline).await {
         Ran::Out(out) => out,
         other => return Err(failed(&other)),
@@ -48,7 +52,7 @@ fn same_login(item: &Value, origin: &matching::Origin, username: &str) -> bool {
 
 /// A string field set to `value` in place: the old text is zeroized first, so no copy of an old password
 /// is left behind when the field is replaced.
-fn set_string(item: &mut Value, pointer: &str, value: &str) -> Option<()> {
+pub(super) fn set_string(item: &mut Value, pointer: &str, value: &str) -> Option<()> {
     match item.pointer_mut(pointer)? {
         Value::String(s) => {
             s.zeroize();
@@ -59,15 +63,26 @@ fn set_string(item: &mut Value, pointer: &str, value: &str) -> Option<()> {
     Some(())
 }
 
+/// A writer that only counts, so a login is measured without writing it anywhere.
+struct Size(usize);
+
+impl std::io::Write for Size {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The login as `bw create item` and `bw edit item` read it: its JSON, base64. Both buffers are allocated
-/// once at their final size, so neither grows and leaves a copy of the password behind.
-fn encoded(item: &Value, password_len: usize) -> Option<Zeroizing<String>> {
-    // The item's size without the password, then room for the password at its longest JSON escape.
-    let mut bare = Scrubbed(item.clone());
-    set_string(&mut bare.0, "/login/password", "")?;
-    let without = serde_json::to_vec(&bare.0).ok().map(Zeroizing::new)?.len();
-    drop(bare);
-    let mut text = Zeroizing::new(Vec::with_capacity(without + password_len * 6 + 16));
+/// once at their final size, so neither grows and leaves a copy of a secret behind.
+pub(super) fn encoded(item: &Value) -> Option<Zeroizing<String>> {
+    let mut size = Size(0);
+    serde_json::to_writer(&mut size, item).ok()?;
+    let mut text = Zeroizing::new(Vec::with_capacity(size.0));
     serde_json::to_writer(&mut *text, item).ok()?;
     let mut out = Zeroizing::new(String::with_capacity(base64::encoded_len(text.len(), true)?));
     base64::engine::general_purpose::STANDARD.encode_string(&*text, &mut out);
@@ -137,7 +152,7 @@ impl BitwardenSource {
         }
         set_string(&mut login.0, "/login/password", password.expose())
             .ok_or(Outcome::of("provider-failed"))?;
-        let input = encoded(&login.0, password.expose().len()).ok_or(Outcome::of("provider-failed"))?;
+        let input = encoded(&login.0).ok_or(Outcome::of("provider-failed"))?;
         drop(login);
         let write: Vec<&str> = match &id {
             Some(id) => vec!["edit", "item", id],

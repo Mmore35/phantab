@@ -82,6 +82,7 @@ pub enum EngineMethod {
     SignIn,
     SignInPasskey,
     SignUp,
+    SaveAuthenticator,
     /// Developer tools (THREAT-MODEL SR-90, SR-91), refused unless `devTools` is on.
     Evaluate,
     Console,
@@ -91,7 +92,7 @@ pub enum EngineMethod {
 }
 
 impl EngineMethod {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Pages,
         Self::Connect,
         Self::Open,
@@ -109,6 +110,7 @@ impl EngineMethod {
         Self::SignIn,
         Self::SignInPasskey,
         Self::SignUp,
+        Self::SaveAuthenticator,
         Self::Evaluate,
         Self::Console,
         Self::Network,
@@ -137,6 +139,7 @@ impl EngineMethod {
             Self::SignIn => "sign_in",
             Self::SignInPasskey => "sign_in_passkey",
             Self::SignUp => "sign_up",
+            Self::SaveAuthenticator => "save_authenticator",
             Self::Evaluate => "evaluate",
             Self::Console => "console",
             Self::Network => "network",
@@ -155,6 +158,7 @@ impl EngineMethod {
     ///
     /// - `wait` and `sign_in` run at once; `sign_in` queues its fill and click,
     ///   exclusive, through [`Serializer::run`]. `sign_up` runs as `sign_in` does: its fill is queued.
+    ///   `save_authenticator` does too: its reads and pictures of the page are queued.
     /// - `snapshot`, `screenshot` and `act` touch one page: its CDP session, its keyboard and mouse
     ///   state, its emulation, its site lease (an atomic check-and-take under the engine's state lock).
     ///   They wait for an exclusive call, that page's earlier calls and the client's earlier calls.
@@ -168,7 +172,7 @@ impl EngineMethod {
     #[must_use]
     pub fn turn(self, args: &Value, client: &str) -> Option<Turn> {
         match self {
-            Self::Wait | Self::SignIn | Self::SignInPasskey | Self::SignUp => None,
+            Self::Wait | Self::SignIn | Self::SignInPasskey | Self::SignUp | Self::SaveAuthenticator => None,
             Self::Snapshot
             | Self::Screenshot
             | Self::ScreenshotMasked

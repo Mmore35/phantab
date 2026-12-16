@@ -8,8 +8,8 @@
 //! Control fields: `status` (`unlocked`, `locked`, `unauthenticated`), `session` (the key `unlock` and
 //! `login` print, and the one the other commands need in `BW_SESSION`), `masterPassword`, `lastSync`,
 //! `items` (what `list items` prints, whatever the URL: the real CLI matches more widely than phantab),
-//! `totp` (`{id: code}`), `readBack` (`wrong`: `get item` prints another password than the one saved),
-//! and per command name (`status`, `sync`, `list`, `get`, `create`, `edit`, `unlock`, `login`, `lock`,
+//! `totp` (`{id: code}`), `readBack` (`wrong`: `get item` prints another password than the one saved;
+//! `no-key`: it prints the login without its authenticator key), and per command name (`status`, `sync`, `list`, `get`, `create`, `edit`, `unlock`, `login`, `lock`,
 //! `config`): `delayMs.<name>`, `huge` (a list of names that print 5 MiB), `malformed` (names that print
 //! text that is not JSON), `fail` (names that exit 1). A successful `unlock` or `login` writes
 //! `status: unlocked` back to the control file and `lock` writes `locked`, as the real CLI keeps its state.
@@ -232,6 +232,11 @@ fn answer(
                     && let Some(Value::String(p)) = item.pointer_mut("/login/password")
                 {
                     p.push('x');
+                }
+                if control.get("readBack").and_then(Value::as_str) == Some("no-key")
+                    && let Some(key) = item.pointer_mut("/login/totp")
+                {
+                    *key = Value::Null;
                 }
                 writeln!(out, "{item}")?;
                 return Ok(());

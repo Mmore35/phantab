@@ -65,6 +65,10 @@ async fn at_trace_a_sign_in_refuses_and_nothing_leaks_when_it_runs_anyway() {
     let refused = lane.sign("a", &r.id, &json!({})).await.unwrap();
     seen.note(&refused);
     assert_eq!(refused, json!({"status": "failed", "reason": "debug-logging"}));
+    // Nor is a two-factor setup key read.
+    let page = json!({"pageId": r.id});
+    let refused = phantab::signin::save_authenticator(&lane, "a", &page).await.unwrap();
+    assert_eq!(refused, json!({"status": "failed", "reason": "debug-logging"}));
     assert_eq!(fx.requests().len(), 0);
     assert_eq!(fx.server.posts().len(), 0);
     lane.close(&r).await;

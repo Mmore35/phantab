@@ -863,6 +863,7 @@ impl Engine {
                 crate::signin::sign_in(self, client, &args).await
             }
             EngineMethod::SignUp => crate::signin::sign_up(self, client, &args).await,
+            EngineMethod::SaveAuthenticator => crate::signin::save_authenticator(self, client, &args).await,
             EngineMethod::Evaluate => self.evaluate(client, &args).await,
             EngineMethod::Console => self.console(client, &args).await,
             EngineMethod::Network => self.network(client, &args).await,

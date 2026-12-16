@@ -25,6 +25,8 @@ pub enum Mode {
     Vaults,
     /// `phantab update`: the latest published release, installed under a handover.
     Update,
+    /// `read-qr`: the short-lived child that decodes one picture for the service ([`crate::qr`]).
+    ReadQr,
     /// Any other first argument: one CLI command.
     Cli,
 }
@@ -41,6 +43,7 @@ impl Mode {
             Some("bitwarden") => Self::Bitwarden,
             Some("vaults") => Self::Vaults,
             Some("update") => Self::Update,
+            Some(crate::qr::ARG) => Self::ReadQr,
             _ => Self::Cli,
         }
     }
@@ -79,6 +82,7 @@ mod tests {
         assert_eq!(Mode::of(&args(&["bitwarden", "status"])), Mode::Bitwarden);
         assert_eq!(Mode::of(&args(&["vaults", "status"])), Mode::Vaults);
         assert_eq!(Mode::of(&args(&["update", "--health"])), Mode::Update);
+        assert_eq!(Mode::of(&args(&["read-qr"])), Mode::ReadQr);
         assert_eq!(Mode::of(&args(&["status"])), Mode::Cli);
         assert_eq!(Mode::of(&args(&[])), Mode::Cli);
     }

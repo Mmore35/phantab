@@ -22,6 +22,11 @@ fn main() -> Result<()> {
     if args.get(1).map(String::as_str) == Some("--sleeper") {
         return sleeper(args.get(2).ok_or("no heartbeat file")?);
     }
+    // Started as the QR reader, it never answers.
+    if args.get(1).map(String::as_str) == Some("read-qr") {
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        return Ok(());
+    }
     let control: Value =
         serde_json::from_str(&std::fs::read_to_string(args.get(1).ok_or("no control file")?)?)?;
     let public_key = args.last().ok_or("no public key")?;

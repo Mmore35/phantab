@@ -12,3 +12,7 @@ workspace = true
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
+# Draws the QR codes the authenticator setup tests read (src/qr.rs); no image crate, no renderer.
+qrcode = { version = "0.14", default-features = false }
+# Writes them as the PNG a screenshot is; the same version phantab reads with.
+png = "0.18"
