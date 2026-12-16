@@ -25,6 +25,7 @@
 //! and prints `{"state":"current"|"notRunning"|"pending"|"error","reason","bridges","pieces"}`, every
 //! running piece (service, bridges, agent processes) with its own state: see [`health`].
 
+mod age;
 mod release;
 
 use std::collections::BTreeMap;
@@ -64,28 +65,120 @@ const RECORD: &str = "registration-v2.json";
 
 const USAGE: &str = "\
 Usage: phantab update            install the latest published release, handing pages over
+       phantab update --min-age 48h [--retry-blocked]   highest stable upgrade old enough
        phantab update --health   check that every running piece (service, bridges, agent processes)
                                  is the installed build
 
 Needs the GitHub CLI (gh), signed in. Prints one JSON object; see docs/INSTALL-WINDOWS.md § Updating.
 ";
 
+#[derive(Clone, Copy)]
+struct Options {
+    age: chrono::TimeDelta,
+    retry: bool,
+}
+
+fn parse_age(args: &[String]) -> Option<Options> {
+    let mut age = None;
+    let mut retry = false;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--min-age" if age.is_none() => {
+                let hours = it.next()?.strip_suffix('h')?;
+                if !hours.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                age = chrono::TimeDelta::try_hours(hours.parse().ok()?);
+                if age? <= chrono::TimeDelta::zero() {
+                    return None;
+                }
+            }
+            "--retry-blocked" if !retry => retry = true,
+            _ => return None,
+        }
+    }
+    Some(Options { age: age?, retry })
+}
+
+fn outcome(v: &Value) -> &'static str {
+    match v["state"].as_str() {
+        Some("updated") => "installed",
+        Some("current") => "up_to_date",
+        Some("pending")
+            if v["reason"]
+                .as_str()
+                .is_some_and(|s| s.contains("Handover refused:") && s.contains("Retry once it is over")) =>
+        {
+            "waiting_for_idle"
+        }
+        Some("pending") => "handover_deferred",
+        Some("skipped") if v.get("installed").is_some() => "quarantined",
+        Some("skipped") => "update_in_progress",
+        _ => "check_failed",
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The operating system refused to run {0}. The policy is unknown. Check system logs.")]
+struct Denied(PathBuf);
+
+struct Block {
+    path: PathBuf,
+    entries: Map<String, Value>,
+    key: String,
+    digest: String,
+    remembered: bool,
+}
+
+impl Block {
+    fn read(updates: &Path, gh: &release::Gh, release: &release::Release, bundle: &str) -> Result<Self> {
+        let path = updates.join("blocked.json");
+        let entries = load_object(&path)?.unwrap_or_default();
+        let key = format!("{}/{}", gh.repo.to_ascii_lowercase(), bundle);
+        let digest = release.digests.get(bundle).context("No bundle digest")?.clone();
+        let remembered = entries.get(&key).is_some_and(|d| d == &digest);
+        Ok(Self { path, entries, key, digest, remembered })
+    }
+
+    fn save(&mut self, blocked: bool) -> Result<()> {
+        if blocked {
+            self.entries.insert(self.key.clone(), json!(self.digest));
+        } else {
+            self.entries.remove(&self.key);
+        }
+        write_json(&self.path, &Value::Object(std::mem::take(&mut self.entries)))
+    }
+
+    fn answer(&self) -> Value {
+        json!({"state":"error","code":"execution_blocked","firstOccurrence":!self.remembered,
+        "reason":format!("The operating system blocked {} in this bundle. The policy is unknown. Check system logs and use --retry-blocked after resolving it.",exe_name())})
+    }
+}
+
 /// Runs `phantab update` with the arguments after `update`. Returns the exit code.
 #[allow(clippy::print_stdout)] // stdout is the result
 pub async fn run(args: &[String]) -> i32 {
-    match args {
-        [] => {}
+    let options = match args {
+        [] => None,
         [flag] if flag == "--health" => return health().await,
         [flag] if flag == "--help" || flag == "-h" => {
             print!("{USAGE}");
             return 0;
         }
         _ => {
-            eprintln!("{USAGE}");
-            return 2;
+            if let Some(o) = parse_age(args) {
+                Some(o)
+            } else {
+                eprintln!("{USAGE}");
+                return 2;
+            }
         }
+    };
+    let mut answer = update(&paths::runtime_dir(), &Service, options).await;
+    if options.is_some() && answer.get("code").is_none() {
+        answer["code"] = json!(outcome(&answer));
     }
-    let answer = update(&paths::runtime_dir(), &Service).await;
     let code = i32::from(answer["state"] == "error");
     println!("{answer}");
     code
@@ -267,14 +360,33 @@ fn run_installs(program: &Path, installs: &[Vec<String>]) -> Result<()> {
     installs.iter().try_for_each(|flags| run_install(program, flags))
 }
 
+fn launch_error(program: &Path, e: std::io::Error) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(577 | 1260)))
+    {
+        anyhow::Error::new(e).context(Denied(program.to_owned()))
+    } else {
+        anyhow::Error::new(e).context(format!("Could not run {}", program.display()))
+    }
+}
+
 /// Runs `program install <flags>`, its output going to our stderr (the log), never our stdout.
 fn run_install(program: &Path, flags: &[String]) -> Result<()> {
+    #[cfg(feature = "test-seams")]
+    if std::env::var_os("PHANTAB_TEST_DENY_UPDATE").is_some()
+        && program.components().any(|part| part.as_os_str() == "unpacked")
+    {
+        return Err(launch_error(program, std::io::ErrorKind::PermissionDenied.into()));
+    }
     let out = Command::new(program)
         .arg("install")
         .args(flags)
         .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("Could not run {}", program.display()))?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| launch_error(program, e))?
+        .wait_with_output()?;
     for stream in [&out.stdout, &out.stderr] {
         for line in String::from_utf8_lossy(stream).lines().filter(|l| !l.trim().is_empty()) {
             eprintln!("install: {line}");
@@ -424,7 +536,7 @@ fn recover(updates: &Path) -> Result<()> {
 }
 
 /// The whole run. Returns the JSON answer.
-pub(crate) async fn update(runtime: &Path, service: &impl Running) -> Value {
+async fn update(runtime: &Path, service: &impl Running, options: Option<Options>) -> Value {
     if !runtime.join("config.json").is_file() {
         return error(format!(
             "phantab is not installed in {}; run phantab install first",
@@ -449,15 +561,29 @@ pub(crate) async fn update(runtime: &Path, service: &impl Running) -> Value {
         Err(std::fs::TryLockError::Error(e)) => return error(format!("Could not take the update lock: {e}")),
     }
     if let Err(e) = recover(&updates) {
-        return error(format!("{e:#}"));
+        return recovery_error(&e, options);
     }
-    match checked_update(runtime, &updates, service).await {
+    match checked_update(runtime, &updates, service, options).await {
         Ok(answer) => answer,
+        Err(e) if updates.join(JOURNAL).exists() => recovery_error(&e, options),
         Err(e) => error(format!("{e:#}")),
     }
 }
 
-async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) -> Result<Value> {
+fn recovery_error(e: &anyhow::Error, options: Option<Options>) -> Value {
+    let mut v = error(format!("{e:#}"));
+    if options.is_some() {
+        v["code"] = json!("recovery_required");
+    }
+    v
+}
+
+async fn checked_update(
+    runtime: &Path,
+    updates: &Path,
+    service: &impl Running,
+    options: Option<Options>,
+) -> Result<Value> {
     let Some((bundle, folder)) = release::bundle() else {
         bail!("No release bundle is built for this platform; update by hand");
     };
@@ -471,25 +597,87 @@ async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) 
         anyhow!("phantab update needs the GitHub CLI: install GitHub CLI (gh), then run gh auth login")
     })?;
     let gh = release::Gh { program, repo };
-    let latest_release = gh.latest()?;
-    let tag = latest_release.tag.clone();
-    let latest =
-        version(&tag).with_context(|| format!("The latest release's tag {tag} is not vMAJOR.MINOR.PATCH"))?;
     let installed = installed_version(runtime)?;
     let ours =
         version(&installed).with_context(|| format!("The installed version {installed} is not a version"))?;
-
+    let selection = options.map(|o| age::select(&gh, bundle, ours, o.age)).transpose()?;
+    let candidate = selection.as_ref().and_then(|s| s.selected.as_ref());
+    let latest_release = match (&selection, candidate) {
+        (None, _) => gh.latest()?,
+        (_, Some(c)) => c.release(),
+        (Some(s), None) => return Ok(resume(service, &installed, s.latest.as_deref(), s.next).await),
+    };
+    let tag = latest_release.tag.clone();
+    let latest =
+        version(&tag).with_context(|| format!("The latest release's tag {tag} is not vMAJOR.MINOR.PATCH"))?;
     if ours >= latest {
-        // Nothing to download; a service still on an older build (an earlier handover deferred) moves now.
-        return Ok(match hand_over(service, &installed).await {
-            Handover::NoService | Handover::Current => {
-                json!({ "state": "current", "installed": installed, "latest": tag })
+        return Ok(resume(service, &installed, Some(&tag), None).await);
+    }
+    let newest = selection.as_ref().and_then(|s| s.latest.as_deref()).unwrap_or(&tag);
+    let mut answer = install_target(
+        runtime,
+        updates,
+        service,
+        &installed,
+        Target { gh: &gh, release: &latest_release, candidate, options, bundle, folder },
+    )
+    .await?;
+    if options.is_some() {
+        answer["latest"] = json!(newest);
+        answer["selected"] = json!(tag);
+    }
+    Ok(answer)
+}
+
+async fn resume(
+    service: &impl Running,
+    installed: &str,
+    latest: Option<&str>,
+    next: Option<chrono::DateTime<chrono::Utc>>,
+) -> Value {
+    match hand_over(service, installed).await {
+        Handover::NoService | Handover::Current => match next {
+            Some(at) => {
+                json!({
+                    "state":"skipped", "code":"waiting_for_age", "installed":installed,
+                    "latest":latest, "nextEligibleAt":at,
+                    "reason":format!("No upgrade is old enough until {at}")
+                })
             }
-            Handover::Done { from } => json!({ "state": "updated", "from": from, "to": installed }),
-            Handover::Refused { from, reason } => json!({
-                "state": "pending", "reason": reason, "installed": installed, "running": from, "latest": tag
-            }),
-        });
+            None => json!({"state":"current","installed":installed,"latest":latest}),
+        },
+        Handover::Done { from } => json!({ "state": "updated", "from": from, "to": installed }),
+        Handover::Refused { from, reason } => json!({
+            "state": "pending", "reason": reason, "installed": installed, "running": from, "latest": latest
+        }),
+    }
+}
+
+struct Target<'a> {
+    gh: &'a release::Gh,
+    release: &'a release::Release,
+    candidate: Option<&'a age::Candidate>,
+    options: Option<Options>,
+    bundle: &'a str,
+    folder: &'a str,
+}
+
+async fn install_target(
+    runtime: &Path,
+    updates: &Path,
+    service: &impl Running,
+    installed: &str,
+    target: Target<'_>,
+) -> Result<Value> {
+    let Target { gh, release: latest_release, candidate, options, bundle, folder } = target;
+    let tag = latest_release.tag.clone();
+    let latest = version(&tag).context("Invalid target version")?;
+    let block = options.map(|_| Block::read(updates, gh, latest_release, bundle)).transpose()?;
+    if let (Some(b), Some(o)) = (&block, options)
+        && b.remembered
+        && !o.retry
+    {
+        return Ok(b.answer());
     }
     let failed = failures(updates).get(&tag).and_then(Value::as_u64).unwrap_or(0);
     if failed >= QUARANTINE_AFTER {
@@ -507,9 +695,20 @@ async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) 
     gh.download(&tag, &[bundle, &side], &dir)?;
 
     let to = format!("{}.{}.{}", latest.0, latest.1, latest.2);
-    let step = Step { runtime, updates, gh: &gh, latest: &latest_release, dir: &dir, bundle, folder };
-    match install_release(&step, &installed, &to) {
-        Ok(()) => clear_failures(updates, &tag),
+    let step = Step { runtime, updates, gh, latest: latest_release, candidate, dir: &dir, bundle, folder };
+    match install_release(&step, installed, &to) {
+        Ok(()) => {
+            clear_failures(updates, &tag);
+            if let Some(mut b) = block.filter(|b| b.remembered) {
+                b.save(false).context("Installed, but could not clear block record")?;
+            }
+        }
+        Err(f) if f.error.is::<Denied>() && block.is_some() && !updates.join(JOURNAL).exists() => {
+            let mut b = block.context("Missing block record")?;
+            b.save(true).context("Execution blocked. Could not save the block record")?;
+            let _ = fsops::remove_tree(&dir);
+            return Ok(b.answer());
+        }
         Err(Failed { error, counts }) => {
             if counts {
                 count_failure(updates, &tag);
@@ -534,6 +733,7 @@ struct Step<'a> {
     updates: &'a Path,
     gh: &'a release::Gh,
     latest: &'a release::Release,
+    candidate: Option<&'a age::Candidate>,
     /// The run's download folder.
     dir: &'a Path,
     bundle: &'a str,
@@ -575,19 +775,36 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
     // of it not executable; install.sh marks it so for a first install, and this does for an update.
     fsops::set_executable(&program).map_err(not_counted)?;
 
+    if let Some(c) = step.candidate {
+        c.recheck(step.gh).map_err(not_counted)?;
+    }
     let installs = install_flags(step.runtime).map_err(not_counted)?;
     keep_rollback(step.runtime, updates).map_err(not_counted)?;
     write_journal(updates, tag, installed, &installs, false).map_err(not_counted)?;
     // A release whose tag is not its build's version would install, then look older than its tag to
     // every later run and install again each time: it is a failed install.
-    let done = run_installs(&program, &installs).and_then(|()| match installed_version(step.runtime)? {
-        v if v == to => Ok(()),
-        v => bail!("{tag} installed version {v}, not {to}: its tag and its build disagree"),
-    });
+    // Only a refused first spawn proves that no installer touched the working copy.
+    // A refused second registration still needs the same rollback as any partial install.
+    let mut started = false;
+    let done = installs
+        .iter()
+        .try_for_each(|flags| {
+            run_install(&program, flags)?;
+            started = true;
+            Ok::<_, anyhow::Error>(())
+        })
+        .and_then(|()| match installed_version(step.runtime)? {
+            v if v == to => Ok(()),
+            v => bail!("{tag} installed version {v}, not {to}: its tag and its build disagree"),
+        });
     let Err(e) = done else {
         remove_journal(updates);
         return Ok(());
     };
+    if !started && e.is::<Denied>() && step.candidate.is_some() {
+        std::fs::remove_file(updates.join(JOURNAL)).map_err(|err| not_counted(err.into()))?;
+        return Err(not_counted(e));
+    }
     match roll_back(updates, &installs) {
         Ok(()) => {
             remove_journal(updates);
@@ -874,6 +1091,19 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[test]
+    fn age_wait_still_completes_or_defers_handover() {
+        let mut fake = Fake::running("0.6.3");
+        let next = Some(chrono::DateTime::UNIX_EPOCH);
+        let run = |service: &Fake| block(resume(service, "0.7.0", Some("v0.8.0"), next));
+        assert_eq!(outcome(&run(&fake)), "installed");
+        fake.handover =
+            Err("Handover refused: a sign-in is running. Retry once it is over, or close the page.".into());
+        assert_eq!(outcome(&run(&fake)), "waiting_for_idle");
+        fake.handover = Err("Handover refused: writing state failed".into());
+        assert_eq!(outcome(&run(&fake)), "handover_deferred");
+    }
 
     /// A stand-in service: answers by method, and records the calls.
     struct Fake {

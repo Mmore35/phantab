@@ -22,6 +22,20 @@ fn main() {
     writeln!(log, "{}", json!(args)).unwrap();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let code = match words.as_slice() {
+        ["api", "--include", endpoint] => {
+            let key = endpoint.strip_prefix("repos/example/phantab/releases").unwrap();
+            let name = key.strip_prefix("?per_page=100&page=").map_or_else(
+                || format!("id-{}", key.strip_prefix('/').unwrap()),
+                |page| format!("page-{page}"),
+            );
+            if let Ok(bytes) = std::fs::read(dir.join(name)) {
+                std::io::stdout().write_all(&bytes).unwrap();
+                0
+            } else {
+                eprintln!("rate limited");
+                1
+            }
+        }
         ["release", "view", ..] => {
             if let Ok(text) = std::fs::read(dir.join("release.json")) {
                 std::io::stdout().write_all(&text).unwrap();

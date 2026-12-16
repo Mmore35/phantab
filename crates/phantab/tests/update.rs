@@ -712,3 +712,191 @@ fn an_unknown_argument_is_a_usage_error() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("Usage: phantab update"));
 }
+
+impl Setup {
+    fn candidate(&self, tag: &str, date: &str) -> Value {
+        let mut v: Value =
+            serde_json::from_slice(&std::fs::read(self.gh.join("release.json")).unwrap()).unwrap();
+        for (id, a) in v["assets"].as_array_mut().unwrap().iter_mut().enumerate() {
+            a["id"] = json!(id + 1);
+            a["created_at"] = json!(date);
+            a["state"] = json!("uploaded");
+        }
+        json!({"id":42,"tag_name":tag,"published_at":date,"draft":false,"prerelease":false,"assets":v["assets"]})
+    }
+
+    fn api(&self, name: &str, body: &Value, more: bool) {
+        let link = if more { "Link: <https://example.invalid/>; rel=\"next\"\r\n" } else { "" };
+        std::fs::write(
+            self.gh.join(name),
+            format!("HTTP/2.0 200 OK\r\nDate: Tue, 15 Dec 2026 21:45:00 GMT\r\n{link}\r\n{body}"),
+        )
+        .unwrap();
+    }
+
+    fn aged(&self) -> (Value, i32) {
+        answer(&self.update_command(&["--min-age", "48h"], &self.path()).output().unwrap())
+    }
+}
+
+#[test]
+fn age_selects_highest_eligible_across_pages() {
+    let s = Setup::new();
+    let old = "2026-12-13T21:45:00Z";
+    let eligible = s.candidate(TAG, old);
+    s.api(
+        "page-1",
+        &json!([s.candidate("v0.10.0", "2026-12-15T15:45:00Z"), s.candidate("v0.1.9", old)]),
+        true,
+    );
+    s.api("page-2", &json!([eligible]), false);
+    s.api("id-42", &eligible, false);
+    let (v, exit) = s.aged();
+    assert_eq!(exit, 0, "{v}");
+    assert_eq!(v["selected"], TAG);
+    assert_eq!(v["latest"], "v0.10.0");
+    assert_eq!(s.installed_version(), "0.2.0");
+}
+
+#[test]
+fn replacements_restart_age_and_waiting_never_downloads() {
+    let s = Setup::new();
+    let old = "2026-12-12T00:00:00Z";
+    let mut zip = s.candidate(TAG, old);
+    zip["assets"][0]["created_at"] = json!("2026-12-14T01:00:00Z");
+    let mut side = s.candidate("v0.3.0", old);
+    side["assets"][1]["created_at"] = json!("2026-12-14T00:00:00Z");
+    let mut preview = s.candidate("v0.4.0", old);
+    preview["prerelease"] = json!(true);
+    let mut draft = s.candidate("v0.5.0", old);
+    draft["draft"] = json!(true);
+    s.api(
+        "page-1",
+        &json!([
+            zip,
+            side,
+            preview,
+            draft,
+            s.candidate("v0.6.0-beta", old),
+            s.candidate("v0.7.0", "2027-01-01T00:00:00Z")
+        ]),
+        false,
+    );
+    let (v, exit) = s.aged();
+    assert_eq!(exit, 0, "{v}");
+    assert_eq!(v["code"], "waiting_for_age");
+    assert_eq!(v["nextEligibleAt"], "2026-12-16T00:00:00Z");
+    s.api("page-1", &json!([s.candidate("v0.0.9", old)]), false);
+    assert_eq!(s.aged().0["code"], "up_to_date");
+    assert!(s.gh_calls().iter().all(|a| a[0] == "api"));
+}
+
+#[test]
+fn incomplete_or_changed_release_fails_closed() {
+    let s = Setup::new();
+    let mut row = s.candidate(TAG, "2026-12-10T00:00:00Z");
+    s.api("page-1", &json!([row]), true);
+    assert_eq!(s.aged().1, 1);
+    s.api("page-1", &json!([row]), false);
+    row["assets"][0]["id"] = json!(98);
+    s.api("id-42", &row, false);
+    assert!(s.aged().0["reason"].as_str().unwrap().contains("changed during download"));
+    row["published_at"] = Value::Null;
+    s.api("page-1", &json!([row]), false);
+    assert_eq!(s.aged().1, 1);
+    assert_eq!(s.installed_version(), "0.1.0");
+    assert_eq!(s.installs(), Vec::<Install>::new());
+}
+
+#[test]
+fn remembered_block_stops_before_download_until_explicit_retry() {
+    let s = Setup::new();
+    let row = s.candidate(TAG, "2026-12-10T00:00:00Z");
+    s.api("page-1", &json!([row]), false);
+    s.api("id-42", &row, false);
+    let dir = s.rt.path().join("updates");
+    let out = s
+        .update_command(&["--min-age", "48h"], &s.path())
+        .env("PHANTAB_TEST_DENY_UPDATE", "1")
+        .output()
+        .unwrap();
+    let (first, status) = answer(&out);
+    assert_eq!(status, 1);
+    assert_eq!(first["code"], "execution_blocked", "{first}");
+    assert_eq!(first["firstOccurrence"], true);
+    assert_eq!(s.installed_version(), "0.1.0");
+    assert!(!dir.join("transaction.json").exists());
+    assert!(!dir.join("failures.json").exists());
+    let calls = s.gh_calls().len();
+    let (v, exit) = s.aged();
+    assert_eq!(exit, 1);
+    assert_eq!(v["code"], "execution_blocked");
+    assert_eq!(v["firstOccurrence"], false);
+    assert_eq!(s.gh_calls().len(), calls + 1);
+    assert_eq!(s.installs(), Vec::<Install>::new());
+    let out = s.update_command(&["--retry-blocked", "--min-age", "48h"], &s.path()).output().unwrap();
+    assert_eq!(answer(&out).0["code"], "installed");
+    assert_eq!(s.installed_version(), "0.2.0");
+}
+
+#[test]
+fn invalid_age_options_are_usage_errors() {
+    let s = Setup::new();
+    for args in [
+        "--min-age",
+        "--retry-blocked",
+        "--min-age 0h",
+        "--min-age 1d",
+        "--min-age -1h",
+        "--min-age 18446744073709551615h",
+        "--min-age 1h --health",
+        "--min-age 1h --min-age 2h",
+    ] {
+        let out = s.update_command(&args.split_whitespace().collect::<Vec<_>>(), &s.path()).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args}");
+    }
+    assert_eq!(s.gh_calls(), Vec::<Vec<String>>::new());
+}
+
+#[test]
+fn december_releases_pick_0611_and_ignore_an_unrelated_upload() {
+    let s = Setup::new();
+    let path = s.rt.path().join("registration-v2.json");
+    let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["binary"]["version"] = json!("0.6.4");
+    std::fs::write(path, record.to_string()).unwrap();
+    std::fs::write(s.rt.path().join("fake-install.json"), json!({"bundle":{"version":"0.6.11"}}).to_string())
+        .unwrap();
+    let mut row = s.candidate("v0.6.11", "2026-12-13T21:05:55Z");
+    row["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"other.zip","created_at":"2026-12-15T18:00:00Z"}));
+    s.api(
+        "page-1",
+        &json!([
+            s.candidate("v0.6.15", "2026-12-15T18:47:10Z"),
+            s.candidate("v0.6.14", "2026-12-15T06:31:59Z"),
+            s.candidate("v0.6.13", "2026-12-15T03:07:02Z"),
+            s.candidate("v0.6.12", "2026-12-14T23:33:40Z"),
+            row,
+            s.candidate("v0.6.10", "2026-12-13T06:06:11Z")
+        ]),
+        false,
+    );
+    s.api("id-42", &row, false);
+    let dir = s.rt.path().join("updates");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("blocked.json"),
+        json!({(format!("{REPO}/{}",BUNDLE.0)):"sha256:older"}).to_string(),
+    )
+    .unwrap();
+    let (v, exit) = s.aged();
+    assert_eq!(exit, 0, "{v}");
+    assert_eq!(v["selected"], "v0.6.11");
+    assert_eq!(s.installed_version(), "0.6.11");
+    let downloads: Vec<_> = s.gh_calls().into_iter().filter(|a| a[0] == "release").collect();
+    assert_eq!(downloads.len(), 1);
+    assert_eq!(downloads[0][2], "v0.6.11");
+}
