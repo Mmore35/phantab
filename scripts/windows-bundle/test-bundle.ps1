@@ -145,6 +145,23 @@ try {
     Check ($LASTEXITCODE -eq 0) 'install.ps1 -CheckOnly exits 0'
     Check (-not (Test-Path $runtime)) '-CheckOnly installs nothing'
 
+    Write-Host '--- phantab.exe itself refused, the test program allowed'
+    $denied = Join-Path $tmp 'denied'
+    Copy-Item -LiteralPath $folder.FullName -Destination $denied -Recurse
+    # Execute denied to this user on this copy's phantab.exe alone: Windows then refuses to start it with
+    # "Access is denied", what an attack surface reduction rule gave in #121. Reading it (the hash check)
+    # and deleting it still work.
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    & icacls (Join-Path $denied 'phantab.exe') /deny "*$($sid):(X)" | Out-Null
+    Check ($LASTEXITCODE -eq 0) "icacls denies this user execute on the copy's phantab.exe"
+    $said = Invoke-Clm (Join-Path $denied 'install.ps1') '-CheckOnly' *>&1 | Out-String
+    Check ($LASTEXITCODE -eq 1 -and $said -match 'ok: unsigned-check.exe from %LOCALAPPDATA%' -and
+        $said -match 'blocking phantab\.exe itself' -and $said -match '-SkipCheck\) will not help') `
+        'a refused phantab.exe says Windows blocks phantab itself and that -SkipCheck will not help'
+    Check ($said -notmatch 'run this again with -SkipCheck|usually AppLocker or WDAC') `
+        'it neither suggests -SkipCheck nor guesses AppLocker or WDAC'
+    Check (-not (Test-Path $runtime)) 'a refused phantab.exe installs nothing'
+
     if ($Setup) {
         # Exercise the same embedded payload and noninteractive launch as the wizard.
         $assembly = [Reflection.Assembly]::LoadFile((Resolve-Path -LiteralPath $Setup).Path)

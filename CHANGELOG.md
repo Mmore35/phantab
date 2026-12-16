@@ -20,6 +20,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Fixed
 - The follow-click test moves its button with the pointer so a slow runner no longer mistakes movement for a cover.
+- When the Windows install check finds that Windows blocks `phantab.exe` itself while it lets the test
+  program run, `install.ps1` now says so, and that `-SkipCheck` will not help. It names the Event Viewer
+  logs that record which rule it was, and says nothing was installed. Before, it guessed AppLocker or
+  WDAC and pointed at `-SkipCheck`.
 
 ## 0.6.15 (2026-12-15)
 
