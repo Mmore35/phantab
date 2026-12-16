@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.17 (2026-12-16)
 
 ### Added
 - `phantab update --health` names each agent chat still on an older build by its agent app and pid
@@ -22,6 +22,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The Chrome lanes' test Chrome is replaced when it hangs at its first window, which a fresh headless
   Chrome on the macOS runner did about once in 800 launches, failing a case with "did not answer attach
   in 15 s" [132].
+- On macOS, an agent window hidden while a page asked "Leave site?" is minimized again when Chrome
+  restores it late to draw the dialog, so it is no longer left on the screen [130].
 
 ## 0.6.16 (2026-12-16)
 
