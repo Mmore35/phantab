@@ -3,29 +3,32 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.16 (2026-12-16)
 
 ### Added
 - `phantab update --min-age 48h` selects the highest stable upgrade old enough, even when newer
   releases are still waiting. It reports a blocked installer once as new and remembers it until
-  a different build or an explicit `--retry-blocked` attempt. Plain `update` still follows latest.
+  a different build or an explicit `--retry-blocked` attempt. Plain `update` still follows latest
+  [124].
 - `browser_save_authenticator` saves a site's authenticator key in its Bitwarden login, read from the QR
   code on the site's two-factor setup page and never answered to the agent. `browser_sign_in` then fills
   that site's codes, where it used to stop at `wall` / `code-not-saved` because nothing in phantab could
-  put the key in the vault. An earlier key is replaced only when asked, and kept in the login.
+  put the key in the vault. An earlier key is replaced only when asked, and kept in the login [120].
 
 ### Changed
 - A snapshot writes a link that opens an authenticator app as `otpauth:` alone. Before, its address gave
-  the agent the account's authenticator key.
+  the agent the account's authenticator key [120].
 
 ### Fixed
 - A click whose release Chrome answered before its press no longer leaves the mouse button recorded as
-  held, which made every later click fail with "'left' is already pressed." until the mouse was reset.
-- The follow-click test moves its button with the pointer so a slow runner no longer mistakes movement for a cover.
+  held, which made every later click fail with "'left' is already pressed." until the mouse was reset
+  [127].
+- The follow-click test moves its button with the pointer so a slow runner no longer mistakes movement
+  for a cover [126].
 - When the Windows install check finds that Windows blocks `phantab.exe` itself while it lets the test
   program run, `install.ps1` now says so, and that `-SkipCheck` will not help. It names the Event Viewer
   logs that record which rule it was, and says nothing was installed. Before, it guessed AppLocker or
-  WDAC and pointed at `-SkipCheck`.
+  WDAC and pointed at `-SkipCheck` [125].
 
 ## 0.6.15 (2026-12-15)
 
