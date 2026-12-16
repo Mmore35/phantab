@@ -72,8 +72,8 @@ heartbeat the back compares its build (`paths::build_version`) with the install 
 differ and the service already runs the installed one, it sends `notifications/phantab/switch`. The
 front starts a new back from the same path, replays the client's `initialize` and `initialized`, and
 checks that the new back speaks the same protocol, has the same server name, is the build asked for and
-lists every tool the old one did. At the first instant with no call in flight it holds the client's
-lines, moves the chat's short page ids across (`phantab/carry`, then `phantab/adopt`), retires the old
+lists every tool the old one did. At the first instant with no call in flight, within 5 minutes, it
+holds the client's lines, moves the chat's short page ids across (`phantab/carry`, then `phantab/adopt`), retires the old
 back, sends `notifications/tools/list_changed` when the tools differ, and lets the held lines go. A step
 that fails keeps the old back and tells it why (`notifications/phantab/switch_failed`), which
 `phantab update --health` shows. The front is never replaced while its chat lives, so it stays small:

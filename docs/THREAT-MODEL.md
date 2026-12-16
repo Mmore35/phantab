@@ -1977,25 +1977,32 @@ they apply; these are its own.
     and logs nothing of a page. Its own methods (`phantab/*`, `notifications/phantab/*`) and its own
     request ids (which begin with a NUL) never cross from the client to a back or from a back to the
     client: the client's are refused (`Method not found`, `This request id is reserved.`), and only the
-    current back may ask for a switch or call the client.
+    current back may ask for a switch or call the client. It drops a leading byte-order mark, as the
+    back does, and refuses any line it cannot read as one JSON object (`Parse error`, id null) without
+    passing it on, so no line reads one way to the front and another to the back.
   - **When a back asks to switch.** Only when the installed build differs from its own, the running
     service already is that build, and a switch to it has not failed in the last 10 minutes. The front
     warms the new back up beside the old one: the same `initialize` (protocol, server name and version
     checked) and every tool the old back had (`tool-missing` otherwise), within 10 s. It moves the chat
-    only when no call is in flight, holding the client's lines meanwhile; a failed step keeps the old
-    back and reports a reason from SR-98's fixed list.
+    only when no call is in flight (a call the client cancelled is not), holding the client's lines
+    meanwhile, and gives up (`timeout`) if no such instant comes within 5 minutes; a failed step keeps
+    the old back and reports a reason from SR-98's fixed list. An answer to a switch's call that comes
+    after the switch has ended is dropped.
   - **What moves.** `phantab/carry` gives the old back's map of short page ids to whole ones and the
     last page shown; `phantab/adopt` takes it once, before any tool call, with at most 10000 ids, each
     whole id of at most 200 bytes beginning with its short one, none shown two ways, and `last` one of
     them. The map only names pages: the service still answers only the client id's own (SR-26), and the
     new back runs under the same client id, so a forged map reaches no page the chat could not.
   - **Faults.** A back that dies has each call in flight to it answered as an error whose outcome is
-    unknown, never as done; the front restarts it at most 3 times in 10 minutes, then exits. The front
+    unknown, never as done; the front restarts it at most 3 times in 10 minutes, then exits. A restarted
+    back must give the protocol and server name the client was told, or it is ended in turn; one that
+    does tells the client to list the tools again. The front
     ends with its client's stdin and gives its backs 5 s to end before they are killed.
   - **Left over.** Whoever can write the installed binary chooses what the next back runs, as they
     choose what the next chat runs (R1).
   *L1: `mcp_front.rs` (routing, warm-up faults, reserved methods and ids, the flip waits for the call
-  in flight, restarts), `mcp.rs` (switch gating, carry and adopt). L3: `tests/switch.rs` (a chat follows
+  in flight, a cancelled call and the idle deadline, byte-order marks and unreadable lines, late
+  answers, restarts checked against the client's `initialize`), `mcp.rs` (switch gating, carry and adopt). L3: `tests/switch.rs` (a chat follows
   each install and a rollback, a failed switch keeps the chat and says why, a back ends with its front,
   a back needs a front, a build not installed serves alone).*
 
