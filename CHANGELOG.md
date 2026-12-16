@@ -6,6 +6,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Added
+- The live browser viewer shows the site and the next step, with zoom, pan, phone scrolling,
+  keyboard controls and in-place reconnection. Returning control waits for pending input.
 - `phantab update --health` names each agent chat still on an older build by its agent app and pid
   (`claude-code 2.1.348 (pid 1234)`), and says whether it switches to the installed build by itself or
   needs its client restarted once (`pieces.mcp[].moves`: `switching`, `restart`, or `unknown` while an
