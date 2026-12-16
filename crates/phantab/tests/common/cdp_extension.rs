@@ -142,7 +142,8 @@ pub async fn launch_chrome(executable: &Path) -> Arc<Browser> {
 /// browser main thread waits on one of Chrome's own locks that nothing releases (a spindump of one,
 /// docs/TESTING.md § Traps), so the test's first `attach` went unanswered ("did not answer attach in
 /// 15 s"), about one launch in 800. So each Chrome first opens, attaches to and closes a window of its
-/// own; one that does not answer in [`FIRST_WINDOW_TIMEOUT`] is killed and another launched.
+/// own; one that does not answer in [`FIRST_WINDOW_TIMEOUT`], or answers with an error, is killed and
+/// another launched.
 pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser> {
     let mut args = vec!["--no-first-run".to_owned()];
     args.extend(more.iter().map(|&a| a.to_owned()));
@@ -160,9 +161,11 @@ pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser
     panic!("three test Chromes in a row failed their first window");
 }
 
-/// How long a fresh Chrome may take to open, attach to and close its first window: well past the
-/// slowest seen on a busy runner (about 1 s), well short of the bridge's 15 s.
-const FIRST_WINDOW_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long a fresh Chrome may take to open, attach to and close its first window. On the macOS runner
+/// a first open took 0.2 to 1 s over 1800 launches (PR 129), and a fresh Chrome's first page takes
+/// seconds on a busy Windows machine (`cost.rs`): this leaves room for that and stays under the
+/// bridge's 15 s, which a hung Chrome would otherwise reach in the test.
+const FIRST_WINDOW_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Opens, attaches to and closes a window, as a test's first `createWindow` and `attach` do, and waits
 /// until Chrome no longer lists it, so no test sees it.
