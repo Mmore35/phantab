@@ -9,6 +9,7 @@ use phantab_cdp::{BoundingBox, Browser, CdpError, LaunchOptions, Page, PageOptio
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
+use super::handoff_wake::website_origin;
 use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page, take_bound};
 use super::record::{Fields, Rec};
 use super::recover::Failed;
@@ -88,6 +89,41 @@ pub(crate) fn zoom_clip(b: BoundingBox, vw: f64, vh: f64) -> (BoundingBox, f64) 
     let clip = BoundingBox { x, y, width: (right - x).max(1.0), height: (bottom - y).max(1.0) };
     let scale = (ZOOM_WIDTH / clip.width).clamp(1.0, ZOOM_MAX);
     (clip, scale)
+}
+
+/// Kept on the viewer itself, so even a second handoff of the same page starts without a note.
+#[derive(Clone)]
+pub(crate) struct HandoffNote {
+    origin: String,
+    text: String,
+}
+
+impl HandoffNote {
+    pub(super) fn from_args(args: &Value, page: &Page) -> EngineResult<Option<Self>> {
+        let Some(value) = arg(args, "handoffNote") else { return Ok(None) };
+        let invalid =
+            || EngineError("handoffNote: use one line of 1 to 160 plain text characters.".to_owned());
+        let text = value.as_str().ok_or_else(invalid)?;
+        if text.trim().is_empty()
+            || text.chars().count() > 160
+            || text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        {
+            return Err(invalid());
+        }
+        Ok(website_origin(&page.url()).map(|origin| Self { origin, text: text.trim().to_owned() }))
+    }
+}
+
+impl super::Viewer {
+    pub(super) fn note_for(&mut self, url: &str) -> Option<&str> {
+        let note = self.note.as_ref()?;
+        if website_origin(url).as_ref() != Some(&note.origin) {
+            self.note = None;
+        }
+        self.note.as_ref().map(|n| n.text.as_str())
+    }
 }
 
 /// One live-view frame. During a check it is zoomed onto the check's frame (unless the owner asked for
@@ -814,16 +850,31 @@ impl Engine {
     /// `show(owner, {pageId})`.
     pub(crate) async fn show(&self, owner: &str, args: &Value) -> EngineResult {
         let r = self.get(&Self::page_id(args), owner, false)?;
+        let note = HandoffNote::from_args(args, &r.page())?;
+        let shown = self.show_page(&r, args).await?;
+        // A verification link can already be open when the agent explains the task.
+        // Keep the first explanation stable. A detached, ordinary tab gets no injected UI.
+        if let Some(note) = note {
+            for viewer in &mut self.st().viewers {
+                if viewer.page == r.id && viewer.note.is_none() {
+                    viewer.note = Some(note.clone());
+                }
+            }
+        }
+        Ok(shown)
+    }
+
+    async fn show_page(&self, r: &Arc<Rec>, args: &Value) -> EngineResult {
         // A watch is refused before anything is shown (`handoff_wake`); without `wakeOn`, nothing changes.
-        let wake = self.wake_on_refusal(&r, args)?;
+        let wake = self.wake_on_refusal(r, args)?;
         if arg(args, "verification").is_some_and(truthy) {
-            return self.show_check(&r).await;
+            return self.show_check(r).await;
         }
         let release = arg(args, "release").is_some_and(truthy);
         if release {
-            self.may_release(&r)?;
+            self.may_release(r)?;
             // The owner gets the tab as it is, without what the agent emulated on it (SR-91).
-            self.end_emulation(&r).await;
+            self.end_emulation(r).await;
         }
         // Paused already, so shown already, unless a hand-back's failed keep left its window hidden: that one
         // is shown again, as the owner asked. The record already holds its site, being paused. A live check
@@ -835,16 +886,16 @@ impl Engine {
             let s = r.lock();
             (s.paused, s.verification.as_ref().is_some_and(|v| v.current().live() && !v.shown))
         };
-        if again && !release && (grace || !self.reads_hidden(&r).await) {
-            let mut out = Self::handoff(&r, "already-shown", false);
-            if let (Value::Object(m), Some(v)) = (&mut out, self.verification_field(&r)) {
+        if again && !release && (grace || !self.reads_hidden(r).await) {
+            let mut out = Self::handoff(r, "already-shown", false);
+            if let (Value::Object(m), Some(v)) = (&mut out, self.verification_field(r)) {
                 m.insert("verification".into(), v);
             }
             return Ok(out);
         }
         // A page given away for good takes no hold on its site: it is about to hold none.
         if !again && !release {
-            self.lock_site(&r, None)?;
+            self.lock_site(r, None)?;
         }
         let (workspace, handback) = {
             let mut s = r.lock();
@@ -852,9 +903,9 @@ impl Engine {
             let handback = std::mem::take(&mut s.handback);
             (s.workspace, handback)
         };
-        match self.show_inner(&r, workspace).await {
+        match self.show_inner(r, workspace).await {
             Ok(shown) if release => {
-                let mut out = self.let_go(&r);
+                let mut out = self.let_go(r);
                 if let (Value::Object(m), Some(front)) =
                     (&mut out, shown.get("onScreen").and_then(Value::as_bool))
                 {
@@ -864,10 +915,10 @@ impl Engine {
             }
             Ok(v) => {
                 // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
-                self.hand_to_owner(&r).await;
-                let mut out = Self::handoff_now(&r, v);
+                self.hand_to_owner(r).await;
+                let mut out = Self::handoff_now(r, v);
                 if let (Some(wake), Value::Object(_)) = (wake, &out) {
-                    let field = self.arm_wake(&r, wake).await;
+                    let field = self.arm_wake(r, wake).await;
                     if let Value::Object(m) = &mut out {
                         m.insert("handoffWake".into(), field);
                     }
@@ -885,7 +936,7 @@ impl Engine {
                     }
                     s.window_id.clone()
                 };
-                if workspace && (!again || self.reads_hidden(&r).await) {
+                if workspace && (!again || self.reads_hidden(r).await) {
                     let _ = self
                         .bridge()
                         .op_in(&r.profile, "markShown", json!({ "windowId": window_id, "shown": false }))
@@ -997,7 +1048,12 @@ impl Engine {
         } else {
             let t = random_hex(24).map_err(|e| EngineError(e.to_string()))?;
             r.lock().viewer_token = Some(t.clone());
-            self.st().viewers.push(super::Viewer { token: t.clone(), page: r.id.clone(), remote: false });
+            self.st().viewers.push(super::Viewer {
+                token: t.clone(),
+                page: r.id.clone(),
+                remote: false,
+                note: None,
+            });
             t
         };
         let viewer_url = format!("http://127.0.0.1:{}/view#{token}", self.setup.port);
@@ -1207,7 +1263,22 @@ impl Engine {
             (live.is_some(), live.is_some_and(|v| v.kind == super::record::CheckKind::Passkey))
         };
         match action {
-            Some("frame") => return viewer_frame(&page, checking, passkey, args).await,
+            Some("frame") => {
+                let mut frame = viewer_frame(&page, checking, passkey, args).await?;
+                // A check can end during capture. Never borrow a note from its successor.
+                let returned = r.lock().handback;
+                let url = page.url();
+                for viewer in &mut self.st().viewers {
+                    if same_secret(viewer.token.as_bytes(), token.as_bytes()) && viewer.remote == remote {
+                        if returned || frame["url"] != super::report_url(&url) {
+                            viewer.note = None;
+                        } else if let Some(text) = viewer.note_for(&url) {
+                            frame["handoffNote"] = json!(text);
+                        }
+                    }
+                }
+                return Ok(frame);
+            }
             Some("handback") => {
                 r.lock().handback = true;
                 return Ok(json!({ "ready": true }));

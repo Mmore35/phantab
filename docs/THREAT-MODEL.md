@@ -289,6 +289,12 @@ its anchored words and a test where it must not fire.
   are limited to 20 a second per page, and pointer moves apart from them to 30 a second; more get 429.
   A local hand-off's token works only on the local listener, a verification link's (SR-71) only on the
   remote one. *L3.*
+  The optional `handoffNote` is untrusted agent text. The service keeps it in memory on the
+  current viewer and sends it only in that viewer's frames. Observing a frame on another origin
+  discards the note. The viewer labels it separately from the site and sets only text content.
+  A link holder can read it. The caller must omit sensitive material, including from its own logs.
+  *L1: handoff_note_is_one_plain_line_bound_to_one_web_origin_and_one_viewer. L3: engine_chrome,
+  verification. Viewer script: extension/test/viewer.test.mjs.*
   phantab status: the 429 is tested at L1 against the engine's limit message; an L3 burst needs the viewer token, which by this rule no interface returns, so it waits on an engine test seam.
 - **SR-9** `/health` returns only `{service, version, protocol}`. No pid, path or token. *L3.*
 

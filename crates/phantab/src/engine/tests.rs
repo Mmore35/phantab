@@ -1861,13 +1861,46 @@ async fn a_failure_acts_on_a_reported_detach_and_wakes_on_one_that_comes_later()
 }
 
 #[tokio::test]
+async fn handoff_note_is_one_plain_line_bound_to_one_web_origin_and_one_viewer() {
+    use super::ops::HandoffNote;
+    let page = fake_page(FIXTURE).await;
+    let parse = |value: Value| HandoffNote::from_args(&json!({"handoffNote": value}), &page);
+    assert!(parse(Value::Null).unwrap().is_none());
+    for invalid in
+        [json!(false), json!("   "), json!("private\nline"), json!("private\u{202e}"), json!("x".repeat(161))]
+    {
+        let error = parse(invalid).err().unwrap();
+        assert!(error.0.starts_with("handoffNote:"));
+        assert!(!error.0.contains("private"));
+    }
+    assert!(parse(json!("é".repeat(160))).unwrap().is_some());
+    let mut viewer = super::Viewer {
+        token: "private-token".into(),
+        page: "page".into(),
+        remote: false,
+        note: parse(json!("  private-note  ")).unwrap(),
+    };
+    assert!(!format!("{viewer:?}").contains("private"));
+    assert_eq!(viewer.note_for("https://fixture.invalid:443/account"), Some("private-note"));
+    assert_eq!(viewer.note_for("https://fixture.invalid:8443/account"), None);
+    assert_eq!(viewer.note_for(FIXTURE), None);
+    let blank = fake_page("about:blank").await;
+    assert!(HandoffNote::from_args(&json!({"handoffNote": "test"}), &blank).unwrap().is_none());
+}
+
+#[tokio::test]
 async fn the_viewer_takes_at_most_twenty_actions_a_second_and_ends_with_the_handoff() {
     let f = fixture(Recording::new());
     let e = &f.engine;
     let r = rec(e, "a", FIXTURE, Fields::default()).await;
     r.lock().paused = true;
     r.lock().viewer_token = Some("t0k3n".into());
-    e.st().viewers.push(super::Viewer { token: "t0k3n".into(), page: r.id.clone(), remote: false });
+    e.st().viewers.push(super::Viewer {
+        token: "t0k3n".into(),
+        page: r.id.clone(),
+        remote: false,
+        note: None,
+    });
     let click = json!({ "x": 10, "y": 20 });
     // What the service asks before it reads a /viewer body (SR-8), per listener.
     assert!(PageService::viewer_known(&**e, "t0k3n", false));
@@ -1879,7 +1912,7 @@ async fn the_viewer_takes_at_most_twenty_actions_a_second_and_ends_with_the_hand
         !PageService::viewer_known(&**e, "wrong", false) && !PageService::viewer_known(&**e, "t0k3", false)
     );
     // A verification link's token is known only on the remote listener.
-    e.st().viewers.push(super::Viewer { token: "l1nk".into(), page: r.id.clone(), remote: true });
+    e.st().viewers.push(super::Viewer { token: "l1nk".into(), page: r.id.clone(), remote: true, note: None });
     assert!(PageService::viewer_known(&**e, "l1nk", true));
     assert!(
         !PageService::viewer_known(&**e, "l1nk", false),

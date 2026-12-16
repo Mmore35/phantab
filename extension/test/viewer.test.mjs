@@ -23,7 +23,7 @@ async function viewer({ hash = '#test', reply, width = 390, height = 500 } = {})
   const listen = (name, fn) => { events[name] = fn; };
   const document = { getElementById: id => nodes[id], addEventListener: listen };
   runInNewContext(script, {
-    document, window: { addEventListener: listen }, URL, AbortSignal, performance,
+    document, window: { addEventListener: listen, matchMedia: () => ({ matches: false }) }, URL, AbortSignal, performance,
     getComputedStyle: () => ({ paddingLeft: '0px' }),
     ResizeObserver: class { observe() {} }, Image: class { async decode() {} },
     location: { hash, pathname: '/view' }, history: { replaceState: (_, __, value) => { path = value; } },
@@ -47,6 +47,29 @@ test('a missing key never sends a request or exposes a page', async () => {
   assert.equal(requests.length, 0);
   assert.equal(nodes.session.hidden, true);
   assert.equal(nodes.retry.hidden, true);
+});
+
+test('the agent note is literal, collapsible, independent of site checks and cleared on return', async () => {
+  const { nodes, frame, next } = await viewer();
+  assert.equal(nodes.context.hidden, true);
+  frame.handoffNote = 'Review <a>this</a> & continue';
+  await next();
+  assert.equal(nodes.context.hidden, false);
+  assert.equal(nodes.note.textContent, frame.handoffNote);
+  nodes.context.open = false;
+  await next();
+  assert.equal(nodes.context.open, false);
+  delete frame.handoffNote;
+  await next();
+  assert.equal(nodes.note.textContent, '');
+  assert.equal(nodes.context.hidden, true);
+  frame.checking = true;
+  frame.handoffNote = 'Help me finish finding the invoice.';
+  await next();
+  assert.equal(nodes.context.open, true);
+  assert.equal(nodes.title.textContent, 'Confirm you’re human');
+  await nodes.later.onclick();
+  assert.equal(nodes.note.textContent, '');
 });
 
 test('only the host is shown and a phone can fit a wide page or pan without sending input', async () => {

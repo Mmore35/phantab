@@ -286,6 +286,13 @@ focus back to the viewer controls. Use the arrows to scroll the site. On a tall 
 may open enlarged. **Fit** reveals the edges. Zoom in with **+**, turn **Pan** on to drag the view,
 then turn it off to interact. During a check, **Whole page** shows the area around the check.
 
+**From your agent** explains the task when the agent includes a short note. For example, call
+`browser_show` with `{"pageId":"…","handoffNote":"Sign in so I can find your March invoice."}`.
+Write one line of up to 160 characters in your own words. Leave out links, codes, secrets and
+text copied from the site. The note is visible to whoever holds the viewer link. It stays in
+the viewer, outside the site, and can be collapsed. An ordinary Chrome tab has no viewer, so
+explain the task in chat too. Automatic checks can open without a note.
+
 Choose **Return to agent** when finished. For a site check or passkey prompt, use **Done** or
 **Not now** instead. Ask the agent to check the result in chat. If the connection drops, keep
 the view open while it reconnects. Check the field before repeating any input. Reloading loses
