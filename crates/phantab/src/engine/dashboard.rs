@@ -1,5 +1,6 @@
 //! The local owner's request list. Polling reads cached records only, outside the
 //! browser queue. Only an explicit selection can focus a window.
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
 
@@ -56,7 +57,18 @@ impl Access {
     }
 }
 
+// An agent label is intentionally short. Group on the actual identity instead.
+// A site, profile or task change must never hide an independent request.
+#[derive(Eq, Hash, PartialEq)]
+struct Group {
+    owner: String,
+    profile: crate::bridge::Profile,
+    origin: String,
+    initiative: String,
+}
+
 struct Request {
+    group: Option<Group>,
     id: String,
     kind: &'static str,
     since: Instant,
@@ -132,14 +144,30 @@ impl Engine {
             let Some(item) = self.pending_request(&r) else { continue };
             tasks.push((
                 item.since,
+                item.group,
                 json!({
                     "id":item.id, "site":item.site, "kind":item.kind, "note":item.note,
                     "agent":agent, "seconds":item.since.elapsed().as_secs()
                 }),
             ));
         }
-        tasks.sort_by_key(|(since, _)| *since);
-        let waiting: Vec<_> = tasks.into_iter().map(|(_, task)| task).collect();
+        tasks.sort_by_key(|(since, _, _)| *since);
+        let mut groups = HashMap::<Group, usize>::new();
+        let mut waiting = Vec::<Value>::new();
+        for (_, group, task) in tasks {
+            if let Some(group) = group {
+                let index = *groups.entry(group).or_insert(waiting.len());
+                if let Some(first) = waiting.get_mut(index) {
+                    if let Some(more) = first["more"].as_array_mut() {
+                        more.push(task);
+                    } else {
+                        first["more"] = json!([task]);
+                    }
+                    continue;
+                }
+            }
+            waiting.push(task);
+        }
         json!({"waiting":waiting, "active":active})
     }
 
@@ -168,7 +196,18 @@ impl Engine {
             let site = website_origin(&url)?;
             let id = format!("{}-{}-{serial}", r.id, s.generation);
             let note = HandoffNote::current(&mut s.task_note, &url).map(str::to_owned);
-            (Request { id, kind, since, site, note }, url, s.viewer_token.is_some())
+            let group = if kind == "verification" && s.verification.as_ref().is_some_and(|v| v.origin == site)
+            {
+                s.initiative.as_ref().map(|initiative| Group {
+                    owner: s.owner.clone(),
+                    profile: r.profile.clone(),
+                    origin: site.clone(),
+                    initiative: initiative.clone(),
+                })
+            } else {
+                None
+            };
+            (Request { group, id, kind, since, site, note }, url, s.viewer_token.is_some())
         };
         // Take the engine and page locks separately. A note belongs only to that reveal.
         if local {

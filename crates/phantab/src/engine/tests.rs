@@ -4054,3 +4054,66 @@ async fn dashboard_handoff_is_the_same_on_repeat_and_gone_after_return() {
     assert_eq!(e.dashboard(&key, "list", "").await.unwrap()["waiting"], json!([]));
     assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "ended");
 }
+
+#[tokio::test]
+async fn dashboard_groups_only_same_client_profile_origin_and_initiative_checks() {
+    use super::record::{CheckKind, CheckState};
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let add = async |owner: &str, profile: &str, site: &str, task: &str, tab, kind| {
+        let fields = Fields { profile: Arc::from(profile), ..hidden(tab) };
+        let r = rec(e, owner, site, fields).await;
+        check_on(&r, site);
+        {
+            let mut s = r.lock();
+            s.initiative = Engine::initiative(&json!({"initiative":task}));
+            s.paused = true;
+            let v = s.verification.as_mut().unwrap();
+            v.kind = kind;
+            v.shown = true;
+            v.state.send_replace(CheckState::WithOwner);
+        }
+        r
+    };
+    let site = "https://air.test";
+    let task = "private-flight_42";
+    let first = add("a", USUAL, site, task, 11, CheckKind::Wall).await;
+    let second = add("a", USUAL, site, task, 12, CheckKind::Widget).await;
+    add("a", USUAL, site, task, 13, CheckKind::Passkey).await;
+    add("a", USUAL, "https://bank.test", task, 14, CheckKind::Wall).await;
+    add("a", USUAL, site, "another", 15, CheckKind::Wall).await;
+    add("b", USUAL, site, task, 16, CheckKind::Wall).await;
+    add("a", "Work", site, task, 17, CheckKind::Wall).await;
+    add("a", USUAL, site, "", 18, CheckKind::Wall).await;
+    add("a", USUAL, site, "", 19, CheckKind::Wall).await;
+    let list = e.dashboard(&key, "list", "").await.unwrap();
+    assert!(!list.to_string().contains(task));
+    let waiting = list["waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 8);
+    let more = waiting[0]["more"].as_array().unwrap();
+    assert_eq!(more.len(), 1);
+    let old = waiting[0]["id"].as_str().unwrap();
+    let other = more[0]["id"].as_str().unwrap();
+    assert_ne!(old, other);
+    assert_eq!(e.dashboard(&key, "focus", other).await.unwrap()["state"], "opened");
+    assert_eq!(ext.calls().last().unwrap(), &("focus".into(), json!({"tabId":12})));
+    assert!(first.lock().paused && second.lock().paused);
+    e.drop_check(&first);
+    assert_eq!(e.dashboard(&key, "focus", old).await.unwrap()["state"], "ended");
+    let next = e.dashboard(&key, "list", "").await.unwrap();
+    assert_eq!(next["waiting"][0]["id"], other);
+    assert!(next["waiting"][0].get("more").is_none());
+    assert!(second.lock().paused);
+}
+
+#[test]
+fn an_unusable_initiative_is_just_an_ungrouped_page() {
+    assert_eq!(Engine::initiative(&json!({})), None);
+    for id in [json!(null), json!(3), json!(""), json!("a b"), json!("a".repeat(65)), json!("https://x.test")]
+    {
+        assert_eq!(Engine::initiative(&json!({"initiative":id})), None);
+    }
+    let valid = "A".repeat(64);
+    assert_eq!(Engine::initiative(&json!({"initiative":valid})), Some(valid));
+}

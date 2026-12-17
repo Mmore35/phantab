@@ -60,6 +60,8 @@ pub(crate) struct RecState {
     pub paused: bool,
     pub touched: Instant,
     pub dashboard_activity: Option<Instant>,
+    /// Optional display grouping only. Never used for ownership, waits or site locking.
+    pub initiative: Option<String>,
     pub detaches: u64,
     pub tab_id: Option<TabId>,
     pub window_id: Option<Value>,
@@ -263,6 +265,7 @@ impl Rec {
                 paused: false,
                 touched: Instant::now(),
                 dashboard_activity: Some(Instant::now()),
+                initiative: None,
                 detaches: 0,
                 tab_id: f.tab_id,
                 window_id: f.window_id,
