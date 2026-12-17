@@ -46,7 +46,9 @@ pub struct CastFrame {
     pub jpeg: Bytes,
     /// The frame's screencast `sessionId`, which `liveCastAck` hands back so Chrome sends the next.
     pub ack: i64,
-    /// The viewport the picture shows, in CSS pixels (the frame's `deviceWidth` and `deviceHeight`).
+    /// The viewport the picture shows, in device independent pixels (the frame's `deviceWidth` and
+    /// `deviceHeight`): CSS pixels only at 100 % page zoom, so the live view sizes taps by the window's
+    /// own size instead.
     pub width: f64,
     pub height: f64,
     /// When the bridge got it: the live view paces its acks by it (`engine::cast`).

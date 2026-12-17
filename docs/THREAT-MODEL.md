@@ -2033,15 +2033,18 @@ they apply; these are its own.
     polled frame carries: the address as `report_url` gives it, the check's state, and the agent's
     note under SR-8's rules. A picture's bytes are never in a `Debug` or a log.
   - **How long.** The stream ends when the link dies (the check ends, the hand-off returns, the
-    token goes; checked every 150 ms), when the reader goes, or when the page goes. The last view of
+    token goes; checked every 150 ms, and again before each picture goes, even while the reader makes
+    no room), when the reader goes or makes no room for 10 s, or when the page goes. The last view of
     a tab ends its cast, and the extension puts a hidden tab back on its tiny keep-alive screencast
     or stops it; a detach ends the cast too.
   - **What it costs.** A start is a viewer action (SR-8: 20 a second, then 429), at most 4 views
     stream one tab at once (the 5th gets 429), the service paces its acks to about 30 pictures a
-    second, and a picture or header over 16 MiB is not sent. The page reads (the check's box every
-    500 ms, the still) take the page's slot as the polled frame's do. During a check the stream only
-    reads (SR-68). An isolated page, or an extension from before `liveCast`, cannot stream: the view
-    polls `frame` instead, as before.
+    second, and a picture or header over 16 MiB is not sent. The page reads (the window's size and the
+    check's box every 500 ms, the still) take the page's slot as the polled frame's do. During a check
+    the stream only reads (SR-68). An isolated page, or an extension from before `liveCast`, cannot
+    stream: the view polls `frame` instead, as before. A picture's size is in device independent
+    pixels, which Chrome's page zoom sets apart from the CSS pixels taps land in: the header sizes it
+    by the window instead.
   *L1: `tests/bridge.rs` (`live_cast_frames_go_to_their_sink_and_not_the_broadcast`: a tab's
   pictures reach its sink only, newest wins, none in the broadcast, no bytes in `Debug`, a stale end
   leaves a newer cast), `engine/cast.rs` (the wire form, the check's crop), `extension/test`

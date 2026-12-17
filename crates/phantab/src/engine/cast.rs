@@ -37,8 +37,10 @@ const STILL_AFTER: Duration = Duration::from_millis(150);
 /// After this long with no picture, the cast is asked for again: a re-attach, or a new extension worker,
 /// ends a screencast without a word.
 const REARM_AFTER: Duration = Duration::from_secs(2);
-/// How often a check's box is read again for the zoom.
+/// How often the window's size, and a check's box for the zoom, are read again.
 const BOX_EVERY: Duration = Duration::from_millis(500);
+/// A reader that makes no room for a picture this long is dropped: it holds the tab's cast and its place.
+const STALLED: Duration = Duration::from_secs(10);
 /// Live views of one tab at once. Each is a stream and a loop; a view that opens more is refused (429).
 pub(crate) const VIEWS_PER_TAB: usize = 4;
 /// What the viewer hears when it cannot stream; it polls `frame` instead.
@@ -138,10 +140,13 @@ fn region(b: BoundingBox) -> Value {
 }
 
 /// A cast picture's header. `image` is the part of the viewport the picture shows (all of it), `clip` the
-/// part to show and where a tap lands (the check's, zoomed, during one).
-fn cast_header(f: &CastFrame, zoom: Option<BoundingBox>) -> Value {
-    let whole = BoundingBox { x: 0.0, y: 0.0, width: f.width, height: f.height };
-    let (clip, scale) = zoom.map_or((whole, 1.0), |b| zoom_clip(b, f.width, f.height));
+/// part to show and where a tap lands (the check's, zoomed, during one), both in CSS pixels as input is.
+/// `view` is the window's CSS size as the page last gave it ([`phantab_cdp::Page::window_size`]): the
+/// picture's own size is in device independent pixels, which differ under Chrome's page zoom.
+fn cast_header(f: &CastFrame, view: Option<(f64, f64)>, zoom: Option<BoundingBox>) -> Value {
+    let (width, height) = view.unwrap_or((f.width, f.height));
+    let whole = BoundingBox { x: 0.0, y: 0.0, width, height };
+    let (clip, scale) = zoom.map_or((whole, 1.0), |b| zoom_clip(b, width, height));
     let mut clip_v = region(clip);
     clip_v["scale"] = json!(scale);
     json!({ "kind": "cast", "image": region(whole), "clip": clip_v, "zoomed": zoom.is_some() })
@@ -223,8 +228,9 @@ impl Engine {
         Ok(rx)
     }
 
-    /// The stream's loop: a still at once, then each new picture, the check's box read again every
-    /// [`BOX_EVERY`], and a sharp still once a check's picture holds still for [`STILL_AFTER`].
+    /// The stream's loop: a still at once, then each new picture, the window's size and the check's box read
+    /// again every [`BOX_EVERY`], and a sharp still once a check's picture holds still for [`STILL_AFTER`].
+    /// The link is checked again before each picture goes, however long the reader took to make room.
     async fn stream_pictures(
         &self,
         r: &Arc<Rec>,
@@ -236,6 +242,7 @@ impl Engine {
     ) {
         let mut frames = view.0.frames.clone();
         let mut zoom: Option<BoundingBox> = None;
+        let mut size: Option<(f64, f64)> = None;
         let mut box_read: Option<Instant> = None;
         let mut last_picture = Instant::now();
         let mut armed = Instant::now();
@@ -251,21 +258,35 @@ impl Engine {
             if told.is_some_and(|t| t != (checking, passkey)) {
                 want_still = true;
             }
-            if !checking || passkey || whole {
+            let zoomable = checking && !passkey && !whole;
+            if !zoomable {
                 zoom = None;
-            } else if box_read.is_none_or(|t| t.elapsed() >= BOX_EVERY) {
+            }
+            if box_read.is_none_or(|t| t.elapsed() >= BOX_EVERY) {
                 // Page reads take the queue's slot, as the polled frame's do.
-                zoom = self.setup.serializer.run(super::verify::challenge_box(&r.page())).await;
+                let page = r.page();
+                let (view, check) = self
+                    .setup
+                    .serializer
+                    .run(async {
+                        let view = page.window_size().await.ok();
+                        let check = if zoomable { super::verify::challenge_box(&page).await } else { None };
+                        (view, check)
+                    })
+                    .await;
+                size = view.filter(|(w, h)| *w > 0.0 && *h > 0.0).or(size);
+                zoom = check;
                 box_read = Some(Instant::now());
             }
             if want_still {
                 want_still = false;
                 still_sent = true;
-                let Ok(permit) = tx.reserve().await else { return };
+                let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                 let args = json!({ "whole": whole });
                 let page = r.page();
                 if let Ok(frame) =
                     self.setup.serializer.run(viewer_frame(&page, checking, passkey, &args)).await
+                    && self.view_live(token, remote, &r.id)
                     && let Some(c) = self.still_chunk(r, token, remote, frame)
                 {
                     permit.send(c);
@@ -280,10 +301,10 @@ impl Engine {
                     }
                     last_picture = Instant::now();
                     still_sent = false;
-                    let Ok(permit) = tx.reserve().await else { return };
+                    let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                     // The newest by the time the reader had room.
                     let Some(f) = frames.borrow_and_update().clone() else { continue };
-                    let mut header = cast_header(&f, zoom);
+                    let mut header = cast_header(&f, size, zoom);
                     self.tell_view(r, token, remote, checking, passkey, &mut header);
                     if let Some(c) = chunk(&header, &f.jpeg) {
                         permit.send(c);
@@ -300,6 +321,29 @@ impl Engine {
                     }
                 }
                 () = tx.closed() => return,
+            }
+        }
+    }
+
+    /// Room for one picture once the reader makes it, the link still live then. None when the link dies
+    /// while the reader makes none (checked every [`STILL_AFTER`]), or after [`STALLED`]: a reader that
+    /// stops reading must neither hold the tab's cast nor get a picture from after its link died.
+    async fn room<'a>(
+        &self,
+        tx: &'a mpsc::Sender<Bytes>,
+        token: &str,
+        remote: bool,
+        id: &str,
+    ) -> Option<mpsc::Permit<'a, Bytes>> {
+        let since = Instant::now();
+        loop {
+            tokio::select! {
+                permit = tx.reserve() => return permit.ok().filter(|_| self.view_live(token, remote, id)),
+                () = tokio::time::sleep(STILL_AFTER) => {
+                    if !self.view_live(token, remote, id) || since.elapsed() >= STALLED {
+                        return None;
+                    }
+                }
             }
         }
     }
@@ -376,17 +420,42 @@ mod tests {
             height: 844.0,
             at: std::time::Instant::now(),
         };
-        let plain = cast_header(&f, None);
+        let plain = cast_header(&f, None, None);
         assert_eq!(plain["image"], json!({ "x": 0.0, "y": 0.0, "width": 390.0, "height": 844.0 }));
         assert_eq!(plain["clip"]["width"], json!(390.0));
         assert_eq!(plain["zoomed"], json!(false));
         let b = BoundingBox { x: 45.0, y: 300.0, width: 300.0, height: 65.0 };
-        let zoomed = cast_header(&f, Some(b));
+        let zoomed = cast_header(&f, None, Some(b));
         let (clip, scale) = zoom_clip(b, 390.0, 844.0);
         assert_eq!(zoomed["clip"]["x"], json!(clip.x));
         assert_eq!(zoomed["clip"]["width"], json!(clip.width));
         assert_eq!(zoomed["clip"]["scale"], json!(scale));
         assert_eq!(zoomed["image"], plain["image"], "the picture is still the whole viewport");
         assert_eq!(zoomed["zoomed"], json!(true));
+    }
+
+    #[test]
+    fn a_cast_header_is_in_the_pages_css_pixels_under_page_zoom() {
+        // At 125 % page zoom the picture is 984 device independent pixels wide, the page 787.2 CSS pixels.
+        let f = CastFrame {
+            jpeg: Bytes::new(),
+            ack: 1,
+            width: 984.0,
+            height: 700.0,
+            at: std::time::Instant::now(),
+        };
+        let view = Some((787.2, 560.0));
+        let plain = cast_header(&f, view, None);
+        assert_eq!(plain["image"], json!({ "x": 0.0, "y": 0.0, "width": 787.2, "height": 560.0 }));
+        assert_eq!(plain["clip"]["width"], json!(787.2));
+        let b = BoundingBox { x: 700.0, y: 500.0, width: 80.0, height: 50.0 };
+        let (clip, _) = zoom_clip(b, 787.2, 560.0);
+        let zoomed = cast_header(&f, view, Some(b));
+        assert_eq!(zoomed["clip"]["x"], json!(clip.x));
+        assert_eq!(zoomed["clip"]["width"], json!(clip.width));
+        assert!(
+            clip.x + clip.width <= 787.2 && clip.y + clip.height <= 560.0,
+            "kept inside the CSS viewport"
+        );
     }
 }

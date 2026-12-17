@@ -971,6 +971,11 @@ async fn the_phone_view_streams_live_frames() {
     let in_second = pictures.iter().filter(|p| p.at >= from && p.at < to).count();
     let casts = pictures.iter().filter(|p| p.header["kind"] == json!("cast")).count();
     assert!(casts > 0, "the stream sends the cast's pictures");
+    // A cast picture is sized in the window's CSS pixels, scrollbars in, which taps land in.
+    let window = lane.ext.eval(a_tab, "[innerWidth, innerHeight]").await;
+    let last = pictures.iter().rev().find(|p| p.header["kind"] == json!("cast")).unwrap();
+    assert_eq!(last.header["image"]["width"].as_f64(), window[0].as_f64(), "{}", last.header);
+    assert_eq!(last.header["image"]["height"].as_f64(), window[1].as_f64(), "{}", last.header);
     assert!(in_second >= 20, "{in_second} pictures in a second while the page moves");
     assert!(in_second <= 35, "{in_second} pictures in a second: the cast is paced to about 30");
 
