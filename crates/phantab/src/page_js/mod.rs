@@ -38,7 +38,7 @@ pub const COMBOBOX: &str = include_str!("combobox.js");
 pub const VERIFY_STATE: &str = include_str!("verify_state.js");
 
 /// Whether the main frame says the site rejected its check (THREAT-MODEL SR-102): a retry control with a
-/// rejection phrase in or around it. It only reads.
+/// rejection phrase in or around it, and no solved check on the page. It only reads.
 pub const REJECTED: &str = include_str!("rejected.js");
 
 /// The engine's page functions, pinned by [`tests`]. The sign-in page functions (`signin_*.js`) are
@@ -52,6 +52,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("title_is.js", TITLE_IS),
     ("select_options.js", SELECT_OPTIONS),
     ("combobox.js", COMBOBOX),
+    ("rejected.js", REJECTED),
 ];
 
 /// The hardened reads, each `(file, the plain read, phantab's text)`: reads through
@@ -150,6 +151,7 @@ pub(crate) mod tests {
         ("title_is.js", "c39aa650861140b8f6eee917025d12e6b423ac10ebf26639a43a5dc43c3abfc9"),
         ("select_options.js", "00a830ec9a4699ccc585f0855d24b786e8e438e7760061384886436e3a6b2d1a"),
         ("combobox.js", "9e138e3e9329e047ca8ec20894ec2226dfff5aeeddab9541710b713c27792576"),
+        ("rejected.js", "dc8c8f58b885a3fbc47f457eac76967211c17bb9760050fca283dccb05bcf467"),
     ];
 
     /// `(name, SHA-256)` of each `(name, body)`, after checking each body is one expression's text.

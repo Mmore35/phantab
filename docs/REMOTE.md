@@ -31,15 +31,17 @@ At most 4 views stream one page at once.
 
 ## When the site says no
 A site can swap its check for an error like "Couldn't verify your browser" with a "Try again" button.
-While the link is open, Phantab sees that and sets the check up again itself: the view says "That
-didn't go through. Setting it up again…", and 2 seconds later Phantab reloads the page, so a fresh check
-is there on the same link. Phantab never presses the site's button; you can, and then it waits for the
-check to come back. It does this 3 times. The fourth time the site says no, the view ends, and the agent
-asks you in chat before trying again (THREAT-MODEL SR-102). An error the check shows inside its own frame
-is yours to answer there, as before.
+While the link is open, whether you are on it or at the computer, Phantab sees that and sets the check
+up again itself: the view says "That didn't go through. Setting it up again…", and 2 seconds later
+Phantab reloads the page, so a fresh check is there on the same link. Phantab never presses the site's
+button; you can, and then it waits for the check to come back. It does this 3 times. The fourth time the
+site says no, the view ends, and the agent asks you in chat before trying again (THREAT-MODEL SR-102).
+An error the check shows inside its own frame is yours to answer there, as before.
 
-A reload empties a form you or the agent typed into. When the check passes after one, the agent is told
-to fill the form again.
+A reload empties a form you or the agent typed into. When the check is gone after one, the agent is told
+to look at the page and fill the form again. Phantab does not reload a page that a form brought, which
+would send the form again, nor one where the check is already solved: there the view ends as it did
+before.
 
 ## Waking the agent
 The owner may solve the check long after the agent's turn has ended, and a solved check expires in about

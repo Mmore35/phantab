@@ -2058,24 +2058,31 @@ they apply; these are its own.
   stops reading still loses its view and the cast when the check ends, and reading again gets only
   pictures from while the check was live).*
 
-- **SR-102** A check the site rejects is set up again on the same link, by a reload and never by a
-  press (`engine/verify.rs`, T109). While a wall or widget check is the owner's and its link is open
-  (never a passkey's), Phantab looks for a rejection once the check is gone: the main document, never a
-  challenge frame's, shows a retry control with one of a few phrases in it or in a short block around it
-  ("couldn't verify", "try again" and the like; `page_js/rejected.js`). A check whose frame is still up is
-  no rejection, whatever the page says. The hand-off then goes `resetting`, live, with its link and the
-  owner's window as they were; 2 seconds later, unless the check came back by itself (the owner pressed
-  the site's own retry), Phantab reloads the page, a navigation the agent may make itself, and sends it no
-  input (SR-68). It is no new pop-up and spends none of SR-68's pop-up limits. A hand-off resets at most
-  3 times; the next rejection ends it `rejected`, 1.5 seconds after the view is told, and the link dies
-  (SR-71). A reloaded page that shows no check ends it `cleared`, so a page that merely reads "try again"
-  is reloaded once at most; the report calls the check passed only if the page no longer reads as a
-  rejection. The hand-off's 15 minutes, Not now, Done and the close end it as before.
-  Agent writes stay refused throughout. *L1: `engine/verify.rs` and `engine/tests.rs`
-  (`a_reset_keeps_the_check_live_and_its_report_counts_it`). L3: `verification.rs`
-  (`a_rejection_is_a_phrase_beside_a_retry_control`; `a_rejected_widget_is_set_up_again_on_the_same_link`:
-  three rejections come back live on the same link within 5 seconds each, the fourth ends `rejected`,
-  with no input from Phantab).*
+- **SR-102** A check the site rejects is set up again on the same link, by a reload and never by a press
+  (`engine/verify.rs`, T109). While a wall or widget check is the owner's and its link is open (never a
+  passkey's), Phantab looks for a rejection once the check is gone: the main document, never a challenge
+  frame's, shows a retry control with one of a few phrases in it or in a short block around it
+  ("couldn't verify", "try again" and the like; `page_js/rejected.js`). A check whose frame is still up
+  is no rejection, whatever the page says, and neither is a page with a solved one: a provider's
+  response field that is filled, or a ticked "I am human" box. A page a form sent is never reset, since
+  a reload would send the form again, and neither is one whose history cannot be read. The hand-off then
+  goes `resetting`, live, with its link and the owner's window as they were; 2 seconds later, unless the
+  check came back by itself (the owner pressed the site's own retry) or the page stops reading as a
+  rejection, Phantab reloads the page, a navigation the agent may make itself, and sends it no input
+  (SR-68). It is no new pop-up and spends none of SR-68's pop-up limits. A hand-off resets at most 3
+  times; the next rejection ends it `rejected`, 1.5 seconds after the view is told, and the link dies
+  (SR-71). A reloaded page that shows no check ends it `cleared`, so a page that merely reads "try
+  again" is reloaded once at most; the report never says the site took the check, and says it may have
+  rejected it when the page still reads as a rejection. It resets whether the owner is in the view or at
+  the computer: an open link is enough. `resets` counts the reloads. The hand-off's 15 minutes, Not now,
+  Done and the close end it as before, during a reload too. Agent writes stay refused throughout. *L1:
+  `engine/verify.rs` and `engine/tests.rs` (`a_reset_keeps_the_check_live_and_its_report_counts_it`,
+  `a_page_that_only_reads_as_rejected_is_reloaded_once`,
+  `a_rejected_page_that_comes_back_is_not_reloaded`, `the_owners_answer_during_a_reset_ends_it`,
+  `a_rejection_a_form_brought_is_not_reloaded`). L3: `verification.rs`
+  (`a_rejection_is_a_phrase_beside_a_retry_control`;
+  `a_rejected_widget_is_set_up_again_on_the_same_link`: three rejections come back live on the same link
+  within 5 seconds each, the fourth ends `rejected`, with no input from Phantab).*
 - **SR-103** Local dashboard. Only the authenticated operator RPC opens the dashboard through
   the usual profile's bridge. It returns no URL or key. The page under `/view/live` inherits
   the viewer's Host, Origin, no-store, no-referrer and agent attachment exclusions. No

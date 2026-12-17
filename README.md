@@ -437,9 +437,10 @@ can do it from your phone or another computer (`docs/REMOTE.md`). phantab never 
 
 A site can remove the check even when it rejects the answer. With the remote view open, phantab sets a
 rejected check up again by itself, within a few seconds and on the same link: it reloads the page, never
-pressing the site's own button, at most 3 times (`docs/REMOTE.md` § When the site says no). When the view
-ends, return to chat. The agent should take a fresh snapshot before continuing and tell you if the site
-rejected the check. You decide whether to try again.
+pressing the site's own button, at most 3 times, and leaves a page a form brought alone
+(`docs/REMOTE.md` § When the site says no). When the view ends, return to chat. The agent should take a
+fresh snapshot before continuing and tell you if the site rejected the check. You decide whether to try
+again.
 
 While you have the page, phantab is not attached to it: the debugger lets go of the tab, so you work
 in an ordinary Chrome tab, and the site sees the same tab you would have opened yourself. phantab

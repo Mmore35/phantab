@@ -1217,6 +1217,7 @@ async fn a_rejection_is_a_phrase_beside_a_retry_control() {
     let lane = Lane::start_remote(&chrome).await;
     let (_, _, tab) = lane.open("a", "/verify/widget").await;
     let long = "words ".repeat(60);
+    let again = "<p>Couldn't verify your browser <button>Try again</button></p>";
     let cases = [
         ("<p>Couldn't verify your browser <button>Try again</button></p>".to_owned(), true),
         // A short page is the message: the phrase and the control need not share a block.
@@ -1233,6 +1234,13 @@ async fn a_rejection_is_a_phrase_beside_a_retry_control() {
         (format!("<div>{long}Couldn't verify<button>Send</button></div>"), false),
         ("<iframe srcdoc='<button>Try again</button>'></iframe><button>Send</button>".to_owned(), false),
         ("<h1>Welcome back</h1><button>Continue</button>".to_owned(), false),
+        // A solved check beside the words of an earlier try is no rejection; an unsolved one's empty field is.
+        (format!("{again}<textarea name=g-recaptcha-response>solved</textarea>"), false),
+        (format!("{again}<input type=hidden name=cf-turnstile-response value=solved>"), false),
+        (format!("{again}<textarea name=h-captcha-response></textarea>"), true),
+        (format!("{again}<div><label><input type=checkbox checked> I am human</label></div>"), false),
+        (format!("{again}<div role=checkbox aria-checked=true>I'm not a robot</div>"), false),
+        (format!("{again}<div><label><input type=checkbox checked> Remember me</label></div>"), true),
     ];
     for (body, rejected) in cases {
         let set = format!("document.body.innerHTML = {}; 0", json!(body));
@@ -1287,7 +1295,6 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
         );
         let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
         assert_eq!(snap["verification"]["state"], "resetting", "{snap}");
-        assert_eq!(snap["verification"]["resets"], n, "{snap}");
         assert_eq!(Lane::token_of(&snap), token, "reset {n} keeps the link");
         assert!(
             lane.until(Duration::from_secs(8), async || {
@@ -1298,6 +1305,8 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
             "reset {n}: live again"
         );
         back_in.push(rejected.elapsed());
+        let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+        assert_eq!(snap["verification"]["resets"], n, "{snap}");
         // Nobody fails a check in the half second before Phantab's next look at the page sees it: a reloaded
         // page that shows no check before then reads as passed.
         tokio::time::sleep(Duration::from_secs(1)).await;

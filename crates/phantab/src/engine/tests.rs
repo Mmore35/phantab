@@ -2616,7 +2616,7 @@ async fn a_reset_keeps_the_check_live_and_its_report_counts_it() {
     assert!(view.checking && view.resetting && !view.rejected, "{view:?}");
     let report = e.verification_field(&r).unwrap();
     assert_eq!(report["state"], "resetting");
-    assert_eq!(report["resets"], 1);
+    assert!(report.get("resets").is_none(), "counted at the reload, not before: {report}");
     assert!(r.lock().verification.as_ref().is_some_and(|v| v.link_token.as_deref() == Some("link")));
     assert!(Engine::set_resetting(&r, 1, false));
     assert_eq!(r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
@@ -2625,13 +2625,18 @@ async fn a_reset_keeps_the_check_live_and_its_report_counts_it() {
     assert!(Engine::set_resetting(&r, 1, false));
     assert_eq!(r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
 
-    r.lock().verification.as_ref().unwrap().state.send_replace(CheckState::Cleared);
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.resets = 1;
+        v.state.send_replace(CheckState::Cleared);
+    }
     let report = e.verification_field(&r).unwrap();
     assert_eq!(report["state"], "cleared");
     assert_eq!(report["resets"], 1);
     assert_eq!(
         report["next"],
-        "The check passed after Phantab reloaded the page, so anything typed on it is gone. Take a fresh snapshot and fill the form again before continuing."
+        "The check is gone since Phantab reloaded the page, and so is anything typed on it. Take a fresh snapshot and fill the form again before continuing."
     );
     assert!(!Engine::set_resetting(&r, 1, true), "an ended check is not reset");
 
@@ -2649,6 +2654,176 @@ async fn a_reset_keeps_the_check_live_and_its_report_counts_it() {
         report["next"].as_str().unwrap().starts_with("The check ended. The site may still have"),
         "{report}"
     );
+}
+
+/// What the fake page of a check shows, and how it takes a reload.
+struct CheckPage {
+    check: bool,
+    rejected: bool,
+    /// How Chrome says the page was reached: `form_submit` for a form's answer.
+    reached: &'static str,
+    /// A reload ends at once, or never answers.
+    loads: bool,
+}
+
+/// A page whose widget check is with the owner on an open link, then rejected: the site's words, no check.
+struct RejectedCheck {
+    f: Fixture,
+    ext: Ext,
+    r: Arc<Rec>,
+    page: Arc<Mutex<CheckPage>>,
+}
+
+impl RejectedCheck {
+    async fn new(reached: &'static str, loads: bool) -> Self {
+        let f = fixture_at(
+            Recording::new().with_arm_answer(Some(NativeHandle(7))),
+            Some("https://viewer.invalid".into()),
+        );
+        let ext = Ext::connect(f.engine.bridge()).await;
+        f.engine.require_browser(&usual()).await.unwrap();
+        let opened = f.engine.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+        let r = f.engine.find(opened["pageId"].as_str().unwrap()).unwrap();
+        let page = Arc::new(Mutex::new(CheckPage { check: true, rejected: false, reached, loads }));
+        let (fake, out) = (Arc::clone(&page), ext.out.clone());
+        ext.set_handler(move |op, args| {
+            if op != "send" {
+                return None;
+            }
+            let p = fake.lock().unwrap();
+            let script = &args["params"]["functionDeclaration"];
+            match args["method"].as_str()? {
+                "Page.getNavigationHistory" => Some(Ok(json!({
+                    "currentIndex": 0,
+                    "entries": [{ "id": 1, "url": FIXTURE, "transitionType": p.reached }]
+                }))),
+                "Page.reload" => {
+                    if p.loads {
+                        for (method, params) in [
+                            ("Page.lifecycleEvent", json!({ "frameId": "F", "loaderId": "", "name": "DOMContentLoaded" })),
+                            ("Page.navigatedWithinDocument", json!({ "frameId": "F", "url": FIXTURE })),
+                        ] {
+                            let event = json!({ "event": "cdp", "tabId": args["tabId"], "method": method, "params": params });
+                            let _ = out.send(event);
+                        }
+                    }
+                    Some(Ok(json!({})))
+                }
+                _ if *script == crate::page_js::REJECTED => {
+                    Some(Ok(json!({ "result": { "type": "boolean", "value": p.rejected } })))
+                }
+                _ if *script == crate::page_js::VERIFY_STATE => {
+                    let human = if p.check { json!("widget") } else { Value::Null };
+                    let state = json!({ "humanCheck": human, "usable": 2, "fields": { "total": 0, "empty": 0 } });
+                    Some(Ok(json!({ "result": { "type": "object", "value": state } })))
+                }
+                _ => None,
+            }
+        });
+        let shown = f.engine.show_check(&r).await.unwrap();
+        assert!(shown["verification"]["link"].is_string(), "{shown}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let this = Self { f, ext, r, page };
+        this.shows(false, true);
+        this
+    }
+
+    fn shows(&self, check: bool, rejected: bool) {
+        let mut p = self.page.lock().unwrap();
+        (p.check, p.rejected) = (check, rejected);
+    }
+
+    fn reloads(&self) -> usize {
+        self.ext.calls().iter().filter(|(op, a)| op == "send" && a["method"] == "Page.reload").count()
+    }
+
+    async fn reaches(&self, state: super::record::CheckState) {
+        let mut rx = self.r.lock().verification.as_ref().unwrap().state.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|s| *s == state)).await.unwrap().unwrap();
+    }
+
+    async fn ends(&self) -> Value {
+        self.f.engine.wait_check(&self.r, Duration::from_secs(30)).await["verification"].clone()
+    }
+}
+
+/// What the report says of a check that is gone with no sign the site took it.
+const MAY_BE_REJECTED: &str = "The check ended. The site may still have rejected it.";
+
+/// A page that reads as a rejection and shows no check after its reload is reloaded once and no more, and
+/// is not called passed (SR-102, T109).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_only_reads_as_rejected_is_reloaded_once() {
+    let c = RejectedCheck::new("link", true).await;
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"], &end["resets"]), (1, &json!("cleared"), &json!(1)), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+}
+
+/// A page that comes back within the 2 seconds, with a check or past it, is not reloaded, and no reset is
+/// counted (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejected_page_that_comes_back_is_not_reloaded() {
+    use super::record::CheckState;
+    let c = RejectedCheck::new("link", true).await;
+    c.reaches(CheckState::Resetting).await;
+    c.shows(true, true);
+    c.reaches(CheckState::WithOwner).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(c.r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+    c.shows(false, false);
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+
+    let c = RejectedCheck::new("link", true).await;
+    c.reaches(CheckState::Resetting).await;
+    c.shows(false, false);
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// Done and Not now hold during a reset: before the reload there is none, a reload that hangs is not waited
+/// for, and Done on a page that still reads as a rejection is not called passed (SR-102).
+#[tokio::test(start_paused = true)]
+async fn the_owners_answer_during_a_reset_ends_it() {
+    use super::record::CheckState;
+    let c = RejectedCheck::new("link", true).await;
+    c.reaches(CheckState::Resetting).await;
+    c.f.engine.owner_done(&c.r).await.unwrap();
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+
+    for done in [true, false] {
+        let c = RejectedCheck::new("link", false).await;
+        assert!(until_true(Duration::from_secs(5), || c.reloads() == 1).await);
+        let answered = tokio::time::Instant::now();
+        if done {
+            c.f.engine.owner_done(&c.r).await.unwrap();
+        } else {
+            super::Engine::owner_declined(&c.r);
+        }
+        let end = c.ends().await;
+        assert!(answered.elapsed() < Duration::from_secs(3), "{:?}", answered.elapsed());
+        assert_eq!(end["state"], if done { "cleared" } else { "declined" }, "{end}");
+        assert_eq!((c.reloads(), &end["resets"]), (1, &json!(1)), "{end}");
+        if done {
+            assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+        }
+    }
+}
+
+/// The answer to a form is never loaded again, which would send the form again, and a page whose history
+/// cannot be read is taken for one (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejection_a_form_brought_is_not_reloaded() {
+    let c = RejectedCheck::new("form_submit", true).await;
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
 }
 
 /// A hostile page faking checks cannot keep popping the owner's window up: one pop-up per page in ten

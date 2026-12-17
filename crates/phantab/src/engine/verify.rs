@@ -161,6 +161,17 @@ async fn rejected(page: &Page, budget: Duration) -> bool {
     )
 }
 
+/// Whether a rejected check may be set up again by a reload: the page says the site rejected it, and a
+/// form did not send the page, since a reload would send that form again, unasked (the same rule as
+/// `guardrails::RESEND`). A history that cannot be read is no leave to reload.
+async fn resettable(page: &Page, budget: Duration) -> bool {
+    rejected(page, budget).await
+        && matches!(
+            tokio::time::timeout(budget, page.history()).await,
+            Ok(Ok(h)) if h.entries.get(h.current).is_some_and(|e| e.transition != "form_submit")
+        )
+}
+
 /// The page's address without its fragment: a hash change is not the page moving on.
 fn without_fragment(url: &str) -> String {
     url.split_once('#').map_or(url, |(u, _)| u).to_owned()
@@ -316,7 +327,7 @@ impl Engine {
             && !v.still_rejected
             && v.kind == CheckKind::Widget
         {
-            "The check passed after Phantab reloaded the page, so anything typed on it is gone. Take a fresh snapshot and fill the form again before continuing."
+            "The check is gone since Phantab reloaded the page, and so is anything typed on it. Take a fresh snapshot and fill the form again before continuing."
         } else {
             next_line(v.kind, state, v.link_token.is_some())
         };
@@ -502,7 +513,7 @@ impl Engine {
                 return;
             }
             if let Some(outcome) = over {
-                self.end_check(&r, id, outcome).await;
+                self.end_as(&r, id, &page, outcome).await;
                 return;
             }
             let seen = match &from {
@@ -518,7 +529,7 @@ impl Engine {
                         && state == CheckState::WithOwner
                         && viewed
                         && from.is_none()
-                        && rejected(&page, WATCH_BUDGET).await =>
+                        && resettable(&page, WATCH_BUDGET).await =>
                 {
                     clear_since = None;
                     if resets >= MAX_RESETS {
@@ -529,7 +540,7 @@ impl Engine {
                         return;
                     }
                     rejected_at = Some(Instant::now());
-                    tracing::info!(page = %r.id, resets = resets + 1, "verification rejected by the site; resetting");
+                    tracing::info!(page = %r.id, resets, "verification rejected by the site; resetting");
                 }
                 // A reset waits for its reload, and a reloaded page for its check to draw; nothing seen
                 // meanwhile ends it.
@@ -538,7 +549,7 @@ impl Engine {
                 Seen::Nothing => {
                     let since = *clear_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= STEADY {
-                        self.end_cleared(&r, id, &page, resets).await;
+                        self.end_as(&r, id, &page, CheckState::Cleared).await;
                         return;
                     }
                 }
@@ -555,10 +566,11 @@ impl Engine {
             }
             if rejected_at.is_some_and(|t| t.elapsed() >= RESET_WAIT) {
                 rejected_at = None;
-                Self::reset_reload(&r, id, &page).await;
                 clear_since = None;
-                reloaded_at = Some(Instant::now());
-                check_since_reload = false;
+                if Self::reset_reload(&r, id, &page).await {
+                    reloaded_at = Some(Instant::now());
+                    check_since_reload = false;
+                }
             }
             if state == CheckState::Checking && clear_since.is_none() && (asked || started.elapsed() >= GRACE)
             {
@@ -730,15 +742,14 @@ impl Engine {
         }
     }
 
-    /// Moves a live hand-off into or out of [`CheckState::Resetting`]; into it counts a reset. Whether the
-    /// hand-off is still this one and live.
+    /// Moves a live hand-off into or out of [`CheckState::Resetting`]. Whether the hand-off is still this
+    /// one and live.
     pub(super) fn set_resetting(r: &Rec, id: u64, resetting: bool) -> bool {
-        let mut s = r.lock();
-        let Some(v) = s.verification.as_mut().filter(|v| v.id == id && v.current().live()) else {
+        let s = r.lock();
+        let Some(v) = s.verification.as_ref().filter(|v| v.id == id && v.current().live()) else {
             return false;
         };
         if resetting {
-            v.resets = v.resets.saturating_add(1);
             v.state.send_replace(CheckState::Resetting);
         } else if v.current() == CheckState::Resetting {
             v.state.send_replace(CheckState::WithOwner);
@@ -747,24 +758,52 @@ impl Engine {
     }
 
     /// A reset's reload, then the check is the owner's again on the same link. A reload is a navigation the
-    /// agent may make itself; it sends the page no input (SR-68, SR-102).
-    async fn reset_reload(r: &Rec, id: u64, page: &Page) {
-        if let Err(e) = page.reload(RELOAD_LIMIT).await {
-            tracing::warn!(page = %r.id, error = %e, "verification reset's reload failed");
+    /// agent may make itself; it sends the page no input (SR-68, SR-102). The page is looked at once more
+    /// first: one that recovered, is on its way elsewhere or came from a form since is left alone, and so
+    /// is one the owner has answered (Done, Not now), who waits for no reload either. Whether it reloaded.
+    async fn reset_reload(r: &Rec, id: u64, page: &Page) -> bool {
+        let answered =
+            || !r.lock().verification.as_ref().is_some_and(|v| v.id == id && Self::over(v).is_none());
+        let reloads = !answered() && resettable(page, WATCH_BUDGET).await && !answered();
+        if reloads {
+            if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                v.resets = v.resets.saturating_add(1);
+            }
+            let reload = page.reload(RELOAD_LIMIT);
+            tokio::pin!(reload);
+            loop {
+                tokio::select! {
+                    done = &mut reload => {
+                        if let Err(e) = done {
+                            tracing::warn!(page = %r.id, error = %e, "verification reset's reload failed");
+                        }
+                        break;
+                    }
+                    () = tokio::time::sleep(POLL) => {
+                        if answered() {
+                            break;
+                        }
+                    }
+                }
+            }
         }
         Self::set_resetting(r, id, false);
+        reloads
     }
 
-    /// Ends a check nothing shows of. After a reset, a page still reading as a rejection is noted, so the
-    /// report does not call the check passed (a site that blocks the page outright shows no new check).
-    async fn end_cleared(&self, r: &Arc<Rec>, id: u64, page: &Page, resets: u8) {
-        if resets > 0
+    /// Ends a hand-off by `outcome`. After a reset, a cleared page that still reads as a rejection is noted,
+    /// so the report does not tell the agent to carry on (a site that blocks the page outright shows no new
+    /// check, and the owner's Done is no proof either).
+    async fn end_as(&self, r: &Arc<Rec>, id: u64, page: &Page, outcome: CheckState) {
+        let reset = r.lock().verification.as_ref().is_some_and(|v| v.id == id && v.resets > 0);
+        if outcome == CheckState::Cleared
+            && reset
             && rejected(page, WATCH_BUDGET).await
             && let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id)
         {
             v.still_rejected = true;
         }
-        self.end_check(r, id, CheckState::Cleared).await;
+        self.end_check(r, id, outcome).await;
     }
 
     /// The site rejected the check once more than Phantab resets it: the open view says so, then the
