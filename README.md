@@ -285,6 +285,15 @@ pages, oldest first. Open one to bring its Chrome window or isolated viewer forw
 and return here for the next one. Repeated requests for the same open check share one row.
 The short agent label groups requests from the same client during this service run.
 
+When an agent retries one task across several pages, it can pass the same optional
+`initiative` on each `browser_open`, for example `{"url":"https://example.org","initiative":"flight-1"}`.
+Use a distinct ID for independent work. Use 1–64 ASCII letters, digits, underscores or hyphens
+and leave out secrets. Live groups human checks only for the same agent, Chrome profile, origin
+and initiative. Expand **other pages** to reach a specific check. When the first one ends,
+the next one still waiting moves up. This groups the display only. No answers are shared.
+Missing or unusable IDs keep separate rows. Passkeys and ordinary handoffs stay separate.
+The ID stays in memory and is discarded on service restart.
+
 **Recently active** lists sites used in the last 90 seconds. The dashboard reads cached state every
 two seconds while visible and stops when hidden. It takes no pictures. Personal tabs, paths and
 query strings are left out. Shared pages show the site at handoff. Check the address in Chrome

@@ -119,7 +119,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         (
             "open",
             "Open an independent invisible page sharing the owner Chrome login by default. visible explicitly opens a normal owner tab. isolated-headless has separate login. Does not control existing tabs. With snapshot true, the result ends with the new page's snapshot, as browser_snapshot shows it, so opening a page and reading it is one call; find gives only what holds it, as browser_snapshot's find does (and implies snapshot). profile opens it in another Chrome profile the owner allowed, by its name or folder (default: the everyday one); a closed one starts without a window.",
-            json!({ "url": s(), "mode": { "type": "string", "enum": ["shared-hidden", "visible", "isolated-headless"] }, "snapshot": { "type": "boolean" }, "find": s(), "profile": s() }),
+            json!({ "url": s(), "mode": { "type": "string", "enum": ["shared-hidden", "visible", "isolated-headless"] }, "snapshot": { "type": "boolean" }, "find": s(), "profile": s(), "initiative": {"type":"string", "description":"Optional opaque task ID (1-64 letters, digits, _ or -). Reuse it across retries of one task so Phantab Live groups repeated human checks on the same site. Use different IDs for independent tasks. Omit secrets."} }),
             &["url"],
         ),
         (

@@ -668,6 +668,9 @@ Test files, by the short names used above:
 - Lane 3, authenticator keys: `authenticator_chrome` on `setup/qr` in a headless Chrome: the code on a
   light and a dark page, below the window, drawn late, as a link, and two of them; a `MemorySource`, never
   a vault. It reads the QR code with the real `phantab read-qr` child, then signs in with the code.
+- The dashboard grouping cases check multiple requests for one task, separate origins, profiles,
+  agents and tasks, missing and malformed hints, passkeys, selecting a second request and
+  promoting it when the first ends. Both MCP tool lists include the optional opening hint.
 - The local dashboard (SR-103) has engine tests for duplicate and concurrent requests, stale
   selection, expiry, personal tabs and key separation. Lane 3 opens the dashboard in headless
   Chrome, checks literal agent text and focuses the existing isolated viewer. The daemon tests

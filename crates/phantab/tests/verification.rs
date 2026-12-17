@@ -1318,3 +1318,38 @@ async fn a_hand_off_wake_comes_in_the_same_page_and_ends_on_handback_or_close() 
     assert!(ended.starts_with("handoff closed"), "{ended}");
     lane.finish().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let url = lane.fixtures.url("/verify/widget");
+    let mut pages = Vec::new();
+    for (initiative, note) in [("task-A", "Original"), ("task-A", "Retry"), ("task-B", "Independent")] {
+        let opened = lane.ok("open", json!({"url":url,"initiative":initiative}), "a").await;
+        assert!(!opened.to_string().contains(initiative));
+        let id = opened["pageId"].as_str().unwrap().to_owned();
+        let seen = lane.reported(opened, "a", &id).await;
+        assert_eq!(seen["verification"]["state"], "widget");
+        lane.ok("show", json!({"pageId":id,"verification":true,"handoffNote":note}), "a").await;
+        pages.push(id);
+    }
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    let grouped = "document.querySelectorAll('article').length===2 && document.querySelectorAll('.alternate').length===1";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
+    lane.ext.eval(tab, "document.querySelector('.others summary').click()").await;
+    let text = lane.ext.eval(tab, "document.body.innerText").await;
+    for note in ["Original", "Retry", "Independent"] {
+        assert!(text.as_str().unwrap().contains(note));
+    }
+    assert!(!text.as_str().unwrap().contains("task-A"));
+    lane.ok("close", json!({"pageId":pages[0]}), "a").await;
+    let promoted = "document.querySelectorAll('article').length===2 && !document.querySelector('.alternate') && document.querySelector('article').innerText.includes('Retry')";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, promoted).await == true).await);
+    for page in &pages[1..] {
+        lane.ok("close", json!({"pageId":page}), "a").await;
+    }
+    lane.finish().await;
+}

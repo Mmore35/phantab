@@ -44,6 +44,11 @@ svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.8;fill:none;stroke
 .note{font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap}
 .empty{text-align:center;padding:34px 16px}
 .empty b{font-size:19px}
+.others{grid-column:2/-1;margin:0;border:0;padding:0}
+.others summary{color:var(--green);font-size:14px;letter-spacing:0;display:list-item;list-style:revert}
+.others summary::-webkit-details-marker{display:inline}
+.alternate{display:flex;align-items:center;justify-content:space-between;gap:8px;overflow-wrap:anywhere;padding-top:10px;font-size:14px}
+.alternate button{flex-shrink:0;background:#e4f6ed;color:#075039;padding:8px 12px}
 details{margin-top:40px;border-top:1px solid var(--line);padding-top:26px}
 summary{list-style:none;user-select:none;font-size:22px}
 summary::-webkit-details-marker{display:none}
@@ -59,6 +64,7 @@ code{color:var(--ink);font-size:14px}
 @media(max-width:620px){
  nav{height:60px}.brand{font-size:20px}.brand img{width:30px;height:30px}
  main{padding-top:26px}article{grid-template-columns:38px minmax(0,1fr);padding:16px;gap:12px}
+ .others{grid-column:1/-1}.alternate{align-items:stretch;flex-direction:column}
  article button{grid-column:1/-1}.site{font-size:17px}.icon{width:38px;height:38px;border-radius:12px}
  .meta{font-size:12px;gap:5px}details{margin-top:25px;padding-top:20px}summary{font-size:20px}
 }
@@ -116,9 +122,31 @@ function card(item) {
   meta.append(el('b','',labels[item.kind]),el('span','','· Agent '+item.agent+' ·'),when);
   info.append(title,meta,note);
   const button = el('button','',item.kind === 'verification' ? 'Open check' : item.kind === 'passkey' ? 'Use passkey' : 'Open handoff');
-  button.onclick = () => focusRequest(item.id);
-  row.append(icon,info,button);
-  return {row,title,when,note,button};
+  button.onclick = () => focusRequest(item.id,button);
+  const more = el('details','others'), summary = el('summary',''), pages = el('div','');
+  more.append(summary,pages);
+  row.append(icon,info,button,more);
+  return {row,title,when,note,button,more,summary,pages,alternates:new Map()};
+}
+function alternatives(c,items=[]) {
+  c.more.hidden = items.length===0;
+  c.summary.textContent = items.length+' other '+(items.length===1?'page':'pages')+' for this task';
+  const ids = new Set(items.map(item=>item.id));
+  for (const [id,a] of c.alternates) if (!ids.has(id)) { a.row.remove(); c.alternates.delete(id); }
+  items.forEach((item,i)=>{
+    let a = c.alternates.get(item.id);
+    if (!a) {
+      const row = el('div','alternate'), text = el('span',''), button = el('button','','Open this page');
+      button.onclick = () => focusRequest(item.id,button);
+      row.append(text,button);
+      c.pages.append(row);
+      a = {row,text,button};
+      c.alternates.set(item.id,a);
+    }
+    a.text.textContent = 'Page '+(i+2)+' · '+age(item.seconds)+(item.note?' · Agent note · '+item.note:'');
+    a.button.setAttribute('aria-label','Open page '+(i+2)+' for '+site(item)+', agent '+item.agent);
+  });
+
 }
 function draw({waiting,active}) {
   const ids = new Set(waiting.map(x => x.id));
@@ -126,6 +154,7 @@ function draw({waiting,active}) {
   waiting.forEach((item,i) => {
     const c = cards.get(item.id) || card(item);
     cards.set(item.id,c);
+    alternatives(c,item.more);
     c.title.textContent = site(item);
     c.when.textContent = age(item.seconds);
     c.note.hidden = !item.note;
@@ -168,10 +197,9 @@ function clear() {
   $('count').hidden = $('empty').hidden = $('recent').hidden = true;
   document.title = 'Phantab Live';
 }
-async function focusRequest(id) {
+async function focusRequest(id,button) {
   if (opening || !session) return;
   opening = true;
-  const button = cards.get(id).button;
   button.disabled = true;
   $('message').textContent = '';
   try {

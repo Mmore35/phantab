@@ -6,6 +6,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Added
+- Pass the same optional `initiative` to `browser_open` on retries to group human checks in
+  Phantab Live. Each waiting page stays accessible.
 - Run `phantab watch` locally to see pending checks and handoffs, open their Chrome windows
   and see which sites agents have used recently.
 - `browser_show` accepts an optional `handoffNote` explaining the owner's next step in the live viewer.

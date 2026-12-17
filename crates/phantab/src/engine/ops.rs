@@ -353,7 +353,18 @@ impl Engine {
         Ok((url, mode))
     }
 
-    /// `open(owner, {url, mode, profile})`.
+    /// A missing or unusable display hint must never prevent an open.
+    pub(super) fn initiative(args: &Value) -> Option<String> {
+        args.get("initiative")
+            .and_then(Value::as_str)
+            .filter(|id| {
+                (1..=64).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+            .map(str::to_owned)
+    }
+
+    /// `open(owner, {url, mode, profile, initiative})`.
     pub(crate) async fn open(&self, owner: &str, args: &Value) -> EngineResult {
         let (url, mode) = Self::open_args(args)?;
         let target = self.open_target(args, &mode)?;
@@ -397,6 +408,7 @@ impl Engine {
                 }
             };
             let r = self.record(page, owner, Fields { mode, isolated: Some(b), ..Fields::default() })?;
+            r.lock().initiative = Self::initiative(args);
             if let Some(e) = timed_out {
                 return Err(Self::kept_after_timeout(&e, &r.id));
             }
@@ -448,6 +460,7 @@ impl Engine {
             )
         };
         let r = self.record(fields.0, owner, fields.1)?;
+        r.lock().initiative = Self::initiative(args);
         if let Some(e) = timed_out {
             return Err(Self::kept_after_timeout(&e, &r.id));
         }
