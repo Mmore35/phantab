@@ -179,6 +179,11 @@ nvm's or Homebrew's newer node first for the run.
   changes now land in staging order (`Mouse::settle`, `crates/phantab-cdp/src/input.rs`), and
   `a_click_whose_release_answers_first_leaves_the_button_up` (`page/tests.rs`) answers the press late to
   hold it there. A failure of that message is now a real one.
+- `engine_chrome`'s `emulation_reaches_the_page_and_clears_on_clear_and_close` failed once on the `ci`
+  macOS runner (2026-12-17) with "cpu null left the slowdown: 7.5 ms against 7.9 ms": nothing had been
+  slowed yet. Chrome answers `Emulation.setCPUThrottlingRate` before the slowdown bites, and with two or
+  three CPUs free, work of a few milliseconds often ends first (seen on Windows with the test held to
+  that many). The case now repeats the work until it runs slowly, so a failure there is a real one.
 - `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
   failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
   bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every
