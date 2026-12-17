@@ -1013,6 +1013,92 @@ async fn the_phone_view_streams_live_frames() {
     lane.finish().await;
 }
 
+/// A live view whose reader stops reading while the page paints: when the check ends, the view ends
+/// with its link at once (the cast stops though the reader makes no room), and once it reads again it
+/// gets only pictures from while the check was live, then the stream's end (THREAT-MODEL SR-101).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stalled_phone_view_ends_with_its_link() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+
+    let (_, a, a_tab) = lane.open("a", "/verify/hold").await;
+    let began = Instant::now();
+    let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
+    lane.wait_logged("markShown true", began, GRACE + Duration::from_secs(3)).await;
+    let token = Lane::token_of(&waiting.await.unwrap().unwrap());
+    let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
+
+    let port = lane.remote_port.unwrap();
+    let auth = format!("Bearer {token}");
+    let headers = [
+        ("Host", REMOTE_HOST),
+        IDENTITY,
+        ("Authorization", auth.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    let body = json!({ "action": "stream", "args": {} }).to_string();
+    let (stalled, go) =
+        tokio::task::block_in_place(|| common::stalled_stream(port, "/viewer", &headers, body.as_bytes()))
+            .unwrap_or_else(|r| panic!("{} {}", r.status, String::from_utf8_lossy(&r.body)));
+
+    // Noise over the whole window, new each frame: pictures that squeeze badly, so what the reader leaves
+    // unread fills the connection within a second and the stream waits for room.
+    lane.ext
+        .eval(
+            a_tab,
+            "(() => { const c = document.createElement('canvas'); c.width = innerWidth; c.height = innerHeight;
+              c.style.cssText = 'position:fixed;inset:0;pointer-events:none;opacity:0.5';
+              document.body.append(c); const g = c.getContext('2d'); const d = g.createImageData(c.width, c.height);
+              const step = () => { const u = new Uint32Array(d.data.buffer);
+                for (let i = 0; i < u.length; i++) u[i] = (Math.random() * 0xffffffff) | 0xff000000;
+                g.putImageData(d, 0, 0); requestAnimationFrame(step); };
+              requestAnimationFrame(step); return true; })()",
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // The owner holds the check on another device; it clears and the link dies.
+    let (left, top, width, height) = lane.box_of(a_tab, "document.getElementById('b')").await;
+    let (cx, cy) = (left + width / 2.0, top + height / 2.0);
+    assert_eq!(lane.relay(&token, "pointer", &json!({ "type": "down", "x": cx, "y": cy })).status, 200);
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(lane.relay(&token, "pointer", &json!({ "type": "up", "x": cx, "y": cy })).status, 200);
+    let hidden = lane.wait_logged("markShown false", began, Duration::from_secs(5)).await;
+    assert_eq!(waiting.await.unwrap().unwrap()["verification"]["state"], json!("cleared"));
+
+    // The view ends with its link though its reader is stuck: its cast stops.
+    let end = Instant::now() + Duration::from_secs(2);
+    while !lane.ext.ops().iter().any(|o| o == "liveCastStop") && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stopped = Instant::now();
+    assert!(
+        lane.ext.ops().iter().any(|o| o == "liveCastStop"),
+        "a stalled view keeps the cast: {:?}",
+        lane.ext.ops()
+    );
+
+    // Reading again, it gets what was queued while the check was live, and the end.
+    go.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while stalled.ended().is_none() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(stalled.ended().is_some(), "the stream ends");
+    let pictures = stalled.all();
+    assert!(!pictures.is_empty(), "the pictures queued before the end");
+    for p in &pictures {
+        assert_eq!(p.header["checking"], json!(true), "no picture from after the link died: {}", p.header);
+    }
+    eprintln!(
+        "stalled view: cast stopped {}ms after the check, {} pictures queued behind the reader",
+        ms(stopped.saturating_duration_since(hidden)),
+        pictures.len()
+    );
+    lane.finish().await;
+}
+
 /// A slider and a widget, cleared from the owner's device through the relayed pointer: the slider by his
 /// drag, the widget by his tap on the zoomed view mapped back onto the page.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

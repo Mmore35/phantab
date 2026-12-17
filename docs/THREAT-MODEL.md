@@ -2050,7 +2050,9 @@ they apply; these are its own.
   leaves a newer cast), `engine/cast.rs` (the wire form, the check's crop), `extension/test`
   (`liveCast` bounds, its stop restores the keep-alive, a detach ends it, the viewer's stream reader,
   its crop and tap mapping, its fallbacks). L3: `verification.rs`
-  (`the_phone_view_streams_live_frames`).*
+  (`the_phone_view_streams_live_frames`; `a_stalled_phone_view_ends_with_its_link`: a reader that
+  stops reading still loses its view and the cast when the check ends, and reading again gets only
+  pictures from while the check was live).*
 
 ## Residual risks
 

@@ -308,6 +308,28 @@ impl Drop for Pictures {
 /// picture a 4-byte length and its JSON header, then a 4-byte length and its JPEG). Any other answer
 /// comes back whole, as [`request`] gives it.
 pub fn stream(port: u16, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Pictures, Reply> {
+    stream_from(port, path, headers, body, None)
+}
+
+/// [`stream`] by a reader that stalls: past the answer's head it reads nothing until the sender is
+/// used or dropped, so the service's pictures back up behind it.
+pub fn stalled_stream(
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Result<(Pictures, std::sync::mpsc::Sender<()>), Reply> {
+    let (go, wait) = std::sync::mpsc::channel();
+    stream_from(port, path, headers, body, Some(wait)).map(|p| (p, go))
+}
+
+fn stream_from(
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    stall: Option<std::sync::mpsc::Receiver<()>>,
+) -> Result<Pictures, Reply> {
     use std::io::BufRead as _;
     let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut head = format!("POST {path} HTTP/1.1\r\n");
@@ -337,6 +359,9 @@ pub fn stream(port: u16, path: &str, headers: &[(&str, &str)], body: &[u8]) -> R
     let seen = std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), None)));
     let into = std::sync::Arc::clone(&seen);
     std::thread::spawn(move || {
+        if let Some(stall) = stall {
+            let _ = stall.recv();
+        }
         let mut buf: Vec<u8> = Vec::new();
         let word = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
         loop {

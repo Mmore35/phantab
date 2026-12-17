@@ -305,7 +305,7 @@ impl Engine {
                     // The newest by the time the reader had room.
                     let Some(f) = frames.borrow_and_update().clone() else { continue };
                     let mut header = cast_header(&f, size, zoom);
-                    self.tell_view(r, token, remote, checking, passkey, &mut header);
+                    self.tell_view(r, token, remote, (checking, passkey), None, &mut header);
                     if let Some(c) = chunk(&header, &f.jpeg) {
                         permit.send(c);
                     }
@@ -367,26 +367,30 @@ impl Engine {
         if let Some(m) = frame.as_object_mut() {
             m.remove("image");
         }
-        self.tell_view(r, token, remote, checking, passkey, &mut header);
+        self.tell_view(r, token, remote, (checking, passkey), Some(&frame["url"]), &mut header);
         chunk(&header, &jpeg)
     }
 
     /// What every picture's header says besides the picture: the page's address, the check, and the
-    /// agent's note while it is on the note's site.
+    /// agent's note while it is on the note's site. `captured` is the address a still was taken on, as
+    /// the polled frame gives it: the still keeps that label, and the note only while the page is still
+    /// there, as the polled frame does (SR-8). A cast picture is labelled with the page as it is now.
     fn tell_view(
         &self,
         r: &Rec,
         token: &str,
         remote: bool,
-        checking: bool,
-        passkey: bool,
+        (checking, passkey): (bool, bool),
+        captured: Option<&Value>,
         header: &mut Value,
     ) {
         let url = r.page().url();
-        header["url"] = json!(super::report_url(&url));
+        let now = json!(super::report_url(&url));
+        let same = captured.is_none_or(|c| *c == now);
+        header["url"] = captured.cloned().unwrap_or(now);
         header["checking"] = json!(checking);
         header["passkey"] = json!(passkey);
-        if let Some(note) = self.view_note(r, token, remote, &url, true) {
+        if let Some(note) = self.view_note(r, token, remote, &url, same) {
             header["handoffNote"] = json!(note);
         }
     }
