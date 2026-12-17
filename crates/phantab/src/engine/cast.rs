@@ -39,6 +39,9 @@ const STILL_AFTER: Duration = Duration::from_millis(150);
 const REARM_AFTER: Duration = Duration::from_secs(2);
 /// How often the window's size, and a check's box for the zoom, are read again.
 const BOX_EVERY: Duration = Duration::from_millis(500);
+/// After a sharp still, the cast's pictures that came during its capture or this soon after it are
+/// passed over: the capture's own repaint would replace the still and ask for another.
+const STILL_SETTLE: Duration = Duration::from_millis(300);
 /// A reader that makes no room for a picture this long is dropped: it holds the tab's cast and its place.
 const STALLED: Duration = Duration::from_secs(10);
 /// Live views of one tab at once. Each is a stream and a loop; a view that opens more is refused (429).
@@ -152,6 +155,17 @@ fn cast_header(f: &CastFrame, view: Option<(f64, f64)>, zoom: Option<BoundingBox
     json!({ "kind": "cast", "image": region(whole), "clip": clip_v, "zoomed": zoom.is_some() })
 }
 
+/// Whether a cast picture shows the whole window. A capture of a clip (a check's sharp still, a polled
+/// frame's zoom) makes Chrome's screencast send a picture of that clip alone, which a view would
+/// stretch over the whole window: the shape tells it apart, page zoom keeping the window's.
+fn shows_window(f: &CastFrame, window: Option<(f64, f64)>) -> bool {
+    let Some((w, h)) = window else { return true };
+    if f.width <= 0.0 || f.height <= 0.0 {
+        return false;
+    }
+    ((f.width / f.height) / (w / h) - 1.0).abs() < 0.03
+}
+
 /// What the stream knows of the hand-off's check: whether one is live, and whether it is a passkey's.
 pub(super) fn check_state(r: &Rec) -> (bool, bool) {
     let s = r.lock();
@@ -248,6 +262,8 @@ impl Engine {
         let mut armed = Instant::now();
         let mut want_still = true;
         let mut still_sent = false;
+        // Cast pictures that arrived before this are passed over (STILL_SETTLE).
+        let mut settled: Option<Instant> = None;
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
         loop {
@@ -291,6 +307,7 @@ impl Engine {
                 {
                     permit.send(c);
                 }
+                settled = Some(Instant::now() + STILL_SETTLE);
                 told = Some((checking, passkey));
                 continue;
             }
@@ -299,11 +316,17 @@ impl Engine {
                     if changed.is_err() {
                         return;
                     }
+                    let shown = |f: &CastFrame| {
+                        shows_window(f, size) && settled.is_none_or(|t| Instant::from_std(f.at) >= t)
+                    };
+                    let Some(mut f) = frames.borrow_and_update().clone().filter(|f| shown(f)) else { continue };
                     last_picture = Instant::now();
                     still_sent = false;
                     let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                     // The newest by the time the reader had room.
-                    let Some(f) = frames.borrow_and_update().clone() else { continue };
+                    if let Some(newer) = frames.borrow_and_update().clone().filter(|f| shown(f)) {
+                        f = newer;
+                    }
                     let mut header = cast_header(&f, size, zoom);
                     self.tell_view(r, token, remote, (checking, passkey), None, &mut header);
                     if let Some(c) = chunk(&header, &f.jpeg) {
@@ -436,6 +459,20 @@ mod tests {
         assert_eq!(zoomed["clip"]["scale"], json!(scale));
         assert_eq!(zoomed["image"], plain["image"], "the picture is still the whole viewport");
         assert_eq!(zoomed["zoomed"], json!(true));
+    }
+
+    #[test]
+    fn a_picture_of_a_clip_alone_does_not_show_the_window() {
+        let at = std::time::Instant::now();
+        let frame = |width, height| CastFrame { jpeg: Bytes::new(), ack: 1, width, height, at };
+        let window = Some((784.0, 605.0));
+        assert!(shows_window(&frame(784.0, 605.0), window));
+        // Page zoom at 125 %: the picture is bigger, its shape the window's.
+        assert!(shows_window(&frame(980.0, 756.0), window));
+        // A check's sharp still captured: Chrome casts the clip alone (seen on Chrome 158).
+        assert!(!shows_window(&frame(704.0, 234.0), window));
+        assert!(!shows_window(&frame(0.0, 0.0), window));
+        assert!(shows_window(&frame(704.0, 234.0), None), "before the window's size is read");
     }
 
     #[test]

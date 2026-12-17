@@ -958,6 +958,15 @@ async fn the_phone_view_streams_live_frames() {
     let seen =
         shown.iter().find(|p| p.at > pressed).map(|p| p.at - held_from).expect("a picture after the press");
     assert!(seen <= Duration::from_millis(500), "the press took {}ms to show", ms(seen));
+    // Held still, the zoomed check gets one sharp still, not a run of them: the still's capture makes
+    // Chrome cast the clip alone, and that picture neither shows nor asks for another still.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let quiet = live.all();
+    let stills = quiet
+        .iter()
+        .filter(|p| p.at > pressed + Duration::from_millis(100) && p.header["kind"] == json!("still"))
+        .count();
+    assert!(stills <= 2, "{stills} stills while the held check stood still");
 
     // While the page moves, pictures come at 20 a second or more.
     lane.ext
@@ -977,6 +986,13 @@ async fn the_phone_view_streams_live_frames() {
     let in_second = pictures.iter().filter(|p| p.at >= from && p.at < to).count();
     let casts = pictures.iter().filter(|p| p.header["kind"] == json!("cast")).count();
     assert!(casts > 0, "the stream sends the cast's pictures");
+    // Every cast picture shows the whole window, in the shape its header gives.
+    for p in pictures.iter().filter(|p| p.header["kind"] == json!("cast")) {
+        let (w, h) = jpeg_size(&p.jpeg).expect("a JPEG's size");
+        let image = &p.header["image"];
+        let want = image["width"].as_f64().unwrap() / image["height"].as_f64().unwrap();
+        assert!((w / h / want - 1.0).abs() < 0.03, "a {w}x{h} picture under {}", p.header);
+    }
     // A cast picture is sized in the window's CSS pixels, scrollbars in, which taps land in.
     let window = lane.ext.eval(a_tab, "[innerWidth, innerHeight]").await;
     let last = pictures.iter().rev().find(|p| p.header["kind"] == json!("cast")).unwrap();
@@ -1017,6 +1033,25 @@ async fn the_phone_view_streams_live_frames() {
         ms(ended.saturating_duration_since(hidden))
     );
     lane.finish().await;
+}
+
+/// A JPEG's width and height, from its frame header.
+fn jpeg_size(jpeg: &[u8]) -> Option<(f64, f64)> {
+    let mut i = 2;
+    while i + 9 < jpeg.len() {
+        if jpeg[i] != 0xFF {
+            return None;
+        }
+        let marker = jpeg[i + 1];
+        let len = usize::from(u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]));
+        if matches!(marker, 0xC0..=0xC3) {
+            let h = u16::from_be_bytes([jpeg[i + 5], jpeg[i + 6]]);
+            let w = u16::from_be_bytes([jpeg[i + 7], jpeg[i + 8]]);
+            return Some((f64::from(w), f64::from(h)));
+        }
+        i += 2 + len;
+    }
+    None
 }
 
 /// A live view whose reader stops reading while the page paints: when the check ends, the view ends
