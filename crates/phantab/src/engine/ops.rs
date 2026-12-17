@@ -836,6 +836,8 @@ impl Engine {
         {
             return Err(self.explain(&r, e).await);
         }
+        let page = r.page();
+        let before = page.mouse_position().0;
         let acted = if let Some(token) = &follow {
             self.follow_click(&r, owner, args, token).await
         } else {
@@ -856,6 +858,15 @@ impl Engine {
         self.sweep_sign_up(&r).await?;
         if let Err(e) = acted {
             return Err(self.explain(&r, e).await);
+        }
+        let (after, x, y) = page.mouse_position();
+        if after != before
+            && let Some((w, h)) = page.viewport()
+            && w > 0
+            && h > 0
+        {
+            let mut s = r.lock();
+            s.agent_pointer = Some((Instant::now(), x / f64::from(w), y / f64::from(h), s.watch_epoch));
         }
         Ok(Value::Object(self.looked(&r, Self::describe_reporting(&r)).await))
     }
@@ -928,6 +939,7 @@ impl Engine {
         }
         let (workspace, handback) = {
             let mut s = r.lock();
+            s.watch_epoch = s.watch_epoch.wrapping_add(1);
             s.paused = true;
             let handback = std::mem::take(&mut s.handback);
             (s.workspace, handback)

@@ -411,6 +411,7 @@ impl Engine {
                 return;
             }
             let prior_paused = s.paused;
+            s.watch_epoch = s.watch_epoch.wrapping_add(1);
             s.paused = true;
             if !prior_paused {
                 s.handback = false;

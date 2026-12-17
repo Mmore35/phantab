@@ -249,6 +249,10 @@ pub(crate) struct Mouse {
 pub(crate) type Txn = u64;
 
 impl Mouse {
+    pub(crate) fn position(&self) -> (u64, f64, f64) {
+        (self.next, self.base.x, self.base.y)
+    }
+
     /// Staged changes not landed yet: a test's check that nothing is left behind.
     #[cfg(test)]
     pub(crate) fn pending_len(&self) -> usize {

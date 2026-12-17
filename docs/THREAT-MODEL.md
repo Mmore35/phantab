@@ -109,6 +109,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
 | T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L1, L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
+| T111 | A stale preview exposes a private page or pauses a replacement page. Too many live tiles crowd out agent work. | SR-104, SR-103 | L1, L3 |
 | T110 | A holder of one handoff link or an unrelated site tries to discover other waiting tasks or select an old one after it was replaced. | SR-103 | L1, L3 |
 | T107 | An update's switch of an open chat is turned against it: the client, a page's words through the agent, or a back sends the front's own methods or ids so the front starts another program, moves the chat at a bad moment, or gives the new back pages the chat never had; or a back runs with no front. | SR-100; a same-user program that swaps the installed binary is residual R1 | L1, L3 |
 | T108 | The live view's moving picture (`stream`) shows or holds more than the polled frame did: another tab's or another view's pictures, pictures after the link died, a picture's bytes in a log; or streams, their pictures and their page reads hold the service's memory, the bridge's event queue or the page's slot, or keep a tab painting after its view went. | SR-101, SR-8 | L1, L3 |
@@ -2080,6 +2081,21 @@ they apply; these are its own.
     normal reveal if the dashboard stops refreshing. No new agent input or shared answers.
   - L1 exercises scope, expiry, repeated and concurrent requests, stale input, held pointers
     and window fallback. L3 checks listener isolation, tab focus and inline handback in Chrome.
+
+- **SR-104** Working now. A loopback dashboard session may watch a recently active,
+  agent-created hidden shared workspace tab with a live bridge. Ordinary viewer keys and
+  panel aliases cannot do this. Page IDs for this view are opaque and bound to the owner,
+  record, origin, generation, tab and watch epoch. Personal, paused, abandoned, detached,
+  signing-in, signing-up and pending verification pages are excluded. Each preview
+  rechecks eligibility and session on frame delivery and on a 250 ms timer. Page content
+  can include private data. The operator and the local machine remain trusted.
+  - Up to four small views or one expanded view share the SR-101 cast machinery. The
+    bridge buffer keeps the latest picture, with one queued packet per preview. A slow
+    reader can lose frames. Cancellation drops its subscription. A preview cannot
+    dispatch input. Only a separate take request in the operation queue can run the
+    ordinary show action after rechecking the exact page.
+  - L1 tests stale IDs, privacy transitions and conflicting subscriptions. L3 verifies
+    pixels, cancellation and the scope of an explicit takeover with two Chrome tabs.
 
 ## Residual risks
 

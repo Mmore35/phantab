@@ -14,6 +14,10 @@
 # Add a test here when it proves a hostile input is refused: a web origin, a forged peer, a changed
 # file, a page that lies. A renamed test must be renamed here too, or the lane fails.
 
+# A stale dashboard selection must not follow an agent into private work (SR-104).
+all lib engine::tests::dashboard_watching_excludes_private_pages_and_stale_takeovers
+chrome verification dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_work
+
 # A web page, or another local program, calls the local service (SR-1 to SR-9, SR-70 to SR-72).
 all daemon service_rejects_untrusted_callers_and_starts_without_a_browser
 all daemon routes_headers_and_request_checks

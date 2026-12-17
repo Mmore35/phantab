@@ -16,11 +16,12 @@ use crate::util::{random_hex, same_secret};
 #[derive(Default)]
 pub(super) struct Access {
     // Per-service labels stay stable as tasks leave, without disclosing client IDs.
-    labels: RandomState,
+    pub(super) labels: RandomState,
     launch: Option<(String, Instant)>,
     session: Option<(String, Instant)>,
     panel: Option<Panel>,
     refreshed: Option<Instant>,
+    pub(super) previews: Vec<std::sync::Weak<super::observe::Subscription>>,
 }
 
 // Only the selected request gets a short-lived local alias. The original viewer
@@ -73,7 +74,7 @@ impl Access {
         Ok(json!({"session": session}))
     }
 
-    fn accepts(&self, key: &str) -> bool {
+    pub(super) fn accepts(&self, key: &str) -> bool {
         valid(self.session.as_ref(), key, Duration::from_hours(8))
     }
 }
@@ -145,6 +146,7 @@ impl Engine {
                 }
                 Ok(self.dashboard_list())
             }
+            "take" => self.take_control(key, request).await,
             "focus" | "select" | "close" => {
                 self.setup.serializer.run(self.select_request(key, action, request)).await
             }
@@ -167,18 +169,9 @@ impl Engine {
                 }
                 let agent = format!("{:04X}", labels.hash_one(&s.owner) & 0xffff);
                 if !s.paused {
-                    // Never call get() here: that would refresh the activity we measure.
-                    let Some(at) = s.dashboard_activity else { continue };
-                    let age = at.elapsed().as_secs();
-                    if age < 90
-                        && !s.orphaned
-                        && s.detached.is_none()
-                        && s.sign_in.is_none()
-                        && !s.sign_in_blanking
-                        && s.sign_up_on_page.is_none()
-                        && let Some(site) = website_origin(&s.page.url())
-                    {
-                        active.push(json!({"agent":agent,"site":site,"seconds":age}));
+                    drop(s);
+                    if let Some(work) = self.active_page(&r, &labels) {
+                        active.push(work.card(&agent));
                     }
                     continue;
                 }
