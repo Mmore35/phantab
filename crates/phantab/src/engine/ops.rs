@@ -1072,20 +1072,7 @@ impl Engine {
             self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;
             return Ok(Self::handoff(r, "actual-tab", false));
         }
-        let existing = r.lock().viewer_token.clone();
-        let token = if let Some(t) = existing {
-            t
-        } else {
-            let t = random_hex(24).map_err(|e| EngineError(e.to_string()))?;
-            r.lock().viewer_token = Some(t.clone());
-            self.st().viewers.push(super::Viewer {
-                token: t.clone(),
-                page: r.id.clone(),
-                remote: false,
-                note: None,
-            });
-            t
-        };
+        let token = self.local_viewer(r)?;
         let viewer_url = format!("http://127.0.0.1:{}/view#{token}", self.setup.port);
         // The token stays local and is never returned through MCP or command-line arguments.
         self.require_browser(&r.profile).await?;
@@ -1099,6 +1086,30 @@ impl Engine {
             r.lock().viewer_tab = created.get("tabId").and_then(Value::as_i64);
         }
         Ok(Self::handoff(r, "interactive-live-view", true))
+    }
+
+    /// A queued isolated check needs a local viewer, but no foreground tab.
+    pub(super) fn local_viewer(&self, r: &Rec) -> EngineResult<String> {
+        let existing = r.lock().viewer_token.clone();
+        let token = if let Some(t) = existing {
+            t
+        } else {
+            let t = random_hex(24).map_err(|e| EngineError(e.to_string()))?;
+            let note = {
+                // The agent can provide its note before the window queue runs.
+                let mut s = r.lock();
+                s.viewer_token = Some(t.clone());
+                s.task_note.take()
+            };
+            self.st().viewers.push(super::Viewer {
+                token: t.clone(),
+                page: r.id.clone(),
+                remote: false,
+                note,
+            });
+            t
+        };
+        Ok(token)
     }
 
     /// `resume(owner, {pageId, ownerConfirmed})`.
@@ -1344,6 +1355,7 @@ impl Engine {
                 match args.get("type").and_then(Value::as_str) {
                     Some("down") => {
                         page.mouse_down(x, y).await?;
+                        self.other_pointer(&r.id);
                         r.lock().pointer_held = Some((x, y));
                     }
                     Some("move") => {

@@ -673,7 +673,8 @@ Test files, by the short names used above:
   promoting it when the first ends. Both MCP tool lists include the optional opening hint.
 - The local dashboard (SR-103) has engine tests for duplicate and concurrent requests, stale
   selection, expiry, personal tabs and key separation. Lane 3 opens the dashboard in headless
-  Chrome, checks literal agent text and focuses the existing isolated viewer. The daemon tests
+  Chrome, checks literal agent text, opens and dismisses a panel, switches to the
+  existing isolated viewer, returns to Live and hands the page back. The daemon tests
   check the local headers and authentication. The remote verification test checks that every
   dashboard route is unavailable through the owner's remote listener.
 - Lane 3, verification hand-off: `verification` against the `verify/*` pages with a fake

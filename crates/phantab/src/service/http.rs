@@ -22,6 +22,9 @@ use crate::util::{json_error, same_secret};
 /// (THREAT-MODEL SR-7).
 const VIEWER: &[u8] = include_bytes!("../../assets/viewer.html");
 const VIEWER_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'";
+// Embedding is confined to the loopback dashboard and its dedicated child.
+const LIVE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'";
+const PANEL_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'self'";
 const BODY_LIMIT: usize = 65_536;
 /// How long a request the service reads may take to deliver its body, on either listener (R14). hyper
 /// bounds only the headers; without this a caller could hold a connection and its task open by sending
@@ -199,7 +202,10 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         };
     }
     if method == HttpMethod::GET && url == "/view/live" {
-        return embedded_page(include_bytes!("../../assets/live.html"));
+        return embedded_page(include_bytes!("../../assets/live.html"), LIVE_CSP);
+    }
+    if method == HttpMethod::GET && url == "/view/live/panel" {
+        return embedded_page(VIEWER, PANEL_CSP);
     }
     if method == HttpMethod::GET && url == "/view" {
         return viewer_page();
@@ -207,7 +213,8 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
     if method != HttpMethod::POST {
         return error(StatusCode::NOT_FOUND, "Not found");
     }
-    if let Some(action @ ("start" | "list" | "focus")) = url.strip_prefix("/view/live/") {
+    if let Some(action @ ("start" | "list" | "focus" | "select" | "close")) = url.strip_prefix("/view/live/")
+    {
         // Neither the remote listener nor a link for an individual viewer can list other requests.
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
@@ -234,12 +241,12 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
 }
 
 fn viewer_page() -> Res {
-    embedded_page(VIEWER)
+    embedded_page(VIEWER, VIEWER_CSP)
 }
 
-fn embedded_page(html: &'static [u8]) -> Res {
+fn embedded_page(html: &'static [u8], csp: &'static str) -> Res {
     let mut res = Response::new(Full::new(Bytes::from_static(html)));
-    res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(VIEWER_CSP));
+    res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     res
 }

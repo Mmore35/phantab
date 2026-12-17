@@ -19,6 +19,26 @@ pub(super) struct Access {
     labels: RandomState,
     launch: Option<(String, Instant)>,
     session: Option<(String, Instant)>,
+    panel: Option<Panel>,
+    refreshed: Option<Instant>,
+}
+
+// Only the selected request gets a short-lived local alias. The original viewer
+// credential never enters the dashboard. A delayed close can only close its own panel.
+const LEASE: Duration = Duration::from_secs(20);
+
+struct Panel {
+    key: String,
+    request: String,
+    page: String,
+    seen: Instant,
+    holding: bool,
+}
+
+impl Panel {
+    fn matches(&self, key: &str) -> bool {
+        same_secret(self.key.as_bytes(), key.as_bytes())
+    }
 }
 
 impl std::fmt::Debug for Access {
@@ -48,6 +68,7 @@ impl Access {
         }
         let session = new_key()?;
         self.launch = None;
+        self.refreshed = None;
         self.session = Some((session.clone(), Instant::now()));
         Ok(json!({"session": session}))
     }
@@ -97,14 +118,36 @@ impl Engine {
 
     pub(super) async fn dashboard_call(&self, key: &str, action: &str, request: &str) -> EngineResult {
         if action == "start" {
-            return self.st().dashboard.exchange(key);
+            if !valid(self.st().dashboard.launch.as_ref(), key, Duration::from_secs(60)) {
+                return Err(denied());
+            }
+            return self
+                .setup
+                .serializer
+                .run(async {
+                    let reply = self.st().dashboard.exchange(key)?;
+                    self.close_panel(None);
+                    Ok(reply)
+                })
+                .await;
         }
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
         }
         match action {
-            "list" => Ok(self.dashboard_list()),
-            "focus" => self.setup.serializer.run(self.focus_request(key, request)).await,
+            "list" => {
+                self.st().dashboard.refreshed = Some(Instant::now());
+                if let Some(panel) = &mut self.st().dashboard.panel
+                    && panel.matches(request)
+                    && panel.seen.elapsed() < LEASE
+                {
+                    panel.seen = Instant::now();
+                }
+                Ok(self.dashboard_list())
+            }
+            "focus" | "select" | "close" => {
+                self.setup.serializer.run(self.select_request(key, action, request)).await
+            }
             _ => Err(denied()),
         }
     }
@@ -218,16 +261,171 @@ impl Engine {
         Some(item)
     }
 
-    async fn focus_request(&self, key: &str, request: &str) -> EngineResult {
+    pub(super) fn dashboard_visible(&self) -> bool {
+        self.st().dashboard.refreshed.is_some_and(|t| t.elapsed() < Duration::from_secs(8))
+    }
+
+    /// Only a real duplicate in a recently refreshed queue may skip its window.
+    /// Check the same identities the list uses, never a site's name or short agent label.
+    pub(super) fn queue_retry(&self, r: &Rec, id: u64) -> bool {
+        if !self.dashboard_visible() {
+            return false;
+        }
+        let Some(item) = self.pending_request(r) else { return false };
+        let Some(group) = item.group else { return false };
+        let records = self.st().records.clone();
+        if !records.iter().any(|other| {
+            other.id != r.id
+                && self
+                    .pending_request(other)
+                    .is_some_and(|prior| prior.since <= item.since && prior.group.as_ref() == Some(&group))
+        }) {
+            return false;
+        }
+        let isolated = {
+            let s = r.lock();
+            if !s.workspace && s.isolated.is_none() {
+                return false;
+            }
+            s.isolated.is_some()
+        };
+        if isolated && self.local_viewer(r).is_err() {
+            return false;
+        }
+        let mut s = r.lock();
+        let Some(v) = s.verification.as_mut().filter(|v| v.id == id) else { return false };
+        v.queued = true;
+        true
+    }
+
+    fn close_panel(&self, key: Option<&str>) {
+        let old = {
+            let mut st = self.st();
+            let slot = &mut st.dashboard.panel;
+            if key.is_some_and(|k| !slot.as_ref().is_some_and(|p| p.matches(k))) {
+                return;
+            }
+            slot.take()
+        };
+        if let Some(p) = old
+            && p.holding
+            && let Some(r) = self.find(&p.page)
+        {
+            Self::release_held(&r);
+        }
+    }
+
+    fn expire_panel(&self, key: String) {
+        let Some(engine) = self.arc() else { return };
+        let weak = std::sync::Arc::downgrade(&engine);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(LEASE).await;
+                let Some(e) = weak.upgrade() else { return };
+                let done = e
+                    .setup
+                    .serializer
+                    .run(async {
+                        let stale = {
+                            let st = e.st();
+                            let Some(p) = st.dashboard.panel.as_ref().filter(|p| p.matches(&key)) else {
+                                return true;
+                            };
+                            p.seen.elapsed() >= LEASE
+                        };
+                        if stale {
+                            e.close_panel(Some(&key));
+                        }
+                        stale
+                    })
+                    .await;
+                if done {
+                    return;
+                }
+            }
+        });
+    }
+
+    // Called before reading a body and again in the viewer serializer. A click
+    // queued before a switch must never land in the next handoff.
+    pub(super) fn panel_viewer(&self, key: &str) -> Option<String> {
+        let (page, request) = {
+            let st = self.st();
+            let access = &st.dashboard;
+            let p = access.panel.as_ref()?;
+            if !p.matches(key)
+                || p.seen.elapsed() >= LEASE
+                || access.session.as_ref()?.1.elapsed() >= Duration::from_hours(8)
+            {
+                return None;
+            }
+            (p.page.clone(), p.request.clone())
+        };
+        let r = self.find(&page)?;
+        let item = self.pending_request(&r)?;
+        if item.id != request || item.kind == "passkey" {
+            return None;
+        }
+        r.lock().viewer_token.clone()
+    }
+
+    pub(super) fn other_pointer(&self, page: &str) {
+        if let Some(p) = &mut self.st().dashboard.panel
+            && p.page == page
+        {
+            p.holding = false;
+        }
+    }
+
+    pub(super) fn track_panel_press(&self, token: &str, args: &Value) {
+        if let Some(p) = &mut self.st().dashboard.panel
+            && p.matches(token)
+        {
+            match args["type"].as_str() {
+                Some("down") => p.holding = true,
+                Some("up") => p.holding = false,
+                _ => {}
+            }
+        }
+    }
+
+    async fn select_request(&self, key: &str, action: &str, request: &str) -> EngineResult {
         // The check can end or be replaced while this click waits in the window queue.
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
         }
+        if action == "close" {
+            self.close_panel(Some(request));
+            return Ok(json!({"state":"closed"}));
+        }
         let records = self.st().records.clone();
-        let Some(r) = records.iter().find(|r| self.pending_request(r).is_some_and(|p| p.id == request))
+        let Some((r, item)) =
+            records.iter().find_map(|r| self.pending_request(r).filter(|p| p.id == request).map(|p| (r, p)))
         else {
             return Ok(json!({"state":"ended"}));
         };
+        self.close_panel(None);
+        let inline = {
+            let s = r.lock();
+            s.mode == "isolated-headless" && s.viewer_token.is_some()
+        };
+        if action == "select" && inline && item.kind != "passkey" {
+            let token = format!("panel-{}", new_key()?);
+            self.st().dashboard.panel = Some(Panel {
+                key: token.clone(),
+                request: item.id,
+                page: r.id.clone(),
+                seen: Instant::now(),
+                holding: false,
+            });
+            self.expire_panel(token.clone());
+            return Ok(json!({"state":"inline", "panel":token}));
+        }
+        let queued = r.lock().verification.as_ref().filter(|v| v.queued).map(|v| v.id);
+        if let Some(id) = queued {
+            let opened = self.reveal_queued(r, id).await;
+            return Ok(json!({"state": if opened { "opened" } else { "unavailable" }}));
+        }
         let (isolated, tab) = {
             let s = r.lock();
             (s.isolated.is_some(), if s.isolated.is_some() { s.viewer_tab } else { s.tab_id })

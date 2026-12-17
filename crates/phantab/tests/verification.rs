@@ -754,7 +754,10 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
 
     // The remote listener cannot serve or query the local request list, even to the owner.
     assert_eq!(lane.remote("GET", "/view/live", &[], b"").status, 404);
-    for route in ["/view/live/start", "/view/live/list", "/view/live/focus"] {
+    assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 404);
+    for route in
+        ["/view/live/start", "/view/live/list", "/view/live/focus", "/view/live/select", "/view/live/close"]
+    {
         assert_eq!(lane.remote("POST", route, &[], b"").status, 404);
     }
 
@@ -1350,6 +1353,41 @@ async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, promoted).await == true).await);
     for page in &pages[1..] {
         lane.ok("close", json!({"pageId":page}), "a").await;
+    }
+    lane.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_closing_restores_the_queued_verification_window() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let url = lane.fixtures.url("/verify/widget");
+    let open = async || {
+        let page = lane.ok("open", json!({"url":url,"initiative":"flight"}), "a").await;
+        let id = page["pageId"].as_str().unwrap().to_owned();
+        let seen = lane.reported(page, "a", &id).await;
+        assert_eq!(seen["verification"]["state"], "widget");
+        id
+    };
+    let first = open().await;
+    let retry = open().await;
+    let began = Instant::now();
+    lane.ok("show", json!({"pageId":first,"verification":true}), "a").await;
+    lane.wait_logged("markShown true", began, Duration::from_secs(5)).await;
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    let ready = "document.querySelectorAll('article').length === 1";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
+    let again = Instant::now();
+    lane.ok("show", json!({"pageId":retry,"verification":true}), "a").await;
+    let grouped = "document.querySelectorAll('.alternate').length === 1";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
+    assert!(lane.logged("markShown true", again).is_none());
+    lane.ext.close_tab_by_hand(tab).await;
+    lane.wait_logged("markShown true", again, Duration::from_secs(15)).await;
+    for id in [first, retry] {
+        lane.ok("close", json!({"pageId":id}), "a").await;
     }
     lane.finish().await;
 }

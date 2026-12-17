@@ -6,6 +6,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Added
+- Work through isolated requests inside Phantab Live. Repeated checks for one waiting task
+  stay in the queue while Live is visible, with a Chrome fallback when Live stops refreshing.
 - Pass the same optional `initiative` to `browser_open` on retries to group human checks in
   Phantab Live. Each waiting page stays accessible.
 - Run `phantab watch` locally to see pending checks and handoffs, open their Chrome windows

@@ -357,6 +357,14 @@ impl CdpExtension {
         ext.create(url, None).await.unwrap()["tabId"].as_i64().unwrap()
     }
 
+    /// The owner returning to a background tab. Live clears its rows while hidden.
+    pub async fn activate_tab(&self, tab: i64) {
+        let ext =
+            Ext { browser: Arc::clone(&self.browser), state: Arc::clone(&self.state), out: self.out.clone() };
+        let target = ext.target(tab).unwrap();
+        ext.cdp(None, "Target.activateTarget", json!({ "targetId": target })).await.unwrap();
+    }
+
     /// The owner closing a tab by hand.
     pub async fn close_tab_by_hand(&self, tab: i64) {
         let ext =

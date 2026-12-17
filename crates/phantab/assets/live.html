@@ -61,7 +61,19 @@ details[open] summary svg{transform:rotate(180deg)}
 #message{color:#834410;font-weight:600;overflow-wrap:anywhere}
 #message:empty{margin:0}
 code{color:var(--ink);font-size:14px}
+body:has(dialog[open]){overflow:hidden}
+dialog{padding:0;border:1px solid var(--line);border-radius:20px;color:var(--ink);width:min(1320px,96vw);max-width:none;height:94dvh;max-height:none;overflow:hidden;box-shadow:0 20px 90px #00191144}
+dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr)}
+dialog::backdrop{background:#002e27a6}
+.tools{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line)}
+.tools span{flex:1;text-align:center;color:var(--sub);font-size:14px}
+.tools button{font-size:14px;padding:9px 14px}
+#separate{background:#e5f5ec;color:var(--ink)}
+#separate:hover{background:#ceebdd}
+#surface iframe{display:block;border:0;width:100%;height:100%}
 @media(max-width:620px){
+ dialog{width:100vw;height:100dvh;border:0;border-radius:0}
+ .tools{gap:6px;padding:6px 8px}.tools button{padding:8px;font-size:13px}.tools span{font-size:12px}
  nav{height:60px}.brand{font-size:20px}.brand img{width:30px;height:30px}
  main{padding-top:26px}article{grid-template-columns:38px minmax(0,1fr);padding:16px;gap:12px}
  .others{grid-column:1/-1}.alternate{align-items:stretch;flex-direction:column}
@@ -84,6 +96,14 @@ code{color:var(--ink);font-size:14px}
 <p id="quiet" hidden>No agent pages used in the last 90 seconds.</p>
 </details>
 </main>
+<dialog id="panel" aria-label="Selected handoff">
+  <div class="tools">
+    <button id="queue" autofocus>‹ All requests</button>
+    <span id="remaining" role="status"></span>
+    <button id="separate">Open in tab</button>
+  </div>
+  <div id="surface"></div>
+</dialog>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -96,6 +116,7 @@ const icons = {
 let launch = location.hash.slice(1), session, timer, loading = false, opening = false;
 history.replaceState(null, '', location.pathname);
 const cards = new Map();
+let selected, lastWaiting = [];
 function el(tag, cls, text) {
   const node = document.createElement(tag);
   node.className = cls;
@@ -165,7 +186,12 @@ function draw({waiting,active}) {
   $('count').textContent = waiting.length;
   $('count').hidden = !waiting.length;
   $('empty').hidden = !!waiting.length;
-  $('hint').textContent = waiting.length ? 'Open a request in its Chrome window. Other agents can keep working.' : '';
+  $('hint').textContent = waiting.length ? 'Choose a request. Some steps open in Chrome. Other agents can keep working.' : '';
+  lastWaiting = waiting;
+  if (selected) {
+    if (hasRequest(selected.id)) showRemaining();
+    else dismiss('This request is no longer waiting. Check with your agent for the result.');
+  }
   document.title = (waiting.length ? '('+waiting.length+') ' : '')+'Phantab Live';
   $('recent').hidden = false;
   $('total').textContent = active.length;
@@ -197,13 +223,62 @@ function clear() {
   $('count').hidden = $('empty').hidden = $('recent').hidden = true;
   document.title = 'Phantab Live';
 }
-async function focusRequest(id,button) {
+function hasRequest(id) {
+  return lastWaiting.some(item => item.id === id || item.more?.some(other => other.id === id));
+}
+function showRemaining() {
+  const others = Math.max(0,lastWaiting.length-1);
+  $('remaining').textContent = others ? others+' more waiting' : 'Last task';
+}
+function dismiss(message='') {
+  if (!selected) return;
+  const {key,button} = selected;
+  selected = null;
+  $('surface').replaceChildren();
+  $('panel').close();
+  $('message').textContent = message;
+  const target = button.isConnected ? button : $('list').querySelector('button') || $('recent').querySelector('summary');
+  target.focus({preventScroll:true});
+  if (session) call('close',session,key).catch(()=>{});
+}
+function openPanel(id,key,button) {
+  const frame = el('iframe','');
+  frame.title = 'Live browser page';
+  selected = {id,key,button,frame};
+  showRemaining();
+  $('surface').replaceChildren(frame);
+  $('panel').showModal();
+  // Navigate the empty child directly. A src attribute would retain the private fragment.
+  frame.contentWindow.location.replace('/view/live/panel#'+key);
+}
+$('queue').onclick = () => dismiss('Still waiting. You can reopen this request.');
+$('panel').oncancel = e => { e.preventDefault(); dismiss(); };
+$('separate').onclick = () => {
+  if (!selected) return;
+  const {id,button} = selected;
+  dismiss();
+  focusRequest(id,button,'focus');
+};
+window.addEventListener('message',e=>{
+  if (!selected || e.origin !== location.origin || e.source !== selected.frame.contentWindow) return;
+  const message = new Map([
+    ['handback','Control returned. Your agent can resume.'],
+    ['done','Check finished. Your agent can check the result.'],
+    ['decline','Step skipped.']
+  ]).get(e.data?.handoff);
+  if (message) { dismiss(message); refresh(); }
+});
+async function focusRequest(id,button,action='select') {
   if (opening || !session) return;
   opening = true;
   button.disabled = true;
   $('message').textContent = '';
   try {
-    const {state} = await call('focus',session,id);
+    const {state,panel} = await call(action,session,id);
+    if (state === 'inline') {
+      if (document.hidden || !hasRequest(id)) call('close',session,panel).catch(()=>{});
+      else openPanel(id,panel,button);
+    }
     if (state === 'ended') $('message').textContent = 'That request has already ended.';
     if (state === 'unavailable') $('message').textContent = 'Chrome could not open this request. Check its window and try again.';
   } catch { $('message').textContent = 'Could not reach Phantab. Check Chrome before trying again.'; }
@@ -221,12 +296,13 @@ async function refresh() {
       session = (await call('start',key)).session;
     }
     if (!session) throw Error('expired');
-    const data = await call('list',session);
+    const data = await call('list',session,selected?.key);
     if (!document.hidden && session) {
       draw(data);
       status('Connected',true);
     }
   } catch {
+    dismiss();
     clear();
     status(session ? 'Reconnecting' : 'Disconnected');
     $('hint').textContent = session ? 'Waiting for the local service…' : 'Run phantab watch to open a new dashboard on this computer.';
@@ -237,9 +313,10 @@ async function refresh() {
   }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { clearTimeout(timer); clear(); }
+  if (document.hidden) { clearTimeout(timer); dismiss(); clear(); }
   else refresh();
 });
+window.addEventListener('pagehide',()=>dismiss());
 $('recent').addEventListener('toggle', () => { if ($('recent').open) refresh(); });
 refresh();
 </script>

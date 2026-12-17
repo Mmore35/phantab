@@ -728,11 +728,38 @@ async fn dashboard_opens_an_existing_isolated_request_and_keeps_its_key_private(
     let tabs = lane.ext.created_tabs().len();
     let focuses = || lane.ext.ops().iter().filter(|op| *op == "focus").count();
     let before = focuses();
-    lane.ext.eval(tab, "document.querySelector('article button').click()").await;
+    let open = "document.querySelector('article button').click()";
+    let ready = "document.querySelector('dialog').open && document.querySelector('iframe')?.contentDocument?.querySelector('#status')?.textContent === 'Live'";
+    lane.ext.eval(tab, open).await;
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
+    assert_eq!(focuses(), before);
+    assert_eq!(
+        lane.ext
+            .eval(tab, "document.querySelector('iframe').contentDocument.querySelector('#note').textContent")
+            .await,
+        note
+    );
+    assert_eq!(lane.ext.eval(tab, "document.querySelector('iframe').contentWindow.location.hash === '' && !document.querySelector('iframe').hasAttribute('src')").await, true);
+    lane.ext.eval(tab, "document.querySelector('#queue').click()").await;
+    assert_eq!(lane.ext.eval(tab, "!document.querySelector('iframe') && document.activeElement === document.querySelector('article button')").await, true);
+    assert!(lane.err("resume", json!({"pageId":page}), "a").await.contains("Return to agent"));
+    lane.ext.eval(tab, open).await;
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
+    lane.ext.eval(tab, "document.querySelector('#separate').click()").await;
     assert!(lane.until(Duration::from_secs(5), async || focuses() > before).await);
     assert_eq!(lane.ext.created_tabs().len(), tabs);
     assert!(lane.err("resume", json!({"pageId":page}), "a").await.contains("Return to agent"));
-    lane.viewer(&viewer, "handback", json!({})).await.unwrap();
+    assert!(lane.viewer(&viewer, "frame", json!({})).await.is_ok());
+    lane.ext.activate_tab(tab).await;
+    let visible = "!document.hidden && !!document.querySelector('article button:not(:disabled)')";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, visible).await == true).await);
+    lane.ext.eval(tab, open).await;
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
+    lane.ext
+        .eval(tab, "document.querySelector('iframe').contentDocument.querySelector('#back').click()")
+        .await;
+    let returned = "!document.querySelector('dialog').open && document.querySelectorAll('article').length === 0 && document.querySelector('#message').textContent.includes('returned')";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, returned).await == true).await);
     lane.ok("resume", json!({"pageId":page}), "a").await;
     lane.ok("close", json!({"pageId":page}), "a").await;
     lane.finish().await;
