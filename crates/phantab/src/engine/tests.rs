@@ -2580,6 +2580,7 @@ fn check_on(r: &Rec, origin: &str) {
         state: tokio::sync::watch::channel(super::record::CheckState::Checking).0,
         prior_paused: false,
         shown: false,
+        queued: false,
         on_screen: None,
         origin: origin.into(),
         link_token: None,
@@ -4116,4 +4117,110 @@ fn an_unusable_initiative_is_just_an_ungrouped_page() {
     }
     let valid = "A".repeat(64);
     assert_eq!(Engine::initiative(&json!({"initiative":valid})), Some(valid));
+}
+
+#[tokio::test]
+async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let add = async |owner: &str| {
+        let r =
+            rec(e, owner, FIXTURE, Fields { mode: "isolated-headless".into(), ..Fields::default() }).await;
+        e.show(owner, &json!({"pageId":r.id})).await.unwrap();
+        r
+    };
+    let first = add("a").await;
+    let second = add("b").await;
+    let list = e.dashboard(&key, "list", "").await.unwrap();
+    let ids = &list["waiting"];
+    let select = async |n: usize| {
+        let chosen = e.dashboard(&key, "select", ids[n]["id"].as_str().unwrap()).await.unwrap();
+        assert_eq!(chosen["state"], "inline");
+        chosen["panel"].as_str().unwrap().to_owned()
+    };
+    let a = select(0).await;
+    assert!(e.viewer_known(&a, false) && !e.viewer_known(&a, true));
+    assert_eq!(e.viewer_page(&a, false).as_deref(), Some(first.id.as_str()));
+    assert_ne!(a, first.lock().viewer_token.as_deref().unwrap());
+    assert!(!e.dashboard(&key, "list", &a).await.unwrap().to_string().contains(&a));
+    assert!(e.dashboard(&a, "list", "").await.is_err());
+    let down = json!({"type":"down","x":10,"y":15});
+    e.viewer(&a, Some("pointer"), down, false).await.unwrap();
+    assert!(first.lock().pointer_held.is_some());
+    let b = select(1).await;
+    assert!(first.lock().pointer_held.is_none());
+    assert!(!e.viewer_known(&a, false));
+    assert!(e.viewer(&a, Some("handback"), json!({}), false).await.is_err());
+    e.dashboard(&key, "close", &a).await.unwrap();
+    assert!(e.viewer_known(&b, false));
+    assert!(!first.lock().handback && !second.lock().handback);
+    second.lock().generation += 1;
+    assert!(e.viewer(&b, Some("handback"), json!({}), false).await.is_err());
+    let old = e.dashboard(&key, "select", ids[1]["id"].as_str().unwrap()).await.unwrap();
+    assert_eq!(old["state"], "ended");
+    let c = select(0).await;
+    e.dashboard(&key, "close", &c).await.unwrap();
+    assert!(!e.viewer_known(&c, false));
+    let d = select(0).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    e.dashboard(&key, "list", &d).await.unwrap();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(e.viewer_known(&d, false));
+    tokio::time::advance(Duration::from_secs(11)).await;
+    e.dashboard(&key, "list", &d).await.unwrap();
+    assert!(!e.viewer_known(&d, false));
+    tokio::time::resume();
+    let d = select(0).await;
+    let _replacement = dashboard_session(e, &ext).await;
+    assert!(!e.viewer_known(&d, false));
+    assert!(first.lock().paused && second.lock().paused);
+}
+
+#[tokio::test]
+async fn dashboard_only_defers_another_window_for_the_same_waiting_initiative() {
+    use super::record::CheckKind;
+    let (f, ext) = connected(Recording::new().with_window("workspace", NativeHandle(1))).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let add = async |tab, task: &str, kind| {
+        let r = rec(e, "a", FIXTURE, hidden(tab)).await;
+        check_on(&r, "https://fixture.invalid");
+        {
+            let mut s = r.lock();
+            s.paused = true;
+            s.initiative = Some(task.into());
+            s.verification.as_mut().unwrap().kind = kind;
+        }
+        e.pop_up(&r, 1).await;
+        r
+    };
+    let reveals =
+        || window_ops(&ext).iter().filter(|(op, a)| op == "markShown" && a["shown"] == true).count();
+    let first = add(11, "flight", CheckKind::Widget).await;
+    assert_eq!(reveals(), 1);
+    e.dashboard(&key, "list", "").await.unwrap();
+    let retry = add(12, "flight", CheckKind::Widget).await;
+    assert_eq!(reveals(), 1);
+    assert!(retry.lock().verification.as_ref().unwrap().queued);
+    let list = e.dashboard(&key, "list", "").await.unwrap();
+    let id = list["waiting"][0]["more"][0]["id"].as_str().unwrap();
+    assert_eq!(e.dashboard(&key, "select", id).await.unwrap()["state"], "opened");
+    assert_eq!(reveals(), 2);
+    assert!(!retry.lock().verification.as_ref().unwrap().queued);
+    assert!(!e.reveal_queued(&retry, 1).await);
+    add(13, "bank", CheckKind::Widget).await;
+    add(14, "flight", CheckKind::Passkey).await;
+    assert_eq!(reveals(), 4);
+    let queued = add(16, "flight", CheckKind::Widget).await;
+    f.windows.fail_shows(true);
+    assert!(!e.reveal_queued(&queued, 1).await);
+    f.windows.fail_shows(false);
+    assert!(e.reveal_queued(&queued, 1).await);
+    assert_eq!(reveals(), 6);
+    let _new = dashboard_session(e, &ext).await;
+    add(15, "flight", CheckKind::Widget).await;
+    assert_eq!(reveals(), 7);
+    assert!(first.lock().paused && retry.lock().paused);
 }

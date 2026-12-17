@@ -507,6 +507,9 @@ async function finish(action) {
     await chain;
     if (ended || batch !== generation) return;
     await rpc(action);
+    if (location.pathname === '/view/live/panel' && window.parent !== window) {
+      window.parent.postMessage({handoff:action},location.origin);
+    }
     if (action === 'decline') end('Step skipped', 'Your agent can continue without this step. You can close this view.');
     else if (mode === 'check') end('Check ended', checkEnded);
     else end('Ready for your agent', 'You can close this view. Return to chat to check the result.');

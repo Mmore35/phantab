@@ -783,6 +783,15 @@ impl PageService for Engine {
     }
 
     async fn viewer(&self, token: &str, action: Option<&str>, args: Value, remote: bool) -> EngineResult {
+        if !remote && token.starts_with("panel-") {
+            let viewer =
+                self.panel_viewer(token).ok_or_else(|| EngineError("This handoff has ended.".into()))?;
+            let result = self.viewer_call(&viewer, action, &args, false).await;
+            if result.is_ok() && action == Some("pointer") {
+                self.track_panel_press(token, &args);
+            }
+            return result;
+        }
         self.viewer_call(token, action, &args, remote).await
     }
 

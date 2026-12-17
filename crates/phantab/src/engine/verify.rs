@@ -281,7 +281,9 @@ impl Engine {
                 m.insert("wake".into(), Value::String(wake));
             }
         }
-        let next = if v.kind == CheckKind::Passkey
+        let next = if v.queued && state == CheckState::WithOwner && v.link_token.is_none() {
+            "The check is waiting in Phantab Live. Carry on with other sites while the owner reviews it."
+        } else if v.kind == CheckKind::Passkey
             && state == CheckState::WithOwner
             && s.page.options().quiet_passkeys
         {
@@ -425,6 +427,7 @@ impl Engine {
                 state,
                 prior_paused,
                 shown: prior_paused,
+                queued: false,
                 on_screen: None,
                 origin,
                 link_token: None,
@@ -443,6 +446,7 @@ impl Engine {
     /// The hand-off's own task, outside the service queue so the agent's other pages carry on. Window
     /// work (the pop-up, the hand-back) still goes through the queue, as every other window change does.
     async fn watch_check(self: Arc<Self>, r: Arc<Rec>, id: u64, asked: bool) {
+        let mut fallback_tried = false;
         let mut clear_since: Option<Instant> = None;
         loop {
             let (started, state, owner_done, declined, page, from) = {
@@ -488,6 +492,23 @@ impl Engine {
                     return;
                 }
                 self.pop_up(&r, id).await;
+            } else if state == CheckState::WithOwner
+                && !fallback_tried
+                && r.lock().verification.as_ref().is_some_and(|v| v.queued)
+                && !self.dashboard_visible()
+            {
+                // A closed or sleeping dashboard must never strand an unshown check.
+                self.setup
+                    .serializer
+                    .run(async {
+                        if !self.dashboard_visible() {
+                            // Don't retry a failed OS operation every poll. The owner can
+                            // still choose the row to try again after restoring Chrome.
+                            fallback_tried = true;
+                            self.reveal_queued(&r, id).await;
+                        }
+                    })
+                    .await;
             }
             tokio::time::sleep(POLL).await;
         }
@@ -570,6 +591,9 @@ impl Engine {
             .setup
             .serializer
             .run(async {
+                if self.queue_retry(r, id) {
+                    return Ok(json!({}));
+                }
                 let shown = self.show_inner(r, workspace).await;
                 if let Ok(out) = &shown {
                     let front = out.get("onScreen").and_then(Value::as_bool);
@@ -585,6 +609,26 @@ impl Engine {
             // The link still works; the agent posts it. The window may show at the owner's next look.
             tracing::warn!(page = %r.id, error = %e.0, "verification pop-up failed");
         }
+    }
+
+    /// Called in the window queue, either on selection or when Live stops refreshing.
+    pub(super) async fn reveal_queued(&self, r: &Arc<Rec>, id: u64) -> bool {
+        let workspace = {
+            let s = r.lock();
+            if !s.verification.as_ref().is_some_and(|v| {
+                v.id == id && v.queued && v.current() == CheckState::WithOwner && !v.owner_done && !v.declined
+            }) {
+                return false;
+            }
+            s.workspace
+        };
+        let Ok(out) = self.show_inner(r, workspace).await else { return false };
+        if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+            v.queued = false;
+            v.on_screen = out.get("onScreen").and_then(Value::as_bool);
+        }
+        self.hand_to_owner(r).await;
+        true
     }
 
     fn add_remote_viewer(&self, r: &Rec, token: Option<String>) {
@@ -672,7 +716,7 @@ impl Engine {
     /// The release of a press the owner's device left down (its tab locked or closed mid-hold, or the
     /// check ended first), sent once the check is over: else every later click on the page refuses
     /// ("'left' is already pressed."). It is the owner's own press ending, never input of Phantab's own.
-    fn release_held(r: &Rec) {
+    pub(super) fn release_held(r: &Rec) {
         let Some((x, y)) = r.lock().pointer_held.take() else { return };
         let page = r.page();
         super::relay::fire(async move {

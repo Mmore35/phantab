@@ -180,8 +180,10 @@ pub(crate) struct Verification {
     pub state: watch::Sender<CheckState>,
     /// The owner already held the page, so its end leaves the page with him.
     pub prior_paused: bool,
-    /// The pop-up has happened: the end has a window to hide.
+    /// The check reached the owner through a window or the local queue.
     pub shown: bool,
+    /// An additional page in a waiting initiative, available in a visible dashboard.
+    pub queued: bool,
     /// Whether the pop-up's window ended up in front of the owner's others; `None` before it, or where the
     /// OS hook does not show windows.
     pub on_screen: Option<bool>,

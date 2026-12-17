@@ -2058,7 +2058,7 @@ they apply; these are its own.
 
 - **SR-103** Local dashboard. Only the authenticated operator RPC opens the dashboard through
   the usual profile's bridge. It returns no URL or key. The page under `/view/live` inherits
-  the viewer's Host, Origin, CSP, no-store, no-referrer and agent attachment exclusions. No
+  the viewer's Host, Origin, no-store, no-referrer and agent attachment exclusions. No
   dashboard route exists on the remote listener or as an MCP tool. The page strips the launch
   fragment and exchanges it once within 60 seconds. The new session lasts eight hours at most,
   ends at service restart or the next exchange and lives in memory only. Both keys are 24 random
@@ -2067,10 +2067,19 @@ they apply; these are its own.
   - The list uses agent-owned records, cached origins and optional plain text agent notes.
     Personal tabs, full URLs, client names, viewer keys and page content are excluded.
     A selection rechecks the session, request serial and record generation in the window
-    queue. It can only focus the existing owner tab or reopen its isolated viewer while the
-    handoff is pending. It cannot answer a challenge, pause work or hand the page back.
-  - L1 exercises scope, expiry, repeated and concurrent requests and stale selection.
-    L3 checks listener isolation and opens an existing handoff in Chrome.
+    queue. Shared windows and passkeys use Chrome. Only a pending isolated request with a
+    local viewer can open in the dashboard. The dashboard and ordinary viewer forbid
+    embedding. Only the loopback panel allows a same-origin parent.
+  - The selected panel has a separate random 24-byte alias, delivered in a stripped fragment.
+    It cannot list requests or use a remote listener. Only the active dashboard can renew its
+    20-second lease. Before body read and again inside the viewer queue the service checks
+    the alias, session lifetime and exact still-pending request. Closing, switching or
+    replacing the session revokes it. Closing a panel leaves the handoff pending.
+  - A second hidden check with the same owner, profile, origin and explicit initiative
+    may wait in the visible list. Its own watcher still handles expiry, outcome and the
+    normal reveal if the dashboard stops refreshing. No new agent input or shared answers.
+  - L1 exercises scope, expiry, repeated and concurrent requests, stale input, held pointers
+    and window fallback. L3 checks listener isolation, tab focus and inline handback in Chrome.
 
 ## Residual risks
 

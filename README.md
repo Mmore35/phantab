@@ -281,8 +281,10 @@ ordinary tab and leaves the agent's list.
 
 **Everything waiting for you.** Run `phantab watch` on the computer running Phantab to open
 **Phantab Live** in Chrome. **Needs you** lists human checks, passkeys and handoffs on agent-created
-pages, oldest first. Open one to bring its Chrome window or isolated viewer forward. Finish there
-and return here for the next one. Repeated requests for the same open check share one row.
+pages, oldest first. Isolated pages open inside Live. Choose **All requests** to leave the
+handoff waiting, or **Open in tab** to use its separate viewer. **Return to agent** hands
+control back. For a human check, **Done** asks Phantab to check the page. Shared Chrome
+windows and passkeys open separately. Repeated requests for the same open check share one row.
 The short agent label groups requests from the same client during this service run.
 
 When an agent retries one task across several pages, it can pass the same optional
@@ -290,13 +292,15 @@ When an agent retries one task across several pages, it can pass the same option
 Use a distinct ID for independent work. Use 1–64 ASCII letters, digits, underscores or hyphens
 and leave out secrets. Live groups human checks only for the same agent, Chrome profile, origin
 and initiative. Expand **other pages** to reach a specific check. When the first one ends,
-the next one still waiting moves up. This groups the display only. No answers are shared.
+the next one still waiting moves up. While Live is refreshing, another hidden page for that
+same waiting task can wait in the queue without raising another window. If Live stops
+refreshing for eight seconds, Phantab shows the waiting page in Chrome. No answers are shared.
 Missing or unusable IDs keep separate rows. Passkeys and ordinary handoffs stay separate.
 The ID stays in memory and is discarded on service restart.
 
 **Recently active** lists sites used in the last 90 seconds. The dashboard reads cached state every
-two seconds while visible and stops when hidden. It takes no pictures. Personal tabs, paths and
-query strings are left out. Shared pages show the site at handoff. Check the address in Chrome
+two seconds while visible and stops when hidden. Only the isolated viewer you choose
+requests pictures. The list leaves out personal tabs, paths and query strings. Shared pages show the site at handoff. Check the address in Chrome
 before acting. The dashboard stays local even when remote checks are enabled. Opening another
 one replaces the previous session. Run `phantab watch` again after a reload, restart or eight hours.
 
