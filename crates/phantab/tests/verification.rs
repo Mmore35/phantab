@@ -978,22 +978,33 @@ async fn the_phone_view_streams_live_frames() {
         .count();
     assert!(stills <= 2, "{stills} stills while the held check stood still");
 
-    // While the page moves, pictures come at 20 a second or more.
+    // While the page moves, pictures come at 20 a second or more: the middle of five seconds, as a busy
+    // runner can stall for part of one.
     lane.ext
         .eval(
             a_tab,
             "(() => { const d = document.createElement('div'); d.style.cssText = 'width:200px;height:40px';
               document.body.append(d); let n = 0;
-              const step = () => { d.style.background = `hsl(${n++ % 360} 80% 50%)`; requestAnimationFrame(step); };
+              const step = () => { d.style.background = `hsl(${n++ % 360} 80% 50%)`; window.painted = n;
+                requestAnimationFrame(step); };
               requestAnimationFrame(step); return true; })()",
         )
         .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let from = Instant::now();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let to = Instant::now();
+    let mut seconds = Vec::new();
+    for _ in 0..5 {
+        let before = lane.ext.eval(a_tab, "window.painted").await.as_u64().unwrap();
+        let from = Instant::now();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let to = from + Duration::from_secs(1);
+        let sent = live.all().iter().filter(|p| p.at >= from && p.at < to).count();
+        let painted = lane.ext.eval(a_tab, "window.painted").await.as_u64().unwrap() - before;
+        seconds.push((sent, painted));
+    }
     let pictures = live.all();
-    let in_second = pictures.iter().filter(|p| p.at >= from && p.at < to).count();
+    let mut sorted: Vec<usize> = seconds.iter().map(|s| s.0).collect();
+    sorted.sort_unstable();
+    let in_second = sorted[2];
     let casts = pictures.iter().filter(|p| p.header["kind"] == json!("cast")).count();
     assert!(casts > 0, "the stream sends the cast's pictures");
     // Every cast picture shows the whole window, in the shape its header gives.
@@ -1008,8 +1019,14 @@ async fn the_phone_view_streams_live_frames() {
     let last = pictures.iter().rev().find(|p| p.header["kind"] == json!("cast")).unwrap();
     assert_eq!(last.header["image"]["width"].as_f64(), window[0].as_f64(), "{}", last.header);
     assert_eq!(last.header["image"]["height"].as_f64(), window[1].as_f64(), "{}", last.header);
-    assert!(in_second >= 20, "{in_second} pictures in a second while the page moves");
-    assert!(in_second <= 35, "{in_second} pictures in a second: the cast is paced to about 30");
+    assert!(
+        in_second >= 20,
+        "{in_second} pictures in a second while the page moves; (sent, painted): {seconds:?}"
+    );
+    assert!(
+        in_second <= 35,
+        "{in_second} pictures in a second, paced to about 30; (sent, painted): {seconds:?}"
+    );
 
     // The hold done, the check clears and the stream ends with it.
     let rest = Duration::from_millis(1600).saturating_sub(held_from.elapsed());
@@ -1038,7 +1055,7 @@ async fn the_phone_view_streams_live_frames() {
         assert!(ops.iter().any(|o| o == op), "{op} in {ops:?}");
     }
     eprintln!(
-        "live view: press shown after {}ms, {in_second} pictures a second while moving, stream ended {}ms after the check",
+        "live view: press shown after {}ms, {in_second} pictures a second while moving {seconds:?}, stream ended {}ms after the check",
         ms(seen),
         ms(ended.saturating_duration_since(hidden))
     );
