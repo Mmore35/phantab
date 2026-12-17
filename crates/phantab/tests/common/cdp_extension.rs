@@ -152,14 +152,21 @@ pub async fn launch_chrome(executable: &Path) -> Arc<Browser> {
 /// docs/TESTING.md § Traps), so the test's first `attach` went unanswered ("did not answer attach in
 /// 15 s"), about one launch in 800. So each Chrome first opens, attaches to and closes a window of its
 /// own; one that does not answer in [`FIRST_WINDOW_TIMEOUT`], or answers with an error, is killed and
-/// another launched.
+/// another launched. So is one that aborts as it starts, as one did there too. Any other failure to
+/// launch fails the test.
 pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser> {
     let mut args = vec!["--no-first-run".to_owned()];
     args.extend(more.iter().map(|&a| a.to_owned()));
     let options =
         LaunchOptions { executable: executable.to_path_buf(), headless: true, user_data_dir: None, args };
     for launch in 1..=3 {
-        let browser = Browser::launch(options.clone()).await.expect("headless Chrome starts");
+        let browser = match Browser::launch(options.clone()).await {
+            Err(CdpError::Launch(e)) if e.contains("(SIGABRT)") => {
+                eprintln!("test Chrome {launch} aborted as it started ({e}); launching another");
+                continue;
+            }
+            launched => launched.expect("headless Chrome starts"),
+        };
         match tokio::time::timeout(FIRST_WINDOW_TIMEOUT, first_window(&browser)).await {
             Ok(Ok(())) => return Arc::new(browser),
             // Dropping it kills the process: `Browser::close` would wait on the hung Chrome.
@@ -167,7 +174,7 @@ pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser
             Err(_) => eprintln!("test Chrome {launch} hung at its first window; launching another"),
         }
     }
-    panic!("three test Chromes in a row failed their first window");
+    panic!("three test Chromes in a row failed to start or failed their first window");
 }
 
 /// How long a fresh Chrome may take to open, attach to and close its first window. On the macOS runner

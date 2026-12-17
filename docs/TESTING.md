@@ -217,6 +217,11 @@ nvm's or Homebrew's newer node first for the run.
   first, and a Chrome that does not answer in 12 s, or answers with an error, is killed and another
   launched: its stderr says `test Chrome <n> hung at its first window` or `test Chrome <n> failed its
   first window (<error>)`. A failed first `attach` is now a real failure.
+- A headless Chrome on that runner aborted as it started, once (2026-12-17, PR 142's run 50001613541):
+  `engine_chrome`'s `a_refused_script_leaves_its_page_open_to_sign_in` failed with "exited with signal: 6
+  (SIGABRT) before answering on the debugging pipe". The run kept no word of why Chrome aborted.
+  `launch_chrome_with` now launches another, and its stderr says `test Chrome <n> aborted as it started`.
+  Three in a row, or any other failed launch, is a real failure.
 - Lane 4's `a_handover_keeps_two_clients_hidden_pages_in_the_next_service` failed twice on the `ci` macOS
   runner (PR 120's run, attempts 3 and 4) at its fill before the handover, with "the page did not confirm in
   time, but it may still have landed": the answer the engine gives, as designed, when an input outlasts its
