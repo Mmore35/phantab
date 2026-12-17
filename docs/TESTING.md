@@ -163,6 +163,10 @@ nvm's or Homebrew's newer node first for the run.
   parallel: one test's COM apartment starting as another's, the process's last, ended made the shell
   throw past a frame that cannot unwind. Apartments take turns since PR 98, so that exit is now a real
   failure.
+- Moving a worktree with its `target/` can leave the old absolute fixture path in
+  `phantab-testkit`. If `every_page_renders_and_every_file_is_listed` fails at `read_dir`
+  after a move, run `cargo clean -p phantab-testkit` in that worktree to rebuild the path
+  compiled from `CARGO_MANIFEST_DIR`, then run the gate again.
 - A `target/debug/phantab.exe serve` that a test started can outlive its run and keep the file open.
   Every later head in that worktree then fails to link (`cannot open output file …phantab-<hash>.exe:
   Permission denied`), and the Chrome lanes before it fail by the dozen, docs-only heads too. Before
@@ -673,7 +677,8 @@ Test files, by the short names used above:
   promoting it when the first ends. Both MCP tool lists include the optional opening hint.
 - The local dashboard (SR-103) has engine tests for duplicate and concurrent requests, stale
   selection, expiry, personal tabs and key separation. Lane 3 opens the dashboard in headless
-  Chrome, checks literal agent text and focuses the existing isolated viewer. The daemon tests
+  Chrome, checks literal agent text, opens and dismisses a panel, switches to the
+  existing isolated viewer, returns to Live and hands the page back. The daemon tests
   check the local headers and authentication. The remote verification test checks that every
   dashboard route is unavailable through the owner's remote listener.
 - Lane 3, verification hand-off: `verification` against the `verify/*` pages with a fake

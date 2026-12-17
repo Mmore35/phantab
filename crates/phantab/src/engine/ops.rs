@@ -1076,20 +1076,7 @@ impl Engine {
             self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;
             return Ok(Self::handoff(r, "actual-tab", false));
         }
-        let existing = r.lock().viewer_token.clone();
-        let token = if let Some(t) = existing {
-            t
-        } else {
-            let t = random_hex(24).map_err(|e| EngineError(e.to_string()))?;
-            r.lock().viewer_token = Some(t.clone());
-            self.st().viewers.push(super::Viewer {
-                token: t.clone(),
-                page: r.id.clone(),
-                remote: false,
-                note: None,
-            });
-            t
-        };
+        let token = self.local_viewer(r)?;
         let viewer_url = format!("http://127.0.0.1:{}/view#{token}", self.setup.port);
         // The token stays local and is never returned through MCP or command-line arguments.
         self.require_browser(&r.profile).await?;
@@ -1103,6 +1090,30 @@ impl Engine {
             r.lock().viewer_tab = created.get("tabId").and_then(Value::as_i64);
         }
         Ok(Self::handoff(r, "interactive-live-view", true))
+    }
+
+    /// A queued isolated check needs a local viewer, but no foreground tab.
+    pub(super) fn local_viewer(&self, r: &Rec) -> EngineResult<String> {
+        let existing = r.lock().viewer_token.clone();
+        let token = if let Some(t) = existing {
+            t
+        } else {
+            let t = random_hex(24).map_err(|e| EngineError(e.to_string()))?;
+            let note = {
+                // The agent can provide its note before the window queue runs.
+                let mut s = r.lock();
+                s.viewer_token = Some(t.clone());
+                s.task_note.take()
+            };
+            self.st().viewers.push(super::Viewer {
+                token: t.clone(),
+                page: r.id.clone(),
+                remote: false,
+                note,
+            });
+            t
+        };
+        Ok(token)
     }
 
     /// `resume(owner, {pageId, ownerConfirmed})`.
@@ -1270,6 +1281,15 @@ impl Engine {
     /// The page whose hand-off `token` views, among the tokens of the listener it came in on (`remote`).
     /// Every key is compared, in constant time, with no early exit (SR-8).
     pub(crate) fn viewer_page(&self, token: &str, remote: bool) -> Option<String> {
+        // The stream probes this same lookup. A selected isolated page must
+        // reach the isolated-view fallback instead of looking like an expired link.
+        let local;
+        let token = if !remote && token.starts_with("panel-") {
+            local = self.panel_viewer(token)?;
+            local.as_str()
+        } else {
+            token
+        };
         let st = self.st();
         let mut found = None;
         for v in &st.viewers {
@@ -1363,6 +1383,7 @@ impl Engine {
                 match args.get("type").and_then(Value::as_str) {
                     Some("down") => {
                         page.mouse_down(x, y).await?;
+                        self.other_pointer(&r.id);
                         r.lock().pointer_held = Some((x, y));
                     }
                     Some("move") => {

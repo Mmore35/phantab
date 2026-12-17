@@ -177,6 +177,31 @@ fn the_remote_listener_reads_no_body_for_an_unknown_viewer_key() {
     );
 }
 
+fn check_live_routes(port: u16, auth: &str) {
+    let view = request(port, "GET", "/view", &[], b"").unwrap();
+    assert_eq!(view.status, 200);
+    assert!(view.header("content-security-policy").unwrap().contains("frame-ancestors 'none'"));
+    assert!(String::from_utf8_lossy(&view.body).contains("Return to agent"));
+
+    let live = request(port, "GET", "/view/live", &[], b"").unwrap();
+    assert_eq!(live.status, 200);
+    let policy = live.header("content-security-policy").unwrap();
+    assert!(policy.contains("frame-ancestors 'none'") && policy.contains("frame-src 'self'"));
+    let panel = request(port, "GET", "/view/live/panel", &[], b"").unwrap();
+    assert_eq!(panel.status, 200);
+    assert!(panel.header("content-security-policy").unwrap().contains("frame-ancestors 'self'"));
+    assert_eq!(panel.body, view.body);
+    assert_eq!(live.header("cache-control").as_deref(), Some("no-store"));
+    for route in
+        ["/view/live/start", "/view/live/list", "/view/live/focus", "/view/live/select", "/view/live/close"]
+    {
+        for key in ["", auth, &format!("Bearer {}", "x".repeat(48))] {
+            let res = request(port, "POST", route, &[("Authorization", key)], b"").unwrap();
+            assert_eq!(res.status, 403, "{route}");
+        }
+    }
+}
+
 #[test]
 fn routes_headers_and_request_checks() {
     let rt = Runtime::new();
@@ -194,21 +219,7 @@ fn routes_headers_and_request_checks() {
     assert_eq!(health.header("x-content-type-options").as_deref(), Some("nosniff"));
     assert_eq!(health.header("referrer-policy").as_deref(), Some("no-referrer"));
 
-    let view = request(port, "GET", "/view", &[], b"").unwrap();
-    assert_eq!(view.status, 200);
-    assert!(view.header("content-security-policy").unwrap().contains("frame-ancestors 'none'"));
-    assert!(String::from_utf8_lossy(&view.body).contains("Return to agent"));
-
-    let live = request(port, "GET", "/view/live", &[], b"").unwrap();
-    assert_eq!(live.status, 200);
-    assert_eq!(live.header("content-security-policy"), view.header("content-security-policy"));
-    assert_eq!(live.header("cache-control").as_deref(), Some("no-store"));
-    for route in ["/view/live/start", "/view/live/list", "/view/live/focus"] {
-        for key in ["", &auth, &format!("Bearer {}", "x".repeat(48))] {
-            let res = request(port, "POST", route, &[("Authorization", key)], b"").unwrap();
-            assert_eq!(res.status, 403, "{route}");
-        }
-    }
+    check_live_routes(port, &auth);
 
     // A page on another host name (DNS rebinding) is refused before anything else.
     assert_eq!(

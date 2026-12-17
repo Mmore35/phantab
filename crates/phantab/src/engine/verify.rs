@@ -304,7 +304,9 @@ impl Engine {
                 m.insert("wake".into(), Value::String(wake));
             }
         }
-        let next = if v.kind == CheckKind::Passkey
+        let next = if v.queued && state == CheckState::WithOwner && v.link_token.is_none() {
+            "The check is waiting in Phantab Live. Carry on with other sites while the owner reviews it."
+        } else if v.kind == CheckKind::Passkey
             && state == CheckState::WithOwner
             && s.page.options().quiet_passkeys
         {
@@ -457,6 +459,7 @@ impl Engine {
                 state,
                 prior_paused,
                 shown: prior_paused,
+                queued: false,
                 on_screen: None,
                 origin,
                 link_token: None,
@@ -478,6 +481,7 @@ impl Engine {
     /// The hand-off's own task, outside the service queue so the agent's other pages carry on. Window
     /// work (the pop-up, the hand-back) still goes through the queue, as every other window change does.
     async fn watch_check(self: Arc<Self>, r: Arc<Rec>, id: u64, asked: bool) {
+        let mut fallback_tried = false;
         let mut clear_since: Option<Instant> = None;
         // When the site's rejection was seen, while a reset waits to reload (SR-102).
         let mut rejected_at: Option<Instant> = None;
@@ -486,36 +490,19 @@ impl Engine {
         // whatever its text says, so a page that merely reads "try again" is never reloaded in a loop.
         let mut check_since_reload = true;
         loop {
-            let (started, state, owner_done, declined, page, from, viewed, resets) = {
+            let (started, state, over, page, from, viewed, resets) = {
                 let s = r.lock();
                 let Some(v) = s.verification.as_ref().filter(|v| v.id == id && v.current().live()) else {
                     return;
                 };
                 let viewed = v.link_token.is_some();
-                (
-                    v.started,
-                    v.current(),
-                    v.owner_done,
-                    v.declined,
-                    s.page.clone(),
-                    v.passkey.clone(),
-                    viewed,
-                    v.resets,
-                )
+                (v.started, v.current(), Self::over(v), s.page.clone(), v.passkey.clone(), viewed, v.resets)
             };
             if !self.alive(&r) {
                 return;
             }
-            if declined {
-                self.end_check(&r, id, CheckState::Declined).await;
-                return;
-            }
-            if owner_done {
-                self.end_check(&r, id, CheckState::Cleared).await;
-                return;
-            }
-            if started.elapsed() >= EXPIRY {
-                self.end_check(&r, id, CheckState::Expired).await;
+            if let Some(outcome) = over {
+                self.end_check(&r, id, outcome).await;
                 return;
             }
             let seen = match &from {
@@ -580,8 +567,25 @@ impl Engine {
                     return;
                 }
                 self.pop_up(&r, id).await;
+            } else if state == CheckState::WithOwner
+                && !fallback_tried
+                && r.lock().verification.as_ref().is_some_and(|v| v.queued)
+                && !self.dashboard_visible()
+            {
+                fallback_tried = self.reveal_unwatched(&r, id).await;
             }
             tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// How a hand-off ends whatever its page shows: the owner answered, or its time is up.
+    fn over(v: &Verification) -> Option<CheckState> {
+        if v.declined {
+            Some(CheckState::Declined)
+        } else if v.owner_done {
+            Some(CheckState::Cleared)
+        } else {
+            (v.started.elapsed() >= EXPIRY).then_some(CheckState::Expired)
         }
     }
 
@@ -662,6 +666,9 @@ impl Engine {
             .setup
             .serializer
             .run(async {
+                if self.queue_retry(r, id) {
+                    return Ok(json!({}));
+                }
                 let shown = self.show_inner(r, workspace).await;
                 if let Ok(out) = &shown {
                     let front = out.get("onScreen").and_then(Value::as_bool);
@@ -677,6 +684,44 @@ impl Engine {
             // The link still works; the agent posts it. The window may show at the owner's next look.
             tracing::warn!(page = %r.id, error = %e.0, "verification pop-up failed");
         }
+    }
+
+    /// Called in the window queue, either on selection or when Live stops refreshing.
+    pub(super) async fn reveal_queued(&self, r: &Arc<Rec>, id: u64) -> bool {
+        let workspace = {
+            let s = r.lock();
+            if !s.verification.as_ref().is_some_and(|v| {
+                // A reset is still the owner's (SR-102), and its link keeps the page attached when shown.
+                let owners = matches!(v.current(), CheckState::WithOwner | CheckState::Resetting);
+                v.id == id && v.queued && owners && !v.owner_done && !v.declined
+            }) {
+                return false;
+            }
+            s.workspace
+        };
+        let Ok(out) = self.show_inner(r, workspace).await else { return false };
+        if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+            v.queued = false;
+            v.on_screen = out.get("onScreen").and_then(Value::as_bool);
+        }
+        self.hand_to_owner(r).await;
+        true
+    }
+
+    /// A closed or sleeping dashboard must never strand an unshown check: its page is shown after all.
+    /// Whether that was tried; a failed OS operation is not retried every poll, and the owner can still
+    /// choose the row to try again after restoring Chrome.
+    async fn reveal_unwatched(&self, r: &Arc<Rec>, id: u64) -> bool {
+        self.setup
+            .serializer
+            .run(async {
+                let unwatched = !self.dashboard_visible();
+                if unwatched {
+                    self.reveal_queued(r, id).await;
+                }
+                unwatched
+            })
+            .await
     }
 
     fn add_remote_viewer(&self, r: &Rec, token: Option<String>) {
@@ -811,7 +856,7 @@ impl Engine {
     /// The release of a press the owner's device left down (its tab locked or closed mid-hold, or the
     /// check ended first), sent once the check is over: else every later click on the page refuses
     /// ("'left' is already pressed."). It is the owner's own press ending, never input of Phantab's own.
-    fn release_held(r: &Rec) {
+    pub(super) fn release_held(r: &Rec) {
         let Some((x, y)) = r.lock().pointer_held.take() else { return };
         let page = r.page();
         super::relay::fire(async move {
