@@ -10,6 +10,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The live browser viewer shows the site and the next step, with zoom, pan, phone scrolling,
   keyboard controls and in-place reconnection. Returning control waits for pending input.
 
+### Fixed
+- Lane 4's second-profile case makes that profile's window the active one before loading its copy
+  of the bridge. On Windows the copy could land in the usual profile, and the case then failed waiting
+  for the second profile to connect, about once in 9 runs; its failure now says connect's last error [137].
+
 ## 0.6.17 (2026-12-16)
 
 ### Added
