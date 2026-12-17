@@ -2019,6 +2019,15 @@ impl Page {
         Ok(BoundingBox { x: n("x"), y: n("y"), width: n("width"), height: n("height") })
     }
 
+    /// The window's size in CSS pixels, scrollbars in (`innerWidth`, `innerHeight`): the area a
+    /// screencast picture shows, which the picture itself sizes in device independent pixels. The two
+    /// differ by Chrome's page zoom (at 125 %, a picture 984 wide shows a window 787.2 wide).
+    pub async fn window_size(&self) -> Result<(f64, f64), CdpError> {
+        let v = self.evaluate(&self.main_frame()?, "()=>[innerWidth,innerHeight]", vec![]).await?;
+        let n = |i: usize| v.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+        Ok((n(0), n(1)))
+    }
+
     /// A JPEG of the `clip` rectangle, scaled by `scale`, base64-encoded. `clip` is in viewport
     /// coordinates, as [`Page::frame_element_box`] and mouse events are; CDP's clip is in document
     /// coordinates, so the scroll offset is added here (as puppeteer's element screenshot does). The live

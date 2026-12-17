@@ -26,6 +26,11 @@ let attaches = 0;
 interface Hold { windowId?: number }
 const temporary = new Map<number, Hold>();
 const casting = new Set<number>(); // hidden agent tabs kept rendering by keepRendering
+// Tabs a live view watches (liveCast, SR-101): their screencast runs at view size, and its frames go to the
+// service, which acks each one it takes. Every way a tab stops being the service's ends it, as `casting`.
+const liveCasting = new Set<number>();
+// keepRendering's screencast: tiny, every 60th frame, each frame acked here and never forwarded.
+const KEEP_RENDERING = { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 } as const;
 // A service handing its pages to the next one (docs/ARCHITECTURE.md, Handover). Until `handoverUntil`
 // (Date.now() ms, at most HANDOVER_MAX after the `handover` op) a dropped link is not cleaned up: the tabs
 // it held stay attached and their hidden windows stay open, for the next service to adopt (`handedOver`).
@@ -114,6 +119,10 @@ interface Args {
   params?: Record<string, unknown>;
   url?: string;
   ms?: number; // handover
+  quality?: number; // liveCast
+  maxWidth?: number;
+  maxHeight?: number;
+  frame?: number; // liveCastAck: the screencast frame's sessionId
   left?: number;
   top?: number;
   width?: number;
@@ -236,7 +245,7 @@ async function cleanup(keep: ReadonlySet<number> = new Set()): Promise<void> {
     if (keep.has(tabId)) continue;
     if (attached.get(tabId) !== token) continue; // no longer this attach: the next service's
     attached.delete(tabId);
-    casting.delete(tabId);
+    casting.delete(tabId); liveCasting.delete(tabId);
     const windowId = owned.get(tabId);
     if (windowId !== undefined) temporary.set(tabId, { windowId }); // its window's close owns it
     else chrome.debugger.detach({ tabId }).catch(() => {});
@@ -497,7 +506,7 @@ const ops: Record<string, (args: Args) => unknown> = {
   },
   // The next service has taken back what it could; the rest is cleaned up now.
   async handoverDone() { await endHandover(); return {}; },
-  async detach({ tabId, handed: toOwner }) { ownTab(tabId); attached.delete(tabId); casting.delete(tabId); stopRecording(tabId); if (toOwner) handed.add(tabId); showWorking(); await chrome.debugger.detach({ tabId }); return {}; },
+  async detach({ tabId, handed: toOwner }) { ownTab(tabId); attached.delete(tabId); casting.delete(tabId); liveCasting.delete(tabId); stopRecording(tabId); if (toOwner) handed.add(tabId); showWorking(); await chrome.debugger.detach({ tabId }); return {}; },
   // A handed tab's check, read with no debugger attached: what src/look-quiet.js says it reads.
   async lookQuiet({ tabId }) {
     if (!handed.has(tabId)) throw Error(`Tab ${tabId} was not handed to its owner; it is read through the debugger.`);
@@ -542,8 +551,35 @@ const ops: Record<string, (args: Args) => unknown> = {
   // (tiny, every 60th frame, each acked below) keeps it producing frames while hidden.
   async keepRendering({ tabId }) {
     ownTab(tabId);
-    await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 });
+    // A live view's screencast already keeps it rendering; its end puts this one back (liveCastStop).
+    if (!liveCasting.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', KEEP_RENDERING);
     casting.add(tabId);
+    return {};
+  },
+  // SR-101: the live view's pictures. The tab's screencast restarts at the view's size, every frame, and its
+  // frames go to the service, which acks each one it takes (liveCastAck), so Chrome sends no faster than the
+  // service reads. Only the page's own picture: no input, and only for a tab this service attached.
+  async liveCast({ tabId, quality, maxWidth, maxHeight }) {
+    ownTab(tabId);
+    const size = (n: unknown) => Number.isInteger(n) && (n as number) >= 32 && (n as number) <= 4096;
+    if (!Number.isInteger(quality) || quality! < 1 || quality! > 100 || !size(maxWidth) || !size(maxHeight)) throw Error('liveCast takes a quality of 1 to 100 and a maxWidth and maxHeight of 32 to 4096.');
+    liveCasting.add(tabId);
+    try { await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', { format: 'jpeg', quality, maxWidth, maxHeight, everyNthFrame: 1 }); }
+    catch (e) { liveCasting.delete(tabId); throw e; }
+    return {};
+  },
+  async liveCastAck({ tabId, frame }) {
+    ownTab(tabId);
+    if (!Number.isInteger(frame)) throw Error("liveCastAck takes the frame's sessionId as frame.");
+    if (liveCasting.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Page.screencastFrameAck', { sessionId: frame });
+    return {};
+  },
+  // The view closed: a hidden tab goes back to the tiny screencast that keeps it rendering, any other stops.
+  async liveCastStop({ tabId }) {
+    ownTab(tabId);
+    if (!liveCasting.delete(tabId)) return {};
+    if (casting.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', KEEP_RENDERING);
+    else await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast');
     return {};
   },
   // On Windows, never state: 'minimized': Windows restores that to normal, on screen, and the window hook
@@ -755,6 +791,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   watchForeign(tabId, method, (params || {}) as CdpParams);
   if (method === 'Page.javascriptDialogOpening') answerHiddenDialog(source, (params as CdpParams).type).catch(() => {});
   if (temporary.has(tabId)) return; // not the service's
+  // A live view's frame goes to the service whatever the event list says; the service acks it.
+  if (method === 'Page.screencastFrame' && liveCasting.has(tabId)) {
+    post({ event: 'cdp', tabId, method, params });
+    return;
+  }
   if (method === 'Page.screencastFrame' && casting.has(tabId)) {
     chrome.debugger.sendCommand({ tabId }, 'Page.screencastFrameAck', { sessionId: (params as CdpParams).sessionId }).catch(() => {});
     return;
@@ -780,7 +821,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener((source, reason) => {
   const tabId = source.tabId!, at = Date.now();
   const held = temporary.delete(tabId);
-  attached.delete(tabId); casting.delete(tabId); nextAnswers.delete(tabId); handedOver.delete(tabId); stopRecording(tabId); showWorking();
+  attached.delete(tabId); casting.delete(tabId); liveCasting.delete(tabId); nextAnswers.delete(tabId); handedOver.delete(tabId); stopRecording(tabId); showWorking();
   if (held) { foreign.delete(tabId); return; } // not the service's: nothing to report
   // A closing tab detaches first; its removal usually follows within a few ms.
   setTimeout(async () => {
@@ -794,7 +835,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 // that close (Hold) so the close stays quiet, and ends with it; every other one is detached now.
 chrome.action.onClicked.addListener(() => {
   for (const tabId of [...attached.keys()]) {
-    attached.delete(tabId); casting.delete(tabId); foreign.delete(tabId); stopRecording(tabId);
+    attached.delete(tabId); casting.delete(tabId); liveCasting.delete(tabId); foreign.delete(tabId); stopRecording(tabId);
     post({ event: 'detach', tabId, reason: 'canceled_by_user' });
     const hold: Hold = {};
     temporary.set(tabId, hold);

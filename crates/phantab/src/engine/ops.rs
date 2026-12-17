@@ -68,7 +68,11 @@ const BEHIND_NOTE: &str = "The page's window opened behind the app the owner is 
 
 /// Spends one of `limit` a second from `times`, or refuses. "Too many …" is the wording the service
 /// maps to 429 (SR-8).
-fn spend(times: &mut std::collections::VecDeque<Instant>, limit: usize, what: &str) -> EngineResult<()> {
+pub(super) fn spend(
+    times: &mut std::collections::VecDeque<Instant>,
+    limit: usize,
+    what: &str,
+) -> EngineResult<()> {
     let now = Instant::now();
     while times.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(1)) {
         times.pop_front();
@@ -133,7 +137,7 @@ impl super::Viewer {
 /// One live-view frame. During a check it is zoomed onto the check's frame (unless the owner asked for
 /// the whole page), so a phone shows it big enough to use. `clip` says what the image covers, in the
 /// page's viewport coordinates, so the viewer can turn a tap on the image into a page point.
-async fn viewer_frame(page: &Page, checking: bool, passkey: bool, args: &Value) -> EngineResult {
+pub(super) async fn viewer_frame(page: &Page, checking: bool, passkey: bool, args: &Value) -> EngineResult {
     let whole = args.get("whole").is_some_and(truthy);
     let target = if checking && !passkey && !whole { super::verify::challenge_box(page).await } else { None };
     let view = page.visual_viewport().await?;
@@ -1276,6 +1280,30 @@ impl Engine {
         found
     }
 
+    /// The agent's note for the view `token` while its page is on the note's site. Once the page is
+    /// handed back, or was not `same` (it moved during the capture), the note is gone for good.
+    pub(super) fn view_note(
+        &self,
+        r: &Rec,
+        token: &str,
+        remote: bool,
+        url: &str,
+        same: bool,
+    ) -> Option<String> {
+        let returned = r.lock().handback;
+        let mut note = None;
+        for viewer in &mut self.st().viewers {
+            if same_secret(viewer.token.as_bytes(), token.as_bytes()) && viewer.remote == remote {
+                if returned || !same {
+                    viewer.note = None;
+                } else if let Some(text) = viewer.note_for(url) {
+                    note = Some(text.to_owned());
+                }
+            }
+        }
+        note
+    }
+
     /// `viewer(token, action, args)`. The token is compared in constant time (SR-8), and only against
     /// the tokens of the listener it came in on.
     pub(crate) async fn viewer_call(
@@ -1289,25 +1317,15 @@ impl Engine {
         let id = self.viewer_page(token, remote);
         let r = id.and_then(|id| self.find(&id)).filter(|r| r.lock().paused).ok_or_else(ended)?;
         let page: Page = r.page();
-        let (checking, passkey) = {
-            let s = r.lock();
-            let live = s.verification.as_ref().filter(|v| v.current().live());
-            (live.is_some(), live.is_some_and(|v| v.kind == super::record::CheckKind::Passkey))
-        };
+        let (checking, passkey) = super::cast::check_state(&r);
         match action {
             Some("frame") => {
                 let mut frame = viewer_frame(&page, checking, passkey, args).await?;
                 // A check can end during capture. Never borrow a note from its successor.
-                let returned = r.lock().handback;
                 let url = page.url();
-                for viewer in &mut self.st().viewers {
-                    if same_secret(viewer.token.as_bytes(), token.as_bytes()) && viewer.remote == remote {
-                        if returned || frame["url"] != super::report_url(&url) {
-                            viewer.note = None;
-                        } else if let Some(text) = viewer.note_for(&url) {
-                            frame["handoffNote"] = json!(text);
-                        }
-                    }
+                let same = frame["url"] == super::report_url(&url);
+                if let Some(text) = self.view_note(&r, token, remote, &url, same) {
+                    frame["handoffNote"] = json!(text);
                 }
                 return Ok(frame);
             }

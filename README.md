@@ -300,7 +300,8 @@ query strings are left out. Shared pages show the site at handoff. Check the add
 before acting. The dashboard stays local even when remote checks are enabled. Opening another
 one replaces the previous session. Run `phantab watch` again after a reload, restart or eight hours.
 
-**Using the live view.** When Phantab shows a page through its viewer, the header names the site.
+**Using the live view.** When Phantab shows a page through its viewer, the page moves as it does in
+Chrome, about 30 pictures a second, and the header names the site.
 Click or tap a field, then type directly or use the text box and **Type**. The eye button masks
 that box only. **Enter** sends the Enter key to the site. With the page focused, Shift+Tab moves
 focus back to the viewer controls. Use the arrows to scroll the site. On a tall phone a wide page

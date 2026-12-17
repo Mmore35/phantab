@@ -14,6 +14,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The live browser viewer shows the site and the next step, with zoom, pan, phone scrolling,
   keyboard controls and in-place reconnection. Returning control waits for pending input.
 
+### Changed
+- The live viewer streams the page instead of asking for a picture every 300 ms: Chrome's screencast
+  of the tab, about 30 pictures a second (about 3 before), and a sharp still of a check once it holds
+  still. A view that cannot stream polls with no pause between pictures (THREAT-MODEL SR-101).
+
 ### Fixed
 - Lane 4's second-profile case makes that profile's window the active one before loading its copy
   of the bridge. On Windows the copy could land in the usual profile, and the case then failed waiting

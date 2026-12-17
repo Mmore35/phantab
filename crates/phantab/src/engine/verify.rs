@@ -10,7 +10,7 @@
 //!
 //! **Phantab never solves the check** (THREAT-MODEL SR-68). Everything here only reads: the CDP frame
 //! tree, the challenge frame's box as its parent frame lays it out, and [`VERIFY_STATE`] in the main
-//! frame. No input event, focus or script goes to a challenge frame. Every input the page gets during a
+//! frame (and a live view's read of the window's size, `engine::cast`). No input event, focus or script goes to a challenge frame. Every input the page gets during a
 //! check is the owner's, through the viewer or his own window.
 
 use std::sync::Arc;

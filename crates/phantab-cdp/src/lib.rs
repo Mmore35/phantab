@@ -30,7 +30,7 @@ pub use dom::{COVERED_PREFIX, ClickError};
 #[cfg(feature = "test-seams")]
 pub use dom::{FramePlace, Unsettled};
 pub use error::CdpError;
-pub use events::{DEVTOOLS_EVENTS, EVENTS, reads_devtools_event, reads_event};
+pub use events::{CAST_FRAME, DEVTOOLS_EVENTS, EVENTS, reads_devtools_event, reads_event};
 pub use handle::{Arg, JsHandle};
 pub use input::combo_keys;
 pub use page::{

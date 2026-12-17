@@ -507,3 +507,42 @@ test('a recording ends with a failed start, a detach, a removed tab, the toolbar
   await fake.op('attach', { tabId: 8 });
   assert.equal(crosses(8), false, 'a new connection');
 });
+
+test('a live-cast tab forwards its frames whatever the event list says, and leaves the ack to the service', async () => {
+  const fake = await startWorker();
+  fake.port.receive({ welcome: true, events: ['Page.frameNavigated'] });
+  await settle();
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('keepRendering', { tabId: 5 });
+  await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 1280, maxHeight: 1280 });
+  const acks = () => fake.callsOf('debugger.sendCommand').filter(c => c[1] === 'Page.screencastFrameAck');
+  fake.chrome.debugger.onEvent.fire({ tabId: 5 }, 'Page.screencastFrame', { data: 'AAAA', sessionId: 7, metadata: {} });
+  await settle();
+  assert.deepEqual(fake.posted().filter(m => m.event === 'cdp'), [
+    { event: 'cdp', tabId: 5, method: 'Page.screencastFrame', params: { data: 'AAAA', sessionId: 7, metadata: {} } },
+  ]);
+  assert.equal(acks().length, 0);
+  await fake.op('liveCastAck', { tabId: 5, frame: 7 });
+  assert.deepEqual(acks(), [[{ tabId: 5 }, 'Page.screencastFrameAck', { sessionId: 7 }]]);
+  // The view ends: the tab is kept rendering again, its frames acked here and not forwarded.
+  await fake.op('liveCastStop', { tabId: 5 });
+  fake.chrome.debugger.onEvent.fire({ tabId: 5 }, 'Page.screencastFrame', { data: 'AAAA', sessionId: 8, metadata: {} });
+  await settle();
+  assert.equal(fake.posted().filter(m => m.event === 'cdp').length, 1);
+  assert.deepEqual(acks().at(-1), [{ tabId: 5 }, 'Page.screencastFrameAck', { sessionId: 8 }]);
+});
+
+test('a detach ends the live cast', async () => {
+  const fake = await startWorker();
+  fake.port.receive({ welcome: true, events: ['Page.frameNavigated'] });
+  await settle();
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 1280, maxHeight: 1280 });
+  await fake.op('detach', { tabId: 5 });
+  fake.chrome.debugger.onEvent.fire({ tabId: 5 }, 'Page.screencastFrame', { data: 'AAAA', sessionId: 9, metadata: {} });
+  await settle();
+  assert.deepEqual(fake.posted().filter(m => m.event === 'cdp'), []);
+  // An ack after the end sends nothing.
+  await fake.op('liveCastAck', { tabId: 5, frame: 9 });
+  assert.equal(fake.callsOf('debugger.sendCommand').filter(c => c[1] === 'Page.screencastFrameAck').length, 0);
+});

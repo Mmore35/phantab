@@ -143,7 +143,7 @@ button[aria-pressed=true],button[aria-pressed=true]:hover:not(:disabled),#type,#
   </div>
   <div id="message" hidden><span role="alert" id="error"></span><button id="dismiss">Dismiss</button></div>
   <div id="stage">
-    <img id="screen" draggable="false" tabindex="0" alt="Live browser page" aria-describedby="hint">
+    <canvas id="screen" width="0" height="0" tabindex="0" role="img" aria-label="Live browser page" aria-describedby="hint"></canvas>
   </div>
   <div id="keyboard">
     <form id="keys" autocomplete="off">
@@ -177,7 +177,7 @@ button[aria-pressed=true],button[aria-pressed=true]:hover:not(:disabled),#type,#
 const token = location.hash.slice(1);
 history.replaceState(null, '', location.pathname);
 const $ = id => document.getElementById(id);
-const screen = $('screen'), stage = $('stage'), entry = $('entry');
+const screen = $('screen'), stage = $('stage'), entry = $('entry'), paint = screen.getContext('2d');
 const checkEnded = 'This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page.';
 const tasks = {
   page: ['You’re in control', 'Your agent is paused. Click or tap the page, then type or use the controls below.'],
@@ -186,6 +186,8 @@ const tasks = {
 };
 let mode, clip, ended = false, finishing = false, connected = false;
 let whole = false, reading = false, failures = 0, timer;
+// The live picture comes as a stream; a refusal polls for a while, and a view that cannot stream polls.
+let stream = null, streamAfter = 0;
 let scale = 1, panning = false, pointer, lastMove = 0;
 let chain = Promise.resolve(), pending = 0, generation = 0;
 
@@ -218,7 +220,8 @@ function end(heading, detail) {
   entry.value = $('url').textContent = $('error').textContent = '';
   $('note').textContent = '';
   $('context').hidden = true;
-  screen.removeAttribute('src');
+  stopStream();
+  screen.width = screen.height = 0;
   status('Ended');
   panel(heading, detail);
   $('heading').tabIndex = -1;
@@ -245,7 +248,7 @@ function origin(value) {
   } catch {}
   return 'Browser page';
 }
-function show(frame, src) {
+function show(frame, picture, part) {
   const next = frame.passkey ? 'passkey' : frame.checking ? 'check' : 'page';
   const site = origin(frame.url);
   // Keep the owner's disclosure choice across frames. Agent text is never markup or a site label.
@@ -280,7 +283,7 @@ function show(frame, src) {
   connected = true;
   status('Live');
   clip = frame.clip;
-  screen.src = src;
+  draw(picture, part, frame.clip);
   if (changed) {
     // A desktop screenshot fitted to a tall phone leaves most of the view blank.
     // Keep a check's own crop intact and offer one-tap Fit for anything off centre.
@@ -292,9 +295,44 @@ function show(frame, src) {
   } else if (resize) layout();
 }
 
+// Draws the part of a picture that shows `crop`; `part` is the part of the page the picture shows.
+function draw(picture, part, crop) {
+  const kx = picture.width / part.width, ky = picture.height / part.height;
+  const w = Math.max(1, Math.round(crop.width * kx)), h = Math.max(1, Math.round(crop.height * ky));
+  if (screen.width !== w || screen.height !== h) {
+    screen.width = w;
+    screen.height = h;
+  }
+  paint.drawImage(picture, (crop.x - part.x) * kx, (crop.y - part.y) * ky, crop.width * kx, crop.height * ky, 0, 0, w, h);
+  picture.close();
+}
+function decode(bytes) {
+  return createImageBitmap(new Blob([bytes], {type: 'image/jpeg'}));
+}
+
 function schedule(delay = 0) {
   clearTimeout(timer);
-  if (!ended && !finishing && !document.hidden) timer = setTimeout(frame, delay);
+  if (!ended && !finishing && !document.hidden) timer = setTimeout(next, delay);
+}
+function next() {
+  if (performance.now() >= streamAfter) live();
+  else frame();
+}
+function stopStream() {
+  stream?.abort();
+  stream = null;
+}
+function lost() {
+  release();
+  generation++;
+  failures++;
+  status('Offline');
+  panel(failures < 4 ? 'Reconnecting…' : 'Connection interrupted',
+    'Input is paused until a fresh picture arrives. Keep this view open or ask your agent for a new handoff.', true);
+}
+// A picture whose hit map moved while a pointer is down waits: a drag keeps its original map.
+function steady(view) {
+  return !pointer || ['x','y','width','height'].every(k => view.clip[k] === clip[k]);
 }
 async function frame() {
   if (ended || finishing || reading || document.hidden) return;
@@ -302,25 +340,85 @@ async function frame() {
   const requested = whole;
   try {
     const view = await rpc('frame', {whole: requested});
-    // Switch the picture and its hit map together, after decode. A drag keeps its original map.
-    const image = new Image();
-    image.src = 'data:image/jpeg;base64,' + view.image;
-    await image.decode();
-    // A held slider needs visual feedback even while the pointer is down.
-    const stable = !pointer || ['x','y','width','height'].every(k => view.clip[k] === clip[k]);
-    if (!ended && !finishing && !document.hidden && stable && requested === whole) show(view, image.src);
+    // Switch the picture and its hit map together, after decode.
+    const picture = await decode(Uint8Array.from(atob(view.image), c => c.charCodeAt(0)));
+    if (!ended && !finishing && !document.hidden && steady(view) && requested === whole) show(view, picture, view.clip);
+    else picture.close();
     failures = 0;
   } catch (error) {
     if (ended || finishing || expired(error)) return;
-    release();
-    generation++;
-    failures++;
-    status('Offline');
-    panel(failures < 4 ? 'Reconnecting…' : 'Connection interrupted',
-      'Input is paused until a fresh picture arrives. Keep this view open or ask your agent for a new handoff.', true);
+    lost();
   } finally {
     reading = false;
-    if (failures < 4) schedule(failures ? 500 * 2 ** failures : requested !== whole ? 0 : 300);
+    // A polled view asks again at once: the reply's own time paces it.
+    if (failures < 4) schedule(failures ? 500 * 2 ** failures : 0);
+  }
+}
+// `stream`: one request, answered with each new picture as the page changes. Each picture is a
+// 4-byte length and a JSON header, then a 4-byte length and the JPEG.
+async function live() {
+  if (ended || finishing || stream || document.hidden) return;
+  const requested = whole;
+  const control = stream = new AbortController();
+  let refused = false;
+  try {
+    const response = await fetch('/viewer', {
+      method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
+      body: JSON.stringify({action: 'stream', args: {whole: requested}}), signal: control.signal
+    });
+    if (response.headers.get('Content-Type') !== 'application/octet-stream') {
+      const data = await response.json();
+      refused = true;
+      throw new Error(data.error || 'No reply from Phantab.');
+    }
+    const reader = response.body.getReader();
+    let buffer = new Uint8Array(0);
+    const need = async n => {
+      while (buffer.length < n) {
+        const {done, value} = await reader.read();
+        if (done) return false;
+        const joined = new Uint8Array(buffer.length + value.length);
+        joined.set(buffer);
+        joined.set(value, buffer.length);
+        buffer = joined;
+      }
+      return true;
+    };
+    const take = n => {
+      const part = buffer.subarray(0, n);
+      buffer = buffer.subarray(n);
+      return part;
+    };
+    const length = part => new DataView(part.buffer, part.byteOffset, 4).getUint32(0);
+    while (await need(4)) {
+      const size = length(take(4));
+      if (!await need(size + 4)) break;
+      const view = JSON.parse(new TextDecoder().decode(take(size)));
+      const jpeg = length(take(4));
+      if (!await need(jpeg)) break;
+      const picture = await decode(take(jpeg).slice());
+      if (control !== stream || ended || finishing) {
+        picture.close();
+        control.abort();
+        return;
+      }
+      if (steady(view) && requested === whole) show(view, picture, view.image);
+      else picture.close();
+      failures = 0;
+    }
+  } catch (error) {
+    if (control !== stream || ended || finishing || expired(error)) return;
+    if (refused) {
+      // Only a page in this browser streams; a busy page streams again after a while.
+      streamAfter = performance.now() + (error.message.startsWith('This view cannot stream') ? Infinity : 10000);
+    } else lost();
+  } finally {
+    // A stream ends with the handoff, or when a proxy closes it: the next start says which.
+    if (control === stream) {
+      stream = null;
+      if (refused) await frame();
+      else if (failures < 4) schedule(failures ? 500 * 2 ** failures : 100);
+    }
   }
 }
 $('retry').onclick = () => { failures = 0; $('retry').hidden = true; schedule(); };
@@ -328,6 +426,7 @@ document.addEventListener('visibilitychange', () => {
   if (ended || finishing) return;
   if (document.hidden) {
     release();
+    stopStream();
     clearTimeout(timer);
   } else {
     failures = 0;
@@ -344,8 +443,8 @@ function layout(center = false) {
   const width = stage.clientWidth - inset, height = stage.clientHeight - inset;
   const ratio = Math.min(width / clip.width, height / clip.height, clip.scale || 1) * scale;
   const w = clip.width * ratio, h = clip.height * ratio;
-  const x = center ? 0.5 : (stage.scrollLeft + width / 2) / Math.max(width, screen.width);
-  const y = center ? 0.5 : (stage.scrollTop + height / 2) / Math.max(height, screen.height);
+  const x = center ? 0.5 : (stage.scrollLeft + width / 2) / Math.max(width, screen.offsetWidth);
+  const y = center ? 0.5 : (stage.scrollTop + height / 2) / Math.max(height, screen.offsetHeight);
   screen.style.width = w + 'px';
   screen.style.height = h + 'px';
   stage.scrollLeft = x * w - width / 2;
@@ -375,6 +474,7 @@ $('zoom').onclick = () => {
   whole = !whole;
   $('zoom').disabled = true;
   magnify(1);
+  stopStream();
   schedule();
 };
 
@@ -399,6 +499,7 @@ async function finish(action) {
   flushWheel();
   release();
   finishing = true;
+  stopStream();
   const batch = generation;
   $('session').inert = $('actions').inert = true;
   status('Returning');
@@ -502,7 +603,7 @@ $('keys').onsubmit = e => {
   chain = chain.finally(() => { entry.readOnly = false; entry.oninput(); });
 };
 
-if (token) frame();
+if (token) next();
 else end('No active handoff', 'Open the original link from your agent. This page clears its private access key from the address bar when it opens.');
 </script>
 </body>
