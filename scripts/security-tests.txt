@@ -16,6 +16,7 @@
 
 # A stale dashboard selection must not follow an agent into private work (SR-104).
 all lib engine::tests::dashboard_watching_excludes_private_pages_and_stale_takeovers
+all lib engine::tests::dashboard_caps_live_tiles_and_revokes_them_on_a_new_session
 chrome verification dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_work
 
 # A web page, or another local program, calls the local service (SR-1 to SR-9, SR-70 to SR-72).

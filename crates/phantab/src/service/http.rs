@@ -270,7 +270,7 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         if matches!(action, "preview" | "expand") {
             return match svc.engine.preview(key, request, action == "expand").await {
                 Ok(rx) => pictures(rx),
-                Err(_) => error(StatusCode::BAD_REQUEST, "Preview unavailable."),
+                Err(_) => error(StatusCode::FORBIDDEN, "Preview unavailable."),
             };
         }
         return match svc.engine.dashboard(key, action, request).await {
