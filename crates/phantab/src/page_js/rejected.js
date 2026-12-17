@@ -3,7 +3,7 @@
   // submit) with one of the phrases in its own text or in a short block around it. Read only, from the
   // main document and never a challenge frame's (THREAT-MODEL SR-68, SR-102). Text runs anywhere else on
   // a long page are not counted: a block over 300 characters is the page, not the message.
-  const says = /couldn'?t verify|could not verify|verification failed|verification expired|try again|please retry|something went wrong/;
+  const says = /\b(?:couldn'?t verify|could not verify|verification failed|verification expired|try again|please retry|something went wrong)\b/;
   // A solved check is no rejection, whatever words stand beside it: reloading would throw the solve away.
   // Solved is a provider's response field with a value (only its length is read), or a ticked "I am human" box.
   const fields = [...document.querySelectorAll('textarea[name="g-recaptcha-response"],textarea[name="h-captcha-response"],input[name="cf-turnstile-response"]')];

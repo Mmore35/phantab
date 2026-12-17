@@ -928,6 +928,38 @@ async fn a_navigating_command_has_the_navigation_time() {
     assert_eq!(err, CdpError::NavigationTimeout(1000));
 }
 
+/// What a verification reset looks at before its reload (the engine's `reset_reload`): whether the main
+/// frame is on its way somewhere, which document it shows, and whether a dialog holds it.
+#[tokio::test]
+async fn a_page_tells_its_load_its_document_and_an_open_dialog() {
+    let rig = Rig::new(handler(|_, m, _| (m == "Page.reload").then(|| Reply::Ok(json!({}))))).await;
+    let main = json!({"frameId": "MAIN"});
+    assert!(!rig.page.loading() && !rig.page.dialog_open());
+    rig.event(None, "Page.frameStartedLoading", main.clone());
+    rig.settle().await;
+    assert!(rig.page.loading());
+    rig.event(None, "Page.lifecycleEvent", json!({"frameId": "MAIN", "loaderId": "L7", "name": "init"}));
+    rig.event(None, "Page.frameStoppedLoading", main);
+    rig.event(None, "Page.javascriptDialogOpening", json!({"type": "beforeunload", "message": ""}));
+    rig.settle().await;
+    assert!(!rig.page.loading() && rig.page.dialog_open());
+    assert_eq!(rig.page.document(), "L7");
+    rig.event(None, "Page.javascriptDialogClosed", json!({"result": true}));
+    rig.settle().await;
+    assert!(!rig.page.dialog_open());
+    let page = rig.page.clone();
+    let task = tokio::spawn(async move { page.reload_document("L7", Duration::from_secs(5)).await });
+    rig.settle().await;
+    assert_eq!(rig.mock.last("Page.reload").unwrap().1, json!({"loaderId": "L7"}));
+    rig.event(None, "Page.lifecycleEvent", json!({"frameId": "MAIN", "loaderId": "L8", "name": "init"}));
+    rig.event(
+        None,
+        "Page.lifecycleEvent",
+        json!({"frameId": "MAIN", "loaderId": "L8", "name": "DOMContentLoaded"}),
+    );
+    task.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn goto_same_document() {
     let rig =

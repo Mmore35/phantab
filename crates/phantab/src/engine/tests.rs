@@ -2660,10 +2660,12 @@ async fn a_reset_keeps_the_check_live_and_its_report_counts_it() {
 struct CheckPage {
     check: bool,
     rejected: bool,
-    /// How Chrome says the page was reached: `form_submit` for a form's answer.
+    /// How Chrome says the page was reached: `form_submit` for a form's answer; empty, it does not say.
     reached: &'static str,
     /// A reload ends at once, or never answers.
     loads: bool,
+    /// A reload that never answers asks "Leave site?" first.
+    asks: bool,
 }
 
 /// A page whose widget check is with the owner on an open link, then rejected: the site's words, no check.
@@ -2684,7 +2686,8 @@ impl RejectedCheck {
         f.engine.require_browser(&usual()).await.unwrap();
         let opened = f.engine.open("a", &json!({ "url": FIXTURE })).await.unwrap();
         let r = f.engine.find(opened["pageId"].as_str().unwrap()).unwrap();
-        let page = Arc::new(Mutex::new(CheckPage { check: true, rejected: false, reached, loads }));
+        let page =
+            Arc::new(Mutex::new(CheckPage { check: true, rejected: false, reached, loads, asks: false }));
         let (fake, out) = (Arc::clone(&page), ext.out.clone());
         ext.set_handler(move |op, args| {
             if op != "send" {
@@ -2693,6 +2696,7 @@ impl RejectedCheck {
             let p = fake.lock().unwrap();
             let script = &args["params"]["functionDeclaration"];
             match args["method"].as_str()? {
+                "Page.getNavigationHistory" if p.reached.is_empty() => Some(Err("No history.".into())),
                 "Page.getNavigationHistory" => Some(Ok(json!({
                     "currentIndex": 0,
                     "entries": [{ "id": 1, "url": FIXTURE, "transitionType": p.reached }]
@@ -2706,6 +2710,12 @@ impl RejectedCheck {
                             let event = json!({ "event": "cdp", "tabId": args["tabId"], "method": method, "params": params });
                             let _ = out.send(event);
                         }
+                    }
+                    if p.asks {
+                        let _ = out.send(json!({
+                            "event": "cdp", "tabId": args["tabId"], "method": "Page.javascriptDialogOpening",
+                            "params": { "type": "beforeunload", "message": "" }
+                        }));
                     }
                     Some(Ok(json!({})))
                 }
@@ -2735,6 +2745,14 @@ impl RejectedCheck {
 
     fn reloads(&self) -> usize {
         self.ext.calls().iter().filter(|(op, a)| op == "send" && a["method"] == "Page.reload").count()
+    }
+
+    /// Chrome says the main frame started or stopped loading.
+    fn loading(&self, on: bool) {
+        let method = if on { "Page.frameStartedLoading" } else { "Page.frameStoppedLoading" };
+        let tab = self.r.lock().tab_id;
+        self.ext
+            .send(json!({ "event": "cdp", "tabId": tab, "method": method, "params": { "frameId": "F" } }));
     }
 
     async fn reaches(&self, state: super::record::CheckState) {
@@ -2819,10 +2837,44 @@ async fn the_owners_answer_during_a_reset_ends_it() {
 /// cannot be read is taken for one (SR-102).
 #[tokio::test(start_paused = true)]
 async fn a_rejection_a_form_brought_is_not_reloaded() {
-    let c = RejectedCheck::new("form_submit", true).await;
+    for reached in ["form_submit", ""] {
+        let c = RejectedCheck::new(reached, true).await;
+        let end = c.ends().await;
+        assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{reached:?}: {end}");
+        assert!(end.get("resets").is_none(), "{end}");
+        assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+    }
+}
+
+/// A page on its way elsewhere, as after the owner's press on it, is not reloaded, which would cancel
+/// that; one that went nowhere after all is (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejected_page_on_its_way_elsewhere_is_not_reloaded() {
+    use super::record::CheckState;
+    for arrives in [true, false] {
+        let c = RejectedCheck::new("link", true).await;
+        c.reaches(CheckState::Resetting).await;
+        c.loading(true);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(c.reloads(), 0);
+        assert_eq!(c.r.lock().verification.as_ref().unwrap().current(), CheckState::Resetting);
+        c.shows(false, !arrives);
+        c.loading(false);
+        let end = c.ends().await;
+        assert_eq!((c.reloads(), &end["state"]), (usize::from(!arrives), &json!("cleared")), "{end}");
+    }
+}
+
+/// A "Leave site?" the reload raised all the same holds the page, and only someone at the computer can
+/// answer it (SR-60): the hand-off ends at once, not reported as passed (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_reset_held_by_a_dialog_ends_the_hand_off() {
+    let c = RejectedCheck::new("link", false).await;
+    c.page.lock().unwrap().asks = true;
+    let began = tokio::time::Instant::now();
     let end = c.ends().await;
-    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
-    assert!(end.get("resets").is_none(), "{end}");
+    assert!(began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
+    assert_eq!((c.reloads(), &end["state"]), (1, &json!("cleared")), "{end}");
     assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
 }
 

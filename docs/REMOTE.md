@@ -39,7 +39,8 @@ site says no, the view ends, and the agent asks you in chat before trying again 
 An error the check shows inside its own frame is yours to answer there, as before.
 
 A reload empties a form you or the agent typed into. When the check is gone after one, the agent is told
-to look at the page and fill the form again. Phantab does not reload a page that a form brought, which
+to look at the page and fill the form again. The reload skips the page's own "Leave site?" question,
+which would wait for an answer at the computer. Phantab does not reload a page that a form brought, which
 would send the form again, nor one where the check is already solved: there the view ends as it did
 before.
 

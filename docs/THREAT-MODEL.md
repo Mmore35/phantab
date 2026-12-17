@@ -1113,7 +1113,8 @@ its anchored words and a test where it must not fire.
 ### Verification hand-off
 - **SR-68** Phantab never solves a verification check. During a check it only reads: the CDP frame
   tree, the challenge frame's box as its parent lays it out, whether that frame's element shows (read
-  on the element in the parent document), `VERIFY_STATE` in the main frame, the page's visual
+  on the element in the parent document), `VERIFY_STATE` in the main frame and, once the
+  check is gone, the page's rejection words and history (SR-102), the page's visual
   viewport in the main frame's isolated world when Chrome refuses its layout metrics, and, while a
   live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world. `VERIFY_STATE`
   also names a site's own "I am human" box (`humanCheck`), which Phantab never ticks or continues. It
@@ -1123,7 +1124,8 @@ its anchored words and a test where it must not fire.
   extension's `lookQuiet`: one script in the main frame's isolated world that reads the frame
   elements of that document and its shadow roots, never a frame's own document, and writes nothing. Agent writes to the page and its site are refused while the check is live. A check pops up
   at most once per page in 10 minutes and three times per site in an hour; past that nothing pops up.
-  A reset inside an open view is no pop-up (SR-102).
+  A reset inside an open view is no pop-up, and its one script that is no read keeps its own reload from
+  asking "Leave site?" (SR-102).
   *L1: the rules and limits; L3: no `Input.*` reaches a page between its check and the check's end
   that the owner did not send.*
 - **SR-69** A check's end hands back only a hand-off Phantab started. A page the owner held before
@@ -2069,18 +2071,25 @@ they apply; these are its own.
   goes `resetting`, live, with its link and the owner's window as they were; 2 seconds later, unless the
   check came back by itself (the owner pressed the site's own retry) or the page stops reading as a
   rejection, Phantab reloads the page, a navigation the agent may make itself, and sends it no input
-  (SR-68). It is no new pop-up and spends none of SR-68's pop-up limits. A hand-off resets at most 3
-  times; the next rejection ends it `rejected`, 1.5 seconds after the view is told, and the link dies
-  (SR-71). A reloaded page that shows no check ends it `cleared`, so a page that merely reads "try
-  again" is reloaded once at most; the report never says the site took the check, and says it may have
-  rejected it when the page still reads as a rejection. It resets whether the owner is in the view or at
-  the computer: an open link is enough. `resets` counts the reloads. The hand-off's 15 minutes, Not now,
-  Done and the close end it as before, during a reload too. Agent writes stay refused throughout. *L1:
-  `engine/verify.rs` and `engine/tests.rs` (`a_reset_keeps_the_check_live_and_its_report_counts_it`,
+  (SR-68). A page on its way elsewhere, as after the owner's press on it, gets 15 seconds to arrive
+  first, and the reload names the document it is for, so Chrome drops it if the page has moved on. The
+  reload asks no "Leave site?" (`page_js/quiet_unload.js` skips the page's own handlers for that one
+  unload): the box would open on the computer, where Phantab answers none (SR-60), and hold the page.
+  Should one open all the same, the hand-off ends `cleared`, not reported as passed. It is no new pop-up
+  and spends none of SR-68's pop-up limits. A hand-off resets at most 3 times; the next rejection ends
+  it `rejected`, 1.5 seconds after the view is told, and the link dies (SR-71). A reloaded page that
+  shows no check ends it `cleared`, so a page that merely reads "try again" is reloaded once at most;
+  the report never says the site took the check, and says it may have rejected it when the page still
+  reads as a rejection. It resets whether the owner is in the view or at the computer: an open link is
+  enough. `resets` counts the reloads. The hand-off's 15 minutes, Not now, Done and the close end it as
+  before, during a reload too. Agent writes stay refused throughout. *L1: `engine/verify.rs` and
+  `engine/tests.rs` (`a_reset_keeps_the_check_live_and_its_report_counts_it`,
   `a_page_that_only_reads_as_rejected_is_reloaded_once`,
   `a_rejected_page_that_comes_back_is_not_reloaded`, `the_owners_answer_during_a_reset_ends_it`,
-  `a_rejection_a_form_brought_is_not_reloaded`). L3: `verification.rs`
+  `a_rejection_a_form_brought_is_not_reloaded`, `a_rejected_page_on_its_way_elsewhere_is_not_reloaded`,
+  `a_reset_held_by_a_dialog_ends_the_hand_off`). L3: `verification.rs`
   (`a_rejection_is_a_phrase_beside_a_retry_control`;
+  `a_reset_asks_nothing_and_cancels_nothing_the_owner_started`;
   `a_rejected_widget_is_set_up_again_on_the_same_link`: three rejections come back live on the same link
   within 5 seconds each, the fourth ends `rejected`, with no input from Phantab).*
 - **SR-103** Local dashboard. Only the authenticated operator RPC opens the dashboard through

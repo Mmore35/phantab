@@ -41,6 +41,10 @@ pub const VERIFY_STATE: &str = include_str!("verify_state.js");
 /// rejection phrase in or around it, and no solved check on the page. It only reads.
 pub const REJECTED: &str = include_str!("rejected.js");
 
+/// Run right before the reload that sets a rejected check up again, and never otherwise: that reload then
+/// asks no "Leave site?" (THREAT-MODEL SR-102).
+pub const QUIET_UNLOAD: &str = include_str!("quiet_unload.js");
+
 /// The engine's page functions, pinned by [`tests`]. The sign-in page functions (`signin_*.js`) are
 /// pinned by `signin::page`'s own test.
 pub const SOURCES: &[(&str, &str)] = &[
@@ -53,6 +57,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("select_options.js", SELECT_OPTIONS),
     ("combobox.js", COMBOBOX),
     ("rejected.js", REJECTED),
+    ("quiet_unload.js", QUIET_UNLOAD),
 ];
 
 /// The hardened reads, each `(file, the plain read, phantab's text)`: reads through
@@ -151,7 +156,8 @@ pub(crate) mod tests {
         ("title_is.js", "c39aa650861140b8f6eee917025d12e6b423ac10ebf26639a43a5dc43c3abfc9"),
         ("select_options.js", "00a830ec9a4699ccc585f0855d24b786e8e438e7760061384886436e3a6b2d1a"),
         ("combobox.js", "9e138e3e9329e047ca8ec20894ec2226dfff5aeeddab9541710b713c27792576"),
-        ("rejected.js", "dc8c8f58b885a3fbc47f457eac76967211c17bb9760050fca283dccb05bcf467"),
+        ("rejected.js", "888b27065bd9e38fa08ff436af0f605cd1d435edf27d5b90ca79de7fa675eec6"),
+        ("quiet_unload.js", "fab2efab272774cf1e721fe4e6f12d0e2f5dd892a4b2a9316df43969be07c2ab"),
     ];
 
     /// `(name, SHA-256)` of each `(name, body)`, after checking each body is one expression's text.

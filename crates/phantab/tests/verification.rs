@@ -1234,6 +1234,7 @@ async fn a_rejection_is_a_phrase_beside_a_retry_control() {
         (format!("<div>{long}Couldn't verify<button>Send</button></div>"), false),
         ("<iframe srcdoc='<button>Try again</button>'></iframe><button>Send</button>".to_owned(), false),
         ("<h1>Welcome back</h1><button>Continue</button>".to_owned(), false),
+        ("<button>Select your country again</button>".to_owned(), false),
         // A solved check beside the words of an earlier try is no rejection; an unsolved one's empty field is.
         (format!("{again}<textarea name=g-recaptcha-response>solved</textarea>"), false),
         (format!("{again}<input type=hidden name=cf-turnstile-response value=solved>"), false),
@@ -1248,6 +1249,62 @@ async fn a_rejection_is_a_phrase_beside_a_retry_control() {
         let read = lane.ext.eval(tab, &format!("({})()", phantab::page_js::REJECTED)).await;
         assert_eq!(read, json!(rejected), "{body}");
     }
+    lane.finish().await;
+}
+
+/// A page that asks before it is left, touched by the owner, is set up again all the same: the reload asks
+/// nothing on the computer, where nobody is (SR-102). A page the owner has sent elsewhere is let go there,
+/// however slow its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reset_asks_nothing_and_cancels_nothing_the_owner_started() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, page, tab) = lane.open("a", "/verify/widget").await;
+    lane.ok("show", json!({ "pageId": page, "verification": true }), "a").await;
+    let token = lane.link_token("a", &page).await;
+    let frame = || lane.relay(&token, "frame", &json!({})).json();
+    let tap = async |element: &str| {
+        let (left, top, width, height) = lane.box_of(tab, element).await;
+        let at = |t: &str| json!({ "type": t, "x": left + width / 2.0, "y": top + height / 2.0 });
+        assert_eq!(lane.relay(&token, "pointer", &at("down")).status, 200);
+        assert_eq!(lane.relay(&token, "pointer", &at("up")).status, 200);
+    };
+    frame();
+
+    // Chrome asks only for a page the owner has touched.
+    let guard = "addEventListener('beforeunload', e => e.preventDefault()); onbeforeunload = () => 'stay'; 0";
+    lane.ext.eval(tab, guard).await;
+    tap("document.getElementById('email')").await;
+    assert_eq!(lane.ext.eval(tab, "navigator.userActivation.hasBeenActive").await, json!(true));
+    lane.ext
+        .eval(tab, r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#)
+        .await;
+    assert!(
+        lane.until(Duration::from_secs(8), async || {
+            let f = frame();
+            f["result"]["checking"] == true
+                && f["result"].get("resetting").is_none()
+                && lane.ext.eval(tab, "!!document.querySelector('iframe')").await == json!(true)
+        })
+        .await,
+        "live again with no one at the computer"
+    );
+    let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+    assert_eq!(snap["verification"]["resets"], 1, "{snap}");
+    assert!(snap.get("dialogs").is_none(), "{snap}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let left = r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button> <a id=other href='/slow?ms=3000&then=/verify/shop'>Use another method</a>""#;
+    let waiting = lane.spawn_call("wait", json!({ "pageId": page, "verification": true }), "a");
+    lane.ext.eval(tab, left).await;
+    assert!(lane.until(Duration::from_secs(3), async || frame()["result"]["resetting"] == true).await);
+    tap("document.getElementById('other')").await;
+    let waited = waiting.await.unwrap().unwrap();
+    assert_eq!(waited["verification"]["state"], "cleared", "{waited}");
+    assert_eq!(waited["verification"]["resets"], 1, "the owner's own step was not reloaded away: {waited}");
+    let at = lane.ext.eval(tab, "location.pathname").await;
+    assert_eq!(at, json!("/slow"), "{waited}");
     lane.finish().await;
 }
 

@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use super::Engine;
 use super::record::{CheckKind, CheckState, PasskeyFrom, Rec, Verification};
 use crate::engine_api::{EngineError, EngineResult};
-use crate::page_js::{REJECTED, VERIFY_STATE};
+use crate::page_js::{QUIET_UNLOAD, REJECTED, VERIFY_STATE};
 use crate::signin::{challenge_frame, challenge_shows, passkey};
 use crate::util::{iso_now, random_hex, same_secret};
 
@@ -170,6 +170,12 @@ async fn resettable(page: &Page, budget: Duration) -> bool {
             tokio::time::timeout(budget, page.history()).await,
             Ok(Ok(h)) if h.entries.get(h.current).is_some_and(|e| e.transition != "form_submit")
         )
+}
+
+/// Whether the reload of a rejection seen at `since` is due. A page on its way somewhere, as when the owner
+/// pressed something on it, is given the time to get there: a reload would cancel that.
+fn reset_due(page: &Page, since: Instant) -> bool {
+    since.elapsed() >= RESET_WAIT && (!page.loading() || since.elapsed() >= RESET_WAIT + RELOAD_LIMIT)
 }
 
 /// The page's address without its fragment: a hash change is not the page moving on.
@@ -564,12 +570,16 @@ impl Engine {
                 }
                 Seen::Unknown => clear_since = None,
             }
-            if rejected_at.is_some_and(|t| t.elapsed() >= RESET_WAIT) {
+            if rejected_at.is_some_and(|t| reset_due(&page, t)) {
                 rejected_at = None;
                 clear_since = None;
                 if Self::reset_reload(&r, id, &page).await {
                     reloaded_at = Some(Instant::now());
                     check_since_reload = false;
+                }
+                if page.dialog_open() {
+                    self.end_held(&r, id).await;
+                    return;
                 }
             }
             if state == CheckState::Checking && clear_since.is_none() && (asked || started.elapsed() >= GRACE)
@@ -759,28 +769,44 @@ impl Engine {
 
     /// A reset's reload, then the check is the owner's again on the same link. A reload is a navigation the
     /// agent may make itself; it sends the page no input (SR-68, SR-102). The page is looked at once more
-    /// first: one that recovered, is on its way elsewhere or came from a form since is left alone, and so
-    /// is one the owner has answered (Done, Not now), who waits for no reload either. Whether it reloaded.
+    /// first: one that recovered or came from a form since is left alone, and so is one the owner has
+    /// answered (Done, Not now), who waits for no reload either. The reload names the document looked at,
+    /// so a page that moves on meanwhile is not reloaded. Whether it reloaded.
     async fn reset_reload(r: &Rec, id: u64, page: &Page) -> bool {
         let answered =
             || !r.lock().verification.as_ref().is_some_and(|v| v.id == id && Self::over(v).is_none());
-        let reloads = !answered() && resettable(page, WATCH_BUDGET).await && !answered();
-        if reloads {
+        let count = |resets: fn(u8) -> u8| {
             if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
-                v.resets = v.resets.saturating_add(1);
+                v.resets = resets(v.resets);
             }
-            let reload = page.reload(RELOAD_LIMIT);
+        };
+        let document = page.document();
+        let mut reloads = !answered() && resettable(page, WATCH_BUDGET).await;
+        if reloads {
+            if let Ok(main) = page.main_frame() {
+                let quiet = page.evaluate(&main, QUIET_UNLOAD, Vec::new());
+                let _ = tokio::time::timeout(WATCH_BUDGET, quiet).await;
+            }
+            reloads = !answered();
+        }
+        if reloads {
+            count(|n| n.saturating_add(1));
+            let reload = page.reload_document(&document, RELOAD_LIMIT);
             tokio::pin!(reload);
             loop {
                 tokio::select! {
                     done = &mut reload => {
                         if let Err(e) = done {
                             tracing::warn!(page = %r.id, error = %e, "verification reset's reload failed");
+                            if !e.is_timeout() && page.document() != document {
+                                count(|n| n.saturating_sub(1));
+                                reloads = false;
+                            }
                         }
                         break;
                     }
                     () = tokio::time::sleep(POLL) => {
-                        if answered() {
+                        if answered() || page.dialog_open() {
                             break;
                         }
                     }
@@ -789,6 +815,18 @@ impl Engine {
         }
         Self::set_resetting(r, id, false);
         reloads
+    }
+
+    /// Ends a hand-off whose reset a dialog holds up: Phantab answers none the owner can see (SR-60), and
+    /// nobody can answer it through the link. Not reported as passed.
+    async fn end_held(&self, r: &Arc<Rec>, id: u64) {
+        let outcome = {
+            let mut s = r.lock();
+            let Some(v) = s.verification.as_mut().filter(|v| v.id == id) else { return };
+            v.still_rejected = true;
+            Self::over(v).unwrap_or(CheckState::Cleared)
+        };
+        self.end_check(r, id, outcome).await;
     }
 
     /// Ends a hand-off by `outcome`. After a reset, a cleared page that still reads as a rejection is noted,
