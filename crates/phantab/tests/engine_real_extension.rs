@@ -555,16 +555,24 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
 
     // The extension starts the host, the host joins the service; Chrome writes the profile's
     // extension list a little later.
-    let mut status = Value::Null;
+    let (mut status, mut last_error) = (Value::Null, None);
     let end = Instant::now() + Duration::from_secs(45);
     while Instant::now() < end {
-        status = rpc(&svc, "connect", json!({}), "l4").await.unwrap_or(Value::Null);
+        match rpc(&svc, "connect", json!({}), "l4").await {
+            Ok(v) => status = v,
+            Err(e) => last_error = Some(e),
+        }
         if status["profileVerified"] == json!(true) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    assert_eq!(status["profileVerified"], json!(true), "{status}");
+    assert_eq!(
+        status["profileVerified"],
+        json!(true),
+        "{status}; connect's last error: {}",
+        last_error.as_deref().unwrap_or("none")
+    );
     let connect_ms = ms(t);
 
     let t = Instant::now();
@@ -878,7 +886,11 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
     // user-data dir hands its command line to the running Chrome, which opens Profile 2 (made new) and
     // exits; that window's tab is the owner's own. Extensions.loadUnpacked loads into the last-active
     // profile, and the load lasts only for this Chrome run, so the copy is loaded once Profile 2's window is
-    // the active one.
+    // the active one. Opening that window does not make it so: Windows keeps a background process's new
+    // window from the foreground, so the usual profile could stay last-active and take the copy, and Profile
+    // 2 then never connected (about 3 runs in 27 on Windows, 2026-12). So the test activates the owner's
+    // tab itself, and loads once Extensions.getExtensions, which answers for the same last-active profile,
+    // no longer lists the usual profile's bridge.
     let owner_tab = fixtures.url("/engine/popup");
     let mut cmd = Command::new(&chrome);
     for (k, v) in env.get_envs() {
@@ -905,10 +917,35 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
         .status()
         .unwrap();
     assert!(handed.success(), "the second start handed Profile 2 to the running Chrome: {handed}");
+    // The bridge the last-active profile lists, if any.
+    let last_active_bridge = || async {
+        let listed = browser.connection().send(None, "Extensions.getExtensions", json!({})).await.unwrap();
+        let ours = listed["extensions"].as_array().unwrap().iter().find(|e| e["id"] == json!(id)).cloned();
+        ours.map(|e| PathBuf::from(e["path"].as_str().unwrap()))
+    };
     let end = Instant::now() + Duration::from_secs(20);
-    while !user_data.join(other).join("Preferences").exists() {
-        assert!(Instant::now() < end, "Chrome made no {other}");
+    let owner_target = loop {
+        if let Some(target) = target_of(&browser, &owner_tab).await {
+            break target;
+        }
+        assert!(Instant::now() < end, "Chrome opened no {other} window with the owner's tab");
         tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    loop {
+        browser
+            .connection()
+            .send(None, "Target.activateTarget", json!({ "targetId": owner_target }))
+            .await
+            .unwrap();
+        let listed = last_active_bridge().await;
+        if listed.is_none() {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "{other}'s window never became the active one: the last-active profile lists the bridge from {listed:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let t = Instant::now();
     let loaded = browser
@@ -917,18 +954,26 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
         .await
         .unwrap();
     assert_eq!(loaded["id"], json!(id), "a profile's copy keeps the real ID");
-    let mut status = Value::Null;
+    let (mut status, mut last_error) = (Value::Null, None);
     let end = Instant::now() + Duration::from_secs(45);
     while Instant::now() < end {
         // connect answers with the whole status: the top-level fields are the usual profile's.
-        status = rpc(&svc, "connect", json!({ "profile": other }), "l4").await.unwrap_or(Value::Null);
+        match rpc(&svc, "connect", json!({ "profile": other }), "l4").await {
+            Ok(v) => status = v,
+            Err(e) => last_error = Some(e),
+        }
         if status["otherProfiles"][other]["profileVerified"] == json!(true) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     let verified = &status["otherProfiles"][other]["profileVerified"];
-    assert_eq!(verified, &json!(true), "{other} connects with its own copy: {status}");
+    assert_eq!(
+        verified,
+        &json!(true),
+        "{other} connects with its own copy: {status}; connect's last error: {}",
+        last_error.as_deref().unwrap_or("none")
+    );
     let other_connect_ms = ms(t);
     // The load landed where it was meant to: Profile 2 lists its own copy and the usual profile its own.
     for (dir, want) in [(other, &other_ext), ("Default", &ext_dir)] {
