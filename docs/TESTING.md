@@ -179,6 +179,11 @@ nvm's or Homebrew's newer node first for the run.
   changes now land in staging order (`Mouse::settle`, `crates/phantab-cdp/src/input.rs`), and
   `a_click_whose_release_answers_first_leaves_the_button_up` (`page/tests.rs`) answers the press late to
   hold it there. A failure of that message is now a real one.
+- `engine_chrome`'s `emulation_reaches_the_page_and_clears_on_clear_and_close` failed once on the `ci`
+  macOS runner (2026-12-17) with "cpu null left the slowdown: 7.5 ms against 7.9 ms": nothing had been
+  slowed yet. Chrome answers `Emulation.setCPUThrottlingRate` before the slowdown bites, and with two or
+  three CPUs free, work of a few milliseconds often ends first (seen on Windows with the test held to
+  that many). The case now repeats the work until it runs slowly, so a failure there is a real one.
 - `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
   failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
   bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every
@@ -217,6 +222,16 @@ nvm's or Homebrew's newer node first for the run.
   first, and a Chrome that does not answer in 12 s, or answers with an error, is killed and another
   launched: its stderr says `test Chrome <n> hung at its first window` or `test Chrome <n> failed its
   first window (<error>)`. A failed first `attach` is now a real failure.
+- A headless Chrome on that runner aborted as it started, once (2026-12-17, PR 142's run 50001613541):
+  `engine_chrome`'s `a_refused_script_leaves_its_page_open_to_sign_in` failed with "exited with signal: 6
+  (SIGABRT) before answering on the debugging pipe". The run kept no word of why Chrome aborted.
+  `launch_chrome_with` now launches another, and its stderr says `test Chrome <n> aborted as it started`.
+  Three in a row, or any other failed launch, is a real failure.
+- `verification`'s `the_phone_view_streams_live_frames` failed once on that runner (2026-12-17, PR 142's run
+  50008369318, attempt 2) with 17 pictures in the one second it then sampled, the rest of the run at its
+  usual pace; the cause is not known. Windows gives 32 to 34, and 23 once held to one core. It now takes the
+  middle of five seconds, and a failure lists each second's pictures beside the page's own paints: few
+  paints is a slow runner, many with few pictures is the stream. Either is a real failure.
 - Lane 4's `a_handover_keeps_two_clients_hidden_pages_in_the_next_service` failed twice on the `ci` macOS
   runner (PR 120's run, attempts 3 and 4) at its fill before the handover, with "the page did not confirm in
   time, but it may still have landed": the answer the engine gives, as designed, when an input outlasts its
@@ -697,9 +712,10 @@ Test files, by the short names used above:
   every case the only input the page gets is the owner's own (relayed) input; Phantab sends none.
 - Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
   The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
-  then at least 20 pictures a second (about 30, paced) while the page moves. The owner's press shows
-  within 500 ms (about 20 ms measured), a fifth view of one page gets 429, a closed view frees its place,
-  and the stream and the cast end with the check, also the window's size in each picture's header.
+  then at least 20 pictures a second (about 30, paced; the middle of five seconds) while the page moves.
+  The owner's press shows within 500 ms (about 20 ms measured), a fifth view of one page gets 429, a closed
+  view frees its place, and the stream and the cast end with the check, also the window's size in each
+  picture's header.
   `a_stalled_phone_view_ends_with_its_link`: a reader that stops reading while the page paints noise
   (so the connection fills) still has its view and the cast ended with the check (about 120 ms
   measured), and once it reads again it gets only pictures from while the check was live, then the end.

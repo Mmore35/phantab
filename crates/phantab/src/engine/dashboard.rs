@@ -216,7 +216,9 @@ impl Engine {
             let (kind, serial, since) =
                 if let Some(v) = s.verification.as_ref().filter(|v| v.current().live()) {
                     // Nothing is waiting for a person during the site's self-clear grace period.
-                    if v.current() != CheckState::WithOwner || !v.shown || v.owner_done || v.declined {
+                    // A reset reloads the page inside the same request; it stays the owner's.
+                    let owners = matches!(v.current(), CheckState::WithOwner | CheckState::Resetting);
+                    if !owners || !v.shown || v.owner_done || v.declined {
                         return None;
                     }
                     let kind = match v.kind {

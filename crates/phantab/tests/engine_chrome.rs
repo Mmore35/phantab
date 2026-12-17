@@ -3211,13 +3211,28 @@ async fn emulation_reaches_the_page_and_clears_on_clear_and_close() {
     assert!(pages.as_array().unwrap().iter().all(|p| p.get("emulation").is_none()), "{pages}");
 
     // cpu null ends just the slowdown: the same work runs at least three times faster, and the user
-    // agent stays. A ratio of the page's own times, so a loaded machine slows both alike.
+    // agent stays. A ratio of the page's own times, so a loaded machine slows both alike. With few CPUs
+    // free, Chrome starts the slowdown late and these milliseconds of work can end before it, so the work
+    // repeats until it shows, and the plain times are the middle of five.
     let busy = "() => { const t = performance.now(); let x = 0; for (let i = 0; i < 5e6; i++) x += i % 7; return x >= 0 ? performance.now() - t : 0; }";
+    let middle = async || {
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            times.push(read(&a, busy).await.as_f64().unwrap());
+        }
+        times.sort_by(f64::total_cmp);
+        times[2]
+    };
+    let plain = middle().await;
     lane.ok("emulate", json!({ "pageId": a, "cpu": 20, "userAgent": "phantab-test-agent" }), "a").await;
-    let slowed = read(&a, busy).await.as_f64().unwrap();
+    let (end, mut slowed) = (Instant::now() + Duration::from_secs(10), 0.0);
+    while slowed < plain * 6.0 {
+        assert!(Instant::now() < end, "cpu 20 never slowed the page: {slowed} ms against {plain} ms");
+        slowed = read(&a, busy).await.as_f64().unwrap();
+    }
     let unslowed = lane.ok("emulate", json!({ "pageId": a, "cpu": null }), "a").await;
     assert_eq!(unslowed["emulation"], json!({ "userAgent": "phantab-test-agent" }), "{unslowed}");
-    let fast = read(&a, busy).await.as_f64().unwrap();
+    let fast = middle().await;
     assert!(fast * 3.0 < slowed, "cpu null left the slowdown: {fast} ms against {slowed} ms");
     assert_eq!(read(&a, agent).await, json!("phantab-test-agent"));
     lane.ok("emulate", json!({ "pageId": a, "clear": true }), "a").await;

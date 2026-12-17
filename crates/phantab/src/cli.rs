@@ -78,7 +78,7 @@ async fn check_wait(watch: &str, handoff: bool) -> i32 {
     let (label, kind, live_states): (&str, Value, &[&str]) = if handoff {
         ("handoff", json!("handoff"), &["watching"])
     } else {
-        ("verification", Value::Null, &["checking", "with-owner"])
+        ("verification", Value::Null, &["checking", "with-owner", "resetting"])
     };
     if watch.len() != 48 || !watch.bytes().all(|b| b.is_ascii_hexdigit()) {
         if handoff {
@@ -104,6 +104,9 @@ async fn check_wait(watch: &str, handoff: bool) -> i32 {
                     break match v.get("pageId").and_then(Value::as_str) {
                         Some(page) if !handoff && state == "cleared" => format!(
                             "verification hand-off ended on page {page}. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
+                        ),
+                        Some(page) if !handoff && state == "rejected" => format!(
+                            "verification rejected on page {page}: the site rejected the check 4 times, and Phantab set it up again after each of the first 3 (resets: 3). Tell the owner in chat and ask before trying again."
                         ),
                         Some(page) => format!("{label} {state} on page {page}"),
                         None => format!("{label} {state}"),

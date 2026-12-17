@@ -184,7 +184,10 @@ const tasks = {
   check: ['Confirm you’re human', 'Complete the check on the page, then press Done. Your agent is waiting.'],
   passkey: ['Use your passkey', 'Respond to the pop-up on your computer, then press Done. Away from it? Choose another sign-in method on the page.']
 };
-let mode, clip, ended = false, finishing = false, connected = false;
+// The site rejected the check: Phantab sets it up again on this link, up to 3 times (SR-102).
+const resetNotice = 'That didn’t go through. Setting it up again…';
+const rejectedEnded = 'The site turned the check down 4 times. Return to chat: your agent will ask you before trying again.';
+let mode, clip, ended = false, finishing = false, connected = false, resetting = false;
 let whole = false, reading = false, failures = 0, timer;
 // The live picture comes as a stream; a refusal polls for a while, and a view that cannot stream polls.
 let stream = null, streamAfter = 0;
@@ -248,7 +251,16 @@ function origin(value) {
   } catch {}
   return 'Browser page';
 }
+// The notice under the title: a reset's, the pan hint, or the task's own.
+function notice() {
+  $('notice').textContent = resetting ? resetNotice :
+    panning ? 'Drag to move the view. Turn Pan off to interact with the page.' : tasks[mode][1];
+}
 function show(frame, picture, part) {
+  if (frame.rejected) {
+    if (!ended) end('The site said no', rejectedEnded);
+    return;
+  }
   const next = frame.passkey ? 'passkey' : frame.checking ? 'check' : 'page';
   const site = origin(frame.url);
   // Keep the owner's disclosure choice across frames. Agent text is never markup or a site label.
@@ -270,10 +282,16 @@ function show(frame, picture, part) {
     $('type').disabled = true;
     $('url').textContent = site;
     mode = next;
-    [$('title').textContent, $('notice').textContent] = tasks[mode];
+    $('title').textContent = tasks[mode][0];
+    resetting = !!frame.resetting;
+    notice();
     $('done').hidden = $('later').hidden = mode === 'page';
     $('back').hidden = mode !== 'page';
     if (mode !== 'check') whole = false;
+  }
+  if (resetting !== !!frame.resetting) {
+    resetting = !!frame.resetting;
+    notice();
   }
   $('zoom').hidden = mode !== 'check' || (!frame.zoomed && !whole);
   $('zoom').textContent = whole ? 'Focus check' : 'Whole page';
@@ -455,7 +473,7 @@ function pan(value) {
   panning = value;
   $('pan').setAttribute('aria-pressed', String(value));
   screen.classList.toggle('pan', value);
-  $('notice').textContent = value ? 'Drag to move the view. Turn Pan off to interact with the page.' : tasks[mode][1];
+  notice();
 }
 function magnify(value, center = false) {
   scale = Math.max(1, Math.min(4, value));

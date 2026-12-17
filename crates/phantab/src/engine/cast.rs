@@ -186,11 +186,30 @@ fn shows_window(f: &CastFrame, window: Option<(f64, f64)>) -> bool {
     ((f.width / f.height) / (w / h) - 1.0).abs() < 0.03
 }
 
-/// What the stream knows of the hand-off's check: whether one is live, and whether it is a passkey's.
-pub(super) fn check_state(r: &Rec) -> (bool, bool) {
+/// What a view is told of the hand-off's check.
+#[allow(clippy::struct_excessive_bools, reason = "what one picture tells the view, one field each")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) struct ViewCheck {
+    /// A check is live.
+    pub checking: bool,
+    /// It is a passkey's.
+    pub passkey: bool,
+    /// The site rejected it and Phantab is setting it up again (SR-102).
+    pub resetting: bool,
+    /// The site rejected it once too often: the view is about to end.
+    pub rejected: bool,
+}
+
+/// What the stream knows of the hand-off's check.
+pub(super) fn check_state(r: &Rec) -> ViewCheck {
     let s = r.lock();
     let live = s.verification.as_ref().filter(|v| v.current().live());
-    (live.is_some(), live.is_some_and(|v| v.kind == super::record::CheckKind::Passkey))
+    ViewCheck {
+        checking: live.is_some(),
+        passkey: live.is_some_and(|v| v.kind == super::record::CheckKind::Passkey),
+        resetting: live.is_some_and(|v| v.current() == super::record::CheckState::Resetting),
+        rejected: live.is_some_and(|v| v.rejected),
+    }
 }
 
 impl Engine {
@@ -310,8 +329,9 @@ impl Engine {
             if !self.view_live(token, remote, &r.id) {
                 return;
             }
-            let (checking, passkey) = check_state(r);
-            if told.is_some_and(|t| t != (checking, passkey)) {
+            let check = check_state(r);
+            let ViewCheck { checking, passkey, .. } = check;
+            if told.is_some_and(|t| t != check) {
                 want_still = true;
             }
             let zoomable = checking && !passkey && !whole;
@@ -343,12 +363,12 @@ impl Engine {
                 if let Ok(frame) =
                     self.setup.serializer.run(viewer_frame(&page, checking, passkey, &args)).await
                     && self.view_live(token, remote, &r.id)
-                    && let Some(c) = self.still_chunk(r, token, remote, frame)
+                    && let Some(c) = self.still_chunk(r, token, remote, check, frame)
                 {
                     permit.send(c);
                 }
                 settled = Some(Instant::now() + STILL_SETTLE);
-                told = Some((checking, passkey));
+                told = Some(check);
                 continue;
             }
             tokio::select! {
@@ -368,11 +388,11 @@ impl Engine {
                         f = newer;
                     }
                     let mut header = cast_header(&f, size, zoom);
-                    self.tell_view(r, token, remote, (checking, passkey), None, &mut header);
+                    self.tell_view(r, token, remote, check, None, &mut header);
                     if let Some(c) = chunk(&header, &f.jpeg) {
                         permit.send(c);
                     }
-                    told = Some((checking, passkey));
+                    told = Some(check);
                 }
                 () = tokio::time::sleep(STILL_AFTER) => {
                     if zoom.is_some() && !still_sent && last_picture.elapsed() >= STILL_AFTER {
@@ -413,14 +433,19 @@ impl Engine {
 
     /// A polled frame's answer as a stream picture: the image out of the JSON, `image` the part of the
     /// viewport it shows (its clip).
-    fn still_chunk(&self, r: &Rec, token: &str, remote: bool, mut frame: Value) -> Option<Bytes> {
+    fn still_chunk(
+        &self,
+        r: &Rec,
+        token: &str,
+        remote: bool,
+        check: ViewCheck,
+        mut frame: Value,
+    ) -> Option<Bytes> {
         let jpeg = frame
             .get("image")
             .and_then(Value::as_str)
             .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())?;
         let clip = frame.get("clip")?.clone();
-        let checking = frame["checking"].as_bool().unwrap_or(false);
-        let passkey = frame["passkey"].as_bool().unwrap_or(false);
         let mut header = json!({
             "kind": "still",
             "image": { "x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"] },
@@ -430,7 +455,7 @@ impl Engine {
         if let Some(m) = frame.as_object_mut() {
             m.remove("image");
         }
-        self.tell_view(r, token, remote, (checking, passkey), Some(&frame["url"]), &mut header);
+        self.tell_view(r, token, remote, check, Some(&frame["url"]), &mut header);
         chunk(&header, &jpeg)
     }
 
@@ -443,7 +468,7 @@ impl Engine {
         r: &Rec,
         token: &str,
         remote: bool,
-        (checking, passkey): (bool, bool),
+        check: ViewCheck,
         captured: Option<&Value>,
         header: &mut Value,
     ) {
@@ -451,11 +476,23 @@ impl Engine {
         let now = json!(super::report_url(&url));
         let same = captured.is_none_or(|c| *c == now);
         header["url"] = captured.cloned().unwrap_or(now);
-        header["checking"] = json!(checking);
-        header["passkey"] = json!(passkey);
+        check_fields(header, check);
         if let Some(note) = self.view_note(r, token, remote, &url, same) {
             header["handoffNote"] = json!(note);
         }
+    }
+}
+
+/// A picture's or frame's check fields: `checking` and `passkey`, and `resetting` and `rejected` only
+/// when set.
+pub(super) fn check_fields(out: &mut Value, check: ViewCheck) {
+    out["checking"] = json!(check.checking);
+    out["passkey"] = json!(check.passkey);
+    if check.resetting {
+        out["resetting"] = json!(true);
+    }
+    if check.rejected {
+        out["rejected"] = json!(true);
     }
 }
 

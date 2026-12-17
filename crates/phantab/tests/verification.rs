@@ -978,22 +978,33 @@ async fn the_phone_view_streams_live_frames() {
         .count();
     assert!(stills <= 2, "{stills} stills while the held check stood still");
 
-    // While the page moves, pictures come at 20 a second or more.
+    // While the page moves, pictures come at 20 a second or more: the middle of five seconds, as a busy
+    // runner can stall for part of one.
     lane.ext
         .eval(
             a_tab,
             "(() => { const d = document.createElement('div'); d.style.cssText = 'width:200px;height:40px';
-              document.body.append(d); let n = 0;
-              const step = () => { d.style.background = `hsl(${n++ % 360} 80% 50%)`; requestAnimationFrame(step); };
+              document.body.append(d); let n = 0; window.painted = 0;
+              const step = () => { d.style.background = `hsl(${n++ % 360} 80% 50%)`; window.painted = n;
+                requestAnimationFrame(step); };
               requestAnimationFrame(step); return true; })()",
         )
         .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let from = Instant::now();
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let to = Instant::now();
+    let mut seconds = Vec::new();
+    for _ in 0..5 {
+        let before = lane.ext.eval(a_tab, "window.painted").await.as_u64().unwrap();
+        let from = Instant::now();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let to = from + Duration::from_secs(1);
+        let sent = live.all().iter().filter(|p| p.at >= from && p.at < to).count();
+        let painted = lane.ext.eval(a_tab, "window.painted").await.as_u64().unwrap() - before;
+        seconds.push((sent, painted));
+    }
     let pictures = live.all();
-    let in_second = pictures.iter().filter(|p| p.at >= from && p.at < to).count();
+    let mut sorted: Vec<usize> = seconds.iter().map(|s| s.0).collect();
+    sorted.sort_unstable();
+    let in_second = sorted[2];
     let casts = pictures.iter().filter(|p| p.header["kind"] == json!("cast")).count();
     assert!(casts > 0, "the stream sends the cast's pictures");
     // Every cast picture shows the whole window, in the shape its header gives.
@@ -1008,8 +1019,14 @@ async fn the_phone_view_streams_live_frames() {
     let last = pictures.iter().rev().find(|p| p.header["kind"] == json!("cast")).unwrap();
     assert_eq!(last.header["image"]["width"].as_f64(), window[0].as_f64(), "{}", last.header);
     assert_eq!(last.header["image"]["height"].as_f64(), window[1].as_f64(), "{}", last.header);
-    assert!(in_second >= 20, "{in_second} pictures in a second while the page moves");
-    assert!(in_second <= 35, "{in_second} pictures in a second: the cast is paced to about 30");
+    assert!(
+        in_second >= 20,
+        "{in_second} pictures in a second while the page moves; (sent, painted): {seconds:?}"
+    );
+    assert!(
+        in_second <= 35,
+        "{in_second} pictures in a second, paced to about 30; (sent, painted): {seconds:?}"
+    );
 
     // The hold done, the check clears and the stream ends with it.
     let rest = Duration::from_millis(1600).saturating_sub(held_from.elapsed());
@@ -1038,7 +1055,7 @@ async fn the_phone_view_streams_live_frames() {
         assert!(ops.iter().any(|o| o == op), "{op} in {ops:?}");
     }
     eprintln!(
-        "live view: press shown after {}ms, {in_second} pictures a second while moving, stream ended {}ms after the check",
+        "live view: press shown after {}ms, {in_second} pictures a second while moving {seconds:?}, stream ended {}ms after the check",
         ms(seen),
         ms(ended.saturating_duration_since(hidden))
     );
@@ -1214,9 +1231,114 @@ async fn a_slider_and_a_widget_clear_through_the_owners_relayed_pointer() {
     lane.finish().await;
 }
 
-/// The site can replace a widget with an error on the same page without the owner touching it.
+/// What the page script reads as the site's rejection (SR-102): a visible retry control in or beside one
+/// of the phrases, in any case and with curly quotes, in the main document. A phrase with no control, a
+/// hidden one, a long page's text, or a widget's own frame is none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_rejected_widget_ends_the_view_without_claiming_success() {
+async fn a_rejection_is_a_phrase_beside_a_retry_control() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, _, tab) = lane.open("a", "/verify/widget").await;
+    let long = "words ".repeat(60);
+    let again = "<p>Couldn't verify your browser <button>Try again</button></p>";
+    let cases = [
+        ("<p>Couldn't verify your browser <button>Try again</button></p>".to_owned(), true),
+        // A short page is the message: the phrase and the control need not share a block.
+        ("<p>We COULD NOT VERIFY you</p><button>Reload</button>".to_owned(), true),
+        ("<div><p>We COULD NOT VERIFY you</p><button>Reload</button></div>".to_owned(), true),
+        ("<div>Verification failed. <a href='#'>Retry</a></div>".to_owned(), true),
+        ("<div>Verification expired <span role=button>Start over</span></div>".to_owned(), true),
+        ("<input type=submit value='Please retry'>".to_owned(), true),
+        ("<div>Something went wrong.<br><input type=button value=OK></div>".to_owned(), true),
+        ("<button>Couldn\u{2019}t verify you, try again</button>".to_owned(), true),
+        ("<p>Something went wrong. Please retry.</p>".to_owned(), false),
+        ("<button style='display:none'>Try again</button>".to_owned(), false),
+        ("<button style='visibility:hidden'>Try again</button>".to_owned(), false),
+        (format!("<div>{long}Couldn't verify<button>Send</button></div>"), false),
+        ("<iframe srcdoc='<button>Try again</button>'></iframe><button>Send</button>".to_owned(), false),
+        ("<h1>Welcome back</h1><button>Continue</button>".to_owned(), false),
+        ("<button>Select your country again</button>".to_owned(), false),
+        // A solved check beside the words of an earlier try is no rejection; an unsolved one's empty field is.
+        (format!("{again}<textarea name=g-recaptcha-response>solved</textarea>"), false),
+        (format!("{again}<input type=hidden name=cf-turnstile-response value=solved>"), false),
+        (format!("{again}<textarea name=h-captcha-response></textarea>"), true),
+        (format!("{again}<div><label><input type=checkbox checked> I am human</label></div>"), false),
+        (format!("{again}<div role=checkbox aria-checked=true>I'm not a robot</div>"), false),
+        (format!("{again}<div><label><input type=checkbox checked> Remember me</label></div>"), true),
+    ];
+    for (body, rejected) in cases {
+        let set = format!("document.body.innerHTML = {}; 0", json!(body));
+        lane.ext.eval(tab, &set).await;
+        let read = lane.ext.eval(tab, &format!("({})()", phantab::page_js::REJECTED)).await;
+        assert_eq!(read, json!(rejected), "{body}");
+    }
+    lane.finish().await;
+}
+
+/// A page that asks before it is left, touched by the owner, is set up again all the same: the reload asks
+/// nothing on the computer, where nobody is (SR-102). A page the owner has sent elsewhere is let go there,
+/// however slow its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reset_asks_nothing_and_cancels_nothing_the_owner_started() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, page, tab) = lane.open("a", "/verify/widget").await;
+    lane.ok("show", json!({ "pageId": page, "verification": true }), "a").await;
+    let token = lane.link_token("a", &page).await;
+    let frame = || lane.relay(&token, "frame", &json!({})).json();
+    let tap = async |element: &str| {
+        let (left, top, width, height) = lane.box_of(tab, element).await;
+        let at = |t: &str| json!({ "type": t, "x": left + width / 2.0, "y": top + height / 2.0 });
+        assert_eq!(lane.relay(&token, "pointer", &at("down")).status, 200);
+        assert_eq!(lane.relay(&token, "pointer", &at("up")).status, 200);
+    };
+    frame();
+
+    // Chrome asks only for a page the owner has touched.
+    let guard = "addEventListener('beforeunload', e => e.preventDefault()); onbeforeunload = () => 'stay'; 0";
+    lane.ext.eval(tab, guard).await;
+    tap("document.getElementById('email')").await;
+    assert_eq!(lane.ext.eval(tab, "navigator.userActivation.hasBeenActive").await, json!(true));
+    lane.ext
+        .eval(tab, r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#)
+        .await;
+    assert!(
+        lane.until(Duration::from_secs(8), async || {
+            let f = frame();
+            f["result"]["checking"] == true
+                && f["result"].get("resetting").is_none()
+                && lane.ext.eval(tab, "!!document.querySelector('iframe')").await == json!(true)
+        })
+        .await,
+        "live again with no one at the computer"
+    );
+    let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+    assert_eq!(snap["verification"]["resets"], 1, "{snap}");
+    assert!(snap.get("dialogs").is_none(), "{snap}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let left = r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button> <a id=other href='/slow?ms=3000&then=/verify/shop'>Use another method</a>""#;
+    let waiting = lane.spawn_call("wait", json!({ "pageId": page, "verification": true }), "a");
+    lane.ext.eval(tab, left).await;
+    assert!(lane.until(Duration::from_secs(3), async || frame()["result"]["resetting"] == true).await);
+    tap("document.getElementById('other')").await;
+    let waited = waiting.await.unwrap().unwrap();
+    assert_eq!(waited["verification"]["state"], "cleared", "{waited}");
+    assert_eq!(waited["verification"]["resets"], 1, "the owner's own step was not reloaded away: {waited}");
+    let at = lane.ext.eval(tab, "location.pathname").await;
+    assert_eq!(at, json!("/slow"), "{waited}");
+    lane.finish().await;
+}
+
+/// The site replaces its widget with an error on the same page, without the owner touching it: Phantab
+/// reloads the page for a fresh check on the same link, 3 times, and the fourth ends the view `rejected`
+/// (SR-102). An error beside a widget still up is no rejection. Phantab sends the page no input.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
+    const REJECT: &str =
+        r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#;
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
     let lane = Lane::start_remote(&chrome).await;
@@ -1225,27 +1347,81 @@ async fn a_rejected_widget_ends_the_view_without_claiming_success() {
     let note = "Complete this check so I can find the invoice.";
     lane.ok("show", json!({ "pageId": page, "verification": true, "handoffNote": note }), "a").await;
     let token = lane.link_token("a", &page).await;
-    let frame = lane.relay(&token, "frame", &json!({})).json();
-    assert_eq!(frame["result"]["checking"], true);
-    assert_eq!(frame["result"]["handoffNote"], note);
+    let frame = || lane.relay(&token, "frame", &json!({})).json();
+    let first = frame();
+    assert_eq!(first["result"]["checking"], true);
+    assert_eq!(first["result"]["handoffNote"], note);
+    assert!(first["result"].get("resetting").is_none(), "{first}");
 
+    // An error beside the widget, its frame still up: the owner's check goes on.
     lane.ext
-        .eval(tab, r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#)
+        .eval(
+            tab,
+            r#"document.body.insertAdjacentHTML('beforeend', "<p>Couldn't verify your browser <button>Try again</button></p>")"#,
+        )
         .await;
-    let waited = lane.ok("wait", json!({ "pageId": page, "verification": true }), "a").await;
-    assert_eq!(waited["verification"]["state"], "cleared");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let still = frame();
+    assert_eq!(still["result"]["checking"], true);
+    assert!(still["result"].get("resetting").is_none(), "{still}");
+
+    let widget_up = async || lane.ext.eval(tab, "!!document.querySelector('iframe')").await == json!(true);
+    let mut back_in = Vec::new();
+    for n in 1..=3 {
+        let rejected = Instant::now();
+        lane.ext.eval(tab, REJECT).await;
+        assert!(
+            lane.until(Duration::from_secs(3), async || frame()["result"]["resetting"] == true).await,
+            "reset {n}: the view is told"
+        );
+        let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+        assert_eq!(snap["verification"]["state"], "resetting", "{snap}");
+        assert_eq!(Lane::token_of(&snap), token, "reset {n} keeps the link");
+        assert!(
+            lane.until(Duration::from_secs(8), async || {
+                let f = frame();
+                f["result"]["checking"] == true && f["result"].get("resetting").is_none() && widget_up().await
+            })
+            .await,
+            "reset {n}: live again"
+        );
+        back_in.push(rejected.elapsed());
+        let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+        assert_eq!(snap["verification"]["resets"], n, "{snap}");
+        // Nobody fails a check in the half second before Phantab's next look at the page sees it: a reloaded
+        // page that shows no check before then reads as passed.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    eprintln!("live again after a rejection in {back_in:?}");
+    assert!(back_in.iter().all(|t| *t < Duration::from_secs(5)), "{back_in:?}");
+
+    let rejected = Instant::now();
+    let waiting = lane.spawn_call("wait", json!({ "pageId": page, "verification": true }), "a");
+    lane.ext.eval(tab, REJECT).await;
+    assert!(
+        lane.until(Duration::from_secs(3), async || frame()["result"]["rejected"] == true).await,
+        "the view is told before it ends"
+    );
+    let waited = waiting.await.unwrap().unwrap();
+    assert_eq!(waited["verification"]["state"], "rejected", "{waited}");
+    assert_eq!(waited["verification"]["resets"], 3, "{waited}");
     assert_eq!(
         waited["verification"]["next"],
-        "The check ended. The site may still have rejected it. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
+        "The site rejected the check 4 times; Phantab set it up again after each of the first 3. The page is yours again. Tell the owner in chat and ask before trying again."
     );
+    assert!(rejected.elapsed() < Duration::from_secs(5), "{:?}", rejected.elapsed());
     assert!(lane.text("a", &page).await.contains("Couldn't verify your browser"));
     let sent = lane.input_sent(tab, began, Instant::now());
-    assert!(sent.is_empty(), "unexpected input after the widget appeared: {sent:?}");
-    assert_eq!(lane.relay(&token, "frame", &json!({})).json()["error"], "This handoff has ended.");
-    let viewer = lane.remote("GET", "/view", &[], b"");
-    assert!(String::from_utf8_lossy(&viewer.body).contains(
-        "This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page."
-    ));
+    assert!(sent.is_empty(), "Phantab sent the page input: {sent:?}");
+    assert_eq!(frame()["error"], "This handoff has ended.");
+    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view", &[], b"").body).into_owned();
+    for line in [
+        "That didn’t go through. Setting it up again…",
+        "The site turned the check down 4 times. Return to chat: your agent will ask you before trying again.",
+        "This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page.",
+    ] {
+        assert!(viewer.contains(line), "{line}");
+    }
     lane.finish().await;
 }
 

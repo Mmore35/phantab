@@ -145,12 +145,16 @@ pub(crate) enum CheckState {
     Checking,
     /// Shown to the owner.
     WithOwner,
+    /// The site rejected the check: Phantab reloads the page for a fresh one, on the same link (SR-102).
+    Resetting,
     Cleared,
     /// The owner chose Not now.
     Declined,
     Expired,
     /// More checks than a real site shows; nothing popped up.
     Suspected,
+    /// The site rejected the check once more after [`MAX_RESETS`](super::verify::MAX_RESETS) resets.
+    Rejected,
 }
 
 impl CheckState {
@@ -158,15 +162,17 @@ impl CheckState {
         match self {
             Self::Checking => "checking",
             Self::WithOwner => "with-owner",
+            Self::Resetting => "resetting",
             Self::Cleared => "cleared",
             Self::Declined => "declined",
             Self::Expired => "expired",
             Self::Suspected => "suspected",
+            Self::Rejected => "rejected",
         }
     }
 
     pub fn live(self) -> bool {
-        matches!(self, Self::Checking | Self::WithOwner)
+        matches!(self, Self::Checking | Self::WithOwner | Self::Resetting)
     }
 }
 
@@ -203,6 +209,18 @@ pub(crate) struct Verification {
     pub declined: bool,
     /// For [`CheckKind::Passkey`]: where it started.
     pub passkey: Option<PasskeyFrom>,
+    /// How often the site rejected the check and Phantab reloaded the page for a fresh one (SR-102).
+    pub resets: u8,
+    /// The site rejected it once more than Phantab resets: the view says so before the link dies.
+    pub rejected: bool,
+    /// It ended after a reset with the page still reading as a rejection: not reported as passed.
+    pub still_rejected: bool,
+    /// The document the last reset's reload is to replace: while the page still shows it, the reload has
+    /// not arrived.
+    pub replacing: Option<String>,
+    /// The document the last reset's reload brought. Only this one may be reset again though Chrome calls
+    /// its history entry `reload`.
+    pub reset_to: Option<String>,
 }
 
 impl Verification {

@@ -2588,7 +2588,480 @@ fn check_on(r: &Rec, origin: &str) {
         owner_done: false,
         declined: false,
         passkey: None,
+        resets: 0,
+        rejected: false,
+        still_rejected: false,
+        replacing: None,
+        reset_to: None,
     });
+}
+
+/// A reset keeps the hand-off live, with its link, and the owner's (SR-102): the view is told, the report
+/// counts it, and a widget that passes after one tells the agent the form is empty again.
+#[tokio::test]
+async fn a_reset_keeps_the_check_live_and_its_report_counts_it() {
+    use super::record::{CheckKind, CheckState};
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, Fields::default()).await;
+    check_on(&r, "https://fixture.invalid");
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.kind = CheckKind::Widget;
+        v.link_token = Some("link".into());
+        v.state.send_replace(CheckState::WithOwner);
+    }
+    assert!(!Engine::set_resetting(&r, 2, true), "another hand-off's reset");
+    assert!(Engine::set_resetting(&r, 1, true));
+    let view = super::cast::check_state(&r);
+    assert!(view.checking && view.resetting && !view.rejected, "{view:?}");
+    let report = e.verification_field(&r).unwrap();
+    assert_eq!(report["state"], "resetting");
+    assert!(report.get("resets").is_none(), "counted at the reload, not before: {report}");
+    assert!(r.lock().verification.as_ref().is_some_and(|v| v.link_token.as_deref() == Some("link")));
+    assert!(Engine::set_resetting(&r, 1, false));
+    assert_eq!(r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+    assert!(!super::cast::check_state(&r).resetting);
+    // Out of a reset only from one: a second call changes nothing.
+    assert!(Engine::set_resetting(&r, 1, false));
+    assert_eq!(r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.resets = 1;
+        v.state.send_replace(CheckState::Cleared);
+    }
+    let report = e.verification_field(&r).unwrap();
+    assert_eq!(report["state"], "cleared");
+    assert_eq!(report["resets"], 1);
+    assert_eq!(
+        report["next"],
+        "The check is gone since Phantab reloaded the page, and so is anything typed on it. Take a fresh snapshot and fill the form again before continuing."
+    );
+    assert!(!Engine::set_resetting(&r, 1, true), "an ended check is not reset");
+
+    // A page that still reads as a rejection after the reload is not called passed.
+    check_on(&r, "https://fixture.invalid");
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.kind = CheckKind::Widget;
+        (v.resets, v.still_rejected) = (1, true);
+        v.state.send_replace(CheckState::Cleared);
+    }
+    let report = e.verification_field(&r).unwrap();
+    assert!(
+        report["next"].as_str().unwrap().starts_with("The check ended. The site may still have"),
+        "{report}"
+    );
+}
+
+/// What a reload of the fake page does.
+#[derive(Clone, Copy, PartialEq)]
+enum Reload {
+    /// It ends at once.
+    Loads,
+    /// It never ends.
+    Hangs,
+    /// It never ends: the page asks "Leave site?" first.
+    Asks,
+    /// Chrome refuses it: the page has just moved on to another, which is no rejection.
+    Refused,
+    /// It is never sent: the page moves on while it is looked at for the last time.
+    Leaves,
+    /// It is not sent yet: the page sets off elsewhere while it is looked at for the last time.
+    SetsOff,
+}
+
+/// What the fake page of a check shows, and how it takes a reload.
+struct CheckPage {
+    check: bool,
+    rejected: bool,
+    /// How Chrome says the page was reached: `form_submit` for a form's answer, `reload` for any page once
+    /// it was reloaded; empty, it does not say.
+    reached: &'static str,
+    /// The addresses, after the page's own, of the entries its `link`s added since.
+    pressed: Vec<&'static str>,
+    reload: Reload,
+    /// Its document is `L<n>`.
+    document: usize,
+    /// Phantab emptied the document, which then shows nothing.
+    emptied: bool,
+}
+
+impl CheckPage {
+    /// Its history, as Chrome answers it: the page, then what its links added.
+    fn history(&self) -> Value {
+        let mut entries = vec![json!({ "id": 1, "url": FIXTURE, "transitionType": self.reached })];
+        for (n, at) in self.pressed.iter().enumerate() {
+            let url = format!("{FIXTURE}{at}");
+            entries.push(json!({ "id": n + 2, "url": url, "transitionType": "link" }));
+        }
+        json!({ "currentIndex": self.pressed.len(), "entries": entries })
+    }
+
+    /// The next document commits.
+    fn commits(&mut self) -> (&'static str, Value) {
+        self.document += 1;
+        self.emptied = false;
+        (
+            "Page.lifecycleEvent",
+            json!({ "frameId": "F", "loaderId": format!("L{}", self.document), "name": "init" }),
+        )
+    }
+}
+
+/// A page whose widget check is with the owner on an open link, then rejected: the site's words, no check.
+struct RejectedCheck {
+    f: Fixture,
+    ext: Ext,
+    r: Arc<Rec>,
+    page: Arc<Mutex<CheckPage>>,
+}
+
+impl RejectedCheck {
+    async fn new(reached: &'static str, reload: Reload) -> Self {
+        let f = fixture_at(
+            Recording::new().with_arm_answer(Some(NativeHandle(7))),
+            Some("https://viewer.invalid".into()),
+        );
+        let ext = Ext::connect(f.engine.bridge()).await;
+        f.engine.require_browser(&usual()).await.unwrap();
+        let opened = f.engine.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+        let r = f.engine.find(opened["pageId"].as_str().unwrap()).unwrap();
+        let page = Arc::new(Mutex::new(CheckPage {
+            check: true,
+            rejected: false,
+            reached,
+            pressed: Vec::new(),
+            reload,
+            document: 1,
+            emptied: false,
+        }));
+        let (fake, out) = (Arc::clone(&page), ext.out.clone());
+        ext.set_handler(move |op, args| {
+            if op != "send" {
+                return None;
+            }
+            let mut p = fake.lock().unwrap();
+            let script = &args["params"]["functionDeclaration"];
+            let send = |(method, params): (&str, Value)| {
+                let _ = out.send(
+                    json!({ "event": "cdp", "tabId": args["tabId"], "method": method, "params": params }),
+                );
+            };
+            match args["method"].as_str()? {
+                "Page.getNavigationHistory" if p.reached.is_empty() => Some(Err("No history.".into())),
+                "Page.getNavigationHistory" => {
+                    // The look before this one's still read the page it left.
+                    p.rejected &= p.document == 1 || p.reload != Reload::Leaves;
+                    Some(Ok(p.history()))
+                }
+                "Page.reload" => {
+                    match p.reload {
+                        Reload::Loads | Reload::SetsOff => {
+                            p.reached = "reload";
+                            send(p.commits());
+                            let loader = format!("L{}", p.document);
+                            send((
+                                "Page.lifecycleEvent",
+                                json!({ "frameId": "F", "loaderId": loader, "name": "DOMContentLoaded" }),
+                            ));
+                        }
+                        Reload::Hangs | Reload::Leaves => {}
+                        Reload::Asks => {
+                            send((
+                                "Page.javascriptDialogOpening",
+                                json!({ "type": "beforeunload", "message": "" }),
+                            ));
+                        }
+                        Reload::Refused => {
+                            p.rejected = false;
+                            send(p.commits());
+                            return Some(Err(
+                                "Reload was discarded because the page already navigated".into()
+                            ));
+                        }
+                    }
+                    Some(Ok(json!({})))
+                }
+                _ if *script == "() => document" => {
+                    if p.reload == Reload::Leaves {
+                        send(p.commits());
+                    } else if p.reload == Reload::SetsOff {
+                        send(("Page.frameStartedLoading", json!({ "frameId": "F" })));
+                    }
+                    Some(Ok(json!({ "result": { "type": "object", "objectId": "judged" } })))
+                }
+                _ if *script == crate::page_js::QUIET_UNLOAD => {
+                    assert_eq!(args["params"]["arguments"][0]["objectId"], "judged");
+                    p.emptied = true;
+                    Some(Ok(json!({ "result": { "type": "boolean", "value": true } })))
+                }
+                _ if *script == crate::page_js::REJECTED => {
+                    let rejected = p.rejected && !p.emptied;
+                    Some(Ok(json!({ "result": { "type": "boolean", "value": rejected } })))
+                }
+                _ if *script == crate::page_js::VERIFY_STATE => {
+                    let human = if p.check && !p.emptied { json!("widget") } else { Value::Null };
+                    let state =
+                        json!({ "humanCheck": human, "usable": 2, "fields": { "total": 0, "empty": 0 } });
+                    Some(Ok(json!({ "result": { "type": "object", "value": state } })))
+                }
+                _ => None,
+            }
+        });
+        let shown = f.engine.show_check(&r).await.unwrap();
+        assert!(shown["verification"]["link"].is_string(), "{shown}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let this = Self { f, ext, r, page };
+        this.event("Page.lifecycleEvent", &json!({ "frameId": "F", "loaderId": "L1", "name": "init" }));
+        this.shows(false, true);
+        this
+    }
+
+    fn shows(&self, check: bool, rejected: bool) {
+        let mut p = self.page.lock().unwrap();
+        (p.check, p.rejected) = (check, rejected);
+    }
+
+    /// How often it was reloaded. Every reload names the document the page then shows.
+    fn reloads(&self) -> usize {
+        let calls = self.ext.calls();
+        let reloads = calls.iter().filter(|(op, a)| op == "send" && a["method"] == "Page.reload");
+        let named = |(n, (_, a)): (usize, &(String, Value))| {
+            assert_eq!(a["params"], json!({ "loaderId": format!("L{}", n + 1) }));
+        };
+        reloads.enumerate().map(named).count()
+    }
+
+    /// How often Phantab emptied its document.
+    fn emptied(&self) -> usize {
+        let script = |a: &Value| a["params"]["functionDeclaration"] == crate::page_js::QUIET_UNLOAD;
+        self.ext.calls().iter().filter(|(op, a)| op == "send" && script(a)).count()
+    }
+
+    fn event(&self, method: &str, params: &Value) {
+        let tab = self.r.lock().tab_id;
+        self.ext.send(json!({ "event": "cdp", "tabId": tab, "method": method, "params": params }));
+    }
+
+    /// Chrome says the main frame started or stopped loading.
+    fn loading(&self, on: bool) {
+        let method = if on { "Page.frameStartedLoading" } else { "Page.frameStoppedLoading" };
+        self.event(method, &json!({ "frameId": "F" }));
+    }
+
+    async fn reaches(&self, state: super::record::CheckState) {
+        let mut rx = self.r.lock().verification.as_ref().unwrap().state.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|s| *s == state)).await.unwrap().unwrap();
+    }
+
+    async fn ends(&self) -> Value {
+        self.f.engine.wait_check(&self.r, Duration::from_secs(30)).await["verification"].clone()
+    }
+}
+
+/// What the report says of a check that is gone with no sign the site took it.
+const MAY_BE_REJECTED: &str = "The check ended. The site may still have rejected it.";
+
+/// A page that reads as a rejection and shows no check after its reload is reloaded once and no more, and
+/// is not called passed (SR-102, T109).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_only_reads_as_rejected_is_reloaded_once() {
+    let c = RejectedCheck::new("link", Reload::Loads).await;
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"], &end["resets"]), (1, &json!("cleared"), &json!(1)), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+}
+
+/// A page that comes back within the 2 seconds, with a check or past it, is not reloaded, and no reset is
+/// counted (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejected_page_that_comes_back_is_not_reloaded() {
+    use super::record::CheckState;
+    let c = RejectedCheck::new("link", Reload::Loads).await;
+    c.reaches(CheckState::Resetting).await;
+    c.shows(true, true);
+    c.reaches(CheckState::WithOwner).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(c.r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+    c.shows(false, false);
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+
+    let c = RejectedCheck::new("link", Reload::Loads).await;
+    c.reaches(CheckState::Resetting).await;
+    c.shows(false, false);
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// Done and Not now hold during a reset: before the reload there is none, a reload that hangs is not waited
+/// for, and Done on a page that still reads as a rejection is not called passed (SR-102).
+#[tokio::test(start_paused = true)]
+async fn the_owners_answer_during_a_reset_ends_it() {
+    use super::record::CheckState;
+    let c = RejectedCheck::new("link", Reload::Loads).await;
+    c.reaches(CheckState::Resetting).await;
+    c.f.engine.owner_done(&c.r).await.unwrap();
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+
+    for done in [true, false] {
+        let c = RejectedCheck::new("link", Reload::Hangs).await;
+        assert!(until_true(Duration::from_secs(5), || c.reloads() == 1).await);
+        let answered = tokio::time::Instant::now();
+        if done {
+            c.f.engine.owner_done(&c.r).await.unwrap();
+        } else {
+            super::Engine::owner_declined(&c.r);
+        }
+        let end = c.ends().await;
+        assert!(answered.elapsed() < Duration::from_secs(3), "{:?}", answered.elapsed());
+        assert_eq!(end["state"], if done { "cleared" } else { "declined" }, "{end}");
+        assert_eq!((c.reloads(), &end["resets"]), (1, &json!(1)), "{end}");
+        if done {
+            assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+        }
+    }
+}
+
+/// The answer to a form is never loaded again, which would send the form again. A page whose history cannot
+/// be read is taken for one, and so is one somebody reloaded: Chrome no longer says what brought it
+/// (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejection_a_form_brought_is_not_reloaded() {
+    for reached in ["form_submit", "reload", ""] {
+        let c = RejectedCheck::new(reached, Reload::Loads).await;
+        let end = c.ends().await;
+        assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{reached:?}: {end}");
+        assert!(end.get("resets").is_none(), "{end}");
+        assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+    }
+}
+
+/// A `#` link pressed on a form's answer adds a `link` entry for the same document, and a reload still sends
+/// the form. One pressed on a page a link brought changes nothing, and neither does a form's answer the
+/// owner has left for another address (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_fragment_does_not_hide_the_form_that_brought_the_page() {
+    for (reached, pressed, reloads) in [
+        ("form_submit", vec!["#"], 0),
+        ("form_submit", vec!["#a", "#b"], 0),
+        ("reload", vec!["#"], 0),
+        ("link", vec!["#"], 1),
+        ("form_submit", vec!["next"], 1),
+    ] {
+        let c = RejectedCheck::new(reached, Reload::Loads).await;
+        c.page.lock().unwrap().pressed.clone_from(&pressed);
+        let end = c.ends().await;
+        let got = (c.reloads(), &end["state"]);
+        assert_eq!(got, (reloads, &json!("cleared")), "{reached} {pressed:?}: {end}");
+    }
+}
+
+/// A page Phantab itself reloaded is reset again, 3 times in all, though Chrome calls it reloaded. One the
+/// owner reloaded after a reset is not: it may be a form's answer by then (SR-102).
+#[tokio::test(start_paused = true)]
+async fn only_phantabs_own_reload_is_reset_again() {
+    use super::record::CheckState;
+    for owners in [false, true] {
+        let c = RejectedCheck::new("link", Reload::Loads).await;
+        let resets = if owners { 1 } else { 3 };
+        for n in 1..=resets {
+            assert!(until_true(Duration::from_secs(5), || c.reloads() == n).await, "reset {n}");
+            c.shows(true, false);
+            c.reaches(CheckState::WithOwner).await;
+            if owners {
+                let (method, params) = c.page.lock().unwrap().commits();
+                c.event(method, &params);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            c.shows(false, true);
+        }
+        let end = c.ends().await;
+        let state = if owners { "cleared" } else { "rejected" };
+        assert_eq!((c.reloads(), &end["state"], &end["resets"]), (resets, &json!(state), &json!(resets)));
+        if owners {
+            assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+        }
+    }
+}
+
+/// A page on its way elsewhere, as after the owner's press on it, is not reloaded, which would cancel
+/// that. One that went nowhere after all is, and so is one that never stops loading, 15 seconds on (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejected_page_on_its_way_elsewhere_is_not_reloaded() {
+    use super::record::CheckState;
+    for (stops, arrives) in [(true, true), (true, false), (false, false)] {
+        let c = RejectedCheck::new("link", Reload::Loads).await;
+        c.reaches(CheckState::Resetting).await;
+        c.loading(true);
+        tokio::time::sleep(Duration::from_secs(if stops { 6 } else { 16 })).await;
+        assert_eq!(c.reloads(), 0);
+        assert_eq!(c.r.lock().verification.as_ref().unwrap().current(), CheckState::Resetting);
+        c.shows(false, !arrives);
+        if stops {
+            c.loading(false);
+        }
+        let end = c.ends().await;
+        assert_eq!((c.reloads(), &end["state"]), (usize::from(!arrives), &json!("cleared")), "{end}");
+    }
+}
+
+/// A page that moves on in the moment before its reload keeps its new document: Chrome refuses the reload,
+/// which is not counted (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_reload_chrome_refused_is_not_counted() {
+    let c = RejectedCheck::new("link", Reload::Refused).await;
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (1, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// A page that moves on while it is looked at for the last time is neither emptied nor reloaded, though the
+/// look still read the rejection (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_moved_on_is_neither_emptied_nor_reloaded() {
+    let c = RejectedCheck::new("link", Reload::Leaves).await;
+    let end = c.ends().await;
+    assert_eq!((c.emptied(), c.reloads(), &end["state"]), (0, 0, &json!("cleared")), "{end}");
+    assert_eq!(c.page.lock().unwrap().document, 2);
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// A page that sets off elsewhere while it is looked at for the last time is given the time to arrive, as
+/// one that set off before (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_sets_off_at_the_last_look_is_left_to_arrive() {
+    let c = RejectedCheck::new("link", Reload::SetsOff).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!((c.emptied(), c.reloads()), (0, 0));
+    c.shows(false, false);
+    c.loading(false);
+    let end = c.ends().await;
+    assert_eq!((c.emptied(), c.reloads(), &end["state"]), (0, 0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// A "Leave site?" the reload raised all the same holds the page, and only someone at the computer can
+/// answer it (SR-60): the hand-off ends at once, not reported as passed, and its window stays up (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_reset_held_by_a_dialog_ends_the_hand_off() {
+    let c = RejectedCheck::new("link", Reload::Asks).await;
+    let began = tokio::time::Instant::now();
+    let end = c.ends().await;
+    assert!(began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
+    assert_eq!((c.reloads(), &end["state"]), (1, &json!("cleared")), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+    let hidden = |(op, a): &(String, Value)| op == "markShown" && a["shown"] == false;
+    assert!(!c.ext.calls().iter().any(hidden), "{:?}", c.ext.calls());
 }
 
 /// A hostile page faking checks cannot keep popping the owner's window up: one pop-up per page in ten
@@ -2685,7 +3158,12 @@ async fn a_disappearing_remote_widget_does_not_confirm_site_acceptance() {
     let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
     let report = |state: Value| {
         ext.set_handler(move |op, args| {
-            (op == "send" && args["params"]["functionDeclaration"] == crate::page_js::VERIFY_STATE)
+            let script = (op == "send").then(|| &args["params"]["functionDeclaration"])?;
+            // No words of a rejection on the page: those would set the check up again (SR-102).
+            if *script == crate::page_js::REJECTED {
+                return Some(Ok(json!({ "result": { "type": "boolean", "value": false } })));
+            }
+            (*script == crate::page_js::VERIFY_STATE)
                 .then(|| Ok(json!({ "result": { "type": "object", "value": state } })))
         });
     };
@@ -4217,6 +4695,8 @@ async fn dashboard_only_defers_another_window_for_the_same_waiting_initiative() 
     f.windows.fail_shows(true);
     assert!(!e.reveal_queued(&queued, 1).await);
     f.windows.fail_shows(false);
+    // A reset keeps the row the owner's, so choosing it, or Live closing, still shows the page (SR-102).
+    assert!(Engine::set_resetting(&queued, 1, true));
     assert!(e.reveal_queued(&queued, 1).await);
     assert_eq!(reveals(), 6);
     let _new = dashboard_session(e, &ext).await;

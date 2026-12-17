@@ -419,6 +419,8 @@ struct Frame {
     /// When this document's `load` came, for [`Page::network_idle`]'s limit.
     loaded: Option<std::time::Instant>,
     started_loading: bool,
+    /// A document is on its way or still loading: Chrome said it started and not yet that it stopped.
+    loading: bool,
     /// The session whose events own this frame: the root, or the OOPIF session it moved to.
     session: Option<SessionId>,
     /// The main world's context (`isDefault`).
@@ -448,6 +450,7 @@ impl Frame {
             lifecycle: HashSet::new(),
             loaded: None,
             started_loading: false,
+            loading: false,
             session,
             context: None,
             context_unique: None,
@@ -638,6 +641,9 @@ impl State {
             // A restored document sends no lifecycle events of its own, and the set may be the one it
             // replaced's: it was loaded when it was stored.
             frame.lifecycle.insert("networkIdle".into());
+            if let Some(loader) = payload.get("loaderId").and_then(Value::as_str) {
+                loader.clone_into(&mut frame.loader_id);
+            }
         }
     }
 
@@ -819,9 +825,13 @@ impl State {
                     _ => self.remove_recursively(&id),
                 }
             }
-            "Page.frameStartedLoading" => self.frame_by_param(params)?.started_loading = true,
+            "Page.frameStartedLoading" => {
+                let f = self.frame_by_param(params)?;
+                (f.started_loading, f.loading) = (true, true);
+            }
             "Page.frameStoppedLoading" => {
                 let f = self.frame_by_param(params)?;
+                f.loading = false;
                 f.lifecycle.insert("DOMContentLoaded".into());
                 f.lifecycle.insert("load".into());
                 f.loaded.get_or_insert_with(std::time::Instant::now);
@@ -1481,6 +1491,23 @@ impl Page {
         let all: Vec<Dialog> = st.dialogs.iter().cloned().collect();
         st.dialogs.retain(|d| d.accepted.is_none());
         all
+    }
+
+    /// Whether a dialog the page opened still stands, which holds the page's script until it is answered.
+    pub fn dialog_open(&self) -> bool {
+        self.inner.state.lock().dialogs.iter().any(|d| d.accepted.is_none())
+    }
+
+    /// Whether the main frame is loading: a navigation was started in it, or its document has not loaded.
+    pub fn loading(&self) -> bool {
+        let st = self.inner.state.lock();
+        st.main.as_ref().and_then(|m| st.frames.get(m)).is_some_and(|f| f.loading)
+    }
+
+    /// The main frame's document, as Chrome names it (its loader; empty before the first is known).
+    pub fn document(&self) -> String {
+        let st = self.inner.state.lock();
+        st.main.as_ref().and_then(|m| st.frames.get(m)).map(|f| f.loader_id.clone()).unwrap_or_default()
     }
 
     /// The main frame's URL (empty before the first navigation is known).
@@ -2262,9 +2289,20 @@ impl Page {
 
     /// Loads the page anew (`Page.reload`) and waits for its new document, as [`Page::goto`] does.
     pub async fn reload(&self, timeout: Duration) -> Result<(), CdpError> {
+        self.reload_with(json!({}), timeout).await
+    }
+
+    /// [`Page::reload`], but only while the page still shows `document` ([`Page::document`]): Chrome
+    /// refuses it once the page has moved on to another. An empty `document` is any.
+    pub async fn reload_document(&self, document: &str, timeout: Duration) -> Result<(), CdpError> {
+        let params = if document.is_empty() { json!({}) } else { json!({ "loaderId": document }) };
+        self.reload_with(params, timeout).await
+    }
+
+    async fn reload_with(&self, params: Value, timeout: Duration) -> Result<(), CdpError> {
         let session = self.main_session()?;
         let limit = self.inner.navigate_limit(timeout);
-        let sent = self.inner.send_within(session.as_ref(), "Page.reload", json!({}), limit);
+        let sent = self.inner.send_within(session.as_ref(), "Page.reload", params, limit);
         self.navigated_by(sent, timeout).await
     }
 

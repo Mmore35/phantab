@@ -1349,10 +1349,11 @@ impl Engine {
         let id = self.viewer_page(token, remote);
         let r = id.and_then(|id| self.find(&id)).filter(|r| r.lock().paused).ok_or_else(ended)?;
         let page: Page = r.page();
-        let (checking, passkey) = super::cast::check_state(&r);
+        let check = super::cast::check_state(&r);
         match action {
             Some("frame") => {
-                let mut frame = viewer_frame(&page, checking, passkey, args).await?;
+                let mut frame = viewer_frame(&page, check.checking, check.passkey, args).await?;
+                super::cast::check_fields(&mut frame, check);
                 // A check can end during capture. Never borrow a note from its successor.
                 let url = page.url();
                 let same = frame["url"] == super::report_url(&url);
