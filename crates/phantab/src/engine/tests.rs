@@ -3959,3 +3959,98 @@ async fn wake_on_is_refused_where_nothing_could_watch() {
     assert!(got.contains("phantab update"), "{got}");
     assert!(f.engine.wake_on_refusal(&r, &json!({})).unwrap().is_none(), "no wakeOn, no version asked");
 }
+
+async fn dashboard_session(e: &Engine, ext: &Ext) -> String {
+    assert_eq!(e.open_dashboard().await.unwrap(), json!({"opened":true}));
+    let (_, args) = ext.calls().into_iter().rev().find(|(op, _)| op == "createTab").unwrap();
+    let url = args["url"].as_str().unwrap();
+    let (_, key) = url.split_once("/view/live#").unwrap();
+    assert_eq!(key.len(), 48);
+    assert!(!e.viewer_known(key, false));
+    assert!(e.dashboard(key, "list", "").await.is_err());
+    let value = e.dashboard(key, "start", "").await.unwrap();
+    assert!(e.dashboard(key, "start", "").await.is_err());
+    let session = value["session"].as_str().unwrap();
+    assert_ne!(session, key);
+    assert!(!e.viewer_known(session, false) && !e.viewer_known(session, true));
+    assert!(e.dashboard(session, "click", "").await.is_err());
+    session.to_owned()
+}
+
+#[tokio::test]
+async fn dashboard_shows_each_wait_once_and_focus_cannot_retarget_a_replacement() {
+    use super::record::CheckState;
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let first = rec(e, "secret-client", "https://air.test/trip?id=hidden", hidden(41)).await;
+    let other = rec(e, "secret-client", "https://bank.test/pay#secret", hidden(42)).await;
+    let working = rec(e, "secret-client", "https://hotel.test/", hidden(43)).await;
+    let untouched = working.lock().touched;
+    let personal = rec(e, "personal", "https://private.test/", hidden(44)).await;
+    personal.lock().owned = false;
+    let idle = rec(e, "idle", "https://old.test/", hidden(45)).await;
+    idle.lock().dashboard_activity = Some(tokio::time::Instant::now() - Duration::from_secs(120));
+    for page in [&first, &other, &personal] {
+        check_on(page, "https://fixture.invalid");
+        page.lock().paused = true;
+    }
+    let before = ext.calls().len();
+    let grace = e.dashboard(&key, "list", "").await.unwrap();
+    assert_eq!(grace["waiting"], json!([]));
+    assert_eq!(grace["active"].as_array().unwrap().len(), 1);
+    assert_eq!(grace["active"][0]["site"], "https://hotel.test");
+    for page in [&first, &other, &personal] {
+        let mut s = page.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.shown = true;
+        v.state.send_replace(CheckState::WithOwner);
+    }
+    e.begin(&first, super::record::CheckKind::Wall, true);
+    let list = e.dashboard(&key, "list", "").await.unwrap();
+    assert_eq!(list["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(list["waiting"][0]["agent"], list["waiting"][1]["agent"]);
+    assert_ne!(list["waiting"][0]["id"], list["waiting"][1]["id"]);
+    for private in ["secret", "hidden", "private.test", "old.test"] {
+        assert!(!list.to_string().contains(private));
+    }
+    assert_eq!(ext.calls().len(), before);
+    assert_eq!(working.lock().touched, untouched);
+    assert!(e.get(&working.id, "secret-client", true).is_ok());
+    let id = list["waiting"][0]["id"].as_str().unwrap();
+    assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "opened");
+    assert_eq!(ext.calls().last().unwrap(), &("focus".into(), json!({"tabId":41})));
+    assert!(first.lock().paused);
+    first.lock().verification.as_mut().unwrap().id += 1;
+    assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "ended");
+    assert_eq!(ext.calls().len(), before + 1);
+    let next = dashboard_session(e, &ext).await;
+    assert!(e.dashboard(&key, "list", "").await.is_err());
+    assert!(e.dashboard(&next, "list", "").await.is_ok());
+}
+
+#[tokio::test]
+async fn dashboard_handoff_is_the_same_on_repeat_and_gone_after_return() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let r = rec(
+        e,
+        "a",
+        "https://travel.test/private",
+        Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() },
+    )
+    .await;
+    let show = json!({"pageId": r.id,"handoffNote":"Confirm the dates"});
+    e.show("a", &show).await.unwrap();
+    let tasks = e.dashboard(&key, "list", "").await.unwrap();
+    let id = tasks["waiting"][0]["id"].as_str().unwrap();
+    assert_eq!(tasks["waiting"][0]["note"], "Confirm the dates");
+    e.show("a", &show).await.unwrap();
+    let again = e.dashboard(&key, "list", "").await.unwrap();
+    assert_eq!(again["waiting"].as_array().unwrap().len(), 1);
+    assert_eq!(again["waiting"][0]["id"], id);
+    e.hand_back(&r, false).await.unwrap();
+    assert_eq!(e.dashboard(&key, "list", "").await.unwrap()["waiting"], json!([]));
+    assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "ended");
+}

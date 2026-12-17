@@ -59,6 +59,7 @@ pub(crate) struct RecState {
     pub mode: String,
     pub paused: bool,
     pub touched: Instant,
+    pub dashboard_activity: Option<Instant>,
     pub detaches: u64,
     pub tab_id: Option<TabId>,
     pub window_id: Option<Value>,
@@ -81,6 +82,9 @@ pub(crate) struct RecState {
     /// Calls in flight on the page (`r.calls`): sending `true` aborts one.
     pub calls: HashMap<u64, watch::Sender<bool>>,
     pub next_call: u64,
+    /// Identifies a successful ordinary reveal until handback, independently of check ids.
+    pub reveal: Option<(u64, Instant)>,
+    pub task_note: Option<super::ops::HandoffNote>,
     pub closed: bool,
     pub sign_in: Option<Phase>,
     /// What an unconfirmed sign-in left for the re-blank: digests, never a value.
@@ -258,6 +262,7 @@ impl Rec {
                 mode: f.mode,
                 paused: false,
                 touched: Instant::now(),
+                dashboard_activity: Some(Instant::now()),
                 detaches: 0,
                 tab_id: f.tab_id,
                 window_id: f.window_id,
@@ -274,6 +279,8 @@ impl Rec {
                 recoveries: Vec::new(),
                 calls: HashMap::new(),
                 next_call: 0,
+                reveal: None,
+                task_note: None,
                 closed: false,
                 sign_in: None,
                 sign_in_leftover: None,

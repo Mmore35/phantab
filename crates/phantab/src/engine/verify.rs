@@ -639,6 +639,8 @@ impl Engine {
         let token = {
             let mut s = r.lock();
             s.paused = false;
+            s.reveal = None;
+            s.task_note = None;
             s.handback = false;
             s.viewer_token.take()
         };
@@ -654,6 +656,8 @@ impl Engine {
             let Some(v) = s.verification.take() else { return };
             if !v.prior_paused && v.current().live() {
                 s.paused = false;
+                s.reveal = None;
+                s.task_note = None;
                 s.handback = false;
             }
             v.state.send_replace(CheckState::Declined);

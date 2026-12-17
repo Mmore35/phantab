@@ -279,6 +279,18 @@ usually no picture at all: phantab detaches from the tab while you have it (belo
 yourself, `browser_show` with `release: true` gives you the tab for good: it stays open as your
 ordinary tab and leaves the agent's list.
 
+**Everything waiting for you.** Run `phantab watch` on the computer running Phantab to open
+**Phantab Live** in Chrome. **Needs you** lists human checks, passkeys and handoffs on agent-created
+pages, oldest first. Open one to bring its Chrome window or isolated viewer forward. Finish there
+and return here for the next one. Repeated requests for the same open check share one row.
+The short agent label groups requests from the same client during this service run.
+
+**Recently active** lists sites used in the last 90 seconds. The dashboard reads cached state every
+two seconds while visible and stops when hidden. It takes no pictures. Personal tabs, paths and
+query strings are left out. Shared pages show the site at handoff. Check the address in Chrome
+before acting. The dashboard stays local even when remote checks are enabled. Opening another
+one replaces the previous session. Run `phantab watch` again after a reload, restart or eight hours.
+
 **Using the live view.** When Phantab shows a page through its viewer, the page moves as it does in
 Chrome, about 30 pictures a second, and the header names the site.
 Click or tap a field, then type directly or use the text box and **Type**. The eye button masks

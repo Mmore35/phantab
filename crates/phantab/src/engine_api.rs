@@ -479,6 +479,15 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     async fn ready(&self, _method: EngineMethod, _args: &Value) -> EngineResult<()> {
         Ok(())
     }
+    /// Open the local dashboard in Chrome. No link or key is returned to the caller.
+    async fn open_dashboard(&self) -> EngineResult {
+        Err(EngineError("Phantab Live is unavailable.".into()))
+    }
+    /// Local only. A launch key can be exchanged once. A session can list requests and
+    /// focus an existing owner window. Neither is a viewer key.
+    async fn dashboard(&self, _key: &str, _action: &str, _request: &str) -> EngineResult {
+        Err(EngineError("Phantab Live is unavailable.".into()))
+    }
     /// A live-view call. `remote` says which listener it came in on; each takes only its own tokens.
     async fn viewer(&self, token: &str, action: Option<&str>, args: Value, remote: bool) -> EngineResult;
     /// Whether `token` is a live hand-off's viewer key on the listener `remote` names, compared in

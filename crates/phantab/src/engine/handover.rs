@@ -439,6 +439,8 @@ impl Engine {
             let mut st = r.lock();
             st.shown_once = s.shown_once;
             st.orphaned = s.orphaned;
+            // Restoring a record isn't new browser work.
+            st.dashboard_activity = None;
         }
         self.st().records.push(Arc::clone(&r));
         self.watch(&r, &page, 0);
@@ -476,6 +478,8 @@ impl Engine {
             st.orphaned = s.orphaned;
             st.paused = true;
             st.handed = true;
+            // Rebuild the waiting row from the hold. No task note or key crosses a restart.
+            st.reveal = Some((0, tokio::time::Instant::now()));
             st.handback = held.handback;
             st.detached = Some(Detached {
                 message: super::recover::HANDED_BACK.to_owned(),

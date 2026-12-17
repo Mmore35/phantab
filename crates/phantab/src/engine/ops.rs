@@ -103,6 +103,14 @@ pub(crate) struct HandoffNote {
 }
 
 impl HandoffNote {
+    pub(super) fn current<'a>(slot: &'a mut Option<Self>, url: &str) -> Option<&'a str> {
+        let note = slot.as_ref()?;
+        if website_origin(url).as_ref() != Some(&note.origin) {
+            *slot = None;
+        }
+        slot.as_ref().map(|n| n.text.as_str())
+    }
+
     pub(super) fn from_args(args: &Value, page: &Page) -> EngineResult<Option<Self>> {
         let Some(value) = arg(args, "handoffNote") else { return Ok(None) };
         let invalid =
@@ -122,11 +130,7 @@ impl HandoffNote {
 
 impl super::Viewer {
     pub(super) fn note_for(&mut self, url: &str) -> Option<&str> {
-        let note = self.note.as_ref()?;
-        if website_origin(url).as_ref() != Some(&note.origin) {
-            self.note = None;
-        }
-        self.note.as_ref().map(|n| n.text.as_str())
+        HandoffNote::current(&mut self.note, url)
     }
 }
 
@@ -288,6 +292,7 @@ impl Engine {
             ));
         }
         s.touched = Instant::now();
+        s.dashboard_activity = Some(s.touched);
         drop(s);
         Ok(r)
     }
@@ -859,6 +864,13 @@ impl Engine {
         // A verification link can already be open when the agent explains the task.
         // Keep the first explanation stable. A detached, ordinary tab gets no injected UI.
         if let Some(note) = note {
+            // A shared window has no local viewer on which to keep its task.
+            {
+                let mut s = r.lock();
+                if s.paused && s.viewer_token.is_none() && s.task_note.is_none() {
+                    s.task_note = Some(note.clone());
+                }
+            }
             for viewer in &mut self.st().viewers {
                 if viewer.page == r.id && viewer.note.is_none() {
                     viewer.note = Some(note.clone());
@@ -920,6 +932,11 @@ impl Engine {
             Ok(v) => {
                 // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
                 self.hand_to_owner(r).await;
+                if !again {
+                    let mut s = r.lock();
+                    s.next_call += 1;
+                    s.reveal = Some((s.next_call, Instant::now()));
+                }
                 let mut out = Self::handoff_now(r, v);
                 if let (Some(wake), Value::Object(_)) = (wake, &out) {
                     let field = self.arm_wake(r, wake).await;
@@ -1136,6 +1153,8 @@ impl Engine {
         let (token, tab, detached, handed, page, viewer_tab) = {
             let mut s = r.lock();
             s.paused = false;
+            s.reveal = None;
+            s.task_note = None;
             s.handback = false;
             let handed = std::mem::take(&mut s.handed);
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };

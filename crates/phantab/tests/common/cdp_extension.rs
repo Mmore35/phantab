@@ -48,6 +48,7 @@ struct State {
     agent_windows: HashMap<i64, bool>,
     /// Every `createTab` URL, in order (the viewer's URL carries its token).
     created_tabs: Vec<String>,
+    last_created_tab: Option<i64>,
     /// The tab of every `createWindow`, in order.
     window_tabs: Vec<i64>,
     /// Every op the service sent, in order.
@@ -312,6 +313,10 @@ impl CdpExtension {
         for t in self.tasks.drain(..) {
             t.abort();
         }
+    }
+
+    pub fn last_created_tab(&self) -> i64 {
+        lock(&self.state).last_created_tab.expect("a tab was created")
     }
 
     pub fn created_tabs(&self) -> Vec<String> {
@@ -823,7 +828,9 @@ impl Ext {
             "createTab" => {
                 let url = a["url"].as_str().unwrap_or("about:blank").to_owned();
                 lock(&self.state).created_tabs.push(url.clone());
-                self.create(&url, None).await
+                let tab = self.create(&url, None).await?;
+                lock(&self.state).last_created_tab = tab["tabId"].as_i64();
+                Ok(tab)
             }
             "tabs" => {
                 let all = self.cdp(None, "Target.getTargets", json!({})).await?;

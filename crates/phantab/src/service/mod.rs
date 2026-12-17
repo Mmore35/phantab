@@ -290,6 +290,7 @@ impl ServiceLock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Method {
     Status,
+    Watch,
     Release,
     Disconnect,
     Heartbeat,
@@ -310,6 +311,7 @@ impl Method {
     fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "status" => Self::Status,
+            "watch" => Self::Watch,
             "release" => Self::Release,
             "disconnect" => Self::Disconnect,
             "heartbeat" => Self::Heartbeat,
@@ -328,7 +330,7 @@ impl Method {
     /// check's or a hand-off watch's state, for up to a minute. The engine's methods: [`EngineMethod::turn`].
     fn turn(self, args: &Value, client: &str) -> Option<Turn> {
         match self {
-            Self::Status | Self::Heartbeat | Self::CheckWait => None,
+            Self::Status | Self::Heartbeat | Self::CheckWait | Self::Watch => None,
             Self::Disconnect => Some(Turn::shared(client)),
             // A restart ends the browser every page runs in: nothing else may run meanwhile.
             Self::Release | Self::Shutdown | Self::Handover | Self::RestartQuiet => Some(Turn::Exclusive),
@@ -443,6 +445,8 @@ impl Service {
             let work = async move {
                 match method {
                     Method::Status => Ok(svc.status()),
+                    Method::Watch if client == "operator" => svc.engine.open_dashboard().await,
+                    Method::Watch => Err(EngineError("Run phantab watch locally.".into())),
                     // The reply names this service's build, so an agent process learns which build the
                     // service runs with no call of its own (ARCHITECTURE § Pieces). A service before
                     // 0.6.17 answers `{ok}` alone, which names no build.
@@ -739,6 +743,7 @@ mod tests {
             "sign_up",
             "save_authenticator",
             "check_wait",
+            "watch",
         ];
         for m in at_once {
             assert_eq!(turn(m), None, "{m}");

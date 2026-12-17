@@ -752,6 +752,12 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
         "{status}"
     );
 
+    // The remote listener cannot serve or query the local request list, even to the owner.
+    assert_eq!(lane.remote("GET", "/view/live", &[], b"").status, 404);
+    for route in ["/view/live/start", "/view/live/list", "/view/live/focus"] {
+        assert_eq!(lane.remote("POST", route, &[], b"").status, 404);
+    }
+
     // The page itself, through the owner's route.
     let page = lane.remote("GET", "/view", &[], b"");
     assert_eq!(page.status, 200);
