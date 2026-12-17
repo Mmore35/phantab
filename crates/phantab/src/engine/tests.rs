@@ -4224,3 +4224,77 @@ async fn dashboard_only_defers_another_window_for_the_same_waiting_initiative() 
     assert_eq!(reveals(), 7);
     assert!(first.lock().paused && retry.lock().paused);
 }
+
+#[tokio::test]
+async fn dashboard_caps_live_tiles_and_revokes_them_on_a_new_session() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let session = dashboard_session(e, &ext).await;
+    let first = rec(e, "a", FIXTURE, hidden(51)).await;
+    for tab in 52..56 {
+        rec(e, "b", FIXTURE, hidden(tab)).await;
+    }
+    let list = e.dashboard(&session, "list", "").await.unwrap();
+    let ids: Vec<_> =
+        list["active"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 5);
+    let mut streams = Vec::new();
+    for id in &ids[..4] {
+        streams.push(e.preview(&session, id, false).await.unwrap());
+    }
+    assert!(e.preview(&session, ids[4], false).await.is_err());
+    e.add_echo(&first, Arc::new(crate::signin::echo_for_test("example-private-value", None)));
+    assert!(tokio::time::timeout(Duration::from_secs(2), streams[0].recv()).await.unwrap().is_none());
+    assert!(e.preview(&session, ids[0], false).await.is_err());
+    assert_eq!(e.dashboard(&session, "take", ids[0]).await.unwrap()["state"], "ended");
+    let next = dashboard_session(e, &ext).await;
+    assert!(e.dashboard(&session, "take", ids[1]).await.is_err());
+    for stream in &mut streams[1..] {
+        assert!(tokio::time::timeout(Duration::from_secs(2), stream.recv()).await.unwrap().is_none());
+    }
+    assert!(e.preview(&session, ids[4], true).await.is_err());
+    assert!(e.preview(&next, ids[4], true).await.is_ok());
+}
+
+#[tokio::test]
+async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
+    let (f, ext) = connected(Recording::new().with_window("agent", NativeHandle(1))).await;
+    let e = &f.engine;
+    let session = dashboard_session(e, &ext).await;
+    let page = rec(e, "a", FIXTURE, hidden(12)).await;
+    let other = rec(e, "b", FIXTURE, hidden(13)).await;
+    let personal = rec(e, "a", FIXTURE, hidden(14)).await;
+    personal.lock().owned = false;
+    let secret = rec(e, "a", FIXTURE, hidden(15)).await;
+    secret.lock().sign_in = Some(crate::signin::Phase::Running);
+    let idle = rec(e, "a", FIXTURE, hidden(16)).await;
+    idle.lock().dashboard_activity = None;
+    let list = e.dashboard(&session, "list", "").await.unwrap();
+    let active = list["active"].as_array().unwrap();
+    assert_eq!(active.len(), 2);
+    let first = active[0]["id"].as_str().unwrap();
+    let second = active[1]["id"].as_str().unwrap();
+    assert_ne!(first, second);
+    assert!(!e.viewer_known(first, false) && !e.viewer_known(&session, false));
+    assert!(e.preview("wrong", first, false).await.is_err());
+    assert!(e.preview(&session, &personal.id, false).await.is_err());
+    let mut stream = e.preview(&session, first, false).await.unwrap();
+    assert!(e.preview(&session, first, false).await.is_err());
+    assert!(e.preview(&session, second, true).await.is_err());
+    assert!(ext.calls().iter().any(|(op, a)| op == "liveCast" && a["maxWidth"] == 384));
+    assert!(!page.lock().paused && !other.lock().paused);
+    page.lock().sign_in_blanking = true;
+    assert!(tokio::time::timeout(Duration::from_secs(2), stream.recv()).await.unwrap().is_none());
+    assert_eq!(e.dashboard(&session, "take", first).await.unwrap()["state"], "ended");
+    page.lock().sign_in_blanking = false;
+    page.lock().generation += 1;
+    assert_eq!(e.dashboard(&session, "take", first).await.unwrap()["state"], "ended");
+    let _preview = e.preview(&session, second, true).await.unwrap();
+    assert!(ext.calls().iter().any(|(op, a)| op == "liveCast" && a["maxWidth"] == 1280));
+    assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "opened");
+    assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "ended");
+    assert!(other.lock().paused);
+    assert!(e.get(&other.id, "b", true).is_err());
+    assert!(e.get(&page.id, "a", true).is_ok());
+    assert!(e.preview(&session, second, false).await.is_err());
+}

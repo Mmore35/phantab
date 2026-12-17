@@ -729,7 +729,8 @@ async fn dashboard_opens_an_existing_isolated_request_and_keeps_its_key_private(
     let focuses = || lane.ext.ops().iter().filter(|op| *op == "focus").count();
     let before = focuses();
     let open = "document.querySelector('article button').click()";
-    let ready = "document.querySelector('dialog').open && document.querySelector('iframe')?.contentDocument?.querySelector('#status')?.textContent === 'Live'";
+    // The dashboard also has a separate read-only watch dialog.
+    let ready = "document.querySelector('#panel').open && document.querySelector('iframe')?.contentDocument?.querySelector('#status')?.textContent === 'Live'";
     lane.ext.eval(tab, open).await;
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
     assert_eq!(focuses(), before);
@@ -758,7 +759,7 @@ async fn dashboard_opens_an_existing_isolated_request_and_keeps_its_key_private(
     lane.ext
         .eval(tab, "document.querySelector('iframe').contentDocument.querySelector('#back').click()")
         .await;
-    let returned = "!document.querySelector('dialog').open && document.querySelectorAll('article').length === 0 && document.querySelector('#message').textContent.includes('returned')";
+    let returned = "!document.querySelector('dialog[open]') && document.querySelectorAll('article').length === 0 && document.querySelector('#message').textContent.includes('returned')";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, returned).await == true).await);
     lane.ok("resume", json!({"pageId":page}), "a").await;
     lane.ok("close", json!({"pageId":page}), "a").await;

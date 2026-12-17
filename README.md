@@ -298,10 +298,19 @@ refreshing for eight seconds, Phantab shows the waiting page in Chrome. No answe
 Missing or unusable IDs keep separate rows. Passkeys and ordinary handoffs stay separate.
 The ID stays in memory and is discarded on service restart.
 
-**Recently active** lists sites used in the last 90 seconds. The dashboard reads cached state every
-two seconds while visible and stops when hidden. Only the isolated viewer you choose
-requests pictures. The list leaves out personal tabs, paths and query strings. Shared pages show the site at handoff. Check the address in Chrome
-before acting. The dashboard stays local even when remote checks are enabled. Opening another
+**Working now** shows one card per agent with eligible activity in the last 90 seconds.
+Choose a page from the card when the agent has several. Open a preview to watch at full size.
+A green pointer briefly shows the agent's last mouse action. **Take control** pauses the
+agent on that page and opens the usual handoff. Watching alone leaves the agent working.
+
+Live previews use the extension's stream for hidden shared workspace tabs. For visible or
+isolated pages, choose **Take control** to see the page. Up to four visible cards stream at
+once. Opening one full size stops the others. Collapse **Working now** to stop previews.
+Hiding Live stops the streams and the two-second list refresh. There is no recording.
+Personal tabs and active Phantab sign-ins are excluded. Previews can still show private
+page content. Check the address in Chrome before acting.
+
+The dashboard stays local even when remote checks are enabled. Opening another
 one replaces the previous session. Run `phantab watch` again after a reload, restart or eight hours.
 
 **Using the live view.** When Phantab shows a page through its viewer, the page moves as it does in

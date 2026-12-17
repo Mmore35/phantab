@@ -844,12 +844,14 @@ impl Bridge {
 
     /// Ends the live cast `id` of `tab` here, if it is still the tab's: its pictures are dropped again,
     /// and every [`CastSink`] of it sees the end.
-    pub fn end_cast(&self, profile: &str, tab: TabId, id: u64) {
+    pub fn end_cast(&self, profile: &str, tab: TabId, id: u64) -> bool {
         let mut casts = lock(&self.casts);
         let key = (Arc::from(profile), tab);
         if casts.get(&key).is_some_and(|(cast, _)| *cast == id) {
             casts.remove(&key);
+            return true;
         }
+        false
     }
 
     /// A live-cast tab's frame. Only parsed when a view watches the tab.

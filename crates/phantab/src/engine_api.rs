@@ -506,6 +506,15 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
         Err(EngineError("This view cannot stream; poll frame instead.".to_owned()))
     }
+    /// A read-only local feed. Its key never authorizes viewer actions.
+    async fn preview(
+        &self,
+        _key: &str,
+        _request: &str,
+        _expanded: bool,
+    ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
+        Err(EngineError("Preview unavailable.".into()))
+    }
     /// `check_wait {watch, kind}`: until the verification hand-off with this wake token ends, or with
     /// `handoff` the hand-off watch with it, or a minute. Answers `{kind, state, pageId}`, or
     /// `{state: "gone"}` for a token it does not know. Clientless and unqueued; the token reads its
