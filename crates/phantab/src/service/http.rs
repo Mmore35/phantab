@@ -1,18 +1,22 @@
 //! The service's HTTP surface: `/health`, `/view`, `/viewer`, `/rpc` and the `/bridge` upgrade; and the
 //! remote view's listener, which answers only `/view` and `/viewer`.
 
+use std::convert::Infallible;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt as _, Full, Limited};
-use hyper::body::Incoming;
+use http_body_util::{BodyExt as _, Limited};
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderValue};
 use hyper::http::request::Parts;
 use hyper::{Method as HttpMethod, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::{Map, Value, json};
+use tokio::sync::mpsc;
 
 use super::{Method, RemoteState, Service};
 use crate::paths::{BRIDGE_UPGRADE, SERVICE_NAME, SERVICE_PROTOCOL};
@@ -31,7 +35,48 @@ pub(super) const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a rejected request's unread body may take to arrive before the connection closes anyway.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-type Res = Response<Full<Bytes>>;
+type Res = Response<Out>;
+
+/// A response's body: whole, or (THREAT-MODEL SR-101) the live view's pictures as the engine sends them,
+/// until it stops.
+#[derive(Debug)]
+pub(super) enum Out {
+    Whole(Option<Bytes>),
+    Pictures(mpsc::Receiver<Bytes>),
+}
+
+impl Out {
+    fn whole(data: impl Into<Bytes>) -> Self {
+        Self::Whole(Some(data.into()))
+    }
+}
+
+impl Body for Out {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        match self.get_mut() {
+            Self::Whole(data) => Poll::Ready(data.take().map(|d| Ok(Frame::data(d)))),
+            Self::Pictures(rx) => rx.poll_recv(cx).map(|d| d.map(|d| Ok(Frame::data(d)))),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        matches!(self, Self::Whole(None))
+    }
+
+    /// A whole body's exact length, which hyper sends as its Content-Length; pictures go chunked.
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Whole(data) => SizeHint::with_exact(data.as_ref().map_or(0, |d| d.len() as u64)),
+            Self::Pictures(_) => SizeHint::default(),
+        }
+    }
+}
 
 /// `authed` is this connection's flag: set once a request on it carries the token, which lets the
 /// connection wait longer for its next request (`super::KEPT_IDLE`, THREAT-MODEL R14).
@@ -53,7 +98,7 @@ pub(super) async fn handle(svc: Arc<Service>, req: Request<Incoming>, authed: &A
 }
 
 fn finish(status: StatusCode, value: &Value) -> Res {
-    let mut res = Response::new(Full::new(Bytes::from(serde_json::to_vec(value).unwrap_or_default())));
+    let mut res = Response::new(Out::whole(serde_json::to_vec(value).unwrap_or_default()));
     *res.status_mut() = status;
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     res
@@ -105,7 +150,7 @@ async fn upgrade(svc: &Arc<Service>, mut req: Request<Incoming>) -> Res {
         && !svc.stopping.load(Ordering::SeqCst);
     if !allowed {
         drain(req.into_body()).await;
-        let mut res = Response::new(Full::new(Bytes::new()));
+        let mut res = Response::new(Out::whole(Bytes::new()));
         *res.status_mut() = StatusCode::FORBIDDEN;
         res.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
         res.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
@@ -117,7 +162,7 @@ async fn upgrade(svc: &Arc<Service>, mut req: Request<Incoming>) -> Res {
             bridge.accept(TokioIo::new(upgraded));
         }
     });
-    let mut res = Response::new(Full::new(Bytes::new()));
+    let mut res = Response::new(Out::whole(Bytes::new()));
     *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
     res.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
     res.headers_mut().insert(header::UPGRADE, HeaderValue::from_static(BRIDGE_UPGRADE));
@@ -219,7 +264,7 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
 }
 
 fn viewer_page() -> Res {
-    let mut res = Response::new(Full::new(Bytes::from_static(VIEWER)));
+    let mut res = Response::new(Out::whole(Bytes::from_static(VIEWER)));
     res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(VIEWER_CSP));
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     res
@@ -238,9 +283,21 @@ async fn viewer_post(svc: &Arc<Service>, h: &HeaderMap, body: &mut Option<Incomi
     }
     let Some(b) = body.take() else { return error(StatusCode::BAD_REQUEST, "Request body missing") };
     match viewer(svc, key, b, remote).await {
-        Ok(result) => finish(StatusCode::OK, &json!({ "result": result })),
+        Ok(Viewed::Answer(result)) => finish(StatusCode::OK, &json!({ "result": result })),
+        Ok(Viewed::Pictures(rx)) => {
+            let mut res = Response::new(Out::Pictures(rx));
+            res.headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+            res
+        }
         Err(e) => error(viewer_status(&e), &e),
     }
+}
+
+/// A viewer call's answer: JSON, or the `stream` action's pictures.
+enum Viewed {
+    Answer(Value),
+    Pictures(mpsc::Receiver<Bytes>),
 }
 
 /// The remote view's listener (THREAT-MODEL SR-70). It answers the live view and nothing
@@ -305,15 +362,23 @@ fn viewer_status(error: &str) -> StatusCode {
     }
 }
 
-async fn viewer(svc: &Arc<Service>, key: String, req: Incoming, remote: bool) -> Result<Value, String> {
+async fn viewer(svc: &Arc<Service>, key: String, req: Incoming, remote: bool) -> Result<Viewed, String> {
     let mut m = destructure(body(req).await?, "action")?;
     let action = m.get("action").and_then(Value::as_str).map(str::to_owned);
     let args = m.remove("args").unwrap_or_else(|| json!({}));
     let (engine, serializer) = (Arc::clone(&svc.engine), svc.serializer.clone());
-    let task =
-        tokio::spawn(
-            async move { serializer.run(engine.viewer(&key, action.as_deref(), args, remote)).await },
-        );
+    // SR-101: `stream` takes its slot only to start; its pictures flow outside the queue.
+    let task = tokio::spawn(async move {
+        serializer
+            .run(async {
+                if action.as_deref() == Some("stream") {
+                    engine.viewer_stream(&key, args, remote).await.map(Viewed::Pictures)
+                } else {
+                    engine.viewer(&key, action.as_deref(), args, remote).await.map(Viewed::Answer)
+                }
+            })
+            .await
+    });
     match task.await {
         Ok(r) => r.map_err(|e| e.0),
         Err(e) => Err(format!("Browser service call failed: {e}")),

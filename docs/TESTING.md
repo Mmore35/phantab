@@ -674,6 +674,11 @@ Test files, by the short names used above:
   popping up, a page the owner holds staying with them, a widget waiting for the agent to ask, the
   viewer's Done and Not now, and the remote listener: only the live view, only through the owner's route, and only with a live link. In
   every case the only input the page gets is the owner's own (relayed) input; Phantab sends none.
+- Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
+  The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
+  then at least 20 pictures a second (about 30, paced) while the page moves. The owner's press shows
+  within 500 ms (about 20 ms measured), a fifth view of one page gets 429, a closed view frees its place,
+  and the stream and the cast end with the check.
 - Lane 3, hand-off wake (THREAT-MODEL SR-94): `verification`'s `a_hand_off_wake*` tests, through the
   same fake CDP extension, which runs the extension's own `look-for.js` in the page. A real
   `phantab handoff-wait` process wakes on a new phrase (an error page after the pay click; a

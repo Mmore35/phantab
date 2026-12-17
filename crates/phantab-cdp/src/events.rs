@@ -51,6 +51,11 @@ pub const DEVTOOLS_EVENTS: &[&str] = &[
     "Tracing.tracingComplete",
 ];
 
+/// The live view's picture (THREAT-MODEL SR-101): on no list. The extension sends it only for a tab the
+/// live view casts (`liveCast`), whatever the welcome names, and the bridge hands it to that tab's view
+/// alone, never to the events every page reads: a picture is large, and only the newest one matters.
+pub const CAST_FRAME: &str = "Page.screencastFrame";
+
 /// Whether `method` is one of [`DEVTOOLS_EVENTS`].
 #[must_use]
 pub fn reads_devtools_event(method: &str) -> bool {
@@ -69,7 +74,7 @@ mod tests {
         }
         assert!(!reads_event("Runtime.consoleAPICalled"));
         assert!(!reads_event("Runtime.exceptionThrown"));
-        assert!(!reads_event("Page.screencastFrame"));
+        assert!(!reads_event(CAST_FRAME) && !reads_devtools_event(CAST_FRAME));
         assert!(!reads_event(""));
     }
 

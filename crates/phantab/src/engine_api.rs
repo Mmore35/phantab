@@ -485,6 +485,17 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     /// constant time (SR-8). The service asks before it reads a `/viewer` body, so an unknown caller gets
     /// no body read; [`Self::viewer`] still decides the call.
     fn viewer_known(&self, token: &str, remote: bool) -> bool;
+    /// `stream` (THREAT-MODEL SR-101): the hand-off's page as it changes, one length-prefixed picture per
+    /// item, until the view's link dies. The same tokens as [`Self::viewer`]. An error when the page
+    /// cannot stream; the viewer then polls `frame`.
+    async fn viewer_stream(
+        &self,
+        _token: &str,
+        _args: Value,
+        _remote: bool,
+    ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
+        Err(EngineError("This view cannot stream; poll frame instead.".to_owned()))
+    }
     /// `check_wait {watch, kind}`: until the verification hand-off with this wake token ends, or with
     /// `handoff` the hand-off watch with it, or a minute. Answers `{kind, state, pageId}`, or
     /// `{state: "gone"}` for a token it does not know. Clientless and unqueued; the token reads its

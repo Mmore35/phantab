@@ -10,6 +10,7 @@
 //!
 //! Error texts are part of the interface agents read: change them only on purpose.
 
+mod cast;
 mod combobox;
 mod devtools;
 mod echo;
@@ -212,6 +213,8 @@ pub struct Engine {
     /// Relay pages by profile and tab: where the dispatcher sends each tab's CDP events. Tab IDs are a
     /// Chrome profile's own, so two profiles can both have tab 7.
     routes: Mutex<HashMap<(Profile, TabId), Route>>,
+    /// The live views' screencasts by tab (SR-101, [`cast`]).
+    casts: cast::Casts,
     /// True while a handover's pages are being taken back ([`handover`]): calls wait for it.
     restoring: tokio::sync::watch::Sender<bool>,
     /// Set once this service has handed its pages over: no call runs on them after.
@@ -335,6 +338,7 @@ impl Engine {
             options,
             state: Mutex::default(),
             routes: Mutex::default(),
+            casts: Mutex::default(),
             restoring: tokio::sync::watch::channel(false).0,
             handed: std::sync::atomic::AtomicBool::new(false),
             reloads: tokio::sync::watch::channel(0).0,
@@ -774,6 +778,15 @@ impl PageService for Engine {
 
     fn viewer_known(&self, token: &str, remote: bool) -> bool {
         self.viewer_page(token, remote).is_some()
+    }
+
+    async fn viewer_stream(
+        &self,
+        token: &str,
+        args: Value,
+        remote: bool,
+    ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
+        self.viewer_stream(token, &args, remote).await
     }
 
     async fn check_wait(&self, watch: &str, handoff: bool) -> Value {

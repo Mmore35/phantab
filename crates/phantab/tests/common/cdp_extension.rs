@@ -12,6 +12,8 @@
 //!   `...ExtraInfo` one, and a developer-tools one (SR-90) only with `devTools` declared, from a tab's own
 //!   target, for a tab whose console (`Log.enable`) or network (`Network.enable`) the service started
 //!   recording. [`CdpExtension::traffic`] counts what Chrome sent and what crossed.
+//! - `liveCast` starts the tab's screencast at the size asked, its pictures forwarded whatever the welcome
+//!   says and acked only by the service's `liveCastAck`; `liveCastStop` stops it, as does a detach.
 //! - `keepRendering` is a no-op (headless always renders); `markShown`, `windowState` and
 //!   `clearForeignFrames` keep the extension's agent-window bookkeeping and refusals.
 //! - A dialog in a hidden agent window is answered here, as the extension's `answerHiddenDialog` does:
@@ -62,6 +64,9 @@ struct State {
     streams: HashMap<i64, String>,
     /// tabId → what Chrome sent this extension, and what it forwarded.
     traffic: HashMap<i64, Traffic>,
+    /// Tabs the live view casts (`liveCast`): their screencast's pictures are forwarded, and acked by
+    /// the service.
+    live: HashSet<i64>,
     /// Tabs detached to hand them to the owner (`detach` with `handed`): only these answer `lookQuiet`
     /// and `lookFor`.
     handed: HashSet<i64>,
@@ -101,6 +106,9 @@ fn recording_of(method: &str) -> &'static str {
 
 /// Whether the extension forwards `method` from `tab` (`background.ts`, `chrome.debugger.onEvent`).
 fn forwards(s: &State, tab: i64, method: &str, child: bool) -> bool {
+    if method == phantab_cdp::CAST_FRAME {
+        return !child && s.live.contains(&tab);
+    }
     if method.ends_with("ExtraInfo") {
         return false;
     }
@@ -410,6 +418,15 @@ impl Ext {
         self.browser.connection().send(session, method, params).await.map_err(|e| relay_error(&e))
     }
 
+    /// The tab's debugger session, while attached.
+    fn session(&self, tab: i64) -> Result<SessionId, String> {
+        lock(&self.state)
+            .attached
+            .get(&tab)
+            .map(|(s, _)| s.clone())
+            .ok_or_else(|| format!("Tab {tab} is not attached."))
+    }
+
     fn target(&self, tab: i64) -> Result<String, String> {
         lock(&self.state).tabs.get(&tab).cloned().ok_or_else(|| format!("No tab with id: {tab}."))
     }
@@ -634,6 +651,7 @@ impl Ext {
         lock(&self.state).attached.remove(&tab);
         lock(&self.state).stop_recording(tab);
         lock(&self.state).next_answers.remove(&tab);
+        lock(&self.state).live.remove(&tab);
         tokio::time::sleep(Duration::from_millis(200)).await;
         let open = self.target_info(tab).await.is_ok();
         let _ = self.out.send(json!({ "event": "detach", "tabId": tab, "reason": "target_closed", "tabOpen": open, "foreign": null }));
@@ -724,6 +742,48 @@ impl Ext {
         read
     }
 
+    /// The live view's screencast (`liveCast`, `liveCastAck`, `liveCastStop`), as the extension runs it.
+    async fn live_cast(&self, tab: i64, op: &str, a: &Value) -> Result<Value, String> {
+        match op {
+            "liveCast" => {
+                let size = |k: &str| a[k].as_i64().filter(|n| (32..=4096).contains(n));
+                let quality = a["quality"].as_i64().filter(|q| (1..=100).contains(q));
+                let (Some(quality), Some(w), Some(h)) = (quality, size("maxWidth"), size("maxHeight")) else {
+                    return Err(
+                        "liveCast takes a quality of 1 to 100 and a maxWidth and maxHeight of 32 to 4096."
+                            .to_owned(),
+                    );
+                };
+                let sid = self.session(tab)?;
+                lock(&self.state).live.insert(tab);
+                let params = json!({ "format": "jpeg", "quality": quality, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1 });
+                let started = self.cdp(Some(&sid), "Page.startScreencast", params).await;
+                if started.is_err() {
+                    lock(&self.state).live.remove(&tab);
+                }
+                started.map(|_| json!({}))
+            }
+            "liveCastAck" => {
+                let frame = a["frame"].as_i64().ok_or("liveCastAck takes the picture's frame.")?;
+                if !lock(&self.state).live.contains(&tab) {
+                    return Ok(json!({}));
+                }
+                let sid = self.session(tab)?;
+                self.cdp(Some(&sid), "Page.screencastFrameAck", json!({ "sessionId": frame }))
+                    .await
+                    .map(|_| json!({}))
+            }
+            "liveCastStop" => {
+                if !lock(&self.state).live.remove(&tab) {
+                    return Ok(json!({}));
+                }
+                let sid = self.session(tab)?;
+                self.cdp(Some(&sid), "Page.stopScreencast", json!({})).await.map(|_| json!({}))
+            }
+            _ => Err(format!("Unknown bridge operation: {op}")),
+        }
+    }
+
     async fn run(&self, op: &str, a: &Value) -> Result<Value, String> {
         let tab = a["tabId"].as_i64().unwrap_or(-1);
         match op {
@@ -736,6 +796,7 @@ impl Ext {
                 // An extension's own detach fires no onDetach.
                 let entry = lock(&self.state).attached.remove(&tab);
                 lock(&self.state).stop_recording(tab);
+                lock(&self.state).live.remove(&tab);
                 if a["handed"] == true {
                     lock(&self.state).handed.insert(tab);
                 }
@@ -807,6 +868,7 @@ impl Ext {
             }
             "lookQuiet" => self.look_quiet(tab).await,
             "lookFor" => self.look_for(tab, a).await,
+            "liveCast" | "liveCastAck" | "liveCastStop" => self.live_cast(tab, op, a).await,
             other => Err(format!("Unknown bridge operation: {other}")),
         }
     }

@@ -1,0 +1,392 @@
+//! The live view's moving picture (THREAT-MODEL SR-101). The viewed tab's screencast runs at view size
+//! (the extension's `liveCast`), its pictures reach the bridge's per-tab sink, and each view reads the
+//! newest one as a stream of length-prefixed pictures (`viewer_stream`). The polled `frame` stays for a
+//! view that cannot stream: an isolated page, or an extension from before `liveCast`.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use base64::Engine as _;
+use bytes::{BufMut, Bytes, BytesMut};
+use phantab_cdp::BoundingBox;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::task::AbortHandle;
+use tokio::time::Instant;
+
+use super::Engine;
+use super::ops::{VIEWER_ACTIONS_PER_SECOND, spend, viewer_frame, zoom_clip};
+use super::record::Rec;
+use super::relay::fire;
+use crate::bridge::{Bridge, CastFrame, CastSink, Profile, TabId};
+use crate::engine_api::{EngineError, EngineResult};
+use crate::util::{lock, truthy};
+
+/// The screencast's JPEG quality: in the plan's trial, 60 kept text readable at 4 to 9 kB a picture.
+const QUALITY: u8 = 60;
+/// The longest side of a picture, in pixels. Chrome sends CSS pixels, so a phone-sized page comes whole.
+const MAX_SIDE: u32 = 1280;
+/// About 30 pictures a second: the acks are paced so that pictures come this far apart, and Chrome
+/// sends the next only after the ack.
+pub(crate) const MIN_GAP: Duration = Duration::from_millis(33);
+/// During a check, after this long with no new picture, one sharp still of the check: the screencast's
+/// pictures are CSS pixels, soft on a phone's screen once zoomed.
+const STILL_AFTER: Duration = Duration::from_millis(150);
+/// After this long with no picture, the cast is asked for again: a re-attach, or a new extension worker,
+/// ends a screencast without a word.
+const REARM_AFTER: Duration = Duration::from_secs(2);
+/// How often a check's box is read again for the zoom.
+const BOX_EVERY: Duration = Duration::from_millis(500);
+/// Live views of one tab at once. Each is a stream and a loop; a view that opens more is refused (429).
+pub(crate) const VIEWS_PER_TAB: usize = 4;
+/// What the viewer hears when it cannot stream; it polls `frame` instead.
+pub(crate) const NO_STREAM: &str = "This view cannot stream; poll frame instead.";
+/// A stream's picture or header past this is not sent (a bug, never a page's picture: 4096 px at most).
+const CHUNK_LIMIT: usize = 16 * 1024 * 1024;
+
+/// One tab's live cast, shared by every view of it. Dropping the last view's ends it.
+pub(crate) struct Cast {
+    bridge: Arc<Bridge>,
+    profile: Profile,
+    tab: TabId,
+    id: u64,
+    frames: CastSink,
+    acks: AbortHandle,
+    views: AtomicUsize,
+}
+
+impl std::fmt::Debug for Cast {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cast").field("tab", &self.tab).finish_non_exhaustive()
+    }
+}
+
+impl Drop for Cast {
+    fn drop(&mut self) {
+        self.acks.abort();
+        self.bridge.end_cast(&self.profile, self.tab, self.id);
+        let (bridge, profile, tab) = (Arc::clone(&self.bridge), self.profile.clone(), self.tab);
+        fire(async move {
+            let _ = bridge.op_in(&profile, "liveCastStop", json!({ "tabId": tab })).await;
+        });
+    }
+}
+
+/// A view's place in its cast: counted while the view streams.
+struct View(Arc<Cast>);
+
+impl View {
+    fn take(cast: Arc<Cast>) -> EngineResult<Self> {
+        if cast.views.fetch_add(1, Ordering::SeqCst) >= VIEWS_PER_TAB {
+            cast.views.fetch_sub(1, Ordering::SeqCst);
+            return Err(EngineError(format!("Too many live views: at most {VIEWS_PER_TAB} of one page.")));
+        }
+        Ok(Self(cast))
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        self.0.views.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Acks each picture the view side has, so that pictures come [`MIN_GAP`] apart. Chrome sends the next
+/// picture a while after the ack (`lag`, measured and smoothed), so the ack goes out that long before
+/// the gap ends: waiting the whole gap and then the lag would make it 20 a second, not 30.
+async fn ack_pictures(bridge: Arc<Bridge>, profile: Profile, tab: TabId, mut frames: CastSink) {
+    let mut acked: Option<Instant> = None;
+    let mut lag = Duration::ZERO;
+    while frames.changed().await.is_ok() {
+        let Some((ack, at)) = frames.borrow_and_update().as_ref().map(|f| (f.ack, Instant::from_std(f.at)))
+        else {
+            continue;
+        };
+        if let Some(t) = acked
+            && at > t
+        {
+            lag = (lag * 3 + (at - t).min(MIN_GAP)) / 4;
+        }
+        // Never two acks closer than the gap less the lag: a picture Chrome sent before the last ack is
+        // acked no sooner than one sent after it.
+        let from = acked.map_or(at, |t| at.max(t));
+        tokio::time::sleep_until(from + MIN_GAP.saturating_sub(lag)).await;
+        acked = Some(Instant::now());
+        let _ = bridge.op_in(&profile, "liveCastAck", json!({ "tabId": tab, "frame": ack })).await;
+    }
+}
+
+/// The stream's wire form of one picture: a 4-byte big-endian length and the JSON header, then a 4-byte
+/// big-endian length and the JPEG.
+pub(crate) fn chunk(header: &Value, jpeg: &[u8]) -> Option<Bytes> {
+    let head = serde_json::to_vec(header).ok()?;
+    if head.len() > CHUNK_LIMIT || jpeg.len() > CHUNK_LIMIT {
+        return None;
+    }
+    let mut out = BytesMut::with_capacity(8 + head.len() + jpeg.len());
+    out.put_u32(u32::try_from(head.len()).ok()?);
+    out.put_slice(&head);
+    out.put_u32(u32::try_from(jpeg.len()).ok()?);
+    out.put_slice(jpeg);
+    Some(out.freeze())
+}
+
+fn region(b: BoundingBox) -> Value {
+    json!({ "x": b.x, "y": b.y, "width": b.width, "height": b.height })
+}
+
+/// A cast picture's header. `image` is the part of the viewport the picture shows (all of it), `clip` the
+/// part to show and where a tap lands (the check's, zoomed, during one).
+fn cast_header(f: &CastFrame, zoom: Option<BoundingBox>) -> Value {
+    let whole = BoundingBox { x: 0.0, y: 0.0, width: f.width, height: f.height };
+    let (clip, scale) = zoom.map_or((whole, 1.0), |b| zoom_clip(b, f.width, f.height));
+    let mut clip_v = region(clip);
+    clip_v["scale"] = json!(scale);
+    json!({ "kind": "cast", "image": region(whole), "clip": clip_v, "zoomed": zoom.is_some() })
+}
+
+/// What the stream knows of the hand-off's check: whether one is live, and whether it is a passkey's.
+pub(super) fn check_state(r: &Rec) -> (bool, bool) {
+    let s = r.lock();
+    let live = s.verification.as_ref().filter(|v| v.current().live());
+    (live.is_some(), live.is_some_and(|v| v.kind == super::record::CheckKind::Passkey))
+}
+
+impl Engine {
+    /// The tab's live cast, started if no view has one.
+    async fn cast_for(&self, profile: &Profile, tab: TabId) -> EngineResult<Arc<Cast>> {
+        let key = (profile.clone(), tab);
+        let cast = {
+            let mut casts = lock(&self.casts);
+            casts.retain(|_, c| c.strong_count() > 0);
+            if let Some(c) = casts.get(&key).and_then(Weak::upgrade) {
+                return Ok(c);
+            }
+            let bridge = Arc::clone(self.bridge());
+            let (id, frames) = bridge.start_cast(profile, tab);
+            let acks = tokio::spawn(ack_pictures(Arc::clone(&bridge), profile.clone(), tab, frames.clone()));
+            let cast = Arc::new(Cast {
+                bridge,
+                profile: profile.clone(),
+                tab,
+                id,
+                frames,
+                acks: acks.abort_handle(),
+                views: AtomicUsize::new(0),
+            });
+            casts.insert(key, Arc::downgrade(&cast));
+            cast
+        };
+        self.arm(&cast).await.map_err(|_| EngineError(NO_STREAM.to_owned()))?;
+        Ok(cast)
+    }
+
+    /// Asks the extension for the tab's screencast at view size. Again, it restarts one Chrome ended.
+    async fn arm(&self, cast: &Cast) -> Result<Value, crate::bridge::BridgeError> {
+        let args =
+            json!({ "tabId": cast.tab, "quality": QUALITY, "maxWidth": MAX_SIDE, "maxHeight": MAX_SIDE });
+        self.bridge().op_in(&cast.profile, "liveCast", args).await
+    }
+
+    /// Whether `token` still views the page `id` on its listener, the hand-off still live.
+    fn view_live(&self, token: &str, remote: bool, id: &str) -> bool {
+        self.viewer_page(token, remote).as_deref() == Some(id)
+            && self.find(id).is_some_and(|r| r.lock().paused)
+    }
+
+    /// `stream` (SR-101): the hand-off's page as it changes, until the view's link dies or the reader goes.
+    /// Each item is one [`chunk`]. Only a relay page streams; anything else answers [`NO_STREAM`].
+    pub(crate) async fn viewer_stream(
+        &self,
+        token: &str,
+        args: &Value,
+        remote: bool,
+    ) -> EngineResult<mpsc::Receiver<Bytes>> {
+        let ended = || EngineError("This handoff has ended.".to_owned());
+        let id = self.viewer_page(token, remote).ok_or_else(ended)?;
+        let r = self.find(&id).filter(|r| r.lock().paused).ok_or_else(ended)?;
+        let tab = {
+            let mut s = r.lock();
+            // Each start asks the extension for a screencast: counted as an action (SR-8).
+            spend(&mut s.viewer_actions, VIEWER_ACTIONS_PER_SECOND, "viewer actions")?;
+            s.tab_id.filter(|_| s.isolated.is_none())
+        };
+        let tab = tab.ok_or_else(|| EngineError(NO_STREAM.to_owned()))?;
+        let me = self.me.upgrade().ok_or_else(ended)?;
+        let view = View::take(self.cast_for(&r.profile, tab).await?)?;
+        let (tx, rx) = mpsc::channel(1);
+        let whole = args.get("whole").is_some_and(truthy);
+        let token = token.to_owned();
+        tokio::spawn(async move { me.stream_pictures(&r, &view, &token, remote, whole, &tx).await });
+        Ok(rx)
+    }
+
+    /// The stream's loop: a still at once, then each new picture, the check's box read again every
+    /// [`BOX_EVERY`], and a sharp still once a check's picture holds still for [`STILL_AFTER`].
+    async fn stream_pictures(
+        &self,
+        r: &Arc<Rec>,
+        view: &View,
+        token: &str,
+        remote: bool,
+        whole: bool,
+        tx: &mpsc::Sender<Bytes>,
+    ) {
+        let mut frames = view.0.frames.clone();
+        let mut zoom: Option<BoundingBox> = None;
+        let mut box_read: Option<Instant> = None;
+        let mut last_picture = Instant::now();
+        let mut armed = Instant::now();
+        let mut want_still = true;
+        let mut still_sent = false;
+        // The check state the last picture told: a change sends a picture though the page paints none.
+        let mut told = None;
+        loop {
+            if !self.view_live(token, remote, &r.id) {
+                return;
+            }
+            let (checking, passkey) = check_state(r);
+            if told.is_some_and(|t| t != (checking, passkey)) {
+                want_still = true;
+            }
+            if !checking || passkey || whole {
+                zoom = None;
+            } else if box_read.is_none_or(|t| t.elapsed() >= BOX_EVERY) {
+                // Page reads take the queue's slot, as the polled frame's do.
+                zoom = self.setup.serializer.run(super::verify::challenge_box(&r.page())).await;
+                box_read = Some(Instant::now());
+            }
+            if want_still {
+                want_still = false;
+                still_sent = true;
+                let Ok(permit) = tx.reserve().await else { return };
+                let args = json!({ "whole": whole });
+                let page = r.page();
+                if let Ok(frame) =
+                    self.setup.serializer.run(viewer_frame(&page, checking, passkey, &args)).await
+                    && let Some(c) = self.still_chunk(r, token, remote, frame)
+                {
+                    permit.send(c);
+                }
+                told = Some((checking, passkey));
+                continue;
+            }
+            tokio::select! {
+                changed = frames.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    last_picture = Instant::now();
+                    still_sent = false;
+                    let Ok(permit) = tx.reserve().await else { return };
+                    // The newest by the time the reader had room.
+                    let Some(f) = frames.borrow_and_update().clone() else { continue };
+                    let mut header = cast_header(&f, zoom);
+                    self.tell_view(r, token, remote, checking, passkey, &mut header);
+                    if let Some(c) = chunk(&header, &f.jpeg) {
+                        permit.send(c);
+                    }
+                    told = Some((checking, passkey));
+                }
+                () = tokio::time::sleep(STILL_AFTER) => {
+                    if zoom.is_some() && !still_sent && last_picture.elapsed() >= STILL_AFTER {
+                        want_still = true;
+                    }
+                    if last_picture.elapsed() >= REARM_AFTER && armed.elapsed() >= REARM_AFTER {
+                        armed = Instant::now();
+                        let _ = self.arm(&view.0).await;
+                    }
+                }
+                () = tx.closed() => return,
+            }
+        }
+    }
+
+    /// A polled frame's answer as a stream picture: the image out of the JSON, `image` the part of the
+    /// viewport it shows (its clip).
+    fn still_chunk(&self, r: &Rec, token: &str, remote: bool, mut frame: Value) -> Option<Bytes> {
+        let jpeg = frame
+            .get("image")
+            .and_then(Value::as_str)
+            .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())?;
+        let clip = frame.get("clip")?.clone();
+        let checking = frame["checking"].as_bool().unwrap_or(false);
+        let passkey = frame["passkey"].as_bool().unwrap_or(false);
+        let mut header = json!({
+            "kind": "still",
+            "image": { "x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"] },
+            "clip": clip,
+            "zoomed": frame["zoomed"],
+        });
+        if let Some(m) = frame.as_object_mut() {
+            m.remove("image");
+        }
+        self.tell_view(r, token, remote, checking, passkey, &mut header);
+        chunk(&header, &jpeg)
+    }
+
+    /// What every picture's header says besides the picture: the page's address, the check, and the
+    /// agent's note while it is on the note's site.
+    fn tell_view(
+        &self,
+        r: &Rec,
+        token: &str,
+        remote: bool,
+        checking: bool,
+        passkey: bool,
+        header: &mut Value,
+    ) {
+        let url = r.page().url();
+        header["url"] = json!(super::report_url(&url));
+        header["checking"] = json!(checking);
+        header["passkey"] = json!(passkey);
+        if let Some(note) = self.view_note(r, token, remote, &url, true) {
+            header["handoffNote"] = json!(note);
+        }
+    }
+}
+
+/// The views' casts by tab: a second view of a tab shares the first one's.
+pub(crate) type Casts = Mutex<HashMap<(Profile, TabId), Weak<Cast>>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chunk_is_two_length_prefixed_parts() {
+        let c = chunk(&json!({ "kind": "cast" }), &[0xFF, 0xD8]).unwrap();
+        let head = br#"{"kind":"cast"}"#;
+        let mut want = Vec::new();
+        want.extend_from_slice(&u32::try_from(head.len()).unwrap().to_be_bytes());
+        want.extend_from_slice(head);
+        want.extend_from_slice(&2u32.to_be_bytes());
+        want.extend_from_slice(&[0xFF, 0xD8]);
+        assert_eq!(&c[..], &want[..]);
+    }
+
+    #[test]
+    fn a_cast_header_zooms_onto_the_check_and_keeps_the_whole_picture() {
+        let f = CastFrame {
+            jpeg: Bytes::new(),
+            ack: 1,
+            width: 390.0,
+            height: 844.0,
+            at: std::time::Instant::now(),
+        };
+        let plain = cast_header(&f, None);
+        assert_eq!(plain["image"], json!({ "x": 0.0, "y": 0.0, "width": 390.0, "height": 844.0 }));
+        assert_eq!(plain["clip"]["width"], json!(390.0));
+        assert_eq!(plain["zoomed"], json!(false));
+        let b = BoundingBox { x: 45.0, y: 300.0, width: 300.0, height: 65.0 };
+        let zoomed = cast_header(&f, Some(b));
+        let (clip, scale) = zoom_clip(b, 390.0, 844.0);
+        assert_eq!(zoomed["clip"]["x"], json!(clip.x));
+        assert_eq!(zoomed["clip"]["width"], json!(clip.width));
+        assert_eq!(zoomed["clip"]["scale"], json!(scale));
+        assert_eq!(zoomed["image"], plain["image"], "the picture is still the whole viewport");
+        assert_eq!(zoomed["zoomed"], json!(true));
+    }
+}

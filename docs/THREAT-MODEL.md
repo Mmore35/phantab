@@ -110,6 +110,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L1, L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
 | T107 | An update's switch of an open chat is turned against it: the client, a page's words through the agent, or a back sends the front's own methods or ids so the front starts another program, moves the chat at a bad moment, or gives the new back pages the chat never had; or a back runs with no front. | SR-100; a same-user program that swaps the installed binary is residual R1 | L1, L3 |
+| T108 | The live view's moving picture (`stream`) shows or holds more than the polled frame did: another tab's or another view's pictures, pictures after the link died, a picture's bytes in a log; or streams, their pictures and their page reads hold the service's memory, the bridge's event queue or the page's slot, or keep a tab painting after its view went. | SR-101, SR-8 | L1, L3 |
 | T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1, L4 |
 
 ### B5: extension, native host and bridge
@@ -2019,6 +2020,34 @@ they apply; these are its own.
   answers, odd ids, restarts checked against the client's `initialize` before any line reaches them), `mcp.rs` (switch gating, carry and adopt). L3: `tests/switch.rs` (a chat follows
   each install and a rollback, a failed switch keeps the chat and says why, a back ends with its front,
   a back needs a front, a build not installed serves alone).*
+
+- **SR-101** The live view's `stream` (`engine/cast.rs`) shows the hand-off's page as it changes,
+  and only that (T108).
+  - **What it shows.** One request on `/viewer`, with the view's token checked as every other
+    (SR-8), answered with each new picture of the hand-off's own tab: Chrome's screencast at view
+    size (the extension's `liveCast`, JPEG quality 60, 1280 px at most), and a sharp still of a
+    check's box once it holds still for 150 ms. The extension sends a cast tab's pictures whatever the
+    welcome's event list says (`phantab_cdp::CAST_FRAME`) and acks none itself; the bridge hands each
+    to that tab's own sink, newest wins, never to the events every page reads, so a picture takes no
+    place in their queue and a slow view holds one picture, not a backlog. A picture carries what the
+    polled frame carries: the address as `report_url` gives it, the check's state, and the agent's
+    note under SR-8's rules. A picture's bytes are never in a `Debug` or a log.
+  - **How long.** The stream ends when the link dies (the check ends, the hand-off returns, the
+    token goes; checked every 150 ms), when the reader goes, or when the page goes. The last view of
+    a tab ends its cast, and the extension puts a hidden tab back on its tiny keep-alive screencast
+    or stops it; a detach ends the cast too.
+  - **What it costs.** A start is a viewer action (SR-8: 20 a second, then 429), at most 4 views
+    stream one tab at once (the 5th gets 429), the service paces its acks to about 30 pictures a
+    second, and a picture or header over 16 MiB is not sent. The page reads (the check's box every
+    500 ms, the still) take the page's slot as the polled frame's do. During a check the stream only
+    reads (SR-68). An isolated page, or an extension from before `liveCast`, cannot stream: the view
+    polls `frame` instead, as before.
+  *L1: `tests/bridge.rs` (`live_cast_frames_go_to_their_sink_and_not_the_broadcast`: a tab's
+  pictures reach its sink only, newest wins, none in the broadcast, no bytes in `Debug`, a stale end
+  leaves a newer cast), `engine/cast.rs` (the wire form, the check's crop), `extension/test`
+  (`liveCast` bounds, its stop restores the keep-alive, a detach ends it, the viewer's stream reader,
+  its crop and tap mapping, its fallbacks). L3: `verification.rs`
+  (`the_phone_view_streams_live_frames`).*
 
 ## Residual risks
 

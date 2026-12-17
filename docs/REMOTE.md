@@ -21,6 +21,13 @@ A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so 
 and the page drops it from the address bar at once. It dies when the check ends, the owner declines it,
 15 minutes pass, or the page closes. It is never written to disk or shown in `status`.
 
+## The live picture
+The view streams the page as it changes (`POST /viewer` `stream`, THREAT-MODEL SR-101): Chrome's
+screencast of the tab, about 30 pictures a second, and a sharp still of a check once it holds still.
+Through Tailscale Serve the picture is as live as the route allows. A page the view cannot stream (an
+isolated page, or an extension older than the service) is polled one picture after another instead.
+At most 4 views stream one page at once.
+
 ## Waking the agent
 The owner may solve the check long after the agent's turn has ended, and a solved check expires in about
 two minutes. So with the link the agent gets a `wake` command (`verification.wake`,

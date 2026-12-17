@@ -40,6 +40,37 @@ const EVENT_CAPACITY: usize = 16_384;
 
 pub type TabId = i64;
 
+/// One picture of a live view's screencast (THREAT-MODEL SR-101), decoded from its frame.
+pub struct CastFrame {
+    /// The JPEG.
+    pub jpeg: Bytes,
+    /// The frame's screencast `sessionId`, which `liveCastAck` hands back so Chrome sends the next.
+    pub ack: i64,
+    /// The viewport the picture shows, in CSS pixels (the frame's `deviceWidth` and `deviceHeight`).
+    pub width: f64,
+    pub height: f64,
+    /// When the bridge got it: the live view paces its acks by it (`engine::cast`).
+    pub at: std::time::Instant,
+}
+
+impl std::fmt::Debug for CastFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The page's picture never goes into diagnostics; its size does.
+        f.debug_struct("CastFrame")
+            .field("bytes", &self.jpeg.len())
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The newest picture of one live-cast tab. A frame replaces the one before it unread: a view that falls
+/// behind skips pictures and never queues them.
+pub type CastSink = watch::Receiver<Option<Arc<CastFrame>>>;
+
+/// The bridge's side of each live-cast tab: the cast's id, and where its newest picture goes.
+type CastSinks = HashMap<(Profile, TabId), (u64, watch::Sender<Option<Arc<CastFrame>>>)>;
+
 /// The Chrome profile a link serves, by the label its hello carries: [`USUAL`] for the usual profile
 /// (`config.json`'s `profileDirectory`, whose copy of the extension has no label), else the profile
 /// folder named in an extra copy's `profile.json` (`otherProfiles`, THREAT-MODEL SR-76). Shared, so an
@@ -724,6 +755,10 @@ pub struct Bridge {
     /// `devTools` (SR-90): whether the developer-tools commands are relayed, their events kept, and the
     /// welcome declares them to the extension.
     dev_tools: bool,
+    /// SR-101: the live-cast tabs' newest pictures, apart from `events`. A broadcast keeps each event until
+    /// its slowest receiver reads it, so pictures there would hold megabytes and could push out the
+    /// navigations a page waits on. A frame of a tab not here is dropped unparsed.
+    casts: Mutex<CastSinks>,
 }
 
 impl std::fmt::Debug for Bridge {
@@ -791,7 +826,57 @@ impl Bridge {
             conns: AtomicU64::new(0),
             allowed,
             dev_tools: false,
+            casts: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// SR-101: the newest pictures of `tab`'s live cast, from now until [`Self::end_cast`] with the id
+    /// returned. A cast already there for the tab ends: its sinks see the end.
+    #[must_use]
+    pub fn start_cast(&self, profile: &str, tab: TabId) -> (u64, CastSink) {
+        let id = self.seq.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = watch::channel(None);
+        lock(&self.casts).insert((Arc::from(profile), tab), (id, tx));
+        (id, rx)
+    }
+
+    /// Ends the live cast `id` of `tab` here, if it is still the tab's: its pictures are dropped again,
+    /// and every [`CastSink`] of it sees the end.
+    pub fn end_cast(&self, profile: &str, tab: TabId, id: u64) {
+        let mut casts = lock(&self.casts);
+        let key = (Arc::from(profile), tab);
+        if casts.get(&key).is_some_and(|(cast, _)| *cast == id) {
+            casts.remove(&key);
+        }
+    }
+
+    /// A live-cast tab's frame. Only parsed when a view watches the tab.
+    fn cast_frame(&self, profile: &Profile, tab: TabId, params: Option<&RawValue>) {
+        #[derive(Deserialize)]
+        struct Metadata {
+            #[serde(rename = "deviceWidth")]
+            width: f64,
+            #[serde(rename = "deviceHeight")]
+            height: f64,
+        }
+        #[derive(Deserialize)]
+        struct Screencast {
+            data: String,
+            #[serde(rename = "sessionId")]
+            ack: i64,
+            metadata: Metadata,
+        }
+        let casts = lock(&self.casts);
+        let Some((_, sink)) = casts.get(&(Arc::clone(profile), tab)) else { return };
+        let Some(f) = params.and_then(|p| serde_json::from_str::<Screencast>(p.get()).ok()) else { return };
+        let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(f.data) else { return };
+        sink.send_replace(Some(Arc::new(CastFrame {
+            jpeg: Bytes::from(jpeg),
+            ack: f.ack,
+            width: f.metadata.width,
+            height: f.metadata.height,
+            at: std::time::Instant::now(),
+        })));
     }
 
     /// The same bridge with the developer tools (SR-90) on or off; off unless `devTools` is set.
@@ -1105,6 +1190,10 @@ impl Bridge {
         }
         let tab_id = m.tab_id.as_ref().and_then(Value::as_i64);
         match (m.event.as_deref(), tab_id) {
+            // SR-101: a live view's picture, kept apart from the events (`casts`).
+            (Some("cdp"), Some(tab_id)) if m.method.as_deref() == Some(phantab_cdp::CAST_FRAME) => {
+                self.cast_frame(profile, tab_id, m.params);
+            }
             // An event nobody reads (from an extension with no list) ends here: the frame was parsed,
             // but its params are not copied, broadcast or parsed by a page.
             (Some("cdp"), Some(tab_id)) => {
