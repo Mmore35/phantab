@@ -212,6 +212,9 @@ pub(crate) struct Verification {
     pub rejected: bool,
     /// It ended after a reset with the page still reading as a rejection: not reported as passed.
     pub still_rejected: bool,
+    /// The document the last reset's reload is to replace: while the page still shows it, the reload has
+    /// not arrived.
+    pub replacing: Option<String>,
 }
 
 impl Verification {

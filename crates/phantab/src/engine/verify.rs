@@ -10,8 +10,10 @@
 //!
 //! **Phantab never solves the check** (THREAT-MODEL SR-68). Everything here only reads: the CDP frame
 //! tree, the challenge frame's box as its parent frame lays it out, and [`VERIFY_STATE`] in the main
-//! frame (and a live view's read of the window's size, `engine::cast`). No input event, focus or script goes to a challenge frame. Every input the page gets during a
-//! check is the owner's, through the viewer or his own window.
+//! frame (and a live view's read of the window's size, `engine::cast`). No input event, focus or script
+//! goes to a challenge frame. One script is no read: [`QUIET_UNLOAD`] empties a rejected check's page
+//! right before its reload (SR-102). Every input the page gets during a check is the owner's, through
+//! the viewer or his own window.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -487,6 +489,7 @@ impl Engine {
                 resets: 0,
                 rejected: false,
                 still_rejected: false,
+                replacing: None,
             });
             id
         };
@@ -780,14 +783,21 @@ impl Engine {
                 v.resets = resets(v.resets);
             }
         };
+        // All that follows is for the document shown now. One that comes meanwhile is neither emptied (the
+        // handle is the old one's) nor reloaded (the reload names the old one).
         let document = page.document();
-        let mut reloads = !answered() && resettable(page, WATCH_BUDGET).await && !answered();
+        let handle = async { page.evaluate_handle(&page.main_frame()?, "() => document", Vec::new()).await };
+        let judged = tokio::time::timeout(WATCH_BUDGET, handle).await;
+        let mut reloads =
+            !answered() && resettable(page, WATCH_BUDGET).await && page.document() == document && !answered();
         if reloads {
             count(|n| n.saturating_add(1));
+            if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                v.replacing = Some(document.clone());
+            }
             // Empties the page, so nothing may keep the reload from following.
-            if let Ok(main) = page.main_frame() {
-                let quiet = page.evaluate(&main, QUIET_UNLOAD, Vec::new());
-                let _ = tokio::time::timeout(WATCH_BUDGET, quiet).await;
+            if let Ok(Ok(judged)) = judged {
+                let _ = tokio::time::timeout(WATCH_BUDGET, judged.evaluate(QUIET_UNLOAD, Vec::new())).await;
             }
             let reload = page.reload_document(&document, RELOAD_LIMIT);
             tokio::pin!(reload);
@@ -833,12 +843,17 @@ impl Engine {
 
     /// Ends a hand-off by `outcome`. After a reset, a cleared page that still reads as a rejection is noted,
     /// so the report does not tell the agent to carry on (a site that blocks the page outright shows no new
-    /// check, and the owner's Done is no proof either).
+    /// check, and the owner's Done is no proof either). So is a page whose reload has not arrived: Phantab
+    /// emptied it, so it reads as nothing.
     async fn end_as(&self, r: &Arc<Rec>, id: u64, page: &Page, outcome: CheckState) {
-        let reset = r.lock().verification.as_ref().is_some_and(|v| v.id == id && v.resets > 0);
+        let replacing = {
+            let s = r.lock();
+            let v = s.verification.as_ref().filter(|v| v.id == id && v.resets > 0);
+            v.and_then(|v| v.replacing.clone())
+        };
         if outcome == CheckState::Cleared
-            && reset
-            && rejected(page, WATCH_BUDGET).await
+            && let Some(old) = replacing
+            && (page.document() == old || rejected(page, WATCH_BUDGET).await)
             && let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id)
         {
             v.still_rejected = true;

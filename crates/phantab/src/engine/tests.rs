@@ -2591,6 +2591,7 @@ fn check_on(r: &Rec, origin: &str) {
         resets: 0,
         rejected: false,
         still_rejected: false,
+        replacing: None,
     });
 }
 
@@ -2667,6 +2668,8 @@ enum Reload {
     Asks,
     /// Chrome refuses it: the page has just moved on to another, which is no rejection.
     Refused,
+    /// It is never sent: the page moves on while it is looked at for the last time.
+    Leaves,
 }
 
 /// What the fake page of a check shows, and how it takes a reload.
@@ -2676,6 +2679,22 @@ struct CheckPage {
     /// How Chrome says the page was reached: `form_submit` for a form's answer; empty, it does not say.
     reached: &'static str,
     reload: Reload,
+    /// Its document is `L<n>`.
+    document: usize,
+    /// Phantab emptied the document, which then shows nothing.
+    emptied: bool,
+}
+
+impl CheckPage {
+    /// The next document commits.
+    fn commits(&mut self) -> (&'static str, Value) {
+        self.document += 1;
+        self.emptied = false;
+        (
+            "Page.lifecycleEvent",
+            json!({ "frameId": "F", "loaderId": format!("L{}", self.document), "name": "init" }),
+        )
+    }
 }
 
 /// A page whose widget check is with the owner on an open link, then rejected: the site's words, no check.
@@ -2696,7 +2715,14 @@ impl RejectedCheck {
         f.engine.require_browser(&usual()).await.unwrap();
         let opened = f.engine.open("a", &json!({ "url": FIXTURE })).await.unwrap();
         let r = f.engine.find(opened["pageId"].as_str().unwrap()).unwrap();
-        let page = Arc::new(Mutex::new(CheckPage { check: true, rejected: false, reached, reload }));
+        let page = Arc::new(Mutex::new(CheckPage {
+            check: true,
+            rejected: false,
+            reached,
+            reload,
+            document: 1,
+            emptied: false,
+        }));
         let (fake, out) = (Arc::clone(&page), ext.out.clone());
         ext.set_handler(move |op, args| {
             if op != "send" {
@@ -2704,42 +2730,67 @@ impl RejectedCheck {
             }
             let mut p = fake.lock().unwrap();
             let script = &args["params"]["functionDeclaration"];
+            let send = |(method, params): (&str, Value)| {
+                let _ = out.send(
+                    json!({ "event": "cdp", "tabId": args["tabId"], "method": method, "params": params }),
+                );
+            };
             match args["method"].as_str()? {
                 "Page.getNavigationHistory" if p.reached.is_empty() => Some(Err("No history.".into())),
-                "Page.getNavigationHistory" => Some(Ok(json!({
-                    "currentIndex": 0,
-                    "entries": [{ "id": 1, "url": FIXTURE, "transitionType": p.reached }]
-                }))),
+                "Page.getNavigationHistory" => {
+                    // The look before this one's still read the page it left.
+                    p.rejected &= p.document == 1 || p.reload != Reload::Leaves;
+                    Some(Ok(json!({
+                        "currentIndex": 0,
+                        "entries": [{ "id": 1, "url": FIXTURE, "transitionType": p.reached }]
+                    })))
+                }
                 "Page.reload" => {
-                    let events = match p.reload {
-                        Reload::Loads => vec![
-                            ("Page.lifecycleEvent", json!({ "frameId": "F", "loaderId": "L1", "name": "DOMContentLoaded" })),
-                            ("Page.navigatedWithinDocument", json!({ "frameId": "F", "url": FIXTURE })),
-                        ],
-                        Reload::Hangs => vec![],
+                    match p.reload {
+                        Reload::Loads => {
+                            send(p.commits());
+                            let loader = format!("L{}", p.document);
+                            send((
+                                "Page.lifecycleEvent",
+                                json!({ "frameId": "F", "loaderId": loader, "name": "DOMContentLoaded" }),
+                            ));
+                        }
+                        Reload::Hangs | Reload::Leaves => {}
                         Reload::Asks => {
-                            vec![("Page.javascriptDialogOpening", json!({ "type": "beforeunload", "message": "" }))]
+                            send((
+                                "Page.javascriptDialogOpening",
+                                json!({ "type": "beforeunload", "message": "" }),
+                            ));
                         }
                         Reload::Refused => {
                             p.rejected = false;
-                            vec![("Page.lifecycleEvent", json!({ "frameId": "F", "loaderId": "L2", "name": "init" }))]
+                            send(p.commits());
+                            return Some(Err(
+                                "Reload was discarded because the page already navigated".into()
+                            ));
                         }
-                    };
-                    for (method, params) in events {
-                        let event = json!({ "event": "cdp", "tabId": args["tabId"], "method": method, "params": params });
-                        let _ = out.send(event);
-                    }
-                    if p.reload == Reload::Refused {
-                        return Some(Err("Reload was discarded because the page already navigated".into()));
                     }
                     Some(Ok(json!({})))
                 }
+                _ if *script == "() => document" => {
+                    if p.reload == Reload::Leaves {
+                        send(p.commits());
+                    }
+                    Some(Ok(json!({ "result": { "type": "object", "objectId": "judged" } })))
+                }
+                _ if *script == crate::page_js::QUIET_UNLOAD => {
+                    assert_eq!(args["params"]["arguments"][0]["objectId"], "judged");
+                    p.emptied = true;
+                    Some(Ok(json!({ "result": { "type": "boolean", "value": true } })))
+                }
                 _ if *script == crate::page_js::REJECTED => {
-                    Some(Ok(json!({ "result": { "type": "boolean", "value": p.rejected } })))
+                    let rejected = p.rejected && !p.emptied;
+                    Some(Ok(json!({ "result": { "type": "boolean", "value": rejected } })))
                 }
                 _ if *script == crate::page_js::VERIFY_STATE => {
-                    let human = if p.check { json!("widget") } else { Value::Null };
-                    let state = json!({ "humanCheck": human, "usable": 2, "fields": { "total": 0, "empty": 0 } });
+                    let human = if p.check && !p.emptied { json!("widget") } else { Value::Null };
+                    let state =
+                        json!({ "humanCheck": human, "usable": 2, "fields": { "total": 0, "empty": 0 } });
                     Some(Ok(json!({ "result": { "type": "object", "value": state } })))
                 }
                 _ => None,
@@ -2759,11 +2810,20 @@ impl RejectedCheck {
         (p.check, p.rejected) = (check, rejected);
     }
 
-    /// How often it was reloaded. Every reload names the page's document.
+    /// How often it was reloaded. Every reload names the document the page then shows.
     fn reloads(&self) -> usize {
         let calls = self.ext.calls();
         let reloads = calls.iter().filter(|(op, a)| op == "send" && a["method"] == "Page.reload");
-        reloads.inspect(|(_, a)| assert_eq!(a["params"], json!({ "loaderId": "L1" }))).count()
+        let named = |(n, (_, a)): (usize, &(String, Value))| {
+            assert_eq!(a["params"], json!({ "loaderId": format!("L{}", n + 1) }));
+        };
+        reloads.enumerate().map(named).count()
+    }
+
+    /// How often Phantab emptied its document.
+    fn emptied(&self) -> usize {
+        let script = |a: &Value| a["params"]["functionDeclaration"] == crate::page_js::QUIET_UNLOAD;
+        self.ext.calls().iter().filter(|(op, a)| op == "send" && script(a)).count()
     }
 
     fn event(&self, method: &str, params: &Value) {
@@ -2896,6 +2956,17 @@ async fn a_reload_chrome_refused_is_not_counted() {
     let c = RejectedCheck::new("link", Reload::Refused).await;
     let end = c.ends().await;
     assert_eq!((c.reloads(), &end["state"]), (1, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// A page that moves on while it is looked at for the last time is neither emptied nor reloaded, though the
+/// look still read the rejection (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_moved_on_is_neither_emptied_nor_reloaded() {
+    let c = RejectedCheck::new("link", Reload::Leaves).await;
+    let end = c.ends().await;
+    assert_eq!((c.emptied(), c.reloads(), &end["state"]), (0, 0, &json!("cleared")), "{end}");
+    assert_eq!(c.page.lock().unwrap().document, 2);
     assert!(end.get("resets").is_none(), "{end}");
 }
 
