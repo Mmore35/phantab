@@ -2656,16 +2656,26 @@ async fn a_reset_keeps_the_check_live_and_its_report_counts_it() {
     );
 }
 
+/// What a reload of the fake page does.
+#[derive(Clone, Copy, PartialEq)]
+enum Reload {
+    /// It ends at once.
+    Loads,
+    /// It never ends.
+    Hangs,
+    /// It never ends: the page asks "Leave site?" first.
+    Asks,
+    /// Chrome refuses it: the page has just moved on to another, which is no rejection.
+    Refused,
+}
+
 /// What the fake page of a check shows, and how it takes a reload.
 struct CheckPage {
     check: bool,
     rejected: bool,
     /// How Chrome says the page was reached: `form_submit` for a form's answer; empty, it does not say.
     reached: &'static str,
-    /// A reload ends at once, or never answers.
-    loads: bool,
-    /// A reload that never answers asks "Leave site?" first.
-    asks: bool,
+    reload: Reload,
 }
 
 /// A page whose widget check is with the owner on an open link, then rejected: the site's words, no check.
@@ -2677,7 +2687,7 @@ struct RejectedCheck {
 }
 
 impl RejectedCheck {
-    async fn new(reached: &'static str, loads: bool) -> Self {
+    async fn new(reached: &'static str, reload: Reload) -> Self {
         let f = fixture_at(
             Recording::new().with_arm_answer(Some(NativeHandle(7))),
             Some("https://viewer.invalid".into()),
@@ -2686,14 +2696,13 @@ impl RejectedCheck {
         f.engine.require_browser(&usual()).await.unwrap();
         let opened = f.engine.open("a", &json!({ "url": FIXTURE })).await.unwrap();
         let r = f.engine.find(opened["pageId"].as_str().unwrap()).unwrap();
-        let page =
-            Arc::new(Mutex::new(CheckPage { check: true, rejected: false, reached, loads, asks: false }));
+        let page = Arc::new(Mutex::new(CheckPage { check: true, rejected: false, reached, reload }));
         let (fake, out) = (Arc::clone(&page), ext.out.clone());
         ext.set_handler(move |op, args| {
             if op != "send" {
                 return None;
             }
-            let p = fake.lock().unwrap();
+            let mut p = fake.lock().unwrap();
             let script = &args["params"]["functionDeclaration"];
             match args["method"].as_str()? {
                 "Page.getNavigationHistory" if p.reached.is_empty() => Some(Err("No history.".into())),
@@ -2702,20 +2711,26 @@ impl RejectedCheck {
                     "entries": [{ "id": 1, "url": FIXTURE, "transitionType": p.reached }]
                 }))),
                 "Page.reload" => {
-                    if p.loads {
-                        for (method, params) in [
-                            ("Page.lifecycleEvent", json!({ "frameId": "F", "loaderId": "", "name": "DOMContentLoaded" })),
+                    let events = match p.reload {
+                        Reload::Loads => vec![
+                            ("Page.lifecycleEvent", json!({ "frameId": "F", "loaderId": "L1", "name": "DOMContentLoaded" })),
                             ("Page.navigatedWithinDocument", json!({ "frameId": "F", "url": FIXTURE })),
-                        ] {
-                            let event = json!({ "event": "cdp", "tabId": args["tabId"], "method": method, "params": params });
-                            let _ = out.send(event);
+                        ],
+                        Reload::Hangs => vec![],
+                        Reload::Asks => {
+                            vec![("Page.javascriptDialogOpening", json!({ "type": "beforeunload", "message": "" }))]
                         }
+                        Reload::Refused => {
+                            p.rejected = false;
+                            vec![("Page.lifecycleEvent", json!({ "frameId": "F", "loaderId": "L2", "name": "init" }))]
+                        }
+                    };
+                    for (method, params) in events {
+                        let event = json!({ "event": "cdp", "tabId": args["tabId"], "method": method, "params": params });
+                        let _ = out.send(event);
                     }
-                    if p.asks {
-                        let _ = out.send(json!({
-                            "event": "cdp", "tabId": args["tabId"], "method": "Page.javascriptDialogOpening",
-                            "params": { "type": "beforeunload", "message": "" }
-                        }));
+                    if p.reload == Reload::Refused {
+                        return Some(Err("Reload was discarded because the page already navigated".into()));
                     }
                     Some(Ok(json!({})))
                 }
@@ -2734,6 +2749,7 @@ impl RejectedCheck {
         assert!(shown["verification"]["link"].is_string(), "{shown}");
         tokio::time::sleep(Duration::from_secs(1)).await;
         let this = Self { f, ext, r, page };
+        this.event("Page.lifecycleEvent", &json!({ "frameId": "F", "loaderId": "L1", "name": "init" }));
         this.shows(false, true);
         this
     }
@@ -2743,16 +2759,22 @@ impl RejectedCheck {
         (p.check, p.rejected) = (check, rejected);
     }
 
+    /// How often it was reloaded. Every reload names the page's document.
     fn reloads(&self) -> usize {
-        self.ext.calls().iter().filter(|(op, a)| op == "send" && a["method"] == "Page.reload").count()
+        let calls = self.ext.calls();
+        let reloads = calls.iter().filter(|(op, a)| op == "send" && a["method"] == "Page.reload");
+        reloads.inspect(|(_, a)| assert_eq!(a["params"], json!({ "loaderId": "L1" }))).count()
+    }
+
+    fn event(&self, method: &str, params: &Value) {
+        let tab = self.r.lock().tab_id;
+        self.ext.send(json!({ "event": "cdp", "tabId": tab, "method": method, "params": params }));
     }
 
     /// Chrome says the main frame started or stopped loading.
     fn loading(&self, on: bool) {
         let method = if on { "Page.frameStartedLoading" } else { "Page.frameStoppedLoading" };
-        let tab = self.r.lock().tab_id;
-        self.ext
-            .send(json!({ "event": "cdp", "tabId": tab, "method": method, "params": { "frameId": "F" } }));
+        self.event(method, &json!({ "frameId": "F" }));
     }
 
     async fn reaches(&self, state: super::record::CheckState) {
@@ -2772,7 +2794,7 @@ const MAY_BE_REJECTED: &str = "The check ended. The site may still have rejected
 /// is not called passed (SR-102, T109).
 #[tokio::test(start_paused = true)]
 async fn a_page_that_only_reads_as_rejected_is_reloaded_once() {
-    let c = RejectedCheck::new("link", true).await;
+    let c = RejectedCheck::new("link", Reload::Loads).await;
     let end = c.ends().await;
     assert_eq!((c.reloads(), &end["state"], &end["resets"]), (1, &json!("cleared"), &json!(1)), "{end}");
     assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
@@ -2783,7 +2805,7 @@ async fn a_page_that_only_reads_as_rejected_is_reloaded_once() {
 #[tokio::test(start_paused = true)]
 async fn a_rejected_page_that_comes_back_is_not_reloaded() {
     use super::record::CheckState;
-    let c = RejectedCheck::new("link", true).await;
+    let c = RejectedCheck::new("link", Reload::Loads).await;
     c.reaches(CheckState::Resetting).await;
     c.shows(true, true);
     c.reaches(CheckState::WithOwner).await;
@@ -2794,7 +2816,7 @@ async fn a_rejected_page_that_comes_back_is_not_reloaded() {
     assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
     assert!(end.get("resets").is_none(), "{end}");
 
-    let c = RejectedCheck::new("link", true).await;
+    let c = RejectedCheck::new("link", Reload::Loads).await;
     c.reaches(CheckState::Resetting).await;
     c.shows(false, false);
     let end = c.ends().await;
@@ -2807,7 +2829,7 @@ async fn a_rejected_page_that_comes_back_is_not_reloaded() {
 #[tokio::test(start_paused = true)]
 async fn the_owners_answer_during_a_reset_ends_it() {
     use super::record::CheckState;
-    let c = RejectedCheck::new("link", true).await;
+    let c = RejectedCheck::new("link", Reload::Loads).await;
     c.reaches(CheckState::Resetting).await;
     c.f.engine.owner_done(&c.r).await.unwrap();
     let end = c.ends().await;
@@ -2815,7 +2837,7 @@ async fn the_owners_answer_during_a_reset_ends_it() {
     assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
 
     for done in [true, false] {
-        let c = RejectedCheck::new("link", false).await;
+        let c = RejectedCheck::new("link", Reload::Hangs).await;
         assert!(until_true(Duration::from_secs(5), || c.reloads() == 1).await);
         let answered = tokio::time::Instant::now();
         if done {
@@ -2838,7 +2860,7 @@ async fn the_owners_answer_during_a_reset_ends_it() {
 #[tokio::test(start_paused = true)]
 async fn a_rejection_a_form_brought_is_not_reloaded() {
     for reached in ["form_submit", ""] {
-        let c = RejectedCheck::new(reached, true).await;
+        let c = RejectedCheck::new(reached, Reload::Loads).await;
         let end = c.ends().await;
         assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{reached:?}: {end}");
         assert!(end.get("resets").is_none(), "{end}");
@@ -2847,35 +2869,48 @@ async fn a_rejection_a_form_brought_is_not_reloaded() {
 }
 
 /// A page on its way elsewhere, as after the owner's press on it, is not reloaded, which would cancel
-/// that; one that went nowhere after all is (SR-102).
+/// that. One that went nowhere after all is, and so is one that never stops loading, 15 seconds on (SR-102).
 #[tokio::test(start_paused = true)]
 async fn a_rejected_page_on_its_way_elsewhere_is_not_reloaded() {
     use super::record::CheckState;
-    for arrives in [true, false] {
-        let c = RejectedCheck::new("link", true).await;
+    for (stops, arrives) in [(true, true), (true, false), (false, false)] {
+        let c = RejectedCheck::new("link", Reload::Loads).await;
         c.reaches(CheckState::Resetting).await;
         c.loading(true);
-        tokio::time::sleep(Duration::from_secs(6)).await;
+        tokio::time::sleep(Duration::from_secs(if stops { 6 } else { 16 })).await;
         assert_eq!(c.reloads(), 0);
         assert_eq!(c.r.lock().verification.as_ref().unwrap().current(), CheckState::Resetting);
         c.shows(false, !arrives);
-        c.loading(false);
+        if stops {
+            c.loading(false);
+        }
         let end = c.ends().await;
         assert_eq!((c.reloads(), &end["state"]), (usize::from(!arrives), &json!("cleared")), "{end}");
     }
 }
 
+/// A page that moves on in the moment before its reload keeps its new document: Chrome refuses the reload,
+/// which is not counted (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_reload_chrome_refused_is_not_counted() {
+    let c = RejectedCheck::new("link", Reload::Refused).await;
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (1, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
 /// A "Leave site?" the reload raised all the same holds the page, and only someone at the computer can
-/// answer it (SR-60): the hand-off ends at once, not reported as passed (SR-102).
+/// answer it (SR-60): the hand-off ends at once, not reported as passed, and its window stays up (SR-102).
 #[tokio::test(start_paused = true)]
 async fn a_reset_held_by_a_dialog_ends_the_hand_off() {
-    let c = RejectedCheck::new("link", false).await;
-    c.page.lock().unwrap().asks = true;
+    let c = RejectedCheck::new("link", Reload::Asks).await;
     let began = tokio::time::Instant::now();
     let end = c.ends().await;
     assert!(began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
     assert_eq!((c.reloads(), &end["state"]), (1, &json!("cleared")), "{end}");
     assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+    let hidden = |(op, a): &(String, Value)| op == "markShown" && a["shown"] == false;
+    assert!(!c.ext.calls().iter().any(hidden), "{:?}", c.ext.calls());
 }
 
 /// A hostile page faking checks cannot keep popping the owner's window up: one pop-up per page in ten

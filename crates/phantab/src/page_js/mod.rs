@@ -41,8 +41,8 @@ pub const VERIFY_STATE: &str = include_str!("verify_state.js");
 /// rejection phrase in or around it, and no solved check on the page. It only reads.
 pub const REJECTED: &str = include_str!("rejected.js");
 
-/// Run right before the reload that sets a rejected check up again, and never otherwise: that reload then
-/// asks no "Leave site?" (THREAT-MODEL SR-102).
+/// Run right before the reload that sets a rejected check up again, and never otherwise: it empties the
+/// page, so that reload asks no "Leave site?" (THREAT-MODEL SR-102).
 pub const QUIET_UNLOAD: &str = include_str!("quiet_unload.js");
 
 /// The engine's page functions, pinned by [`tests`]. The sign-in page functions (`signin_*.js`) are
@@ -157,7 +157,7 @@ pub(crate) mod tests {
         ("select_options.js", "00a830ec9a4699ccc585f0855d24b786e8e438e7760061384886436e3a6b2d1a"),
         ("combobox.js", "9e138e3e9329e047ca8ec20894ec2226dfff5aeeddab9541710b713c27792576"),
         ("rejected.js", "888b27065bd9e38fa08ff436af0f605cd1d435edf27d5b90ca79de7fa675eec6"),
-        ("quiet_unload.js", "fab2efab272774cf1e721fe4e6f12d0e2f5dd892a4b2a9316df43969be07c2ab"),
+        ("quiet_unload.js", "e8caffc163d4c2263cdb61b04b79eefdb373632b2697af0e3d3a73829c1a7b6f"),
     ];
 
     /// `(name, SHA-256)` of each `(name, body)`, after checking each body is one expression's text.

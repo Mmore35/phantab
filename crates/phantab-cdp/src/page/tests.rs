@@ -1017,6 +1017,7 @@ async fn network_idle_is_false_from_a_documents_init_until_chrome_says_it_and_tr
     );
     rig.settle().await;
     assert!(rig.page.network_idle());
+    assert_eq!(rig.page.document(), "L0");
 }
 
 #[tokio::test]

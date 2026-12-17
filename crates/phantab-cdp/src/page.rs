@@ -641,6 +641,9 @@ impl State {
             // A restored document sends no lifecycle events of its own, and the set may be the one it
             // replaced's: it was loaded when it was stored.
             frame.lifecycle.insert("networkIdle".into());
+            if let Some(loader) = payload.get("loaderId").and_then(Value::as_str) {
+                loader.clone_into(&mut frame.loader_id);
+            }
         }
     }
 

@@ -781,16 +781,14 @@ impl Engine {
             }
         };
         let document = page.document();
-        let mut reloads = !answered() && resettable(page, WATCH_BUDGET).await;
+        let mut reloads = !answered() && resettable(page, WATCH_BUDGET).await && !answered();
         if reloads {
+            count(|n| n.saturating_add(1));
+            // Empties the page, so nothing may keep the reload from following.
             if let Ok(main) = page.main_frame() {
                 let quiet = page.evaluate(&main, QUIET_UNLOAD, Vec::new());
                 let _ = tokio::time::timeout(WATCH_BUDGET, quiet).await;
             }
-            reloads = !answered();
-        }
-        if reloads {
-            count(|n| n.saturating_add(1));
             let reload = page.reload_document(&document, RELOAD_LIMIT);
             tokio::pin!(reload);
             loop {
@@ -798,7 +796,9 @@ impl Engine {
                     done = &mut reload => {
                         if let Err(e) = done {
                             tracing::warn!(page = %r.id, error = %e, "verification reset's reload failed");
-                            if !e.is_timeout() && page.document() != document {
+                            // Chrome's words for a `document` that is gone. The events that name the new one
+                            // may still be on their way here.
+                            if e.to_string().contains("already navigated") {
                                 count(|n| n.saturating_sub(1));
                                 reloads = false;
                             }
@@ -818,12 +818,14 @@ impl Engine {
     }
 
     /// Ends a hand-off whose reset a dialog holds up: Phantab answers none the owner can see (SR-60), and
-    /// nobody can answer it through the link. Not reported as passed.
+    /// nobody can answer it through the link. Not reported as passed. The window stays up, since nothing
+    /// could answer the dialog in a hidden one: the extension answers only as a dialog opens.
     async fn end_held(&self, r: &Arc<Rec>, id: u64) {
         let outcome = {
             let mut s = r.lock();
             let Some(v) = s.verification.as_mut().filter(|v| v.id == id) else { return };
             v.still_rejected = true;
+            v.shown = false;
             Self::over(v).unwrap_or(CheckState::Cleared)
         };
         self.end_check(r, id, outcome).await;
