@@ -215,6 +215,9 @@ pub(crate) struct Verification {
     /// The document the last reset's reload is to replace: while the page still shows it, the reload has
     /// not arrived.
     pub replacing: Option<String>,
+    /// The document the last reset's reload brought. Only this one may be reset again though Chrome calls
+    /// its history entry `reload`.
+    pub reset_to: Option<String>,
 }
 
 impl Verification {

@@ -41,8 +41,9 @@ An error the check shows inside its own frame is yours to answer there, as befor
 A reload empties a form you or the agent typed into. When the check is gone after one, the agent is told
 to look at the page and fill the form again. Phantab empties the page just before the reload, so the
 page asks no "Leave site?", which would wait for an answer at the computer. Phantab does not reload a
-page that a form brought, which would send the form again, nor one where the check is already solved:
-there the view ends as it did before.
+page that a form brought, which would send the form again, nor one that you or the agent had already
+reloaded, since Chrome then no longer says whether a form brought it, nor one where the check is already
+solved: there the view ends as it did before.
 
 ## Waking the agent
 The owner may solve the check long after the agent's turn has ended, and a solved check expires in about

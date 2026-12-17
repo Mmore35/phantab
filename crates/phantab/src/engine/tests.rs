@@ -2592,6 +2592,7 @@ fn check_on(r: &Rec, origin: &str) {
         rejected: false,
         still_rejected: false,
         replacing: None,
+        reset_to: None,
     });
 }
 
@@ -2670,13 +2671,16 @@ enum Reload {
     Refused,
     /// It is never sent: the page moves on while it is looked at for the last time.
     Leaves,
+    /// It is not sent yet: the page sets off elsewhere while it is looked at for the last time.
+    SetsOff,
 }
 
 /// What the fake page of a check shows, and how it takes a reload.
 struct CheckPage {
     check: bool,
     rejected: bool,
-    /// How Chrome says the page was reached: `form_submit` for a form's answer; empty, it does not say.
+    /// How Chrome says the page was reached: `form_submit` for a form's answer, `reload` for any page once
+    /// it was reloaded; empty, it does not say.
     reached: &'static str,
     reload: Reload,
     /// Its document is `L<n>`.
@@ -2747,7 +2751,8 @@ impl RejectedCheck {
                 }
                 "Page.reload" => {
                     match p.reload {
-                        Reload::Loads => {
+                        Reload::Loads | Reload::SetsOff => {
+                            p.reached = "reload";
                             send(p.commits());
                             let loader = format!("L{}", p.document);
                             send((
@@ -2775,6 +2780,8 @@ impl RejectedCheck {
                 _ if *script == "() => document" => {
                     if p.reload == Reload::Leaves {
                         send(p.commits());
+                    } else if p.reload == Reload::SetsOff {
+                        send(("Page.frameStartedLoading", json!({ "frameId": "F" })));
                     }
                     Some(Ok(json!({ "result": { "type": "object", "objectId": "judged" } })))
                 }
@@ -2915,16 +2922,45 @@ async fn the_owners_answer_during_a_reset_ends_it() {
     }
 }
 
-/// The answer to a form is never loaded again, which would send the form again, and a page whose history
-/// cannot be read is taken for one (SR-102).
+/// The answer to a form is never loaded again, which would send the form again. A page whose history cannot
+/// be read is taken for one, and so is one somebody reloaded: Chrome no longer says what brought it
+/// (SR-102).
 #[tokio::test(start_paused = true)]
 async fn a_rejection_a_form_brought_is_not_reloaded() {
-    for reached in ["form_submit", ""] {
+    for reached in ["form_submit", "reload", ""] {
         let c = RejectedCheck::new(reached, Reload::Loads).await;
         let end = c.ends().await;
         assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{reached:?}: {end}");
         assert!(end.get("resets").is_none(), "{end}");
         assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+    }
+}
+
+/// A page Phantab itself reloaded is reset again, 3 times in all, though Chrome calls it reloaded. One the
+/// owner reloaded after a reset is not: it may be a form's answer by then (SR-102).
+#[tokio::test(start_paused = true)]
+async fn only_phantabs_own_reload_is_reset_again() {
+    use super::record::CheckState;
+    for owners in [false, true] {
+        let c = RejectedCheck::new("link", Reload::Loads).await;
+        let resets = if owners { 1 } else { 3 };
+        for n in 1..=resets {
+            assert!(until_true(Duration::from_secs(5), || c.reloads() == n).await, "reset {n}");
+            c.shows(true, false);
+            c.reaches(CheckState::WithOwner).await;
+            if owners {
+                let (method, params) = c.page.lock().unwrap().commits();
+                c.event(method, &params);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            c.shows(false, true);
+        }
+        let end = c.ends().await;
+        let state = if owners { "cleared" } else { "rejected" };
+        assert_eq!((c.reloads(), &end["state"], &end["resets"]), (resets, &json!(state), &json!(resets)));
+        if owners {
+            assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+        }
     }
 }
 
@@ -2967,6 +3003,20 @@ async fn a_page_that_moved_on_is_neither_emptied_nor_reloaded() {
     let end = c.ends().await;
     assert_eq!((c.emptied(), c.reloads(), &end["state"]), (0, 0, &json!("cleared")), "{end}");
     assert_eq!(c.page.lock().unwrap().document, 2);
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// A page that sets off elsewhere while it is looked at for the last time is given the time to arrive, as
+/// one that set off before (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_sets_off_at_the_last_look_is_left_to_arrive() {
+    let c = RejectedCheck::new("link", Reload::SetsOff).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!((c.emptied(), c.reloads()), (0, 0));
+    c.shows(false, false);
+    c.loading(false);
+    let end = c.ends().await;
+    assert_eq!((c.emptied(), c.reloads(), &end["state"]), (0, 0, &json!("cleared")), "{end}");
     assert!(end.get("resets").is_none(), "{end}");
 }
 

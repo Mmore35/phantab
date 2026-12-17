@@ -165,13 +165,22 @@ async fn rejected(page: &Page, budget: Duration) -> bool {
 
 /// Whether a rejected check may be set up again by a reload: the page says the site rejected it, and a
 /// form did not send the page, since a reload would send that form again, unasked (the same rule as
-/// `guardrails::RESEND`). A history that cannot be read is no leave to reload.
-async fn resettable(page: &Page, budget: Duration) -> bool {
-    rejected(page, budget).await
-        && matches!(
-            tokio::time::timeout(budget, page.history()).await,
-            Ok(Ok(h)) if h.entries.get(h.current).is_some_and(|e| e.transition != "form_submit")
-        )
+/// `guardrails::RESEND`). Chrome calls an entry `reload` once it was reloaded, a form's answer too, and
+/// still sends the form with the next one, so `reload` counts only when this hand-off's own reset brought
+/// the document. A history that cannot be read is no leave to reload.
+async fn resettable(r: &Rec, page: &Page, budget: Duration) -> bool {
+    if !rejected(page, budget).await {
+        return false;
+    }
+    let Ok(Ok(h)) = tokio::time::timeout(budget, page.history()).await else { return false };
+    match h.entries.get(h.current).map(|e| e.transition.as_str()) {
+        None | Some("form_submit") => false,
+        Some("reload") => {
+            let shown = page.document();
+            r.lock().verification.as_ref().is_some_and(|v| v.reset_to.as_ref() == Some(&shown))
+        }
+        Some(_) => true,
+    }
 }
 
 /// Whether the reload of a rejection seen at `since` is due. A page on its way somewhere, as when the owner
@@ -490,6 +499,7 @@ impl Engine {
                 rejected: false,
                 still_rejected: false,
                 replacing: None,
+                reset_to: None,
             });
             id
         };
@@ -538,7 +548,7 @@ impl Engine {
                         && state == CheckState::WithOwner
                         && viewed
                         && from.is_none()
-                        && resettable(&page, WATCH_BUDGET).await =>
+                        && resettable(&r, &page, WATCH_BUDGET).await =>
                 {
                     clear_since = None;
                     if resets >= MAX_RESETS {
@@ -573,10 +583,10 @@ impl Engine {
                 }
                 Seen::Unknown => clear_since = None,
             }
-            if rejected_at.is_some_and(|t| reset_due(&page, t)) {
+            if let Some(since) = rejected_at.filter(|t| reset_due(&page, *t)) {
                 rejected_at = None;
                 clear_since = None;
-                if Self::reset_reload(&r, id, &page).await {
+                if Self::reset_reload(&r, id, &page, since).await {
                     reloaded_at = Some(Instant::now());
                     check_since_reload = false;
                 }
@@ -772,10 +782,11 @@ impl Engine {
 
     /// A reset's reload, then the check is the owner's again on the same link. A reload is a navigation the
     /// agent may make itself; it sends the page no input (SR-68, SR-102). The page is looked at once more
-    /// first: one that recovered or came from a form since is left alone, and so is one the owner has
-    /// answered (Done, Not now), who waits for no reload either. The reload names the document looked at,
-    /// so a page that moves on meanwhile is not reloaded. Whether it reloaded.
-    async fn reset_reload(r: &Rec, id: u64, page: &Page) -> bool {
+    /// first: one that recovered, came from a form or set off elsewhere since is left alone ([`reset_due`],
+    /// for a rejection seen at `since`), and so is one the owner has answered (Done, Not now), who waits
+    /// for no reload either. The reload names the document looked at, so a page that moves on meanwhile is
+    /// not reloaded. Whether it reloaded.
+    async fn reset_reload(r: &Rec, id: u64, page: &Page, since: Instant) -> bool {
         let answered =
             || !r.lock().verification.as_ref().is_some_and(|v| v.id == id && Self::over(v).is_none());
         let count = |resets: fn(u8) -> u8| {
@@ -788,8 +799,11 @@ impl Engine {
         let document = page.document();
         let handle = async { page.evaluate_handle(&page.main_frame()?, "() => document", Vec::new()).await };
         let judged = tokio::time::timeout(WATCH_BUDGET, handle).await;
-        let mut reloads =
-            !answered() && resettable(page, WATCH_BUDGET).await && page.document() == document && !answered();
+        let mut reloads = !answered()
+            && resettable(r, page, WATCH_BUDGET).await
+            && page.document() == document
+            && reset_due(page, since)
+            && !answered();
         if reloads {
             count(|n| n.saturating_add(1));
             if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
@@ -812,6 +826,8 @@ impl Engine {
                                 count(|n| n.saturating_sub(1));
                                 reloads = false;
                             }
+                        } else if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                            v.reset_to = Some(page.document());
                         }
                         break;
                     }
