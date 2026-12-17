@@ -2070,6 +2070,8 @@ they apply; these are its own.
   a reload would send the form again, and neither is one whose history cannot be read. Chrome calls a
   form's answer `reload` once someone reloaded it, and still sends the form with the next reload, so a page
   that the owner or the agent reloaded is not reset either; one that this hand-off's own reset brought is.
+  A `#` link pressed on a form's answer adds an entry of its own for the same document, so the entries
+  before the current one count too, back to another address.
   The hand-off then goes `resetting`, live, with its link and the owner's window as they were; 2
   seconds later, unless the check came back by itself (the owner pressed the site's own retry) or the
   page stops reading as a rejection, Phantab reloads the page, a navigation the agent may make itself,
@@ -2092,6 +2094,7 @@ they apply; these are its own.
   `a_page_that_only_reads_as_rejected_is_reloaded_once`,
   `a_rejected_page_that_comes_back_is_not_reloaded`, `the_owners_answer_during_a_reset_ends_it`,
   `a_rejection_a_form_brought_is_not_reloaded`, `only_phantabs_own_reload_is_reset_again`,
+  `a_fragment_does_not_hide_the_form_that_brought_the_page`,
   `a_rejected_page_on_its_way_elsewhere_is_not_reloaded`,
   `a_page_that_sets_off_at_the_last_look_is_left_to_arrive`,
   `a_reload_chrome_refused_is_not_counted`, `a_page_that_moved_on_is_neither_emptied_nor_reloaded`,

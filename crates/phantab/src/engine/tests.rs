@@ -2682,6 +2682,8 @@ struct CheckPage {
     /// How Chrome says the page was reached: `form_submit` for a form's answer, `reload` for any page once
     /// it was reloaded; empty, it does not say.
     reached: &'static str,
+    /// The addresses, after the page's own, of the entries its `link`s added since.
+    pressed: Vec<&'static str>,
     reload: Reload,
     /// Its document is `L<n>`.
     document: usize,
@@ -2690,6 +2692,16 @@ struct CheckPage {
 }
 
 impl CheckPage {
+    /// Its history, as Chrome answers it: the page, then what its links added.
+    fn history(&self) -> Value {
+        let mut entries = vec![json!({ "id": 1, "url": FIXTURE, "transitionType": self.reached })];
+        for (n, at) in self.pressed.iter().enumerate() {
+            let url = format!("{FIXTURE}{at}");
+            entries.push(json!({ "id": n + 2, "url": url, "transitionType": "link" }));
+        }
+        json!({ "currentIndex": self.pressed.len(), "entries": entries })
+    }
+
     /// The next document commits.
     fn commits(&mut self) -> (&'static str, Value) {
         self.document += 1;
@@ -2723,6 +2735,7 @@ impl RejectedCheck {
             check: true,
             rejected: false,
             reached,
+            pressed: Vec::new(),
             reload,
             document: 1,
             emptied: false,
@@ -2744,10 +2757,7 @@ impl RejectedCheck {
                 "Page.getNavigationHistory" => {
                     // The look before this one's still read the page it left.
                     p.rejected &= p.document == 1 || p.reload != Reload::Leaves;
-                    Some(Ok(json!({
-                        "currentIndex": 0,
-                        "entries": [{ "id": 1, "url": FIXTURE, "transitionType": p.reached }]
-                    })))
+                    Some(Ok(p.history()))
                 }
                 "Page.reload" => {
                     match p.reload {
@@ -2933,6 +2943,26 @@ async fn a_rejection_a_form_brought_is_not_reloaded() {
         assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{reached:?}: {end}");
         assert!(end.get("resets").is_none(), "{end}");
         assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+    }
+}
+
+/// A `#` link pressed on a form's answer adds a `link` entry for the same document, and a reload still sends
+/// the form. One pressed on a page a link brought changes nothing, and neither does a form's answer the
+/// owner has left for another address (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_fragment_does_not_hide_the_form_that_brought_the_page() {
+    for (reached, pressed, reloads) in [
+        ("form_submit", vec!["#"], 0),
+        ("form_submit", vec!["#a", "#b"], 0),
+        ("reload", vec!["#"], 0),
+        ("link", vec!["#"], 1),
+        ("form_submit", vec!["next"], 1),
+    ] {
+        let c = RejectedCheck::new(reached, Reload::Loads).await;
+        c.page.lock().unwrap().pressed.clone_from(&pressed);
+        let end = c.ends().await;
+        let got = (c.reloads(), &end["state"]);
+        assert_eq!(got, (reloads, &json!("cleared")), "{reached} {pressed:?}: {end}");
     }
 }
 

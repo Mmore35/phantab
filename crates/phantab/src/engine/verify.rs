@@ -167,20 +167,26 @@ async fn rejected(page: &Page, budget: Duration) -> bool {
 /// form did not send the page, since a reload would send that form again, unasked (the same rule as
 /// `guardrails::RESEND`). Chrome calls an entry `reload` once it was reloaded, a form's answer too, and
 /// still sends the form with the next one, so `reload` counts only when this hand-off's own reset brought
-/// the document. A history that cannot be read is no leave to reload.
+/// the document. A press on a `#` link adds an entry of its own for the same document, form and all, so the
+/// entries before this one count too, back to another address. A history that cannot be read is no leave to
+/// reload.
 async fn resettable(r: &Rec, page: &Page, budget: Duration) -> bool {
     if !rejected(page, budget).await {
         return false;
     }
     let Ok(Ok(h)) = tokio::time::timeout(budget, page.history()).await else { return false };
-    match h.entries.get(h.current).map(|e| e.transition.as_str()) {
-        None | Some("form_submit") => false,
-        Some("reload") => {
-            let shown = page.document();
-            r.lock().verification.as_ref().is_some_and(|v| v.reset_to.as_ref() == Some(&shown))
-        }
-        Some(_) => true,
-    }
+    let Some(current) = h.entries.get(h.current) else { return false };
+    let shown = page.document();
+    let ours = r.lock().verification.as_ref().is_some_and(|v| v.reset_to.as_ref() == Some(&shown));
+    let address = without_fragment(&current.url);
+    h.entries[..=h.current].iter().rev().take_while(|e| without_fragment(&e.url) == address).all(|e| match e
+        .transition
+        .as_str()
+    {
+        "form_submit" => false,
+        "reload" => ours,
+        _ => true,
+    })
 }
 
 /// Whether the reload of a rejection seen at `since` is due. A page on its way somewhere, as when the owner
