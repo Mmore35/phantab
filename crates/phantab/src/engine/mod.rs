@@ -23,6 +23,7 @@ mod handover;
 mod marks;
 mod mask;
 mod measure;
+mod observe;
 mod ops;
 mod profiles;
 mod quiet;
@@ -797,6 +798,15 @@ impl PageService for Engine {
 
     fn viewer_known(&self, token: &str, remote: bool) -> bool {
         self.viewer_page(token, remote).is_some()
+    }
+
+    async fn preview(
+        &self,
+        key: &str,
+        request: &str,
+        expanded: bool,
+    ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
+        self.observe(key, request, expanded).await
     }
 
     async fn viewer_stream(

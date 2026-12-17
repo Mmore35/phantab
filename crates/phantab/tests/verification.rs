@@ -755,9 +755,16 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     // The remote listener cannot serve or query the local request list, even to the owner.
     assert_eq!(lane.remote("GET", "/view/live", &[], b"").status, 404);
     assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 404);
-    for route in
-        ["/view/live/start", "/view/live/list", "/view/live/focus", "/view/live/select", "/view/live/close"]
-    {
+    for route in [
+        "/view/live/start",
+        "/view/live/list",
+        "/view/live/focus",
+        "/view/live/select",
+        "/view/live/close",
+        "/view/live/preview",
+        "/view/live/expand",
+        "/view/live/take",
+    ] {
         assert_eq!(lane.remote("POST", route, &[], b"").status, 404);
     }
 
@@ -1792,6 +1799,162 @@ async fn dashboard_closing_restores_the_queued_verification_window() {
     lane.wait_logged("markShown true", again, Duration::from_secs(15)).await;
     for id in [first, retry] {
         lane.ok("close", json!({"pageId":id}), "a").await;
+    }
+    lane.finish().await;
+}
+
+// Opt-in timing trial. Measure the same two moving pages, interleaving 100
+// agent operations on each side of each pair. No user profile or external site.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_watch_trial() {
+    if std::env::var_os("PHANTAB_WATCH_TRIAL").is_none() {
+        return;
+    }
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let (_, a, ta) = lane.open("a", "/engine/basic").await;
+    let (_, b, tb) = lane.open("b", "/engine/basic").await;
+    for (tab, color) in [(ta, "red"), (tb, "blue")] {
+        lane.ext.eval(tab, &format!("document.body.innerHTML='<div style=\"width:70px;height:60px;background:{color}\"></div>';document.body.firstChild.animate([{{transform:'translateX(0px)'}},{{transform:'translateX(300px)'}}],{{duration:1000,iterations:Infinity}});true")).await;
+    }
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    assert!(
+        lane.until(Duration::from_secs(10), async || lane
+            .ext
+            .eval(tab, "document.querySelector('#status').textContent === 'Connected'")
+            .await
+            == true)
+            .await
+    );
+    lane.ext.eval(tab, "document.querySelector('#recent').open=false;true").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let info = lane
+        .ext
+        .eval(tab, "(async()=>[session,(await call('list',session)).active.map(item=>item.id)])()")
+        .await;
+    let key = format!("Bearer {}", info[0].as_str().unwrap());
+    let ids = info[1].as_array().unwrap();
+    assert_eq!(ids.len(), 2);
+    let host = format!("127.0.0.1:{}", lane.svc.endpoint.port);
+    let open = |id: &Value, route: &str| {
+        let headers = [
+            ("Host", host.as_str()),
+            ("Authorization", key.as_str()),
+            ("X-Phantab-Request", id.as_str().unwrap()),
+        ];
+        tokio::task::block_in_place(|| common::stream(lane.svc.endpoint.port, route, &headers, b""))
+            .unwrap_or_else(|r| panic!("preview status {}", r.status))
+    };
+    for _ in 0..12 {
+        lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.unwrap();
+    }
+    for enabled in [false, true, true, false, false, true] {
+        let streams: Vec<_> =
+            ids.iter().filter(|_| enabled).map(|id| open(id, "/view/live/preview")).collect();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut times = Vec::new();
+        let start = Instant::now();
+        for i in 0..100 {
+            let (client, page) = if i % 2 == 0 { ("a", &a) } else { ("b", &b) };
+            let at = Instant::now();
+            lane.act(client, page, json!({"action":"press","key":"ArrowRight"})).await.unwrap();
+            times.push(at.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        let mut count = 0;
+        let mut bytes = 0;
+        for (id, stream) in ids.iter().zip(&streams) {
+            let frames = stream.all();
+            assert!(frames.iter().all(|f| f.header["id"] == *id));
+            assert!(frames.iter().any(|f| !f.jpeg.is_empty()));
+            for f in frames.iter().filter(|f| f.at >= start) {
+                bytes += f.jpeg.len() + f.header.to_string().len() + 8;
+                count += usize::from(!f.jpeg.is_empty());
+            }
+        }
+        eprintln!(
+            "WATCH enabled={enabled} median_us={} p95_us={} duration_ms={} frames={count} bytes={bytes}",
+            times[49],
+            times[94],
+            ms(start.elapsed())
+        );
+        drop(streams);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    for route in ["/view/live/preview", "/view/live/expand"] {
+        let stream = open(&ids[0], route);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let pictures = stream.all();
+        let frames = pictures.iter().filter(|f| f.at >= start && !f.jpeg.is_empty());
+        let bytes: usize = frames.clone().map(|f| f.jpeg.len()).sum();
+        eprintln!(
+            "WATCH {route} duration_ms={} frames={} jpeg_bytes={bytes}",
+            ms(start.elapsed()),
+            frames.count()
+        );
+        drop(stream);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    lane.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_work() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let (_, a, ta) = lane.open("a", "/engine/basic").await;
+    let (_, b, tb) = lane.open("b", "/engine/basic").await;
+    for (tab, color) in [(ta, "red"), (tb, "blue")] {
+        lane.ext
+            .eval(tab, &format!("document.body.innerHTML=''; document.body.style.background='{color}';true"))
+            .await;
+    }
+    let start = Instant::now();
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    let see = async |expr: &str| {
+        let ok = lane.until(Duration::from_secs(12), async || lane.ext.eval(tab, expr).await == true).await;
+        assert!(ok, "expected {expr}, got {}", lane.ext.eval(tab, "document.body.innerText").await);
+    };
+    let colours = "(()=>{const c=[...document.querySelectorAll('#active canvas:not([hidden])')]; return c.length===2 && c.every((v,i)=>v.width<=384 && v.getContext('2d').getImageData(20,20,1,1).data[i*2]>200 && v.getContext('2d').getImageData(20,20,1,1).data[2-i*2]<50)})()";
+    see(colours).await;
+    assert_eq!(lane.input_sent(ta, start, Instant::now()), Vec::<String>::new());
+    assert_eq!(lane.input_sent(tb, start, Instant::now()), Vec::<String>::new());
+    let stopped = Instant::now();
+    lane.ext.eval(tab, "document.querySelector('#recent').open=false;true").await;
+    see("document.querySelectorAll('#active canvas:not([hidden])').length===0").await;
+    assert!(
+        lane.until(Duration::from_secs(5), async || lane
+            .ext
+            .timeline()
+            .iter()
+            .filter(|(t, op)| *t >= stopped && op == "liveCastStop")
+            .count()
+            >= 2)
+            .await
+    );
+    assert!(!lane.ext.timeline().iter().any(|(t, op)| *t >= start && op.ends_with("Page.captureScreenshot")));
+    lane.ext.eval(tab, "document.querySelector('#recent').open=true;true").await;
+    see(colours).await;
+    lane.act("a", &a, json!({"action":"hover_xy","x":128,"y":180})).await.unwrap();
+    see("!document.querySelector('.pointer').hidden && document.querySelectorAll('.pointer:not([hidden])').length===1").await;
+    lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
+    see("document.querySelector('#watch canvas')?.width>384 && !document.querySelector('#watch canvas').hidden").await;
+    assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
+    lane.ext.eval(tab, "document.querySelector('#watchTake').click()").await;
+    lane.wait_logged("markShown true", start, Duration::from_secs(6)).await;
+    assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_err());
+    assert!(lane.act("b", &b, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
+    lane.ext.activate_tab(tab).await;
+    see("!document.querySelector('#watch').open && document.querySelectorAll('article').length===1").await;
+    lane.ok("resume", json!({"pageId":a,"ownerConfirmed":true}), "a").await;
+    for (client, page) in [("a", a), ("b", b)] {
+        lane.ok("close", json!({"pageId":page}), client).await;
     }
     lane.finish().await;
 }

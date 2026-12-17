@@ -672,6 +672,14 @@ Test files, by the short names used above:
 - Lane 3, authenticator keys: `authenticator_chrome` on `setup/qr` in a headless Chrome: the code on a
   light and a dark page, below the window, drawn late, as a link, and two of them; a `MemorySource`, never
   a vault. It reads the QR code with the real `phantab read-qr` child, then signs in with the code.
+- The Working now tests (SR-104) check two different Chrome pages by pixel colour,
+  collapse, expansion, pointer and takeover. To compare the same local fixtures with
+  previews off and on, set PHANTAB_TEST_CHROME to Chrome's path and PHANTAB_WATCH_TRIAL
+  to 1 and run `cargo test --locked -p phantab --test verification dashboard_watch_trial -- --nocapture`.
+  The three pairs report 100 alternating key actions per sample and framed bytes during
+  those actions. A separate three-second sample measures each preview size.
+  The fixture uses the test bridge. Page complexity, real profiles and
+  browser scheduling all affect results. Run separately from other load tests.
 - The dashboard grouping cases check multiple requests for one task, separate origins, profiles,
   agents and tasks, missing and malformed hints, passkeys, selecting a second request and
   promoting it when the first ends. Both MCP tool lists include the optional opening hint.

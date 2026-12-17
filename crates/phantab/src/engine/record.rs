@@ -60,6 +60,9 @@ pub(crate) struct RecState {
     pub paused: bool,
     pub touched: Instant,
     pub dashboard_activity: Option<Instant>,
+    /// Revoke a preview even if a short sensitive operation ends between two frames.
+    pub watch_epoch: u64,
+    pub agent_pointer: Option<(Instant, f64, f64, u64)>,
     /// Optional display grouping only. Never used for ownership, waits or site locking.
     pub initiative: Option<String>,
     pub detaches: u64,
@@ -285,6 +288,8 @@ impl Rec {
                 paused: false,
                 touched: Instant::now(),
                 dashboard_activity: Some(Instant::now()),
+                watch_epoch: 0,
+                agent_pointer: None,
                 initiative: None,
                 detaches: 0,
                 tab_id: f.tab_id,

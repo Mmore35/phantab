@@ -192,9 +192,16 @@ fn check_live_routes(port: u16, auth: &str) {
     assert!(panel.header("content-security-policy").unwrap().contains("frame-ancestors 'self'"));
     assert_eq!(panel.body, view.body);
     assert_eq!(live.header("cache-control").as_deref(), Some("no-store"));
-    for route in
-        ["/view/live/start", "/view/live/list", "/view/live/focus", "/view/live/select", "/view/live/close"]
-    {
+    for route in [
+        "/view/live/start",
+        "/view/live/list",
+        "/view/live/focus",
+        "/view/live/select",
+        "/view/live/close",
+        "/view/live/preview",
+        "/view/live/expand",
+        "/view/live/take",
+    ] {
         for key in ["", auth, &format!("Bearer {}", "x".repeat(48))] {
             let res = request(port, "POST", route, &[("Authorization", key)], b"").unwrap();
             assert_eq!(res.status, 403, "{route}");

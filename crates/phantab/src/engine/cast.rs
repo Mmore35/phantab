@@ -63,6 +63,14 @@ pub(crate) struct Cast {
     frames: CastSink,
     acks: AbortHandle,
     views: AtomicUsize,
+    purpose: Purpose,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Purpose {
+    Tile,
+    Expanded,
+    Handoff,
 }
 
 impl std::fmt::Debug for Cast {
@@ -74,7 +82,10 @@ impl std::fmt::Debug for Cast {
 impl Drop for Cast {
     fn drop(&mut self) {
         self.acks.abort();
-        self.bridge.end_cast(&self.profile, self.tab, self.id);
+        // An expanded view can replace a thumbnail before its reader disconnects.
+        if !self.bridge.end_cast(&self.profile, self.tab, self.id) {
+            return;
+        }
         let (bridge, profile, tab) = (Arc::clone(&self.bridge), self.profile.clone(), self.tab);
         fire(async move {
             let _ = bridge.op_in(&profile, "liveCastStop", json!({ "tabId": tab })).await;
@@ -83,9 +94,13 @@ impl Drop for Cast {
 }
 
 /// A view's place in its cast: counted while the view streams.
-struct View(Arc<Cast>);
+pub(super) struct View(Arc<Cast>);
 
 impl View {
+    pub(super) fn frames(&self) -> CastSink {
+        self.0.frames.clone()
+    }
+
     fn take(cast: Arc<Cast>) -> EngineResult<Self> {
         if cast.views.fetch_add(1, Ordering::SeqCst) >= VIEWS_PER_TAB {
             cast.views.fetch_sub(1, Ordering::SeqCst);
@@ -104,7 +119,7 @@ impl Drop for View {
 /// Acks each picture the view side has, so that pictures come [`MIN_GAP`] apart. Chrome sends the next
 /// picture a while after the ack (`lag`, measured and smoothed), so the ack goes out that long before
 /// the gap ends: waiting the whole gap and then the lag would make it 20 a second, not 30.
-async fn ack_pictures(bridge: Arc<Bridge>, profile: Profile, tab: TabId, mut frames: CastSink) {
+async fn ack_pictures(bridge: Arc<Bridge>, profile: Profile, tab: TabId, mut frames: CastSink, tile: bool) {
     let mut acked: Option<Instant> = None;
     let mut lag = Duration::ZERO;
     while frames.changed().await.is_ok() {
@@ -120,7 +135,9 @@ async fn ack_pictures(bridge: Arc<Bridge>, profile: Profile, tab: TabId, mut fra
         // Never two acks closer than the gap less the lag: a picture Chrome sent before the last ack is
         // acked no sooner than one sent after it.
         let from = acked.map_or(at, |t| at.max(t));
-        tokio::time::sleep_until(from + MIN_GAP.saturating_sub(lag)).await;
+        // Throttle Chrome at the source. A small tile must not pay for a full-rate cast.
+        let gap = if tile { Duration::from_millis(167) } else { MIN_GAP.saturating_sub(lag) };
+        tokio::time::sleep_until(from + gap).await;
         acked = Some(Instant::now());
         let _ = bridge.op_in(&profile, "liveCastAck", json!({ "tabId": tab, "frame": ack })).await;
     }
@@ -197,17 +214,31 @@ pub(super) fn check_state(r: &Rec) -> ViewCheck {
 
 impl Engine {
     /// The tab's live cast, started if no view has one.
-    async fn cast_for(&self, profile: &Profile, tab: TabId) -> EngineResult<Arc<Cast>> {
+    async fn cast_for(&self, profile: &Profile, tab: TabId, purpose: Purpose) -> EngineResult<Arc<Cast>> {
         let key = (profile.clone(), tab);
         let cast = {
             let mut casts = lock(&self.casts);
             casts.retain(|_, c| c.strong_count() > 0);
-            if let Some(c) = casts.get(&key).and_then(Weak::upgrade) {
-                return Ok(c);
+            // A preview must never inherit a buffered picture from another
+            // subscription, or replace the cast of a still-open controller.
+            if let Some(c) = casts.get(&key).and_then(Weak::upgrade)
+                && c.purpose == Purpose::Handoff
+            {
+                return if purpose == Purpose::Handoff {
+                    Ok(c)
+                } else {
+                    Err(EngineError(NOT_STARTED.into()))
+                };
             }
             let bridge = Arc::clone(self.bridge());
             let (id, frames) = bridge.start_cast(profile, tab);
-            let acks = tokio::spawn(ack_pictures(Arc::clone(&bridge), profile.clone(), tab, frames.clone()));
+            let acks = tokio::spawn(ack_pictures(
+                Arc::clone(&bridge),
+                profile.clone(),
+                tab,
+                frames.clone(),
+                purpose == Purpose::Tile,
+            ));
             let cast = Arc::new(Cast {
                 bridge,
                 profile: profile.clone(),
@@ -216,6 +247,7 @@ impl Engine {
                 frames,
                 acks: acks.abort_handle(),
                 views: AtomicUsize::new(0),
+                purpose,
             });
             casts.insert(key, Arc::downgrade(&cast));
             cast
@@ -226,9 +258,14 @@ impl Engine {
 
     /// Asks the extension for the tab's screencast at view size. Again, it restarts one Chrome ended.
     async fn arm(&self, cast: &Cast) -> Result<Value, crate::bridge::BridgeError> {
-        let args =
-            json!({ "tabId": cast.tab, "quality": QUALITY, "maxWidth": MAX_SIDE, "maxHeight": MAX_SIDE });
+        let side = if cast.purpose == Purpose::Tile { 384 } else { MAX_SIDE };
+        let args = json!({ "tabId": cast.tab, "quality": QUALITY, "maxWidth": side, "maxHeight": side });
         self.bridge().op_in(&cast.profile, "liveCast", args).await
+    }
+
+    pub(super) async fn preview_cast(&self, profile: &Profile, tab: TabId, tile: bool) -> EngineResult<View> {
+        let purpose = if tile { Purpose::Tile } else { Purpose::Expanded };
+        View::take(self.cast_for(profile, tab, purpose).await?)
     }
 
     /// Whether `token` still views the page `id` on its listener, the hand-off still live.
@@ -256,7 +293,7 @@ impl Engine {
         };
         let tab = tab.ok_or_else(|| EngineError(NO_STREAM.to_owned()))?;
         let me = self.me.upgrade().ok_or_else(ended)?;
-        let view = View::take(self.cast_for(&r.profile, tab).await?)?;
+        let view = View::take(self.cast_for(&r.profile, tab, Purpose::Handoff).await?)?;
         let (tx, rx) = mpsc::channel(1);
         let whole = args.get("whole").is_some_and(truthy);
         let token = token.to_owned();

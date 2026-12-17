@@ -54,10 +54,37 @@ summary{list-style:none;user-select:none;font-size:22px}
 summary::-webkit-details-marker{display:none}
 summary svg{margin-left:auto}
 details[open] summary svg{transform:rotate(180deg)}
-#active{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));margin-top:16px}
-.activity{min-width:0;padding:18px}
-.activity .meta{margin:0 0 8px}
-.activity .site{font-size:16px}
+#active{display:grid;gap:32px 18px;grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr));margin-top:32px}
+.activity{position:relative;min-width:0;padding:12px;display:grid;gap:10px;align-content:start}
+.activity:only-child{max-width:520px}
+.peek{position:absolute;top:-23px;right:17px;width:40px;height:40px;transform:rotate(8deg);pointer-events:none}
+.bar,.foot{display:flex;gap:8px;align-items:center;justify-content:space-between}
+.bar{padding:4px 3px 1px;font-size:13px;min-height:30px}
+.bar b{font-weight:660;white-space:nowrap}
+.badge{border-radius:20px;padding:3px 9px;font-weight:600;font-size:12px;background:#edf1ee;color:var(--sub)}
+.badge.on{color:#095d3c;background:#dcf8e5}
+.badge.on:before{content:"";display:inline-block;width:7px;height:7px;border-radius:100%;background:#09975a;margin-right:6px}
+.preview{position:relative;min-width:0;overflow:hidden;background:#e5efe8;border:1px solid #dfeae3;border-radius:10px;display:grid;place-items:center;width:100%;padding:0;isolation:isolate}
+button.preview{aspect-ratio:1.5;cursor:zoom-in}
+button.preview:hover{background:#dceae0;box-shadow:0 0 0 2px #079a63}
+.preview canvas{position:absolute;width:100%;height:100%;object-fit:contain;inset:0}
+.emptyShot{max-width:240px;text-align:center;font-size:14px;color:var(--sub);padding:16px;font-weight:500}
+.pointer{position:absolute;pointer-events:none;filter:drop-shadow(0 1px 2px #042e2480);transform:translate(-2px,-2px);width:21px;height:24px;z-index:1}
+.zoomMark{display:grid;place-items:center;position:absolute;bottom:7px;right:7px;background:#05291fe0;color:white;width:29px;height:29px;border-radius:8px;font-size:18px}
+.foot{min-height:44px}
+.foot strong,.foot select{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1;color:var(--ink);font:600 14px "Segoe UI",system-ui,sans-serif}
+.foot select{background:white;border:1px solid var(--line);border-radius:9px;padding:8px 4px;min-height:44px}
+.foot button{font-size:13px;background:#e0f3e8;color:#075039;flex:none;padding:8px 12px}
+.foot button:hover{background:#caead9}
+#watch{background:#072f2a}
+#watch .tools{background:white;flex-wrap:wrap}
+#watch .tools span{min-width:85px;overflow-wrap:anywhere}
+#watch .preview{background:#072f2a;border:none;border-radius:0;min-height:0}
+#watch .emptyShot{color:#d3eade}
+#workBack{background:#e0f3e8;color:var(--ink)}
+#watchCaption{font-size:13px}
+@media(max-width:500px){#watchSite{order:-1;flex-basis:100%}.tools #watchTake{margin-left:auto}}
+
 #message{color:#834410;font-weight:600;overflow-wrap:anywhere}
 #message:empty{margin:0}
 code{color:var(--ink);font-size:14px}
@@ -91,11 +118,20 @@ dialog::backdrop{background:#002e27a6}
 <div id="list"></div>
 <div class="empty" id="empty" hidden><b>You're all caught up</b><p>Leave this tab open to see the next request.</p></div>
 <details open id="recent" hidden>
-<summary>Recently active <span class="count" id="total"></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+<summary>Working now <span class="count" id="total"></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+<p id="watchCaption" hidden>Open a preview to watch. Take control pauses the agent on that page.</p>
 <div id="active"></div>
 <p id="quiet" hidden>No agent pages used in the last 90 seconds.</p>
 </details>
 </main>
+<dialog id="watch" aria-labelledby="watchSite">
+  <div class="tools">
+    <button id="workBack" autofocus>‹ All agents</button>
+    <span id="watchSite"></span>
+    <b id="watchState" class="badge"></b>
+    <button id="watchTake">Take control</button>
+  </div>
+</dialog>
 <dialog id="panel" aria-label="Selected handoff">
   <div class="tools">
     <button id="queue" autofocus>‹ All requests</button>
@@ -194,15 +230,7 @@ function draw({waiting,active}) {
   }
   document.title = (waiting.length ? '('+waiting.length+') ' : '')+'Phantab Live';
   $('recent').hidden = false;
-  $('total').textContent = active.length;
-  $('quiet').hidden = !!active.length;
-  if ($('recent').open) $('active').replaceChildren(...active.map(item => {
-    const tile = el('div','activity'), meta = el('div','meta');
-    if (item.seconds < 10) meta.append(el('span','pip'));
-    meta.append(el('b','','Agent '+item.agent),el('span','','· '+age(item.seconds)));
-    tile.append(meta,el('div','site',site(item)));
-    return tile;
-  }));
+  gallery(active);
 }
 async function call(action,key,id) {
   const headers = {Authorization:'Bearer '+key};
@@ -217,6 +245,8 @@ function status(text,ok=false) {
   $('status').className = ok ? 'status ok' : 'status';
 }
 function clear() {
+  gallery([]);
+  shrink();
   cards.clear();
   $('list').replaceChildren();
   $('active').replaceChildren();
@@ -234,6 +264,7 @@ function dismiss(message='') {
   if (!selected) return;
   const {key,button} = selected;
   selected = null;
+  schedule();
   $('surface').replaceChildren();
   $('panel').close();
   $('message').textContent = message;
@@ -245,6 +276,7 @@ function openPanel(id,key,button) {
   const frame = el('iframe','');
   frame.title = 'Live browser page';
   selected = {id,key,button,frame};
+  schedule();
   showRemaining();
   $('surface').replaceChildren(frame);
   $('panel').showModal();
@@ -316,8 +348,278 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) { clearTimeout(timer); dismiss(); clear(); }
   else refresh();
 });
-window.addEventListener('pagehide',()=>dismiss());
-$('recent').addEventListener('toggle', () => { if ($('recent').open) refresh(); });
+window.addEventListener('pagehide',()=>{dismiss();clear();});
+// One reader and one decoded picture per visible surface. The same two
+// length-prefixed parts as the phone stream. Zero JPEG bytes update the pointer only.
+const groups = new Map();
+let expanded, transferring = false, work = [], scheduleTimer;
+function displayPointer(view) {
+  const {point,canvas,cursor} = view;
+  cursor.hidden = !point || canvas.hidden;
+  if (cursor.hidden) return;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const ratio = Math.min(w/canvas.width,h/canvas.height);
+  cursor.style.left = (w/2+(point[0]-.5)*canvas.width*ratio)+'px';
+  cursor.style.top = (h/2+(point[1]-.5)*canvas.height*ratio)+'px';
+}
+const sizes = new ResizeObserver(entries => {
+  for (const entry of entries) displayPointer(entry.target.surface);
+});
+function surface(box,badge) {
+  const canvas = el('canvas',''), cursor = el('img','pointer'), message = el('span','emptyShot');
+  cursor.alt = '';
+  cursor.src = "data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="21" height="24" viewBox="0 0 21 24"><path d="M2 2L18 12L11 13L15 20L11 22L7 15L2 20Z" fill="#0cde75" stroke="#06372e" stroke-width="3" stroke-linejoin="round"/><path d="M2 2L18 12L11 13L15 20L11 22L7 15L2 20Z" fill="#0cde75" stroke="white" stroke-width="1.3" stroke-linejoin="round"/></svg>');
+  const view = {canvas,cursor,message,box,badge,visible:false};
+  canvas.surface = view;
+  canvas.hidden = cursor.hidden = true;
+  box.append(canvas,message,cursor);
+  sizes.observe(canvas);
+  return view;
+}
+function stop(view,label='Paused',message='Preview paused') {
+  clearTimeout(view.timeout);
+  view.reader?.abort();
+  view.reader = null;
+  view.point = null;
+  view.canvas.hidden = view.cursor.hidden = true;
+  view.canvas.width = view.canvas.height = 0;
+  view.message.hidden = false;
+  view.message.textContent = message;
+  view.badge.textContent = label;
+  view.badge.classList.remove('on');
+}
+function removeView(view) {
+  stop(view);
+  sizes.unobserve(view.canvas);
+  seen.unobserve(view.box);
+}
+async function play(view,large) {
+  const token = new AbortController(), id = view.item.id;
+  view.reader = token;
+  const current = () => view.reader === token;
+  const deadline = () => {
+    clearTimeout(view.timeout);
+    view.timeout = setTimeout(()=>token.abort(),6500);
+  };
+  view.message.textContent = 'Connecting…';
+  view.badge.textContent = 'Connecting';
+  deadline();
+  try {
+    const res = await fetch('/view/live/'+(large?'expand':'preview'), {
+      method:'POST', cache:'no-store',redirect:'error',signal:token.signal,
+      headers:{Authorization:'Bearer '+session,'X-Phantab-Request':id}
+    });
+    if (!res.ok || !res.body) throw Error();
+    const reader = res.body.getReader(), utf = new TextDecoder();
+    let buf = new Uint8Array();
+    const read = async size => {
+      const copy = new Uint8Array(size);
+      for (let offset=0;offset<size;) {
+        if (!buf.length) {
+          const packet = await reader.read();
+          if (packet.done) throw Error();
+          buf = packet.value;
+        }
+        const n = Math.min(size-offset,buf.length);
+        copy.set(buf.subarray(0,n),offset);
+        buf = buf.subarray(n);
+        offset += n;
+      }
+      return copy;
+    };
+    async function part(limit) {
+      const n = new DataView((await read(4)).buffer).getUint32(0);
+      if (n>limit) throw Error();
+      return read(n);
+    }
+    let painted = performance.now();
+    while (current()) {
+      const header = JSON.parse(utf.decode(await part(4096)));
+      if (header.kind !== 'preview' || header.id !== id) throw Error();
+      const jpeg = await part(4*1024*1024);
+      if (!current() || token.signal.aborted) return;
+      deadline();
+      if (jpeg.length) {
+        const picture = await createImageBitmap(new Blob([jpeg],{type:'image/jpeg'}));
+        try {
+          if (!current() || token.signal.aborted) return;
+          const canvas = view.canvas;
+          if (canvas.width !== picture.width) canvas.width = picture.width;
+          if (canvas.height !== picture.height) canvas.height = picture.height;
+          canvas.getContext('2d',{alpha:false}).drawImage(picture,0,0);
+          canvas.hidden = false;
+          view.message.hidden = true;
+          painted = performance.now();
+          view.badge.textContent = 'Live';
+          view.badge.classList.add('on');
+          view.failures = 0;
+        } finally { picture.close(); }
+      } else if (performance.now()-painted>4000) {
+        if (view.canvas.hidden) throw Error();
+        view.badge.textContent = 'Still';
+        view.badge.classList.remove('on');
+      }
+      view.point = header.pointer;
+      displayPointer(view);
+    }
+  } catch {
+    // stop() drops this reader first, so only an unexpected failure schedules a retry.
+  } finally {
+    token.abort();
+    if (current()) {
+      stop(view,'Reconnecting','Waiting for a fresh picture…');
+      view.failures = (view.failures || 0)+1;
+      view.retry = performance.now()+Math.min(12000, 450*2**Math.min(5,view.failures-1));
+      schedule();
+    }
+  }
+}
+function schedule() {
+  clearTimeout(scheduleTimer);
+  const canPlay = session && !document.hidden && !selected && !transferring && $('recent').open;
+  const tiles = [...groups.values()].map(g=>g.view);
+  const wanted = !canPlay ? [] : expanded ? [expanded] :
+    tiles.filter(v=>v.visible && v.item.preview).sort((a,b)=>b.visible-a.visible).slice(0,4);
+  const views = expanded ? [...tiles,expanded] : tiles;
+  let delay = Infinity;
+  for (const v of views) {
+    if (wanted.includes(v)) continue;
+    if (v.reader) stop(v);
+  }
+  for (const v of wanted) {
+    if (v.reader) continue;
+    const left = (v.retry||0) - performance.now();
+    if (left>0) delay = Math.min(delay,left);
+    else play(v,v===expanded);
+  }
+  if (isFinite(delay)) scheduleTimer = setTimeout(schedule,Math.max(10,delay));
+}
+const seen = new IntersectionObserver(entries=>{
+  for (const e of entries) e.target.surface.visible = e.intersectionRatio;
+  schedule();
+},{threshold:[0,.01,.25,.5,.75,1]});
+function pageFor(g,item) {
+  const v = g.view;
+  if (v.item?.id !== item.id) {
+    stop(v,item.preview?'Paused':'No preview',item.preview?'Preview paused':'Take control to open this page');
+    v.retry = v.failures = 0;
+  }
+  v.item = item;
+  v.box.disabled = !item.preview;
+  v.box.setAttribute('aria-label','Watch '+site(item)+' · Agent '+item.agent);
+  g.zoom.hidden = !item.preview;
+  g.take.setAttribute('aria-label','Take control of '+site(item)+' · Agent '+item.agent);
+  g.name.textContent = site(item);
+  g.name.title = site(item);
+  g.select.value = item.id;
+}
+function makeGroup(item) {
+  const row = el('div','activity'), top = el('div','bar'), foot = el('div','foot');
+  const peek = el('img','peek'), badge = el('span','badge'), box = el('button','preview');
+  peek.src = $('logo').src;
+  peek.alt = '';
+  top.append(el('b','','Agent '+item.agent),badge);
+  const view = surface(box,badge);
+  box.surface = view;
+  const zoom = el('span','zoomMark','↗');
+  zoom.setAttribute('aria-hidden','true');
+  box.append(zoom);
+  const name = el('strong',''), select = el('select',''), take = el('button','','Take control');
+  select.setAttribute('aria-label','Page for agent '+item.agent);
+  foot.append(name,select,take);
+  row.append(peek,top,box,foot);
+  const g = {row,view,name,select,take,zoom};
+  select.onchange = () => {
+    const next = work.find(x=>x.id===select.value);
+    if (next) { pageFor(g,next); schedule(); }
+  };
+  box.onclick = () => expand(view);
+  take.onclick = () => takeControl(view.item);
+  $('active').append(row);
+  seen.observe(box);
+  return g;
+}
+function gallery(items) {
+  work = items;
+  if (expanded && !items.some(item=>item.id===expanded.item.id)) {
+    shrink();
+    $('message').textContent = 'This page is no longer available to watch. Check Needs you for a handoff.';
+  }
+  const agents = new Map();
+  for (const item of items) {
+    if (!agents.has(item.group)) agents.set(item.group,[]);
+    agents.get(item.group).push(item);
+  }
+  for (const [id,g] of groups) if (!agents.has(id)) {
+    removeView(g.view);
+    g.row.remove();
+    groups.delete(id);
+  }
+  $('total').textContent = agents.size;
+  $('quiet').hidden = !!agents.size;
+  $('watchCaption').hidden = !agents.size;
+  for (const [agent,pages] of agents) {
+    const g = groups.get(agent) || makeGroup(pages[0]);
+    groups.set(agent,g);
+    const signature = pages.map(p=>p.id).join(',');
+    if (signature !== g.signature) {
+      g.select.replaceChildren(...pages.map((p,i)=>new Option((i+1)+' · '+site(p),p.id)));
+      g.signature = signature;
+    }
+    g.select.hidden = pages.length===1;
+    g.name.hidden = !g.select.hidden;
+    pageFor(g,pages.find(p=>p.id===g.view.item?.id) || pages[0]);
+  }
+  schedule();
+}
+function expand(view) {
+  if (expanded || !view.item.preview || transferring) return;
+  const box = el('div','preview');
+  expanded = surface(box,$('watchState'));
+  expanded.item = view.item;
+  expanded.back = view.box;
+  $('watchSite').textContent = site(view.item)+' · Agent '+view.item.agent+' is in control';
+  $('watch').append(box);
+  $('watch').showModal();
+  schedule();
+}
+function shrink() {
+  if (!expanded) return;
+  const v = expanded;
+  expanded = null;
+  removeView(v);
+  v.box.remove();
+  $('watch').close();
+  if (v.back.isConnected) v.back.focus({preventScroll:true});
+  schedule();
+}
+async function takeControl(item) {
+  if (transferring || !session || !item) return;
+  transferring = true;
+  const buttons = [...document.querySelectorAll('.foot button,#watchTake')];
+  for (const b of buttons) b.disabled = true;
+  $('watchTake').textContent = 'Taking control…';
+  $('message').textContent = 'Opening '+site(item)+'…';
+  schedule();
+  try {
+    const {state} = await call('take',session,item.id);
+    $('message').textContent = state==='opened' ? 'Your agent is paused. Finish in Chrome or open the handoff above.' :
+      state==='ended' ? 'This page changed. Choose a current request.' : 'Could not open this page. Check Chrome and try again.';
+  } catch {
+    $('message').textContent = 'Could not confirm the handoff. Check Chrome before trying again.';
+  } finally {
+    shrink();
+    for (const b of buttons) b.disabled = false;
+    $('watchTake').textContent = 'Take control';
+    transferring = false;
+    refresh();
+  }
+}
+$('workBack').onclick = shrink;
+$('watch').oncancel = e=>{e.preventDefault();shrink();};
+$('watchTake').onclick = ()=>takeControl(expanded?.item);
+
+$('recent').addEventListener('toggle', () => { schedule(); if ($('recent').open) refresh(); });
 refresh();
 </script>
 </body>

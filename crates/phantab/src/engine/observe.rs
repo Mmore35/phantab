@@ -1,0 +1,223 @@
+//! Read-only previews of recently active agent work. A dashboard key is never a
+//! viewer key. Only a separate, explicit takeover enters the usual show path.
+use std::hash::{BuildHasher, RandomState};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use bytes::Bytes;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use super::cast::{View, chunk};
+use super::handoff_wake::website_origin;
+use super::record::Rec;
+use super::{Engine, EngineError, EngineResult};
+use crate::bridge::TabId;
+use crate::engine_api::Turn;
+
+pub(super) struct Active {
+    id: String,
+    group: u64,
+    site: String,
+    age: u64,
+    tab: Option<TabId>,
+    pointer: Option<(f64, f64)>,
+}
+
+impl Active {
+    pub(super) fn card(&self, agent: &str) -> Value {
+        json!({"id":self.id, "site":self.site, "seconds":self.age, "agent":agent, "group":format!("{:016x}",self.group), "preview":self.tab.is_some()})
+    }
+}
+
+pub(super) struct Subscription {
+    id: String,
+    expanded: bool,
+}
+
+fn ended() -> EngineError {
+    EngineError("Preview unavailable.".into())
+}
+
+impl Engine {
+    // Neither get() nor a screenshot sweep belongs here. Observing cannot make
+    // a page active, change a page or reattach an abandoned debugger.
+    pub(super) fn active_page(&self, r: &Rec, labels: &RandomState) -> Option<Active> {
+        if self.echo_marked(r) {
+            return None;
+        }
+        let s = r.lock();
+        let age = s.dashboard_activity?.elapsed().as_secs();
+        if age >= 90
+            || !s.owned
+            || s.closed
+            || s.orphaned
+            || s.paused
+            || s.handed
+            || s.mode == "existing-tab"
+            || s.detached.is_some()
+            || s.recovering.is_some()
+            || s.sign_in.is_some()
+            || s.sign_in_leftover.is_some()
+            || s.sign_in_blanking
+            || s.sign_up_on_page.is_some()
+            || s.verification.as_ref().is_some_and(|v| v.current().live())
+        {
+            return None;
+        }
+        let site = website_origin(&s.page.url())?;
+        let id = labels.hash_one((&r.id, &s.owner, &site, s.generation, s.watch_epoch, s.tab_id));
+        let tab = s.tab_id.filter(|_| s.workspace && s.mode == "shared-hidden" && s.isolated.is_none());
+        let pointer = s.agent_pointer.and_then(|(when, x, y, epoch)| {
+            (epoch == s.watch_epoch
+                && when.elapsed() < Duration::from_millis(1500)
+                && (0.0..=1.0).contains(&x)
+                && (0.0..=1.0).contains(&y))
+            .then_some((x, y))
+        });
+        Some(Active {
+            id: format!("work-{id:016x}"),
+            group: labels.hash_one(&s.owner),
+            site,
+            age,
+            tab,
+            pointer,
+        })
+    }
+
+    fn lookup_work(&self, key: &str, id: &str) -> Option<Arc<Rec>> {
+        let (records, labels) = {
+            let st = self.st();
+            if !st.dashboard.accepts(key) {
+                return None;
+            }
+            (st.records.clone(), st.dashboard.labels.clone())
+        };
+        records.into_iter().find(|r| self.active_page(r, &labels).is_some_and(|a| a.id == id))
+    }
+
+    pub(super) async fn take_control(&self, key: &str, id: &str) -> EngineResult {
+        // Finish the transition even when a browser cancels its HTTP request.
+        let engine = self.arc().ok_or_else(ended)?;
+        let (key, id) = (key.to_owned(), id.to_owned());
+        tokio::spawn(async move {
+            engine
+                .setup
+                .serializer
+                .run(async {
+                    let Some(r) = engine.lookup_work(&key, &id) else { return json!({"state":"ended"}) };
+                    let owner = r.lock().owner.clone();
+                    let shown = engine.show(&owner, &json!({"pageId":r.id})).await;
+                    json!({"state": if shown.is_ok() { "opened" } else { "unavailable" }})
+                })
+                .await
+        })
+        .await
+        .map_err(|_| ended())
+    }
+
+    pub(super) async fn observe(
+        &self,
+        key: &str,
+        id: &str,
+        expanded: bool,
+    ) -> EngineResult<mpsc::Receiver<Bytes>> {
+        let r = self.lookup_work(key, id).ok_or_else(ended)?;
+        let sub = Arc::new(Subscription { id: id.to_owned(), expanded });
+        let ticket = self.setup.serializer.enter(Turn::page(&r.lock().owner, r.id.clone()));
+        let view = ticket
+            .run(async {
+                let labels = {
+                    let mut st = self.st();
+                    let live = &mut st.dashboard;
+                    if !live.accepts(key) {
+                        return Err(ended());
+                    }
+                    live.previews.retain(|w| w.strong_count() > 0);
+                    if live
+                        .previews
+                        .iter()
+                        .filter_map(Weak::upgrade)
+                        .any(|p| p.id == id || p.expanded || expanded)
+                        || live.previews.len() >= 4
+                    {
+                        return Err(ended());
+                    }
+                    live.previews.push(Arc::downgrade(&sub));
+                    live.labels.clone()
+                };
+                let tab = self
+                    .active_page(&r, &labels)
+                    .filter(|p| p.id == id)
+                    .and_then(|p| p.tab)
+                    .ok_or_else(ended)?;
+                tokio::time::timeout(Duration::from_secs(2), self.preview_cast(&r.profile, tab, !expanded))
+                    .await
+                    .map_err(|_| ended())?
+            })
+            .await?;
+        let (tx, rx) = mpsc::channel(1);
+        let engine = self.arc().ok_or_else(ended)?;
+        let key = key.to_owned();
+        tokio::spawn(async move { engine.preview_loop(&key, &r, &sub, view, tx).await });
+        Ok(rx)
+    }
+
+    async fn preview_loop(
+        &self,
+        key: &str,
+        r: &Arc<Rec>,
+        sub: &Subscription,
+        view: View,
+        tx: mpsc::Sender<Bytes>,
+    ) {
+        let mut frames = view.frames();
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last = Instant::now();
+        let mut pointer = None;
+        let mut pending = false;
+        loop {
+            let changed = tokio::select! {
+                () = tx.closed() => return,
+                result = frames.changed() => {
+                    if result.is_err() { return; }
+                    true
+                }
+                _ = tick.tick() => false,
+            };
+            let labels = {
+                let st = self.st();
+                if !st.dashboard.accepts(key) {
+                    return;
+                }
+                st.dashboard.labels.clone()
+            };
+            if !self.alive(r) {
+                return;
+            }
+            let Some(active) = self.active_page(r, &labels).filter(|a| a.id == sub.id) else { return };
+            // If the socket falls behind, retry the newest frame on the next tick.
+            // The page may stop painting immediately after a change.
+            pending |= changed;
+            if !pending && pointer == active.pointer && last.elapsed() < Duration::from_secs(2) {
+                continue;
+            }
+            let Ok(room) = tx.try_reserve() else {
+                if last.elapsed() >= Duration::from_secs(5) {
+                    return;
+                }
+                continue;
+            };
+            let frame = if pending { frames.borrow_and_update().clone() } else { None };
+            pending = false;
+            pointer = active.pointer;
+            let info = json!({"kind":"preview","id":sub.id,"pointer":pointer});
+            let jpeg = frame.as_ref().map_or(&[][..], |f| f.jpeg.as_ref());
+            let Some(packet) = chunk(&info, jpeg) else { return };
+            room.send(packet);
+            last = Instant::now();
+        }
+    }
+}

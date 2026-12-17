@@ -258,13 +258,20 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
     if method != HttpMethod::POST {
         return error(StatusCode::NOT_FOUND, "Not found");
     }
-    if let Some(action @ ("start" | "list" | "focus" | "select" | "close")) = url.strip_prefix("/view/live/")
+    if let Some(action @ ("start" | "list" | "focus" | "select" | "close" | "preview" | "expand" | "take")) =
+        url.strip_prefix("/view/live/")
     {
         // Neither the remote listener nor a link for an individual viewer can list other requests.
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
         if key.len() != 48 || svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst) {
             return error(StatusCode::FORBIDDEN, "Open Phantab Live again.");
+        }
+        if matches!(action, "preview" | "expand") {
+            return match svc.engine.preview(key, request, action == "expand").await {
+                Ok(rx) => pictures(rx),
+                Err(_) => error(StatusCode::FORBIDDEN, "Preview unavailable."),
+            };
         }
         return match svc.engine.dashboard(key, action, request).await {
             Ok(value) => finish(StatusCode::OK, &value),
@@ -283,6 +290,12 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         Ok(result) => finish(StatusCode::OK, &json!({ "result": result })),
         Err(e) => error(StatusCode::BAD_REQUEST, &e),
     }
+}
+
+fn pictures(rx: tokio::sync::mpsc::Receiver<Bytes>) -> Res {
+    let mut res = Response::new(Out::Pictures(rx));
+    res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
+    res
 }
 
 fn live_page(html: &'static [u8], csp: &'static str) -> Res {
@@ -316,12 +329,7 @@ async fn viewer_post(svc: &Arc<Service>, h: &HeaderMap, body: &mut Option<Incomi
     let Some(b) = body.take() else { return error(StatusCode::BAD_REQUEST, "Request body missing") };
     match viewer(svc, key, b, remote).await {
         Ok(Viewed::Answer(result)) => finish(StatusCode::OK, &json!({ "result": result })),
-        Ok(Viewed::Pictures(rx)) => {
-            let mut res = Response::new(Out::Pictures(rx));
-            res.headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-            res
-        }
+        Ok(Viewed::Pictures(rx)) => pictures(rx),
         Err(e) => error(viewer_status(&e), &e),
     }
 }

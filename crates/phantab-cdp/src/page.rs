@@ -2447,6 +2447,12 @@ impl Page {
         r.map(drop)
     }
 
+    /// Local mouse transaction counter and last settled position in CSS pixels.
+    #[must_use]
+    pub fn mouse_position(&self) -> (u64, f64, f64) {
+        self.inner.mouse.lock().position()
+    }
+
     /// Puppeteer's `mouse.click`: move, press and release are all in flight at once, in that order.
     pub async fn mouse_click(&self, x: f64, y: f64) -> Result<(), CdpError> {
         let mods = self.inner.keyboard.lock().modifiers();
