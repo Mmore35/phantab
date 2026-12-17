@@ -3,20 +3,21 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.18 (2026-12-17)
 
 ### Added
 - Work through isolated requests inside Phantab Live. Repeated checks for one waiting task
-  stay in the queue while Live is visible, with a Chrome fallback when Live stops refreshing.
+  stay in the queue while Live is visible, with a Chrome fallback when Live stops refreshing [141].
 - Pass the same optional `initiative` to `browser_open` on retries to group human checks in
-  Phantab Live. Each waiting page stays accessible.
-- Watch active agents in Phantab Live, switch between their pages and take control of one
-  page. Hidden shared workspace tabs support live previews and a larger read-only view.
+  Phantab Live. Each waiting page stays accessible [140].
+- Watch active agents in Phantab Live’s **Working now** gallery. Preview up to four hidden
+  shared workspace tabs at once or open one full size. **Take control** pauses the agent
+  on the selected page while work continues on other pages [143].
 - Run `phantab watch` locally to see pending checks and handoffs, open their Chrome windows
-  and see which sites agents have used recently.
-- `browser_show` accepts an optional `handoffNote` explaining the owner's next step in the live viewer.
+  and see which sites agents have used recently [138].
+- `browser_show` accepts an optional `handoffNote` explaining the owner's next step in the live viewer [136].
 - The live browser viewer shows the site and the next step, with zoom, pan, phone scrolling,
-  keyboard controls and in-place reconnection. Returning control waits for pending input.
+  keyboard controls and in-place reconnection. Returning control waits for pending input [135].
 - A check the site rejects ("Couldn't verify your browser", "Try again") is set up again on the same
   link: the view says so, and Phantab reloads the page 2 seconds later, up to 3 times. It never presses
   the site's button. The fourth rejection ends the hand-off with the new state `rejected`; results
@@ -24,12 +25,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   page a form brought is not reloaded, which would send the form again, nor one that you or the agent
   reloaded before, which may be one; a page on its way elsewhere gets 15 seconds to arrive first.
   Phantab empties the page just before the reload, so it asks no "Leave site?", which would wait at the
-  computer (THREAT-MODEL SR-102).
+  computer (THREAT-MODEL SR-102) [142].
 
 ### Changed
-- The live viewer streams the page instead of asking for a picture every 300 ms: Chrome's screencast
-  of the tab, about 30 pictures a second (about 3 before), and a sharp still of a check once it holds
-  still. A view that cannot stream polls with no pause between pictures (THREAT-MODEL SR-101).
+- On phones and desktops, the live viewer streams about 30 frames per second, up from about
+  three. Once a check stops moving, the viewer shows a sharp still. If streaming is unavailable,
+  the viewer requests each picture as soon as the last arrives (THREAT-MODEL SR-101) [139].
 
 ### Fixed
 - Lane 4's second-profile case makes that profile's window the active one before loading its copy
