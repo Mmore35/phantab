@@ -199,6 +199,17 @@ fn routes_headers_and_request_checks() {
     assert!(view.header("content-security-policy").unwrap().contains("frame-ancestors 'none'"));
     assert!(String::from_utf8_lossy(&view.body).contains("Return to agent"));
 
+    let live = request(port, "GET", "/view/live", &[], b"").unwrap();
+    assert_eq!(live.status, 200);
+    assert_eq!(live.header("content-security-policy"), view.header("content-security-policy"));
+    assert_eq!(live.header("cache-control").as_deref(), Some("no-store"));
+    for route in ["/view/live/start", "/view/live/list", "/view/live/focus"] {
+        for key in ["", &auth, &format!("Bearer {}", "x".repeat(48))] {
+            let res = request(port, "POST", route, &[("Authorization", key)], b"").unwrap();
+            assert_eq!(res.status, 403, "{route}");
+        }
+    }
+
     // A page on another host name (DNS rebinding) is refused before anything else.
     assert_eq!(
         request(port, "GET", "/health", &[("Host", "evil.example")], b"").unwrap().json(),

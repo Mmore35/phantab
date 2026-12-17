@@ -11,6 +11,7 @@
 //! Error texts are part of the interface agents read: change them only on purpose.
 
 mod combobox;
+mod dashboard;
 mod devtools;
 mod echo;
 mod files;
@@ -125,6 +126,7 @@ pub(crate) struct State {
     creating: HashMap<(Profile, TabId), Creating>,
     /// Site leases: (profile, origin) → the records holding it, in the order they took it.
     origins: Vec<((Profile, String), Vec<String>)>,
+    dashboard: dashboard::Access,
     /// Live view tokens.
     viewers: Vec<Viewer>,
     /// Wake tokens of verification hand-offs and of hand-offs' watches (`check_wait`), kept a while past
@@ -766,6 +768,14 @@ impl PageService for Engine {
     async fn ready(&self, method: EngineMethod, args: &Value) -> EngineResult<()> {
         let result = self.ready_for(method, args).await;
         self.redacted(result.map(|()| Value::Null), false).map(|_| ())
+    }
+
+    async fn open_dashboard(&self) -> EngineResult {
+        self.launch_dashboard().await
+    }
+
+    async fn dashboard(&self, key: &str, action: &str, request: &str) -> EngineResult {
+        self.dashboard_call(key, action, request).await
     }
 
     async fn viewer(&self, token: &str, action: Option<&str>, args: Value, remote: bool) -> EngineResult {

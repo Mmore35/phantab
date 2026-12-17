@@ -269,6 +269,27 @@ pub async fn run(args: &[String]) -> i32 {
     if method == "check-wait" || method == "handoff-wait" {
         return check_wait(args.get(1).map_or("", String::as_str), method == "handoff-wait").await;
     }
+    if method == "watch" {
+        if args.len() != 1 {
+            eprintln!("Run phantab watch without arguments.");
+            return 1;
+        }
+        return match rpc("watch", json!({}), "operator", true).await {
+            Ok(_) => {
+                println!("Phantab Live opened in Chrome.");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
+    page_command(method, json).await
+}
+
+#[allow(clippy::print_stdout)] // stdout is the result
+async fn page_command(method: &str, json: &str) -> i32 {
     let client = client_id();
     if client.is_none() && !CLIENTLESS.contains(&method) {
         eprintln!("Set PHANTAB_CLIENT to a unique stable task ID for CLI page operations.");

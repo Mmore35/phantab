@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phantab Live</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{color-scheme:light;--ink:#073e35;--sub:#527168;--line:#d5e2da;--paper:#f6f9f5;--green:#08724b}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+header{background:white;border-bottom:1px solid var(--line)}
+nav,main{width:min(960px,92%);margin:auto}
+nav,.brand,h1,summary,.site,.meta,button,.status,.head{display:flex;align-items:center;gap:10px}
+nav{height:72px;justify-content:space-between}
+.brand{font-weight:720;font-size:24px;letter-spacing:-1px;gap:6px}
+.brand span{font-weight:500;color:var(--sub)}
+.brand img{width:37px;height:37px}
+.status{font-size:13px;color:var(--sub);gap:7px}
+.status:before,.pip{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#cd832b}
+.status.ok:before,.pip{background:#11ab68;box-shadow:0 0 0 3px #def7e7}
+main{padding:40px 0 60px}
+h1,summary{letter-spacing:-.7px;font-size:clamp(23px,4vw,30px);line-height:1.25;font-weight:650;margin:0}
+.head{justify-content:space-between;flex-wrap:wrap}
+.count{display:inline-grid;place-items:center;min-width:29px;padding:3px 8px;border-radius:30px;background:#d9eee3;color:#13583e;font-size:16px;font-weight:650;letter-spacing:0}
+#count{background:#ffe9b9;color:#7b4707}
+p{color:var(--sub);margin:7px 0 0}
+button,summary{cursor:pointer}
+button{font:inherit;font-weight:600;color:white;background:var(--ink);border:none;border-radius:11px;min-height:44px;padding:10px 18px;justify-content:center}
+button:hover{background:#0b624e}
+button:disabled{cursor:wait;opacity:.68}
+:focus-visible{outline:3px solid #147dcb;outline-offset:4px}
+#list{display:grid;gap:12px;margin-top:22px}
+article,.empty,.activity{background:white;border:1px solid var(--line);border-radius:17px;box-shadow:0 2px 3px #103e3205}
+article{padding:19px 22px;display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:17px}
+svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.icon{display:grid;place-items:center;width:48px;height:48px;border-radius:15px;background:#ffefd1;color:#965000}
+.icon svg{width:25px;height:25px}
+.passkey{background:#eee8ff;color:#6446a3}
+.handoff{background:#dcf4e7;color:#056740}
+.site{font-weight:650;font-size:19px;letter-spacing:-.32px;overflow-wrap:anywhere}
+.meta{font-size:13px;color:var(--sub);gap:7px;flex-wrap:wrap;margin-top:3px}
+.meta b{color:var(--ink);font-weight:600}
+.note{font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap}
+.empty{text-align:center;padding:34px 16px}
+.empty b{font-size:19px}
+details{margin-top:40px;border-top:1px solid var(--line);padding-top:26px}
+summary{list-style:none;user-select:none;font-size:22px}
+summary::-webkit-details-marker{display:none}
+summary svg{margin-left:auto}
+details[open] summary svg{transform:rotate(180deg)}
+#active{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));margin-top:16px}
+.activity{min-width:0;padding:18px}
+.activity .meta{margin:0 0 8px}
+.activity .site{font-size:16px}
+#message{color:#834410;font-weight:600;overflow-wrap:anywhere}
+#message:empty{margin:0}
+code{color:var(--ink);font-size:14px}
+@media(max-width:620px){
+ nav{height:60px}.brand{font-size:20px}.brand img{width:30px;height:30px}
+ main{padding-top:26px}article{grid-template-columns:38px minmax(0,1fr);padding:16px;gap:12px}
+ article button{grid-column:1/-1}.site{font-size:17px}.icon{width:38px;height:38px;border-radius:12px}
+ .meta{font-size:12px;gap:5px}details{margin-top:25px;padding-top:20px}summary{font-size:20px}
+}
+</style>
+</head>
+<body>
+<header><nav><div class="brand"><img id="logo" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iLTEgLTEgNjYgNjYiIGZpbGw9IiMwMDM2MkYiIHJvbGU9ImltZyIgYXJpYS1sYWJlbD0icGhhbnRhYiBwZXJjaCBQNCI+CjxwYXRoIGZpbGw9IiM4REVDQTciIHN0cm9rZT0iIzAwMzYyRiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNNSA0NUM3IDI2IDEyIDggMjUgOEMzOCA4IDM4IDI1IDYxIDE5UTUzIDM0IDQyIDM0UTQ2IDQ0IDMzIDQ3TDYgNTRaIi8+CjxlbGxpcHNlIGN4PSIxNyIgY3k9IjI1IiByeD0iMy41IiByeT0iNi41IiB0cmFuc2Zvcm09InJvdGF0ZSgxMiAxNyAyNSkiLz48ZWxsaXBzZSBjeD0iMjciIGN5PSIyNyIgcng9IjMuNiIgcnk9IjYuNiIgdHJhbnNmb3JtPSJyb3RhdGUoMTIgMjcgMjcpIi8+CjxwYXRoIGZpbGw9IiNGRkYyRDgiIHN0cm9rZT0iIzAwMzYyRiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNNCA1M1Y0MlE0IDM3IDkgMzdIMjJRMjYgMzcgMjkgNDJMMzIgNDZINTNRNTcgNDYgNTcgNTBWNTRINFoiLz4KPHBhdGggZmlsbD0iIzhERUNBNyIgc3Ryb2tlPSIjMDAzNjJGIiBzdHJva2Utd2lkdGg9IjMuNyIgZD0iTTMwIDQ1QzI4IDM1IDQ0IDM0IDQ2IDQyQzQ5IDQ4IDQ1IDUxIDQxIDQ5UTM4IDUyIDM1IDQ5UTMwIDUwIDMwIDQ1WiIvPgo8cGF0aCBmaWxsPSJub25lIiBzdHJva2U9IiMwMDM2MkYiIHN0cm9rZS13aWR0aD0iMS45IiBzdHJva2UtbGluZWNhcD0icm91bmQiIGQ9Ik0zNSA0OUwzNSA0NU00MSA0OUw0MSA0NSIvPgo8L3N2Zz4K" width="32" height="32" alt="">phantab <span>Live</span></div><div id="status" class="status" role="status">Connecting</div></nav></header>
+<main>
+<div class="head"><h1>Needs you <span id="count" class="count" hidden></span></h1></div>
+<p id="hint">Checks and handoffs from your agents appear here.</p>
+<p id="message" role="status"></p>
+<div id="list"></div>
+<div class="empty" id="empty" hidden><b>You're all caught up</b><p>Leave this tab open to see the next request.</p></div>
+<details open id="recent" hidden>
+<summary>Recently active <span class="count" id="total"></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
+<div id="active"></div>
+<p id="quiet" hidden>No agent pages used in the last 90 seconds.</p>
+</details>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const labels = {verification:'Human check', passkey:'Passkey', handoff:'Handoff'};
+const icons = {
+  verification:'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6z M8 12l3 3 5-6',
+  passkey:'M14 9a6 6 0 1 0-6 6h1v6h4v-3h3v-3h3l3-3-4-4-4 1 M7 8h.1',
+  handoff:'M4 13V9a2 2 0 0 1 4 0v3-7a2 2 0 0 1 4 0v7-5a2 2 0 0 1 4 0v6-3a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7h-1c-4 0-7-4-10-8a2 2 0 0 1 2-1'
+};
+let launch = location.hash.slice(1), session, timer, loading = false, opening = false;
+history.replaceState(null, '', location.pathname);
+const cards = new Map();
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function site(item) { return item.site.replace(/^https:\/\//, ''); }
+function age(seconds) {
+  if (seconds < 60) return 'Just now';
+  if (seconds < 3600) return Math.floor(seconds/60) + 'm ago';
+  return Math.floor(seconds/3600) + 'h ago';
+}
+function card(item) {
+  const row = el('article',''), icon = el('div','icon '+item.kind);
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns,'svg'), path = document.createElementNS(ns,'path');
+  svg.setAttribute('viewBox','0 0 24 24');
+  svg.setAttribute('aria-hidden','true');
+  path.setAttribute('d',icons[item.kind]);
+  svg.append(path);
+  icon.append(svg);
+  const info = el('div',''), title = el('div','site'), meta = el('div','meta');
+  const when = el('span',''), note = el('p','note');
+  meta.append(el('b','',labels[item.kind]),el('span','','· Agent '+item.agent+' ·'),when);
+  info.append(title,meta,note);
+  const button = el('button','',item.kind === 'verification' ? 'Open check' : item.kind === 'passkey' ? 'Use passkey' : 'Open handoff');
+  button.onclick = () => focusRequest(item.id);
+  row.append(icon,info,button);
+  return {row,title,when,note,button};
+}
+function draw({waiting,active}) {
+  const ids = new Set(waiting.map(x => x.id));
+  for (const [id,c] of cards) if (!ids.has(id)) { c.row.remove(); cards.delete(id); }
+  waiting.forEach((item,i) => {
+    const c = cards.get(item.id) || card(item);
+    cards.set(item.id,c);
+    c.title.textContent = site(item);
+    c.when.textContent = age(item.seconds);
+    c.note.hidden = !item.note;
+    c.note.textContent = item.note ? 'Agent note · '+item.note : '';
+    c.button.setAttribute('aria-label',c.button.textContent+' for '+site(item)+', agent '+item.agent);
+    if ($('list').children[i] !== c.row) $('list').insertBefore(c.row,$('list').children[i] || null);
+  });
+  $('count').textContent = waiting.length;
+  $('count').hidden = !waiting.length;
+  $('empty').hidden = !!waiting.length;
+  $('hint').textContent = waiting.length ? 'Open a request in its Chrome window. Other agents can keep working.' : '';
+  document.title = (waiting.length ? '('+waiting.length+') ' : '')+'Phantab Live';
+  $('recent').hidden = false;
+  $('total').textContent = active.length;
+  $('quiet').hidden = !!active.length;
+  if ($('recent').open) $('active').replaceChildren(...active.map(item => {
+    const tile = el('div','activity'), meta = el('div','meta');
+    if (item.seconds < 10) meta.append(el('span','pip'));
+    meta.append(el('b','','Agent '+item.agent),el('span','','· '+age(item.seconds)));
+    tile.append(meta,el('div','site',site(item)));
+    return tile;
+  }));
+}
+async function call(action,key,id) {
+  const headers = {Authorization:'Bearer '+key};
+  if (id) headers['X-Phantab-Request'] = id;
+  const response = await fetch('/view/live/'+action,{method:'POST',headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+  if (response.status === 403) { session = null; throw Error('expired'); }
+  if (!response.ok) throw Error('offline');
+  return response.json();
+}
+function status(text,ok=false) {
+  $('status').textContent = text;
+  $('status').className = ok ? 'status ok' : 'status';
+}
+function clear() {
+  cards.clear();
+  $('list').replaceChildren();
+  $('active').replaceChildren();
+  $('count').hidden = $('empty').hidden = $('recent').hidden = true;
+  document.title = 'Phantab Live';
+}
+async function focusRequest(id) {
+  if (opening || !session) return;
+  opening = true;
+  const button = cards.get(id).button;
+  button.disabled = true;
+  $('message').textContent = '';
+  try {
+    const {state} = await call('focus',session,id);
+    if (state === 'ended') $('message').textContent = 'That request has already ended.';
+    if (state === 'unavailable') $('message').textContent = 'Chrome could not open this request. Check its window and try again.';
+  } catch { $('message').textContent = 'Could not reach Phantab. Check Chrome before trying again.'; }
+  finally { button.disabled = false; opening = false; refresh(); }
+}
+async function refresh() {
+  clearTimeout(timer);
+  if (document.hidden || loading) return;
+  loading = true;
+  let delay = 2000;
+  try {
+    if (launch) {
+      const key = launch;
+      launch = '';
+      session = (await call('start',key)).session;
+    }
+    if (!session) throw Error('expired');
+    const data = await call('list',session);
+    if (!document.hidden && session) {
+      draw(data);
+      status('Connected',true);
+    }
+  } catch {
+    clear();
+    status(session ? 'Reconnecting' : 'Disconnected');
+    $('hint').textContent = session ? 'Waiting for the local service…' : 'Run phantab watch to open a new dashboard on this computer.';
+    delay = 5000;
+  } finally {
+    loading = false;
+    if (session && !document.hidden) timer = setTimeout(refresh,delay);
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { clearTimeout(timer); clear(); }
+  else refresh();
+});
+$('recent').addEventListener('toggle', () => { if ($('recent').open) refresh(); });
+refresh();
+</script>
+</body>
+</html>
