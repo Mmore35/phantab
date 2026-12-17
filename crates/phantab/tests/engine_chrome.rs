@@ -706,6 +706,39 @@ async fn snapshots_read_shadow_roots_and_website_frames_and_click_xy_reaches_the
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_opens_an_existing_isolated_request_and_keeps_its_key_private() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let url = lane.fixtures.url("/engine/handoff");
+    let page = lane.ok("open", json!({"url":url,"mode":"isolated-headless"}), "a").await;
+    let page = page["pageId"].as_str().unwrap();
+    let note = "Read <strong>the draft</strong>";
+    lane.ok("show", json!({"pageId":page,"handoffNote":note}), "a").await;
+    let viewer = lane.ext.viewer_token().unwrap();
+    assert!(lane.err("watch", json!({}), "mcp:a").await.contains("locally"));
+    assert_eq!(lane.ok("watch", json!({}), "operator").await, json!({"opened":true}));
+    let tab = lane.ext.last_created_tab();
+    let ready = "location.hash === '' && document.querySelectorAll('article').length === 1";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
+    let body = lane.ext.eval(tab, "document.body.innerText").await;
+    assert!(body.as_str().unwrap().contains(note));
+    assert!(!body.as_str().unwrap().contains("/engine/handoff"));
+    assert!(!lane.ok("tabs", json!({}), "a").await.to_string().contains("/view/live"));
+    let tabs = lane.ext.created_tabs().len();
+    let focuses = || lane.ext.ops().iter().filter(|op| *op == "focus").count();
+    let before = focuses();
+    lane.ext.eval(tab, "document.querySelector('article button').click()").await;
+    assert!(lane.until(Duration::from_secs(5), async || focuses() > before).await);
+    assert_eq!(lane.ext.created_tabs().len(), tabs);
+    assert!(lane.err("resume", json!({"pageId":page}), "a").await.contains("Return to agent"));
+    lane.viewer(&viewer, "handback", json!({})).await.unwrap();
+    lane.ok("resume", json!({"pageId":page}), "a").await;
+    lane.ok("close", json!({"pageId":page}), "a").await;
+    lane.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_isolated_headless_page_is_handed_over_through_the_live_view() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;

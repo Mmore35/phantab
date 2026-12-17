@@ -109,6 +109,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
 | T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L1, L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
+| T110 | A holder of one handoff link or an unrelated site tries to discover other waiting tasks or select an old one after it was replaced. | SR-103 | L1, L3 |
 | T107 | An update's switch of an open chat is turned against it: the client, a page's words through the agent, or a back sends the front's own methods or ids so the front starts another program, moves the chat at a bad moment, or gives the new back pages the chat never had; or a back runs with no front. | SR-100; a same-user program that swaps the installed binary is residual R1 | L1, L3 |
 | T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1, L4 |
 
@@ -2019,6 +2020,22 @@ they apply; these are its own.
   answers, odd ids, restarts checked against the client's `initialize` before any line reaches them), `mcp.rs` (switch gating, carry and adopt). L3: `tests/switch.rs` (a chat follows
   each install and a rollback, a failed switch keeps the chat and says why, a back ends with its front,
   a back needs a front, a build not installed serves alone).*
+
+- **SR-103** Local dashboard. Only the authenticated operator RPC opens the dashboard through
+  the usual profile's bridge. It returns no URL or key. The page under `/view/live` inherits
+  the viewer's Host, Origin, CSP, no-store, no-referrer and agent attachment exclusions. No
+  dashboard route exists on the remote listener or as an MCP tool. The page strips the launch
+  fragment and exchanges it once within 60 seconds. The new session lasts eight hours at most,
+  ends at service restart or the next exchange and lives in memory only. Both keys are 24 random
+  bytes and compared in constant time. Neither key authorizes viewer input or service RPCs.
+  The same-user process boundary remains R1.
+  - The list uses agent-owned records, cached origins and optional plain text agent notes.
+    Personal tabs, full URLs, client names, viewer keys and page content are excluded.
+    A selection rechecks the session, request serial and record generation in the window
+    queue. It can only focus the existing owner tab or reopen its isolated viewer while the
+    handoff is pending. It cannot answer a challenge, pause work or hand the page back.
+  - L1 exercises scope, expiry, repeated and concurrent requests and stale selection.
+    L3 checks listener isolation and opens an existing handoff in Chrome.
 
 ## Residual risks
 

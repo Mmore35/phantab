@@ -198,11 +198,26 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
             None => error(StatusCode::BAD_REQUEST, "Invalid nonce"),
         };
     }
+    if method == HttpMethod::GET && url == "/view/live" {
+        return embedded_page(include_bytes!("../../assets/live.html"));
+    }
     if method == HttpMethod::GET && url == "/view" {
         return viewer_page();
     }
     if method != HttpMethod::POST {
         return error(StatusCode::NOT_FOUND, "Not found");
+    }
+    if let Some(action @ ("start" | "list" | "focus")) = url.strip_prefix("/view/live/") {
+        // Neither the remote listener nor a link for an individual viewer can list other requests.
+        let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+        let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if key.len() != 48 || svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst) {
+            return error(StatusCode::FORBIDDEN, "Open Phantab Live again.");
+        }
+        return match svc.engine.dashboard(key, action, request).await {
+            Ok(value) => finish(StatusCode::OK, &value),
+            Err(_) => error(StatusCode::FORBIDDEN, "Open Phantab Live again."),
+        };
     }
     if url == "/viewer" {
         return viewer_post(svc, h, body, false).await;
@@ -219,7 +234,11 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
 }
 
 fn viewer_page() -> Res {
-    let mut res = Response::new(Full::new(Bytes::from_static(VIEWER)));
+    embedded_page(VIEWER)
+}
+
+fn embedded_page(html: &'static [u8]) -> Res {
+    let mut res = Response::new(Full::new(Bytes::from_static(html)));
     res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(VIEWER_CSP));
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     res
