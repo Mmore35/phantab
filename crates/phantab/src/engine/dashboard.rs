@@ -207,7 +207,7 @@ impl Engine {
             } else {
                 None
             };
-            (Request { id, kind, since, site, note, group }, url, s.viewer_token.is_some())
+            (Request { group, id, kind, since, site, note }, url, s.viewer_token.is_some())
         };
         // Take the engine and page locks separately. A note belongs only to that reveal.
         if local {
