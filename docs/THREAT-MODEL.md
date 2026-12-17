@@ -1112,8 +1112,9 @@ its anchored words and a test where it must not fire.
 ### Verification hand-off
 - **SR-68** Phantab never solves a verification check. During a check it only reads: the CDP frame
   tree, the challenge frame's box as its parent lays it out, whether that frame's element shows (read
-  on the element in the parent document), `VERIFY_STATE` in the main frame, and the page's visual
-  viewport in the main frame's isolated world when Chrome refuses its layout metrics. `VERIFY_STATE`
+  on the element in the parent document), `VERIFY_STATE` in the main frame, the page's visual
+  viewport in the main frame's isolated world when Chrome refuses its layout metrics, and, while a
+  live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world. `VERIFY_STATE`
   also names a site's own "I am human" box (`humanCheck`), which Phantab never ticks or continues. It
   sends no input, focus or script to a challenge frame, and no input to the page at all except the
   owner's, through the viewer or their own window. No solving service, no change to the browser's

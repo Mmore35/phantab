@@ -25,7 +25,8 @@ and the page drops it from the address bar at once. It dies when the check ends,
 The view streams the page as it changes (`POST /viewer` `stream`, THREAT-MODEL SR-101): Chrome's
 screencast of the tab, about 30 pictures a second, and a sharp still of a check once it holds still.
 Through Tailscale Serve the picture is as live as the route allows. A page the view cannot stream (an
-isolated page, or an extension older than the service) is polled one picture after another instead.
+isolated page, or an extension older than the service) is polled one picture after another instead;
+one whose stream did not start this time is polled and streams again 10 seconds later.
 At most 4 views stream one page at once.
 
 ## Waking the agent

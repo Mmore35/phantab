@@ -48,6 +48,9 @@ const STALLED: Duration = Duration::from_secs(10);
 pub(crate) const VIEWS_PER_TAB: usize = 4;
 /// What the viewer hears when it cannot stream; it polls `frame` instead.
 pub(crate) const NO_STREAM: &str = "This view cannot stream; poll frame instead.";
+/// A cast that did not start this time (the extension reconnecting, a call timed out): the viewer polls
+/// and asks again a while later, where [`NO_STREAM`] keeps it polling.
+pub(crate) const NOT_STARTED: &str = "The live view did not start; poll frame and stream again later.";
 /// A stream's picture or header past this is not sent (a bug, never a page's picture: 4096 px at most).
 const CHUNK_LIMIT: usize = 16 * 1024 * 1024;
 
@@ -198,7 +201,7 @@ impl Engine {
             casts.insert(key, Arc::downgrade(&cast));
             cast
         };
-        self.arm(&cast).await.map_err(|_| EngineError(NO_STREAM.to_owned()))?;
+        self.arm(&cast).await.map_err(|_| EngineError(NOT_STARTED.to_owned()))?;
         Ok(cast)
     }
 
