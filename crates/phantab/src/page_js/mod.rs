@@ -37,6 +37,10 @@ pub const COMBOBOX: &str = include_str!("combobox.js");
 /// returns a value, so a solved token never leaves the page.
 pub const VERIFY_STATE: &str = include_str!("verify_state.js");
 
+/// Whether the main frame says the site rejected its check (THREAT-MODEL SR-102): a retry control with a
+/// rejection phrase in or around it. It only reads.
+pub const REJECTED: &str = include_str!("rejected.js");
+
 /// The engine's page functions, pinned by [`tests`]. The sign-in page functions (`signin_*.js`) are
 /// pinned by `signin::page`'s own test.
 pub const SOURCES: &[(&str, &str)] = &[

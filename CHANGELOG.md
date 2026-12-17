@@ -13,6 +13,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `browser_show` accepts an optional `handoffNote` explaining the owner's next step in the live viewer.
 - The live browser viewer shows the site and the next step, with zoom, pan, phone scrolling,
   keyboard controls and in-place reconnection. Returning control waits for pending input.
+- A check the site rejects ("Couldn't verify your browser", "Try again") is set up again on the same
+  link: the view says so, and Phantab reloads the page 2 seconds later, up to 3 times. It never presses
+  the site's button. The fourth rejection ends the hand-off with the new state `rejected`; results
+  carry `resets`, and a check that clears after a reload tells the agent to fill the form again
+  (THREAT-MODEL SR-102).
 
 ### Changed
 - The live viewer streams the page instead of asking for a picture every 300 ms: Chrome's screencast

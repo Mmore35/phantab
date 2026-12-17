@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use super::Engine;
 use super::record::{CheckKind, CheckState, PasskeyFrom, Rec, Verification};
 use crate::engine_api::{EngineError, EngineResult};
-use crate::page_js::VERIFY_STATE;
+use crate::page_js::{REJECTED, VERIFY_STATE};
 use crate::signin::{challenge_frame, challenge_shows, passkey};
 use crate::util::{iso_now, random_hex, same_secret};
 
@@ -50,6 +50,19 @@ const PAGE_WINDOW: Duration = Duration::from_secs(600);
 const PAGE_LIMIT: usize = 1;
 const SITE_WINDOW: Duration = Duration::from_secs(3600);
 const SITE_LIMIT: usize = 3;
+/// A rejected check's reload waits this long: time for the owner to press the site's own retry, which
+/// Phantab never presses (SR-68, SR-102).
+const RESET_WAIT: Duration = Duration::from_secs(2);
+/// How often one hand-off reloads a rejected check. The next rejection ends it `rejected`: a page that
+/// fakes rejections gets no more reloads than this (T109).
+pub(crate) const MAX_RESETS: u8 = 3;
+/// How long a reset's reload may take before the watcher looks again.
+const RELOAD_LIMIT: Duration = Duration::from_secs(15);
+/// After a reset's reload, a page with no check yet is not taken for a cleared one this long: a site's
+/// check script draws its widget a moment after the document loads.
+const RELOAD_SETTLE: Duration = Duration::from_secs(5);
+/// A rejected end's link lives this long after it, so an open view can say so before it dies.
+const REJECTED_NOTICE: Duration = Duration::from_millis(1500);
 /// `browser_wait {verification:true}` returns after at most this long, so an agent's call never hangs.
 pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// How long a wake token answers after its pop-up: past [`EXPIRY`], so a waiter that looks just after
@@ -136,6 +149,16 @@ pub(crate) async fn detect(page: &Page) -> Seen {
 
 async fn detect_within(page: &Page, budget: Duration) -> Seen {
     tokio::time::timeout(budget, detect(page)).await.unwrap_or(Seen::Unknown)
+}
+
+/// Whether the page's main document says the site rejected the check ([`REJECTED`]). Only read: no
+/// challenge frame's document, no input (SR-68). A page that does not answer in time is no rejection.
+async fn rejected(page: &Page, budget: Duration) -> bool {
+    let Ok(main) = page.main_frame() else { return false };
+    matches!(
+        tokio::time::timeout(budget, page.evaluate(&main, REJECTED, Vec::new())).await,
+        Ok(Ok(Value::Bool(true)))
+    )
 }
 
 /// The page's address without its fragment: a hash change is not the page moving on.
@@ -286,10 +309,19 @@ impl Engine {
             && s.page.options().quiet_passkeys
         {
             "The site wants your passkey. This Windows tab keeps the system picker off. Use Bitwarden if offered or another sign-in option on the page. For a hardware key, use a regular owner tab."
+        } else if state == CheckState::Cleared
+            && v.resets > 0
+            && !v.still_rejected
+            && v.kind == CheckKind::Widget
+        {
+            "The check passed after Phantab reloaded the page, so anything typed on it is gone. Take a fresh snapshot and fill the form again before continuing."
         } else {
             next_line(v.kind, state, v.link_token.is_some())
         };
         m.insert("next".into(), Value::String(next.to_owned()));
+        if v.resets > 0 {
+            m.insert("resets".into(), Value::from(v.resets));
+        }
         if state.live()
             && let Some(front) = v.on_screen
         {
@@ -432,6 +464,9 @@ impl Engine {
                 owner_done: false,
                 declined: false,
                 passkey,
+                resets: 0,
+                rejected: false,
+                still_rejected: false,
             });
             id
         };
@@ -444,13 +479,29 @@ impl Engine {
     /// work (the pop-up, the hand-back) still goes through the queue, as every other window change does.
     async fn watch_check(self: Arc<Self>, r: Arc<Rec>, id: u64, asked: bool) {
         let mut clear_since: Option<Instant> = None;
+        // When the site's rejection was seen, while a reset waits to reload (SR-102).
+        let mut rejected_at: Option<Instant> = None;
+        let mut reloaded_at: Option<Instant> = None;
+        // Whether a check showed since the last reset's reload: without one, a reloaded page ends the check
+        // whatever its text says, so a page that merely reads "try again" is never reloaded in a loop.
+        let mut check_since_reload = true;
         loop {
-            let (started, state, owner_done, declined, page, from) = {
+            let (started, state, owner_done, declined, page, from, viewed, resets) = {
                 let s = r.lock();
                 let Some(v) = s.verification.as_ref().filter(|v| v.id == id && v.current().live()) else {
                     return;
                 };
-                (v.started, v.current(), v.owner_done, v.declined, s.page.clone(), v.passkey.clone())
+                let viewed = v.link_token.is_some();
+                (
+                    v.started,
+                    v.current(),
+                    v.owner_done,
+                    v.declined,
+                    s.page.clone(),
+                    v.passkey.clone(),
+                    viewed,
+                    v.resets,
+                )
             };
             if !self.alive(&r) {
                 return;
@@ -472,14 +523,55 @@ impl Engine {
                 None => self.look_now(&r, &page, WATCH_BUDGET).await,
             };
             match seen {
+                // A check the owner had on an open link, gone, and the page saying the site said no: set
+                // it up again on the same link (SR-102), never by pressing the site's retry (SR-68).
+                Seen::Nothing
+                    if rejected_at.is_none()
+                        && check_since_reload
+                        && state == CheckState::WithOwner
+                        && viewed
+                        && from.is_none()
+                        && rejected(&page, WATCH_BUDGET).await =>
+                {
+                    clear_since = None;
+                    if resets >= MAX_RESETS {
+                        self.end_rejected(&r, id).await;
+                        return;
+                    }
+                    if !Self::set_resetting(&r, id, true) {
+                        return;
+                    }
+                    rejected_at = Some(Instant::now());
+                    tracing::info!(page = %r.id, resets = resets + 1, "verification rejected by the site; resetting");
+                }
+                // A reset waits for its reload, and a reloaded page for its check to draw; nothing seen
+                // meanwhile ends it.
+                Seen::Nothing
+                    if rejected_at.is_some() || reloaded_at.is_some_and(|t| t.elapsed() < RELOAD_SETTLE) => {}
                 Seen::Nothing => {
                     let since = *clear_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= STEADY {
-                        self.end_check(&r, id, CheckState::Cleared).await;
+                        self.end_cleared(&r, id, &page, resets).await;
                         return;
                     }
                 }
-                Seen::Check(_) | Seen::Unknown => clear_since = None,
+                Seen::Check(_) => {
+                    clear_since = None;
+                    reloaded_at = None;
+                    check_since_reload = true;
+                    // The owner pressed the site's own retry before the reload: the check is back.
+                    if rejected_at.take().is_some() {
+                        Self::set_resetting(&r, id, false);
+                    }
+                }
+                Seen::Unknown => clear_since = None,
+            }
+            if rejected_at.is_some_and(|t| t.elapsed() >= RESET_WAIT) {
+                rejected_at = None;
+                Self::reset_reload(&r, id, &page).await;
+                clear_since = None;
+                reloaded_at = Some(Instant::now());
+                check_since_reload = false;
             }
             if state == CheckState::Checking && clear_since.is_none() && (asked || started.elapsed() >= GRACE)
             {
@@ -591,6 +683,53 @@ impl Engine {
         if let Some(t) = token {
             self.st().viewers.push(super::Viewer { token: t, page: r.id.clone(), remote: true, note: None });
         }
+    }
+
+    /// Moves a live hand-off into or out of [`CheckState::Resetting`]; into it counts a reset. Whether the
+    /// hand-off is still this one and live.
+    pub(super) fn set_resetting(r: &Rec, id: u64, resetting: bool) -> bool {
+        let mut s = r.lock();
+        let Some(v) = s.verification.as_mut().filter(|v| v.id == id && v.current().live()) else {
+            return false;
+        };
+        if resetting {
+            v.resets = v.resets.saturating_add(1);
+            v.state.send_replace(CheckState::Resetting);
+        } else if v.current() == CheckState::Resetting {
+            v.state.send_replace(CheckState::WithOwner);
+        }
+        true
+    }
+
+    /// A reset's reload, then the check is the owner's again on the same link. A reload is a navigation the
+    /// agent may make itself; it sends the page no input (SR-68, SR-102).
+    async fn reset_reload(r: &Rec, id: u64, page: &Page) {
+        if let Err(e) = page.reload(RELOAD_LIMIT).await {
+            tracing::warn!(page = %r.id, error = %e, "verification reset's reload failed");
+        }
+        Self::set_resetting(r, id, false);
+    }
+
+    /// Ends a check nothing shows of. After a reset, a page still reading as a rejection is noted, so the
+    /// report does not call the check passed (a site that blocks the page outright shows no new check).
+    async fn end_cleared(&self, r: &Arc<Rec>, id: u64, page: &Page, resets: u8) {
+        if resets > 0
+            && rejected(page, WATCH_BUDGET).await
+            && let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id)
+        {
+            v.still_rejected = true;
+        }
+        self.end_check(r, id, CheckState::Cleared).await;
+    }
+
+    /// The site rejected the check once more than Phantab resets it: the open view says so, then the
+    /// hand-off ends `rejected` and its link dies (SR-71, SR-102).
+    async fn end_rejected(&self, r: &Arc<Rec>, id: u64) {
+        if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+            v.rejected = true;
+        }
+        tokio::time::sleep(REJECTED_NOTICE).await;
+        self.end_check(r, id, CheckState::Rejected).await;
     }
 
     /// Ends a hand-off. A hand-off Phantab started gives the page back to the agent; one the owner already
@@ -870,7 +1009,7 @@ async fn wait_end<S: Ends>(mut rx: watch::Receiver<S>) -> &'static str {
 /// A reported state that is still live (a widget is reported but not yet a hand-off): the result's own
 /// field is current for it, so `look`'s copy is not kept.
 fn is_live_name(state: &str) -> bool {
-    matches!(state, "checking" | "with-owner")
+    matches!(state, "checking" | "with-owner" | "resetting")
 }
 
 /// The `wake` command for a wake token: this binary, quoted, then `check-wait <token>`.
@@ -910,6 +1049,12 @@ fn next_line(kind: CheckKind, state: CheckState, link: bool) -> &'static str {
         (CheckState::WithOwner, false) => {
             "The check is open in the owner's Chrome. browser_wait {pageId, verification: true} returns once it clears; carry on with other sites meanwhile."
         }
+        (CheckState::Resetting, _) => {
+            "The site rejected the check, so Phantab is reloading the page for a fresh one, on the same link. Don't post the link again; browser_wait {pageId, verification: true} returns once the check ends."
+        }
+        (CheckState::Rejected, _) => {
+            "The site rejected the check 4 times; Phantab set it up again after each of the first 3. The page is yours again. Tell the owner in chat and ask before trying again."
+        }
         (CheckState::Cleared, _) => {
             "The check ended. The site may still have rejected it. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
         }
@@ -936,6 +1081,13 @@ fn passkey_line(state: CheckState, link: bool) -> &'static str {
         }
         (CheckState::WithOwner, false) => {
             "The site wants the owner's passkey, which only they can give. Tell them once, as a plain line: \"<site> wants your passkey: confirm it in the pop-up on your computer (Bitwarden, Windows Hello or Touch ID) and I'll take it from there.\" browser_wait {pageId, verification: true} returns once they are done; carry on with other sites meanwhile."
+        }
+        // A passkey prompt is never reset (SR-102); these lines are only for completeness.
+        (CheckState::Resetting, _) => {
+            "Phantab is reloading the page for a fresh passkey prompt. browser_wait {pageId, verification: true} returns once the owner is done."
+        }
+        (CheckState::Rejected, _) => {
+            "The site turned the passkey down 4 times. The page is yours again. Tell the owner in chat and ask before trying again."
         }
         (CheckState::Cleared, _) => {
             "The owner is done with the passkey and the page is yours again. Snapshot it to see whether the sign-in finished, and carry on."
@@ -1131,10 +1283,12 @@ mod tests {
         for s in [
             CheckState::Checking,
             CheckState::WithOwner,
+            CheckState::Resetting,
             CheckState::Cleared,
             CheckState::Declined,
             CheckState::Expired,
             CheckState::Suspected,
+            CheckState::Rejected,
         ] {
             assert_ne!(s.name(), "");
             for kind in [CheckKind::Wall, CheckKind::Widget, CheckKind::Passkey] {
@@ -1142,8 +1296,15 @@ mod tests {
                 assert_ne!(next_line(kind, s, false), "");
             }
             assert_ne!(next_line(CheckKind::Passkey, s, true), next_line(CheckKind::Wall, s, true));
-            assert_eq!(s.live(), matches!(s, CheckState::Checking | CheckState::WithOwner));
+            assert_eq!(
+                s.live(),
+                matches!(s, CheckState::Checking | CheckState::WithOwner | CheckState::Resetting)
+            );
+            assert_eq!(is_live_name(s.name()), s.live(), "{}", s.name());
         }
+        // The lines and the wake's say the site rejected it 4 times, after 3 resets.
+        assert_eq!(MAX_RESETS, 3);
+        assert!(next_line(CheckKind::Widget, CheckState::Rejected, false).contains("4 times"));
         // The owner is told of the passkey and the pop-up; the link is only for another way.
         for link in [true, false] {
             let line = next_line(CheckKind::Passkey, CheckState::WithOwner, link);

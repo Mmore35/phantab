@@ -29,6 +29,18 @@ isolated page, or an extension older than the service) is polled one picture aft
 one whose stream did not start this time is polled and streams again 10 seconds later.
 At most 4 views stream one page at once.
 
+## When the site says no
+A site can swap its check for an error like "Couldn't verify your browser" with a "Try again" button.
+While the link is open, Phantab sees that and sets the check up again itself: the view says "That
+didn't go through. Setting it up again…", and 2 seconds later Phantab reloads the page, so a fresh check
+is there on the same link. Phantab never presses the site's button; you can, and then it waits for the
+check to come back. It does this 3 times. The fourth time the site says no, the view ends, and the agent
+asks you in chat before trying again (THREAT-MODEL SR-102). An error the check shows inside its own frame
+is yours to answer there, as before.
+
+A reload empties a form you or the agent typed into. When the check passes after one, the agent is told
+to fill the form again.
+
 ## Waking the agent
 The owner may solve the check long after the agent's turn has ended, and a solved check expires in about
 two minutes. So with the link the agent gets a `wake` command (`verification.wake`,
@@ -36,7 +48,8 @@ two minutes. So with the link the agent gets a `wake` command (`verification.wak
 command exits the moment the check ends, and the agent's harness wakes the agent. The wake token only
 reads the check's state and opens no view (THREAT-MODEL SR-72).
 
-`verification.state: "cleared"` means the hand-off ended. The site may have replaced the check with
+`verification.state: "rejected"` means the site turned the check down 4 times, after 3 resets: tell the
+owner in chat and ask before trying again. `"cleared"` means the hand-off ended. The site may have replaced the check with
 an error. Take a fresh snapshot before continuing. If the site rejected verification, tell the owner
 in chat and ask whether to try again. The old link stays closed. If a new check appears, the owner
 can use its fresh link. An ordinary `browser_show` only shows the page on the computer.

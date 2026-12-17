@@ -1204,9 +1204,49 @@ async fn a_slider_and_a_widget_clear_through_the_owners_relayed_pointer() {
     lane.finish().await;
 }
 
-/// The site can replace a widget with an error on the same page without the owner touching it.
+/// What the page script reads as the site's rejection (SR-102): a visible retry control in or beside one
+/// of the phrases, in any case and with curly quotes, in the main document. A phrase with no control, a
+/// hidden one, a long page's text, or a widget's own frame is none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_rejected_widget_ends_the_view_without_claiming_success() {
+async fn a_rejection_is_a_phrase_beside_a_retry_control() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, _, tab) = lane.open("a", "/verify/widget").await;
+    let long = "words ".repeat(60);
+    let cases = [
+        ("<p>Couldn't verify your browser <button>Try again</button></p>".to_owned(), true),
+        // A short page is the message: the phrase and the control need not share a block.
+        ("<p>We COULD NOT VERIFY you</p><button>Reload</button>".to_owned(), true),
+        ("<div><p>We COULD NOT VERIFY you</p><button>Reload</button></div>".to_owned(), true),
+        ("<div>Verification failed. <a href='#'>Retry</a></div>".to_owned(), true),
+        ("<div>Verification expired <span role=button>Start over</span></div>".to_owned(), true),
+        ("<input type=submit value='Please retry'>".to_owned(), true),
+        ("<div>Something went wrong.<br><input type=button value=OK></div>".to_owned(), true),
+        ("<button>Couldn\u{2019}t verify you, try again</button>".to_owned(), true),
+        ("<p>Something went wrong. Please retry.</p>".to_owned(), false),
+        ("<button style='display:none'>Try again</button>".to_owned(), false),
+        ("<button style='visibility:hidden'>Try again</button>".to_owned(), false),
+        (format!("<div>{long}Couldn't verify<button>Send</button></div>"), false),
+        ("<iframe srcdoc='<button>Try again</button>'></iframe><button>Send</button>".to_owned(), false),
+        ("<h1>Welcome back</h1><button>Continue</button>".to_owned(), false),
+    ];
+    for (body, rejected) in cases {
+        let set = format!("document.body.innerHTML = {}; 0", json!(body));
+        lane.ext.eval(tab, &set).await;
+        let read = lane.ext.eval(tab, &format!("({})()", phantab::page_js::REJECTED)).await;
+        assert_eq!(read, json!(rejected), "{body}");
+    }
+    lane.finish().await;
+}
+
+/// The site replaces its widget with an error on the same page, without the owner touching it: Phantab
+/// reloads the page for a fresh check on the same link, 3 times, and the fourth ends the view `rejected`
+/// (SR-102). An error beside a widget still up is no rejection. Phantab sends the page no input.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
+    const REJECT: &str =
+        r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#;
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
     let lane = Lane::start_remote(&chrome).await;
@@ -1215,27 +1255,80 @@ async fn a_rejected_widget_ends_the_view_without_claiming_success() {
     let note = "Complete this check so I can find the invoice.";
     lane.ok("show", json!({ "pageId": page, "verification": true, "handoffNote": note }), "a").await;
     let token = lane.link_token("a", &page).await;
-    let frame = lane.relay(&token, "frame", &json!({})).json();
-    assert_eq!(frame["result"]["checking"], true);
-    assert_eq!(frame["result"]["handoffNote"], note);
+    let frame = || lane.relay(&token, "frame", &json!({})).json();
+    let first = frame();
+    assert_eq!(first["result"]["checking"], true);
+    assert_eq!(first["result"]["handoffNote"], note);
+    assert!(first["result"].get("resetting").is_none(), "{first}");
 
+    // An error beside the widget, its frame still up: the owner's check goes on.
     lane.ext
-        .eval(tab, r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#)
+        .eval(
+            tab,
+            r#"document.body.insertAdjacentHTML('beforeend', "<p>Couldn't verify your browser <button>Try again</button></p>")"#,
+        )
         .await;
-    let waited = lane.ok("wait", json!({ "pageId": page, "verification": true }), "a").await;
-    assert_eq!(waited["verification"]["state"], "cleared");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let still = frame();
+    assert_eq!(still["result"]["checking"], true);
+    assert!(still["result"].get("resetting").is_none(), "{still}");
+
+    let widget_up = async || lane.ext.eval(tab, "!!document.querySelector('iframe')").await == json!(true);
+    let mut back_in = Vec::new();
+    for n in 1..=3 {
+        let rejected = Instant::now();
+        lane.ext.eval(tab, REJECT).await;
+        assert!(
+            lane.until(Duration::from_secs(3), async || frame()["result"]["resetting"] == true).await,
+            "reset {n}: the view is told"
+        );
+        let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+        assert_eq!(snap["verification"]["state"], "resetting", "{snap}");
+        assert_eq!(snap["verification"]["resets"], n, "{snap}");
+        assert_eq!(Lane::token_of(&snap), token, "reset {n} keeps the link");
+        assert!(
+            lane.until(Duration::from_secs(8), async || {
+                let f = frame();
+                f["result"]["checking"] == true && f["result"].get("resetting").is_none() && widget_up().await
+            })
+            .await,
+            "reset {n}: live again"
+        );
+        back_in.push(rejected.elapsed());
+        // Nobody fails a check in the half second before Phantab's next look at the page sees it: a reloaded
+        // page that shows no check before then reads as passed.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    eprintln!("live again after a rejection in {back_in:?}");
+    assert!(back_in.iter().all(|t| *t < Duration::from_secs(5)), "{back_in:?}");
+
+    let rejected = Instant::now();
+    let waiting = lane.spawn_call("wait", json!({ "pageId": page, "verification": true }), "a");
+    lane.ext.eval(tab, REJECT).await;
+    assert!(
+        lane.until(Duration::from_secs(3), async || frame()["result"]["rejected"] == true).await,
+        "the view is told before it ends"
+    );
+    let waited = waiting.await.unwrap().unwrap();
+    assert_eq!(waited["verification"]["state"], "rejected", "{waited}");
+    assert_eq!(waited["verification"]["resets"], 3, "{waited}");
     assert_eq!(
         waited["verification"]["next"],
-        "The check ended. The site may still have rejected it. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
+        "The site rejected the check 4 times; Phantab set it up again after each of the first 3. The page is yours again. Tell the owner in chat and ask before trying again."
     );
+    assert!(rejected.elapsed() < Duration::from_secs(5), "{:?}", rejected.elapsed());
     assert!(lane.text("a", &page).await.contains("Couldn't verify your browser"));
     let sent = lane.input_sent(tab, began, Instant::now());
-    assert!(sent.is_empty(), "unexpected input after the widget appeared: {sent:?}");
-    assert_eq!(lane.relay(&token, "frame", &json!({})).json()["error"], "This handoff has ended.");
-    let viewer = lane.remote("GET", "/view", &[], b"");
-    assert!(String::from_utf8_lossy(&viewer.body).contains(
-        "This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page."
-    ));
+    assert!(sent.is_empty(), "Phantab sent the page input: {sent:?}");
+    assert_eq!(frame()["error"], "This handoff has ended.");
+    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view", &[], b"").body).into_owned();
+    for line in [
+        "That didn’t go through. Setting it up again…",
+        "The site turned the check down 4 times. Return to chat: your agent will ask you before trying again.",
+        "This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page.",
+    ] {
+        assert!(viewer.contains(line), "{line}");
+    }
     lane.finish().await;
 }
 

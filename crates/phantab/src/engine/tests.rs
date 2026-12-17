@@ -2587,7 +2587,64 @@ fn check_on(r: &Rec, origin: &str) {
         owner_done: false,
         declined: false,
         passkey: None,
+        resets: 0,
+        rejected: false,
+        still_rejected: false,
     });
+}
+
+/// A reset keeps the hand-off live, with its link, and the owner's (SR-102): the view is told, the report
+/// counts it, and a widget that passes after one tells the agent the form is empty again.
+#[tokio::test]
+async fn a_reset_keeps_the_check_live_and_its_report_counts_it() {
+    use super::record::{CheckKind, CheckState};
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, Fields::default()).await;
+    check_on(&r, "https://fixture.invalid");
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.kind = CheckKind::Widget;
+        v.link_token = Some("link".into());
+        v.state.send_replace(CheckState::WithOwner);
+    }
+    assert!(!Engine::set_resetting(&r, 2, true), "another hand-off's reset");
+    assert!(Engine::set_resetting(&r, 1, true));
+    let view = super::cast::check_state(&r);
+    assert!(view.checking && view.resetting && !view.rejected, "{view:?}");
+    let report = e.verification_field(&r).unwrap();
+    assert_eq!(report["state"], "resetting");
+    assert_eq!(report["resets"], 1);
+    assert!(r.lock().verification.as_ref().is_some_and(|v| v.link_token.as_deref() == Some("link")));
+    assert!(Engine::set_resetting(&r, 1, false));
+    assert_eq!(r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+    assert!(!super::cast::check_state(&r).resetting);
+    // Out of a reset only from one: a second call changes nothing.
+    assert!(Engine::set_resetting(&r, 1, false));
+    assert_eq!(r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+
+    r.lock().verification.as_ref().unwrap().state.send_replace(CheckState::Cleared);
+    let report = e.verification_field(&r).unwrap();
+    assert_eq!(report["state"], "cleared");
+    assert_eq!(report["resets"], 1);
+    assert_eq!(
+        report["next"],
+        "The check passed after Phantab reloaded the page, so anything typed on it is gone. Take a fresh snapshot and fill the form again before continuing."
+    );
+    assert!(!Engine::set_resetting(&r, 1, true), "an ended check is not reset");
+
+    // A page that still reads as a rejection after the reload is not called passed.
+    check_on(&r, "https://fixture.invalid");
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.kind = CheckKind::Widget;
+        (v.resets, v.still_rejected) = (1, true);
+        v.state.send_replace(CheckState::Cleared);
+    }
+    let report = e.verification_field(&r).unwrap();
+    assert!(report["next"].as_str().unwrap().starts_with("The check ended. The site may still have"), "{report}");
 }
 
 /// A hostile page faking checks cannot keep popping the owner's window up: one pop-up per page in ten

@@ -109,6 +109,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
 | T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L1, L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
+| T109 | A page fakes a rejection, or shows "try again" for its own reasons, to make Phantab reload it in a loop or keep the owner's view open. | SR-102 (3 resets, 2 seconds apart, then the end; a reload with no check after it ends the check) | L1, L3 |
 | T110 | A holder of one handoff link or an unrelated site tries to discover other waiting tasks or select an old one after it was replaced. | SR-103 | L1, L3 |
 | T107 | An update's switch of an open chat is turned against it: the client, a page's words through the agent, or a back sends the front's own methods or ids so the front starts another program, moves the chat at a bad moment, or gives the new back pages the chat never had; or a back runs with no front. | SR-100; a same-user program that swaps the installed binary is residual R1 | L1, L3 |
 | T108 | The live view's moving picture (`stream`) shows or holds more than the polled frame did: another tab's or another view's pictures, pictures after the link died, a picture's bytes in a log; or streams, their pictures and their page reads hold the service's memory, the bridge's event queue or the page's slot, or keep a tab painting after its view went. | SR-101, SR-8 | L1, L3 |
@@ -1122,6 +1123,7 @@ its anchored words and a test where it must not fire.
   extension's `lookQuiet`: one script in the main frame's isolated world that reads the frame
   elements of that document and its shadow roots, never a frame's own document, and writes nothing. Agent writes to the page and its site are refused while the check is live. A check pops up
   at most once per page in 10 minutes and three times per site in an hour; past that nothing pops up.
+  A reset inside an open view is no pop-up (SR-102).
   *L1: the rules and limits; L3: no `Input.*` reaches a page between its check and the check's end
   that the owner did not send.*
 - **SR-69** A check's end hands back only a hand-off Phantab started. A page the owner held before
@@ -2056,6 +2058,24 @@ they apply; these are its own.
   stops reading still loses its view and the cast when the check ends, and reading again gets only
   pictures from while the check was live).*
 
+- **SR-102** A check the site rejects is set up again on the same link, by a reload and never by a
+  press (`engine/verify.rs`, T109). While a wall or widget check is the owner's and its link is open
+  (never a passkey's), Phantab looks for a rejection once the check is gone: the main document, never a
+  challenge frame's, shows a retry control with one of a few phrases in it or in a short block around it
+  ("couldn't verify", "try again" and the like; `page_js/rejected.js`). A check whose frame is still up is
+  no rejection, whatever the page says. The hand-off then goes `resetting`, live, with its link and the
+  owner's window as they were; 2 seconds later, unless the check came back by itself (the owner pressed
+  the site's own retry), Phantab reloads the page, a navigation the agent may make itself, and sends it no
+  input (SR-68). It is no new pop-up and spends none of SR-68's pop-up limits. A hand-off resets at most
+  3 times; the next rejection ends it `rejected`, 1.5 seconds after the view is told, and the link dies
+  (SR-71). A reloaded page that shows no check ends it `cleared`, so a page that merely reads "try again"
+  is reloaded once at most; the report calls the check passed only if the page no longer reads as a
+  rejection. The hand-off's 15 minutes, Not now, Done and the close end it as before.
+  Agent writes stay refused throughout. *L1: `engine/verify.rs` and `engine/tests.rs`
+  (`a_reset_keeps_the_check_live_and_its_report_counts_it`). L3: `verification.rs`
+  (`a_rejection_is_a_phrase_beside_a_retry_control`; `a_rejected_widget_is_set_up_again_on_the_same_link`:
+  three rejections come back live on the same link within 5 seconds each, the fourth ends `rejected`,
+  with no input from Phantab).*
 - **SR-103** Local dashboard. Only the authenticated operator RPC opens the dashboard through
   the usual profile's bridge. It returns no URL or key. The page under `/view/live` inherits
   the viewer's Host, Origin, CSP, no-store, no-referrer and agent attachment exclusions. No
