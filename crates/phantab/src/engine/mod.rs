@@ -792,9 +792,6 @@ impl PageService for Engine {
     }
 
     fn viewer_known(&self, token: &str, remote: bool) -> bool {
-        if !remote && token.starts_with("panel-") {
-            return self.panel_viewer(token).is_some();
-        }
         self.viewer_page(token, remote).is_some()
     }
 

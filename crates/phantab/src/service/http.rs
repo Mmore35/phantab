@@ -202,10 +202,10 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         };
     }
     if method == HttpMethod::GET && url == "/view/live" {
-        return embedded_page(include_bytes!("../../assets/live.html"), LIVE_CSP);
+        return live_page(include_bytes!("../../assets/live.html"), LIVE_CSP);
     }
     if method == HttpMethod::GET && url == "/view/live/panel" {
-        return embedded_page(VIEWER, PANEL_CSP);
+        return live_page(VIEWER, PANEL_CSP);
     }
     if method == HttpMethod::GET && url == "/view" {
         return viewer_page();
@@ -240,13 +240,19 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
     }
 }
 
-fn viewer_page() -> Res {
-    embedded_page(VIEWER, VIEWER_CSP)
+fn live_page(html: &'static [u8], csp: &'static str) -> Res {
+    let mut res = embedded_page(html);
+    res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    res
 }
 
-fn embedded_page(html: &'static [u8], csp: &'static str) -> Res {
+fn viewer_page() -> Res {
+    embedded_page(VIEWER)
+}
+
+fn embedded_page(html: &'static [u8]) -> Res {
     let mut res = Response::new(Full::new(Bytes::from_static(html)));
-    res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(VIEWER_CSP));
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     res
 }

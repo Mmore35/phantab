@@ -1277,6 +1277,15 @@ impl Engine {
     /// The page whose hand-off `token` views, among the tokens of the listener it came in on (`remote`).
     /// Every key is compared, in constant time, with no early exit (SR-8).
     pub(crate) fn viewer_page(&self, token: &str, remote: bool) -> Option<String> {
+        // The stream probes this same lookup. A selected isolated page must
+        // reach the isolated-view fallback instead of looking like an expired link.
+        let local;
+        let token = if !remote && token.starts_with("panel-") {
+            local = self.panel_viewer(token)?;
+            local.as_str()
+        } else {
+            token
+        };
         let st = self.st();
         let mut found = None;
         for v in &st.viewers {

@@ -4141,6 +4141,7 @@ async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session
     };
     let a = select(0).await;
     assert!(e.viewer_known(&a, false) && !e.viewer_known(&a, true));
+    assert_eq!(e.viewer_page(&a, false).as_deref(), Some(first.id.as_str()));
     assert_ne!(a, first.lock().viewer_token.as_deref().unwrap());
     assert!(!e.dashboard(&key, "list", &a).await.unwrap().to_string().contains(&a));
     assert!(e.dashboard(&a, "list", "").await.is_err());
