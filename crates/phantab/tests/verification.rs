@@ -961,9 +961,12 @@ async fn a_rejected_widget_ends_the_view_without_claiming_success() {
     let lane = Lane::start_remote(&chrome).await;
     let (_, page, tab) = lane.open("a", "/verify/widget").await;
     let began = Instant::now();
-    lane.ok("show", json!({ "pageId": page, "verification": true }), "a").await;
+    let note = "Complete this check so I can find the invoice.";
+    lane.ok("show", json!({ "pageId": page, "verification": true, "handoffNote": note }), "a").await;
     let token = lane.link_token("a", &page).await;
-    assert_eq!(lane.relay(&token, "frame", &json!({})).json()["result"]["checking"], true);
+    let frame = lane.relay(&token, "frame", &json!({})).json();
+    assert_eq!(frame["result"]["checking"], true);
+    assert_eq!(frame["result"]["handoffNote"], note);
 
     lane.ext
         .eval(tab, r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#)

@@ -720,12 +720,15 @@ async fn an_isolated_headless_page_is_handed_over_through_the_live_view() {
     lane.act("g", &g, json!({ "action": "fill", "selector": "#draft", "text": "kept" })).await.unwrap();
 
     let t = Instant::now();
-    let shown = lane.ok("show", json!({ "pageId": g }), "g").await;
+    let note = "Review the draft before I continue.";
+    let shown = lane.ok("show", json!({ "pageId": g, "handoffNote": note }), "g").await;
+    assert!(!shown.to_string().contains(note));
     let show_ms = ms(t);
     assert_eq!(shown["handoff"], json!("interactive-live-view"), "{shown}");
     assert!(!shown.to_string().contains("/view#"), "the viewer token never goes back to the agent");
     let token = lane.ext.viewer_token().expect("the live view opened in a tab");
     let frame = lane.viewer(&token, "frame", json!({})).await.unwrap();
+    assert_eq!(frame["handoffNote"], note);
     assert!(frame["image"].as_str().unwrap().len() > 100);
     lane.viewer(&token, "click", json!({ "x": 20, "y": 20 })).await.unwrap();
     assert_eq!(
@@ -734,6 +737,7 @@ async fn an_isolated_headless_page_is_handed_over_through_the_live_view() {
     );
     assert!(lane.err("resume", json!({ "pageId": g }), "g").await.contains("Return to agent"));
     assert_eq!(lane.viewer(&token, "handback", json!({})).await.unwrap(), json!({ "ready": true }));
+    assert!(lane.viewer(&token, "frame", json!({})).await.unwrap().get("handoffNote").is_none());
     assert_eq!(
         lane.viewer(&token, "click", json!({ "x": 1, "y": 1 })).await.unwrap_err(),
         "Control has been returned to the agent."

@@ -589,7 +589,7 @@ impl Engine {
 
     fn add_remote_viewer(&self, r: &Rec, token: Option<String>) {
         if let Some(t) = token {
-            self.st().viewers.push(super::Viewer { token: t, page: r.id.clone(), remote: true });
+            self.st().viewers.push(super::Viewer { token: t, page: r.id.clone(), remote: true, note: None });
         }
     }
 

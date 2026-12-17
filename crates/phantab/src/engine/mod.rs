@@ -160,11 +160,21 @@ pub(crate) struct State {
 /// A live view token and the page it shows. A local token opens the viewer on this machine and never
 /// leaves the service; a remote one is the verification link the agent posts, accepted only by the
 /// remote listener (THREAT-MODEL SR-8). Neither listener takes the other's.
-#[derive(Debug)]
 pub(crate) struct Viewer {
     pub token: String,
     pub page: String,
     pub remote: bool,
+    pub note: Option<ops::HandoffNote>,
+}
+
+impl std::fmt::Debug for Viewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Neither the bearer key nor the agent's task belongs in diagnostics.
+        f.debug_struct("Viewer")
+            .field("page", &self.page)
+            .field("remote", &self.remote)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A wake token: read-only, it tells `check_wait` its hand-off's state and page id and opens nothing. A
