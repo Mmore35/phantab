@@ -984,7 +984,7 @@ async fn the_phone_view_streams_live_frames() {
         .eval(
             a_tab,
             "(() => { const d = document.createElement('div'); d.style.cssText = 'width:200px;height:40px';
-              document.body.append(d); let n = 0;
+              document.body.append(d); let n = 0; window.painted = 0;
               const step = () => { d.style.background = `hsl(${n++ % 360} 80% 50%)`; window.painted = n;
                 requestAnimationFrame(step); };
               requestAnimationFrame(step); return true; })()",
