@@ -14,6 +14,10 @@
 # Add a test here when it proves a hostile input is refused: a web origin, a forged peer, a changed
 # file, a page that lies. A renamed test must be renamed here too, or the lane fails.
 
+# Forged proxy headers, reused invites and another controller (SR-105).
+all lib engine::dashboard::devices::tests::dashboard_pairing_expires_is_single_use_and_survives_restart_until_revoked
+chrome verification dashboard_pairing_requires_independent_proof_and_binds_control_to_one_device
+
 # A stale dashboard selection must not follow an agent into private work (SR-104).
 all lib engine::tests::dashboard_watching_excludes_private_pages_and_stale_takeovers
 all lib engine::tests::dashboard_caps_live_tiles_and_revokes_them_on_a_new_session
@@ -204,3 +208,5 @@ all lib mcp_front::tests::the_fronts_own_methods_and_ids_never_cross_from_the_cl
 all lib mcp::tests::adopt_takes_a_carried_map_once_and_only_one_that_names_its_own_pages
 all lib mcp::tests::a_back_switches_only_to_an_installed_build_the_service_runs
 all switch a_back_needs_a_front
+# SR-105: the old HTTP socket cannot serve Live, even with the HTTPS Host.
+all daemon legacy_bookmark_redirects_only_the_exact_private_get

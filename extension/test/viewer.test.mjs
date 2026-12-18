@@ -51,7 +51,7 @@ async function viewer({ hash = '#test', reply, width = 390, height = 500, clock 
   const document = { getElementById: id => nodes[id], addEventListener: listen };
   runInNewContext(script, {
     document, window: { addEventListener: listen, matchMedia: () => ({ matches: false }) }, URL, AbortSignal,
-    AbortController, Blob, TextDecoder, atob, performance: clock,
+    AbortController, Blob, TextDecoder, atob, crypto, performance: clock,
     createImageBitmap: async blob => ({ ...(bitmap ?? { width: 100, height: 100 }), bytes: blob.size, close() {} }),
     getComputedStyle: () => ({ paddingLeft: '0px' }),
     ResizeObserver: class { observe() {} },
@@ -133,7 +133,9 @@ test('tap uses the displayed crop, a refused Done keeps control and Not now decl
   nodes.screen.onpointerup({ ...event, type: 'pointerup' });
   await nodes.done.onclick();
   assert.deepEqual(requests.slice(-3).map(r => r.action), ['pointer', 'pointer', 'done']);
-  assert.deepEqual(requests.at(-2).args, { type: 'up', x: 230, y: 150 });
+  const { controller } = requests.at(-3).args;
+  assert.match(controller, /^\d+(-\d+){3}$/);
+  assert.deepEqual(requests.at(-2).args, { type: 'up', x: 230, y: 150, controller });
   assert.equal(nodes.error.textContent, 'Check still visible');
   assert.equal(nodes.session.inert, false);
   nodes.zoom.onclick();
@@ -215,7 +217,9 @@ test('the live view draws streamed pictures, cropped to the check, and maps a ta
   nodes.screen.onpointerdown(event);
   nodes.screen.onpointerup({ ...event, type: 'pointerup' });
   await settle();
-  assert.deepEqual(requests.at(-1).args, { type: 'up', x: 130, y: 100 });
+  const { controller } = requests.at(-2).args;
+  assert.match(controller, /^\d+(-\d+){3}$/);
+  assert.deepEqual(requests.at(-1).args, { type: 'up', x: 130, y: 100, controller });
   assert.deepEqual(requests.map(r => r.action), ['stream', 'pointer', 'pointer']);
 });
 

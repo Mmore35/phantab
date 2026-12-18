@@ -68,8 +68,8 @@ pub(crate) struct Cast {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Purpose {
-    Tile,
-    Expanded,
+    Tile(u64),
+    Expanded(u64),
     Handoff,
 }
 
@@ -219,16 +219,17 @@ impl Engine {
         let cast = {
             let mut casts = lock(&self.casts);
             casts.retain(|_, c| c.strong_count() > 0);
-            // A preview must never inherit a buffered picture from another
-            // subscription, or replace the cast of a still-open controller.
-            if let Some(c) = casts.get(&key).and_then(Weak::upgrade)
-                && c.purpose == Purpose::Handoff
-            {
-                return if purpose == Purpose::Handoff {
-                    Ok(c)
-                } else {
-                    Err(EngineError(NOT_STARTED.into()))
-                };
+            // Share only the same work generation. Replacing a cast on each
+            // device subscription makes two dashboards disconnect each other.
+            if let Some(c) = casts.get(&key).and_then(Weak::upgrade) {
+                let can_downsize = matches!((c.purpose, purpose),
+                    (Purpose::Expanded(a), Purpose::Tile(b)) if a == b);
+                if c.purpose == purpose || can_downsize {
+                    return Ok(c);
+                }
+                if c.purpose == Purpose::Handoff {
+                    return Err(EngineError(NOT_STARTED.into()));
+                }
             }
             let bridge = Arc::clone(self.bridge());
             let (id, frames) = bridge.start_cast(profile, tab);
@@ -237,7 +238,7 @@ impl Engine {
                 profile.clone(),
                 tab,
                 frames.clone(),
-                purpose == Purpose::Tile,
+                matches!(purpose, Purpose::Tile(_)),
             ));
             let cast = Arc::new(Cast {
                 bridge,
@@ -258,13 +259,19 @@ impl Engine {
 
     /// Asks the extension for the tab's screencast at view size. Again, it restarts one Chrome ended.
     async fn arm(&self, cast: &Cast) -> Result<Value, crate::bridge::BridgeError> {
-        let side = if cast.purpose == Purpose::Tile { 384 } else { MAX_SIDE };
+        let side = if matches!(cast.purpose, Purpose::Tile(_)) { 384 } else { MAX_SIDE };
         let args = json!({ "tabId": cast.tab, "quality": QUALITY, "maxWidth": side, "maxHeight": side });
         self.bridge().op_in(&cast.profile, "liveCast", args).await
     }
 
-    pub(super) async fn preview_cast(&self, profile: &Profile, tab: TabId, tile: bool) -> EngineResult<View> {
-        let purpose = if tile { Purpose::Tile } else { Purpose::Expanded };
+    pub(super) async fn preview_cast(
+        &self,
+        profile: &Profile,
+        tab: TabId,
+        tile: bool,
+        generation: u64,
+    ) -> EngineResult<View> {
+        let purpose = if tile { Purpose::Tile(generation) } else { Purpose::Expanded(generation) };
         View::take(self.cast_for(profile, tab, purpose).await?)
     }
 

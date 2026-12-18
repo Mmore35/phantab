@@ -483,7 +483,11 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     async fn open_dashboard(&self) -> EngineResult {
         Err(EngineError("Phantab Live is unavailable.".into()))
     }
-    /// Local only. A launch key can be exchanged once. A session can list requests and
+    /// The HTTP adapter checks a panel against its listener and paired device.
+    fn panel_owner(&self, _token: &str, _owner: Option<&str>) -> bool {
+        false
+    }
+    /// A launch key can be exchanged once. A session can list requests and
     /// select a pending handoff or focus an existing owner window. Only the selected
     /// isolated panel receives a short-lived viewer alias. Neither dashboard key is one.
     async fn dashboard(&self, _key: &str, _action: &str, _request: &str) -> EngineResult {

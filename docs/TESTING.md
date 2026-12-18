@@ -430,6 +430,7 @@ exists.
 
 | Hostile input | Where the tests are |
 |---|---|
+| A caller forges proxy headers, replays a pairing code or uses another device’s control panel | `lib`, `verification` (real Chrome) |
 | A web page calls the local service: a foreign `Origin`, a rebound `Host`, no token or a near-miss token, a body before the key is known | `daemon` |
 | Another user or program on the machine reads the endpoint, the runtime folder or the binary folder, or links the runtime folder elsewhere | `daemon` |
 | A program posing as the service, or as our extension, asks the native host for the token | `cli_host` |
@@ -702,8 +703,21 @@ Test files, by the short names used above:
   selection, expiry, personal tabs and key separation. Lane 3 opens the dashboard in headless
   Chrome, checks literal agent text, opens and dismisses a panel, switches to the
   existing isolated viewer, returns to Live and hands the page back. The daemon tests
-  check the local headers and authentication. The remote verification test checks that every
-  dashboard route is unavailable through the owner's remote listener.
+  check the local headers and authentication. The remote verification tests (SR-105) exercise the
+  HTTPS proxy contract with a disposable service and synthetic headers, including forged
+  identity without a cookie, replay, concurrent takeovers, late input and revocation.
+  Run `cargo test -p phantab --test verification dashboard` with `PHANTAB_TEST_CHROME` set.
+  Run `cargo test -p phantab --lib --test daemon legacy_bookmark` for the redirect
+  configuration and negative HTTP cases. For the full migration test, set
+  `PHANTAB_TEST_CHROME` to Chrome, put Node and OpenSSL on PATH and make the
+  `playwright` module available to Node (for example via NODE_PATH). Run
+  `cargo test -p phantab --test verification legacy_bookmark -- --ignored`.
+  The test creates disposable HTTP and TLS proxies, checks an expired fragment,
+  pairs through Live, then opens the original bookmark at desktop and phone widths
+  with no waiting checks and a real active fixture preview.
+  On a private test route pair two browsers. At desktop and phone widths check an empty
+  list, then a moving preview with no checks, two checks, handback, expiry and reload.
+  Confirm the preview returns after the last check and a link alone cannot list pages.
 - Lane 3, verification hand-off: `verification` against the `verify/*` pages with a fake
   CDP extension and `PHANTAB_TEST_WINDOWS=none` (pop-up and hide are the logged `markShown true` and
   `markShown false`). It proves the grace, the pop-up, the hide, a check that clears by itself never
