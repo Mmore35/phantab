@@ -59,12 +59,12 @@ const IDENTITY: (&str, &str) = ("Tailscale-User-Login", "owner@example.test");
 
 impl Lane {
     async fn start(chrome: &PathBuf) -> Self {
-        Self::start_with(chrome, None, None, None).await
+        Self::start_with(chrome, "http", None, None, None).await
     }
 
     /// With one writer per site (`siteLock: exclusive`, docs/GUARDRAILS.md), so a check holds its site.
     async fn start_exclusive(chrome: &PathBuf) -> Self {
-        Self::start_with(chrome, None, None, Some("exclusive")).await
+        Self::start_with(chrome, "http", None, None, Some("exclusive")).await
     }
 
     /// A lane whose service signs in with the fake provider, answering from `provider.json` in its
@@ -72,18 +72,25 @@ impl Lane {
     /// It runs the remote view too, as [`Self::start_remote`].
     async fn start_signing(chrome: &PathBuf) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Self::start_with(chrome, Some(port), Some(json!({"values": {"username": "me@example.test"}})), None)
-            .await
+        Self::start_with(
+            chrome,
+            "http",
+            Some(port),
+            Some(json!({"values": {"username": "me@example.test"}})),
+            None,
+        )
+        .await
     }
 
     /// A lane whose service also runs the remote view, on a free loopback port.
     async fn start_remote(chrome: &PathBuf) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Self::start_with(chrome, Some(port), None, None).await
+        Self::start_with(chrome, "http", Some(port), None, None).await
     }
 
     async fn start_with(
         chrome: &PathBuf,
+        scheme: &str,
         remote_port: Option<u16>,
         provider: Option<Value>,
         site_lock: Option<&str>,
@@ -100,7 +107,7 @@ impl Lane {
         if let Some(p) = remote_port {
             config["remoteViewer"] = json!({
                 "listen": format!("127.0.0.1:{p}"),
-                "publicBaseUrl": format!("http://{REMOTE_HOST}/"),
+                "publicBaseUrl": format!("{scheme}://{REMOTE_HOST}/"),
                 "trustedIdentity": { "header": IDENTITY.0, "equals": IDENTITY.1 },
             });
         }
@@ -754,7 +761,7 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
 
     // The remote listener cannot serve or query the local request list, even to the owner.
     assert_eq!(lane.remote("GET", "/view/live", &[], b"").status, 404);
-    assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 404);
+    assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 200);
     for route in [
         "/view/live/start",
         "/view/live/list",
@@ -765,13 +772,16 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
         "/view/live/expand",
         "/view/live/take",
     ] {
-        assert_eq!(lane.remote("POST", route, &[], b"").status, 404);
+        assert_eq!(
+            lane.remote("POST", route, &[], b"").status,
+            if route.ends_with("start") { 404 } else { 403 }
+        );
     }
 
     // The page itself, through the owner's route.
     let page = lane.remote("GET", "/view", &[], b"");
     assert_eq!(page.status, 200);
-    assert!(String::from_utf8_lossy(&page.body).contains("fetch('/viewer'"));
+    assert!(String::from_utf8_lossy(&page.body).contains("Working now"));
     assert!(page.header("content-security-policy").is_some_and(|c| c.contains("frame-ancestors 'none'")));
     // Anything else, or anyone else, is refused.
     let port = lane.remote_port.unwrap();
@@ -807,6 +817,16 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     assert_eq!(woken["verification"]["state"], json!("with-owner"), "{woken}");
     let token = Lane::token_of(&woken);
     assert_eq!(lane.relay(&token, "frame", &json!({})).status, 200, "the link works as it is given");
+    assert_eq!(
+        lane.remote(
+            "POST",
+            "/view/live/list",
+            &[("Authorization", &format!("Bearer {token}")), ("Origin", &format!("http://{REMOTE_HOST}"))],
+            b""
+        )
+        .status,
+        403
+    );
     // With the link comes the wake: this binary, then check-wait and a token that is not the link's.
     let wake = woken["verification"]["wake"].as_str().unwrap_or_else(|| panic!("no wake: {woken}"));
     let bin = common::BIN.replace('\\', "/");
@@ -1414,7 +1434,7 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
     let sent = lane.input_sent(tab, began, Instant::now());
     assert!(sent.is_empty(), "Phantab sent the page input: {sent:?}");
     assert_eq!(frame()["error"], "This handoff has ended.");
-    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view", &[], b"").body).into_owned();
+    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view/live/panel", &[], b"").body).into_owned();
     for line in [
         "That didn’t go through. Setting it up again…",
         "The site turned the check down 4 times. Return to chat: your agent will ask you before trying again.",
@@ -1974,4 +1994,120 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
         lane.ok("close", json!({"pageId":page}), client).await;
     }
     lane.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_device() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let lane = Lane::start_with(&chrome, "https", Some(port), None, None).await;
+    let origin = format!("https://{REMOTE_HOST}");
+    let live = |action: &str, cookie: &str, id: &str| {
+        lane.remote(
+            "POST",
+            &format!("/view/live/{action}"),
+            &[("Origin", &origin), ("Cookie", cookie), ("X-Phantab-Request", id)],
+            b"",
+        )
+    };
+    // A direct local request can forge the proxy's identity, Host and Origin.
+    assert_eq!(live("list", "", "").status, 403);
+    assert_eq!(live("resume", &format!("__Host-phantab-live={}", "a".repeat(48)), "").status, 403);
+    assert_eq!(live("start", "", "").status, 404);
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    assert!(
+        lane.until(Duration::from_secs(10), async || lane
+            .ext
+            .eval(tab, "document.querySelector('#status')?.textContent === 'Connected'")
+            .await
+            == true)
+            .await
+    );
+    let pair = async || {
+        let code = lane.ext.eval(tab, "(async()=> (await call('invite',session)).code)()").await;
+        let code = code.as_str().unwrap();
+        let reply = live("pair", "", code);
+        assert_eq!(reply.status, 200);
+        assert_eq!(live("pair", "", code).status, 403);
+        let cookie = reply.header("set-cookie").unwrap();
+        for flag in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] {
+            assert!(cookie.contains(flag));
+        }
+        cookie.split(';').next().unwrap().to_owned()
+    };
+    let phone = pair().await;
+    let desktop = pair().await;
+    for device in [&phone, &desktop] {
+        assert_eq!(live("resume", device, "").status, 200);
+        assert_eq!(live("list", device, "").json(), json!({"waiting":[],"active":[]}));
+        assert_eq!(live("invite", device, "").status, 404);
+        for bad in
+            [("Origin", ""), ("Origin", "https://wrong.test"), (IDENTITY.0, ""), ("Host", "wrong.test")]
+        {
+            let mut headers = vec![("Cookie", device.as_str()), bad];
+            if bad.0 != "Origin" {
+                headers.push(("Origin", &origin));
+            }
+            assert_eq!(lane.remote("POST", "/view/live/list", &headers, b"").status, 403);
+        }
+    }
+    let (_, page, _) = lane.open("a", "/engine/basic").await;
+    let list = live("list", &phone, "").json();
+    assert_eq!(list["waiting"], json!([]));
+    let id = list["active"][0]["id"].as_str().unwrap();
+    let streams = paired_previews(&lane, id, &phone, &desktop).await;
+    let take = live("take", &phone, id).json();
+    assert!(
+        lane.until(Duration::from_secs(3), async || streams.iter().all(|stream| stream.ended().is_some()))
+            .await
+    );
+    assert_eq!(take["state"], "inline");
+    assert_eq!(live("take", &desktop, id).json()["state"], "ended");
+    let request = take["request"].as_str().unwrap();
+    assert_eq!(live("select", &desktop, request).json()["state"], "busy");
+    let auth = format!("Bearer {}", take["panel"].as_str().unwrap());
+    let input = |cookie: &str| {
+        lane.remote(
+            "POST",
+            "/viewer",
+            &[("Origin", &origin), ("Cookie", cookie), ("Authorization", &auth)],
+            br#"{"action":"handback"}"#,
+        )
+    };
+    assert_eq!(input(&desktop).status, 403);
+    assert_eq!(input(&phone).status, 200);
+    assert_ne!(input(&phone).status, 200);
+    assert_eq!(live("list", &desktop, "").json()["waiting"], json!([]));
+    lane.ext.eval(tab, "call('revoke',session)").await;
+    for device in [&phone, &desktop] {
+        assert_eq!(live("list", device, "").status, 403);
+    }
+    lane.ok("resume", json!({"pageId":page}), "a").await;
+    lane.finish().await;
+}
+
+async fn paired_previews(lane: &Lane, id: &str, phone: &str, desktop: &str) -> [common::Pictures; 2] {
+    let port = lane.remote_port.unwrap();
+    let origin = format!("https://{REMOTE_HOST}");
+    let preview = |device: &str| {
+        let headers = [
+            ("Host", REMOTE_HOST),
+            IDENTITY,
+            ("Origin", origin.as_str()),
+            ("Cookie", device),
+            ("X-Phantab-Request", id),
+        ];
+        tokio::task::block_in_place(|| common::stream(port, "/view/live/preview", &headers, b""))
+            .unwrap_or_else(|r| panic!("preview status {}", r.status))
+    };
+    let streams = [preview(phone), preview(desktop)];
+    assert!(
+        lane.until(Duration::from_secs(8), async || streams
+            .iter()
+            .all(|stream| stream.ended().is_none() && stream.all().iter().any(|p| !p.jpeg.is_empty())))
+            .await
+    );
+    streams
 }

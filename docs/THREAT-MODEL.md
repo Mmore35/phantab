@@ -43,7 +43,7 @@ proves it. Lanes are the ones in `docs/ARCHITECTURE.md` § Test lanes:
 | B7 | Service ↔ sign-in provider | Request on stdin, sealed answer on stdout, public key in argv. | The service trusts only a sealed answer whose digest matches. The provider should trust only a parent that is the endpoint's service. |
 | B8 | Installer ↔ client configs, registry, Run key | Writes to `~/.claude.json`, Codex configs, HKCU NativeMessagingHosts, HKCU Run, macOS host manifest dir. | The installer trusts its arguments after validation. Everything it did not write stays untouched. |
 | B9 | Update path ↔ installed binary and extension | A new binary, a new extension folder, a protocol number. | A running service trusts its own code. A client trusts a service with its own protocol. |
-| B11 | Owner's other device ↔ their private route ↔ remote listener | `GET /view` and `POST /viewer` with a link's token, through the owner's route (for example Tailscale Serve), to a loopback port. | The listener trusts the identity header as the route's own: the route must set it and drop any the device sends (Tailscale Serve does). The token decides the rest. The route is the owner's (SR-70). |
+| B11 | Owner's other device ↔ their private route ↔ remote listener | `GET /view` and `POST /viewer` with a link's token, through the owner's route (for example Tailscale Serve), to a loopback port. | The listener trusts the identity header as the route's own: the route must set it and drop any the device sends (Tailscale Serve does). A link token or independent device pairing decides the rest (SR-105). The route is the owner's (SR-70). |
 | B10 | Service ↔ Bitwarden CLI (built-in source) | argv and a minimal environment with `BW_SESSION`; vault JSON, a TOTP code or a session key on stdout. | phantab trusts the configured `bw` program as the owner's choice, and nothing it prints beyond the JSON fields it needs. `bw` trusts its environment and data folder. |
 
 ## Adversaries
@@ -1141,8 +1141,8 @@ its anchored words and a test where it must not fire.
   on it. A handover keeps such a page with the owner (SR-92): the next service holds it paused and
   handed with no debugger attached, and only the owner's hand-back attaches it. *L1; L3.*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
-  address); Phantab opens no network listener of its own. The listener serves `GET /view` and
-  `POST /viewer` only: everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no
+  address); Phantab opens no network listener of its own. The listener serves `GET /view`, the same-origin panel,
+  `POST /viewer` and the SR-105 allowlist. Everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no
   upgrade is served. It answers only the exact Host of `publicBaseUrl`, refuses any other Origin, and
   with `trustedIdentity` refuses a request whose header does not equal the owner's identity (constant
   time). A bad setting leaves it off. *L1: config checks; L3: each refusal.*
@@ -2106,8 +2106,8 @@ they apply; these are its own.
   within 5 seconds each, the fourth ends `rejected`, with no input from Phantab).*
 - **SR-103** Local dashboard. Only the authenticated operator RPC opens the dashboard through
   the usual profile's bridge. It returns no URL or key. The page under `/view/live` inherits
-  the viewer's Host, Origin, no-store, no-referrer and agent attachment exclusions. No
-  dashboard route exists on the remote listener or as an MCP tool. The page strips the launch
+  the viewer's Host, Origin, no-store, no-referrer and agent attachment exclusions. The local launch exchange
+  is unavailable remotely and through MCP. The page strips the launch
   fragment and exchanges it once within 60 seconds. The new session lasts eight hours at most,
   ends at service restart or the next exchange and lives in memory only. Both keys are 24 random
   bytes and compared in constant time. Neither key authorizes viewer input or service RPCs.
@@ -2117,9 +2117,9 @@ they apply; these are its own.
     A selection rechecks the session, request serial and record generation in the window
     queue. Shared windows and passkeys use Chrome. Only a pending isolated request with a
     local viewer can open in the dashboard. The dashboard and ordinary viewer forbid
-    embedding. Only the loopback panel allows a same-origin parent.
+    embedding. Only the dedicated panel allows a same-origin parent.
   - The selected panel has a separate random 24-byte alias, delivered in a stripped fragment.
-    It cannot list requests or use a remote listener. Only the active dashboard can renew its
+    A local alias cannot list requests or use a remote listener. Only the active dashboard can renew its
     20-second lease. Before body read and again inside the viewer queue the service checks
     the alias, session lifetime and exact still-pending request. Closing, switching or
     replacing the session revokes it. Closing a panel leaves the handoff pending.
@@ -2129,20 +2129,37 @@ they apply; these are its own.
   - L1 exercises scope, expiry, repeated and concurrent requests, stale input, held pointers
     and window fallback. L3 checks listener isolation, tab focus and inline handback in Chrome.
 
-- **SR-104** Working now. A loopback dashboard session may watch a recently active,
+- **SR-104** Working now. A local or paired dashboard session may watch a recently active,
   agent-created hidden shared workspace tab with a live bridge. Ordinary viewer keys and
   panel aliases cannot do this. Page IDs for this view are opaque and bound to the owner,
   record, origin, generation, tab and watch epoch. Personal, paused, abandoned, detached,
   signing-in, signing-up and pending verification pages are excluded. Each preview
   rechecks eligibility and session on frame delivery and on a 250 ms timer. Page content
   can include private data. The operator and the local machine remain trusted.
-  - Up to four small views or one expanded view share the SR-101 cast machinery. The
+  - Per device, up to four small views or one expanded view share the SR-101 cast machinery. The
     bridge buffer keeps the latest picture, with one queued packet per preview. A slow
     reader can lose frames. Cancellation drops its subscription. A preview cannot
     dispatch input. Only a separate take request in the operation queue can run the
     ordinary show action after rechecking the exact page.
   - L1 tests stale IDs, privacy transitions and conflicting subscriptions. L3 verifies
     pixels, cancellation and the scope of an explicit takeover with two Chrome tabs.
+
+- **SR-105** Paired Live. A local caller can forge proxy headers. Remote dashboard POSTs
+  require HTTPS at the proxy, exact Host, mandatory matching Origin, configured identity
+  and an independent device credential. Only a local dashboard can issue a 48-bit invite
+  (two minutes, five attempts, consumed once) or revoke all pairings. The server chooses
+  24 random bytes for a Secure, HttpOnly, SameSite=Strict, host-only cookie. Its verifier
+  binds the origin and identity. Only hashes and deadlines persist in the private runtime
+  directory. A dedicated hostname and a trusted TLS proxy are required. A stolen cookie
+  plus forged headers grants device access until expiry or revocation.
+  - The remote allowlist under `/view/live/` is pair, resume, list, preview, expand,
+    take, select, focus and close. No launch exchange or arbitrary dispatch. A check link
+    grants only SR-71. A paired alias requires its owning cookie on every request.
+    A panel leases a request exclusively. Individual viewers claim a 20-second lease on input,
+    keyed by the link and a random in-memory browser identifier. Concurrent previews may share
+    one cast only for the same work generation. Revocation closes panels and stops previews.
+  - L1 covers invite expiry, reuse, persistence and revocation. L3 checks forged proxy
+    headers, cookies, cross-origin refusal, concurrent devices and late handback.
 
 ## Residual risks
 

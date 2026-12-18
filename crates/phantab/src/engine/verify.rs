@@ -481,6 +481,7 @@ impl Engine {
             s.paused = true;
             if !prior_paused {
                 s.handback = false;
+                s.viewer_controller = None;
             }
             // The calls counter is unique per record, which is all a hand-off id needs.
             s.next_call += 1;
@@ -943,6 +944,7 @@ impl Engine {
             s.reveal = None;
             s.task_note = None;
             s.handback = false;
+            s.viewer_controller = None;
             s.viewer_token.take()
         };
         if let Some(t) = token {
@@ -960,6 +962,7 @@ impl Engine {
                 s.reveal = None;
                 s.task_note = None;
                 s.handback = false;
+                s.viewer_controller = None;
             }
             v.state.send_replace(CheckState::Declined);
             v.link_token

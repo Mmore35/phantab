@@ -1,5 +1,7 @@
-//! The local owner's request list. Polling reads cached records only, outside the
+//! The owner's request list. Polling reads cached records only, outside the
 //! browser queue. Only an explicit selection can focus a window.
+mod devices;
+
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
@@ -19,7 +21,8 @@ pub(super) struct Access {
     pub(super) labels: RandomState,
     launch: Option<(String, Instant)>,
     session: Option<(String, Instant)>,
-    panel: Option<Panel>,
+    devices: devices::Devices,
+    panels: Vec<Panel>,
     refreshed: Option<Instant>,
     pub(super) previews: Vec<std::sync::Weak<super::observe::Subscription>>,
 }
@@ -29,6 +32,7 @@ pub(super) struct Access {
 const LEASE: Duration = Duration::from_secs(20);
 
 struct Panel {
+    owner: String,
     key: String,
     request: String,
     page: String,
@@ -76,6 +80,7 @@ impl Access {
 
     pub(super) fn accepts(&self, key: &str) -> bool {
         valid(self.session.as_ref(), key, Duration::from_hours(8))
+            || (key.starts_with("device-") && self.devices.accepts(key))
     }
 }
 
@@ -127,18 +132,38 @@ impl Engine {
                 .serializer
                 .run(async {
                     let reply = self.st().dashboard.exchange(key)?;
-                    self.close_panel(None);
+                    self.close_panels(|p| !p.owner.starts_with("device-"));
                     Ok(reply)
                 })
                 .await;
+        }
+        // connect is internal. Only the remote HTTP adapter constructs a
+        // device key, after checking the route, identity and exact Origin.
+        let path = crate::paths::runtime_dir().join("live-devices.json");
+        if action == "connect" && key.starts_with("device-") {
+            return self.st().dashboard.devices.connect(&path, key, request);
         }
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
         }
         match action {
+            "invite" if !key.starts_with("device-") => self.st().dashboard.devices.invite(),
+            "revoke" if !key.starts_with("device-") => {
+                self.setup
+                    .serializer
+                    .run(async {
+                        if !self.st().dashboard.accepts(key) {
+                            return Err(denied());
+                        }
+                        self.st().dashboard.devices.save(&path, vec![])?;
+                        self.close_panels(|p| p.owner.starts_with("device-"));
+                        Ok(json!({}))
+                    })
+                    .await
+            }
             "list" => {
                 self.st().dashboard.refreshed = Some(Instant::now());
-                if let Some(panel) = &mut self.st().dashboard.panel
+                if let Some(panel) = self.st().dashboard.panels.iter_mut().find(|p| p.owner == key)
                     && panel.matches(request)
                     && panel.seen.elapsed() < LEASE
                 {
@@ -208,9 +233,21 @@ impl Engine {
     }
 
     fn pending_request(&self, r: &Rec) -> Option<Request> {
+        if self.echo_marked(r) {
+            return None;
+        }
         let (mut item, url, local) = {
             let mut s = r.lock();
-            if s.closed || !s.owned || !s.paused || s.handback || s.mode == "existing-tab" {
+            if s.sign_in.is_some()
+                || s.sign_in_leftover.is_some()
+                || s.sign_in_blanking
+                || s.sign_up_on_page.is_some()
+                || s.closed
+                || !s.owned
+                || !s.paused
+                || s.handback
+                || s.mode == "existing-tab"
+            {
                 return None;
             }
             let (kind, serial, since) =
@@ -293,20 +330,14 @@ impl Engine {
         true
     }
 
-    fn close_panel(&self, key: Option<&str>) {
-        let old = {
-            let mut st = self.st();
-            let slot = &mut st.dashboard.panel;
-            if key.is_some_and(|k| !slot.as_ref().is_some_and(|p| p.matches(k))) {
-                return;
+    fn close_panels(&self, remove: impl Fn(&Panel) -> bool) {
+        let old: Vec<_> = self.st().dashboard.panels.extract_if(.., |p| remove(p)).collect();
+        for p in old {
+            if p.holding
+                && let Some(r) = self.find(&p.page)
+            {
+                Self::release_held(&r);
             }
-            slot.take()
-        };
-        if let Some(p) = old
-            && p.holding
-            && let Some(r) = self.find(&p.page)
-        {
-            Self::release_held(&r);
         }
     }
 
@@ -323,13 +354,13 @@ impl Engine {
                     .run(async {
                         let stale = {
                             let st = e.st();
-                            let Some(p) = st.dashboard.panel.as_ref().filter(|p| p.matches(&key)) else {
+                            let Some(p) = st.dashboard.panels.iter().find(|p| p.matches(&key)) else {
                                 return true;
                             };
                             p.seen.elapsed() >= LEASE
                         };
                         if stale {
-                            e.close_panel(Some(&key));
+                            e.close_panels(|p| p.matches(&key));
                         }
                         stale
                     })
@@ -347,11 +378,8 @@ impl Engine {
         let (page, request) = {
             let st = self.st();
             let access = &st.dashboard;
-            let p = access.panel.as_ref()?;
-            if !p.matches(key)
-                || p.seen.elapsed() >= LEASE
-                || access.session.as_ref()?.1.elapsed() >= Duration::from_hours(8)
-            {
+            let p = access.panels.iter().find(|p| p.matches(key))?;
+            if p.seen.elapsed() >= LEASE || !access.accepts(&p.owner) {
                 return None;
             }
             (p.page.clone(), p.request.clone())
@@ -364,18 +392,45 @@ impl Engine {
         r.lock().viewer_token.clone()
     }
 
+    // An old link can also be open in several browsers. Reading a frame
+    // never claims control. Only input renews the individual viewer lease.
+    pub(super) fn claim_viewer(&self, r: &Rec, token: &str, args: &Value) -> EngineResult<()> {
+        let id = {
+            let st = self.st();
+            if st.dashboard.panels.iter().any(|p| p.page == r.id && p.seen.elapsed() < LEASE) {
+                return Err(EngineError("This handoff is open in Phantab Live.".into()));
+            }
+            st.dashboard.labels.hash_one((token, args["controller"].as_str()))
+        };
+        let mut s = r.lock();
+        if s.handback {
+            return Err(EngineError("Control has been returned to the agent.".into()));
+        }
+        if s.viewer_controller.is_some_and(|(owner, seen)| owner != id && seen.elapsed() < LEASE) {
+            return Err(EngineError("Another browser is handling this request.".into()));
+        }
+        s.viewer_controller = Some((id, Instant::now()));
+        Ok(())
+    }
+
+    pub(crate) fn panel_owner(&self, token: &str, owner: Option<&str>) -> bool {
+        self.st().dashboard.panels.iter().any(|p| {
+            p.matches(token)
+                && match owner {
+                    Some(k) => same_secret(p.owner.as_bytes(), k.as_bytes()),
+                    None => !p.owner.starts_with("device-"),
+                }
+        })
+    }
+
     pub(super) fn other_pointer(&self, page: &str) {
-        if let Some(p) = &mut self.st().dashboard.panel
-            && p.page == page
-        {
+        if let Some(p) = self.st().dashboard.panels.iter_mut().find(|p| p.page == page) {
             p.holding = false;
         }
     }
 
     pub(super) fn track_panel_press(&self, token: &str, args: &Value) {
-        if let Some(p) = &mut self.st().dashboard.panel
-            && p.matches(token)
-        {
+        if let Some(p) = self.st().dashboard.panels.iter_mut().find(|p| p.matches(token)) {
             match args["type"].as_str() {
                 Some("down") => p.holding = true,
                 Some("up") => p.holding = false,
@@ -384,13 +439,20 @@ impl Engine {
         }
     }
 
+    pub(super) async fn taken_panel(&self, key: &str, r: &Rec) -> EngineResult {
+        let item = self.pending_request(r).ok_or_else(denied)?;
+        let mut result = self.select_request(key, "select", &item.id).await?;
+        result["request"] = json!(item.id);
+        Ok(result)
+    }
+
     async fn select_request(&self, key: &str, action: &str, request: &str) -> EngineResult {
         // The check can end or be replaced while this click waits in the window queue.
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
         }
         if action == "close" {
-            self.close_panel(Some(request));
+            self.close_panels(|p| p.owner == key && p.matches(request));
             return Ok(json!({"state":"closed"}));
         }
         let records = self.st().records.clone();
@@ -399,14 +461,30 @@ impl Engine {
         else {
             return Ok(json!({"state":"ended"}));
         };
-        self.close_panel(None);
+        let linked = r.lock().viewer_controller.is_some_and(|(_, seen)| seen.elapsed() < LEASE);
+        if linked
+            || self
+                .st()
+                .dashboard
+                .panels
+                .iter()
+                .any(|p| p.request == request && p.owner != key && p.seen.elapsed() < LEASE)
+        {
+            return Ok(json!({"state":"busy"}));
+        }
+        self.close_panels(|p| p.owner == key || p.page == r.id);
         let inline = {
             let s = r.lock();
-            s.mode == "isolated-headless" && s.viewer_token.is_some()
+            (s.mode == "isolated-headless" && s.viewer_token.is_some())
+                || (key.starts_with("device-") && s.tab_id.is_some() && !s.handed && s.detached.is_none())
         };
         if action == "select" && inline && item.kind != "passkey" {
+            // Shared handoffs normally have only a desktop tab. Create a
+            // private viewer for the alias without sending its token over HTTP.
+            self.local_viewer(r)?;
             let token = format!("panel-{}", new_key()?);
-            self.st().dashboard.panel = Some(Panel {
+            self.st().dashboard.panels.push(Panel {
+                owner: key.to_owned(),
                 key: token.clone(),
                 request: item.id,
                 page: r.id.clone(),

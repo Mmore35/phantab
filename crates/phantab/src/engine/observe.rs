@@ -32,6 +32,7 @@ impl Active {
 }
 
 pub(super) struct Subscription {
+    owner: String,
     id: String,
     expanded: bool,
 }
@@ -107,8 +108,15 @@ impl Engine {
                 .serializer
                 .run(async {
                     let Some(r) = engine.lookup_work(&key, &id) else { return json!({"state":"ended"}) };
+                    let paired = key.starts_with("device-");
                     let owner = r.lock().owner.clone();
-                    let shown = engine.show(&owner, &json!({"pageId":r.id})).await;
+                    let shown = engine.show_for(&owner, &json!({"pageId":r.id}), paired).await;
+                    if shown.is_ok() && paired {
+                        return engine
+                            .taken_panel(&key, &r)
+                            .await
+                            .unwrap_or_else(|_| json!({"state":"unavailable"}));
+                    }
                     json!({"state": if shown.is_ok() { "opened" } else { "unavailable" }})
                 })
                 .await
@@ -124,7 +132,7 @@ impl Engine {
         expanded: bool,
     ) -> EngineResult<mpsc::Receiver<Bytes>> {
         let r = self.lookup_work(key, id).ok_or_else(ended)?;
-        let sub = Arc::new(Subscription { id: id.to_owned(), expanded });
+        let sub = Arc::new(Subscription { owner: key.to_owned(), id: id.to_owned(), expanded });
         let ticket = self.setup.serializer.enter(Turn::page(&r.lock().owner, r.id.clone()));
         let view = ticket
             .run(async {
@@ -139,8 +147,10 @@ impl Engine {
                         .previews
                         .iter()
                         .filter_map(Weak::upgrade)
+                        .filter(|p| p.owner == key)
                         .any(|p| p.id == id || p.expanded || expanded)
-                        || live.previews.len() >= 4
+                        || live.previews.iter().filter_map(Weak::upgrade).filter(|p| p.owner == key).count()
+                            >= 4
                     {
                         return Err(ended());
                     }
@@ -152,9 +162,12 @@ impl Engine {
                     .filter(|p| p.id == id)
                     .and_then(|p| p.tab)
                     .ok_or_else(ended)?;
-                tokio::time::timeout(Duration::from_secs(2), self.preview_cast(&r.profile, tab, !expanded))
-                    .await
-                    .map_err(|_| ended())?
+                tokio::time::timeout(
+                    Duration::from_secs(2),
+                    self.preview_cast(&r.profile, tab, !expanded, labels.hash_one(id)),
+                )
+                .await
+                .map_err(|_| ended())?
             })
             .await?;
         let (tx, rx) = mpsc::channel(1);

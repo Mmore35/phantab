@@ -310,8 +310,15 @@ Hiding Live stops the streams and the two-second list refresh. There is no recor
 Personal tabs and active Phantab sign-ins are excluded. Previews can still show private
 page content. Check the address in Chrome before acting.
 
-The dashboard stays local even when remote checks are enabled. Opening another
-one replaces the previous session. Run `phantab watch` again after a reload, restart or eight hours.
+**One bookmark on your phone and computer.** With a private HTTPS route and trusted
+identity configured, bookmark `/view` on each device. Run `phantab watch` on the host,
+expand **Paired browsers** and choose **Pair a device**. Enter the code on the other
+device. Each paired browser sees the queue and previews even with no checks waiting.
+Individual links open just one handoff. Finishing it returns you to Live if paired.
+See [remote access](docs/REMOTE.md) for setup and revocation.
+
+Opening another local dashboard replaces only the previous local session.
+Run `phantab watch` again after a local reload, restart or eight hours.
 
 **Using the live view.** When Phantab shows a page through its viewer, the page moves as it does in
 Chrome, about 30 pictures a second, and the header names the site.

@@ -7,18 +7,18 @@
 <style>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-:root{color-scheme:light;--ink:#073e35;--sub:#527168;--line:#d5e2da;--paper:#f6f9f5;--green:#08724b}
-body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
-header{background:white;border-bottom:1px solid var(--line)}
+:root{color-scheme:light;--ink:#00362f;--line:#cbdad2;--mint:#8deca7;--paper:#f8faf6;--sub:#46655d;--green:#08724b}
+body{margin:0;background:radial-gradient(#c6d8ce .85px,transparent 1px) 0 0/17px 17px,#e8efe9;color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
+header{background:var(--ink);color:white}
 nav,main{width:min(960px,92%);margin:auto}
 nav,.brand,h1,summary,.site,.meta,button,.status,.head{display:flex;align-items:center;gap:10px}
 nav{height:72px;justify-content:space-between}
 .brand{font-weight:720;font-size:24px;letter-spacing:-1px;gap:6px}
-.brand span{font-weight:500;color:var(--sub)}
+.brand span{font-weight:500;color:var(--mint)}
 .brand img{width:37px;height:37px}
-.status{font-size:13px;color:var(--sub);gap:7px}
+.status{font-size:12px;font-weight:600;gap:7px;background:#ffffff15;border-radius:20px;padding:5px 10px;color:#effff5}
 .status:before,.pip{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#cd832b}
-.status.ok:before,.pip{background:#11ab68;box-shadow:0 0 0 3px #def7e7}
+.status.ok:before,.pip{background:var(--mint)}
 main{padding:40px 0 60px}
 h1,summary{letter-spacing:-.7px;font-size:clamp(23px,4vw,30px);line-height:1.25;font-weight:650;margin:0}
 .head{justify-content:space-between;flex-wrap:wrap}
@@ -31,7 +31,7 @@ button:hover{background:#0b624e}
 button:disabled{cursor:wait;opacity:.68}
 :focus-visible{outline:3px solid #147dcb;outline-offset:4px}
 #list{display:grid;gap:12px;margin-top:22px}
-article,.empty,.activity{background:white;border:1px solid var(--line);border-radius:17px;box-shadow:0 2px 3px #103e3205}
+article,.empty,.activity{background:white;border:1px solid var(--line);border-radius:17px;box-shadow:0 8px 38px #00362f10}
 article{padding:19px 22px;display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:17px}
 svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
 .icon{display:grid;place-items:center;width:48px;height:48px;border-radius:15px;background:#ffefd1;color:#965000}
@@ -74,14 +74,14 @@ button.preview:hover{background:#dceae0;box-shadow:0 0 0 2px #079a63}
 .foot{min-height:44px}
 .foot strong,.foot select{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1;color:var(--ink);font:600 14px "Segoe UI",system-ui,sans-serif}
 .foot select{background:white;border:1px solid var(--line);border-radius:9px;padding:8px 4px;min-height:44px}
-.foot button{font-size:13px;background:#e0f3e8;color:#075039;flex:none;padding:8px 12px}
+.foot button{font-size:13px;background:var(--mint);color:#075039;flex:none;padding:8px 12px}
 .foot button:hover{background:#caead9}
-#watch{background:#072f2a}
-#watch .tools{background:white;flex-wrap:wrap}
+#watch{background:var(--ink)}
+.tools{background:var(--ink);flex-wrap:wrap}.tools span#remaining,.tools span#watchSite{color:white}.tools button,#workBack,#separate{background:var(--mint);color:var(--ink)}
 #watch .tools span{min-width:85px;overflow-wrap:anywhere}
-#watch .preview{background:#072f2a;border:none;border-radius:0;min-height:0}
+#watch .preview{background:var(--ink);border:none;border-radius:0;min-height:0}
 #watch .emptyShot{color:#d3eade}
-#workBack{background:#e0f3e8;color:var(--ink)}
+#workBack{background:var(--mint);color:var(--ink)}
 #watchCaption{font-size:13px}
 @media(max-width:500px){#watchSite{order:-1;flex-basis:100%}.tools #watchTake{margin-left:auto}}
 
@@ -95,7 +95,7 @@ dialog::backdrop{background:#002e27a6}
 .tools{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line)}
 .tools span{flex:1;text-align:center;color:var(--sub);font-size:14px}
 .tools button{font-size:14px;padding:9px 14px}
-#separate{background:#e5f5ec;color:var(--ink)}
+#separate{background:var(--mint);color:var(--ink)}
 #separate:hover{background:#ceebdd}
 #surface iframe{display:block;border:0;width:100%;height:100%}
 @media(max-width:620px){
@@ -107,6 +107,12 @@ dialog::backdrop{background:#002e27a6}
  article button{grid-column:1/-1}.site{font-size:17px}.icon{width:38px;height:38px;border-radius:12px}
  .meta{font-size:12px;gap:5px}details{margin-top:25px;padding-top:20px}summary{font-size:20px}
 }
+#devices,#pair{margin-top:24px;padding:18px;border-radius:16px;background:var(--paper);border:1px solid var(--line)}
+#devices summary{font-size:16px;display:list-item}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
+#code{font:inherit;min-height:44px;padding:8px;border:1px solid var(--line);border-radius:10px;min-width:0;width:14em}
+#issued{overflow-wrap:anywhere;font-weight:600}
+#forget{background:white;color:var(--ink);border:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -123,6 +129,15 @@ dialog::backdrop{background:#002e27a6}
 <div id="active"></div>
 <p id="quiet" hidden>No agent pages used in the last 90 seconds.</p>
 </details>
+<form id="pair" hidden>
+<label for="code">To pair this browser, run <b>phantab watch</b> on your computer and choose <b>Pair a device</b>.</label>
+<div class="controls"><input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="One-time code" required><button>Pair browser</button></div>
+<p role="status" id="pairError"></p>
+</form>
+<details id="devices" hidden><summary>Paired browsers</summary>
+<p>Use your private HTTPS /view bookmark on another device.</p>
+<div class="controls"><button id="invite">Pair a device</button><button id="forget">Revoke all devices</button></div>
+<p id="issued" role="status"></p></details>
 </main>
 <dialog id="watch" aria-labelledby="watchSite">
   <div class="tools">
@@ -149,7 +164,10 @@ const icons = {
   passkey:'M14 9a6 6 0 1 0-6 6h1v6h4v-3h3v-3h3l3-3-4-4-4 1 M7 8h.1',
   handoff:'M4 13V9a2 2 0 0 1 4 0v3-7a2 2 0 0 1 4 0v7-5a2 2 0 0 1 4 0v6-3a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7h-1c-4 0-7-4-10-8a2 2 0 0 1 2-1'
 };
-let launch = location.hash.slice(1), session, timer, loading = false, opening = false;
+const local = location.pathname === '/view/live';
+const secure = location.protocol === 'https:';
+let linked = !local && location.hash.slice(1);
+let launch = local && location.hash.slice(1), session, timer, loading = false, opening = false;
 history.replaceState(null, '', location.pathname);
 const cards = new Map();
 let selected, lastWaiting = [];
@@ -224,7 +242,7 @@ function draw({waiting,active}) {
   $('empty').hidden = !!waiting.length;
   $('hint').textContent = waiting.length ? 'Choose a request. Some steps open in Chrome. Other agents can keep working.' : '';
   lastWaiting = waiting;
-  if (selected) {
+  if (selected && !transferring) {
     if (hasRequest(selected.id)) showRemaining();
     else dismiss('This request is no longer waiting. Check with your agent for the result.');
   }
@@ -233,7 +251,7 @@ function draw({waiting,active}) {
   gallery(active);
 }
 async function call(action,key,id) {
-  const headers = {Authorization:'Bearer '+key};
+  const headers = local ? {Authorization:'Bearer '+key} : {};
   if (id) headers['X-Phantab-Request'] = id;
   const response = await fetch('/view/live/'+action,{method:'POST',headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
   if (response.status === 403) { session = null; throw Error('expired'); }
@@ -270,14 +288,19 @@ function dismiss(message='') {
   $('message').textContent = message;
   const target = button.isConnected ? button : $('list').querySelector('button') || $('recent').querySelector('summary');
   target.focus({preventScroll:true});
-  if (session) call('close',session,key).catch(()=>{});
+  if (linked) {
+    linked = '';
+    refresh();
+  } else if (session) call('close',session,key).catch(()=>{});
 }
 function openPanel(id,key,button) {
   const frame = el('iframe','');
   frame.title = 'Live browser page';
   selected = {id,key,button,frame};
   schedule();
-  showRemaining();
+  $('separate').hidden = !!linked;
+  if (linked) $('remaining').textContent = 'Individual handoff';
+  else showRemaining();
   $('surface').replaceChildren(frame);
   $('panel').showModal();
   // Navigate the empty child directly. A src attribute would retain the private fragment.
@@ -294,6 +317,7 @@ $('separate').onclick = () => {
 window.addEventListener('message',e=>{
   if (!selected || e.origin !== location.origin || e.source !== selected.frame.contentWindow) return;
   const message = new Map([
+    ['ended','This handoff has ended.'],
     ['handback','Control returned. Your agent can resume.'],
     ['done','Check finished. Your agent can check the result.'],
     ['decline','Step skipped.']
@@ -311,14 +335,41 @@ async function focusRequest(id,button,action='select') {
       if (document.hidden || !hasRequest(id)) call('close',session,panel).catch(()=>{});
       else openPanel(id,panel,button);
     }
+    if (state === 'busy') $('message').textContent = 'Another device is handling this request.';
     if (state === 'ended') $('message').textContent = 'That request has already ended.';
     if (state === 'unavailable') $('message').textContent = 'Chrome could not open this request. Check its window and try again.';
   } catch { $('message').textContent = 'Could not reach Phantab. Check Chrome before trying again.'; }
   finally { button.disabled = false; opening = false; refresh(); }
 }
+let expiry;
+$('invite').onclick = async () => {
+  try {
+    const {code} = await call('invite', session);
+    $('issued').textContent = 'Enter '+code+' within two minutes.';
+    clearTimeout(expiry);
+    expiry = setTimeout(()=>$('issued').textContent='',120000);
+  } catch { $('issued').textContent = 'Open phantab watch again.'; }
+};
+$('forget').onclick = async () => {
+  if (!confirm('Disconnect all paired browsers and cancel outstanding codes?')) return;
+  try {
+    await call('revoke', session);
+    $('issued').textContent = 'All paired browsers disconnected.';
+  } catch { $('issued').textContent = 'Could not confirm revocation.'; }
+};
+$('pair').onsubmit = async e => {
+  e.preventDefault();
+  const code = $('code').value.trim().toLowerCase();
+  $('code').value = '';
+  try {
+    await call('pair',null,code);
+    $('pairError').textContent = '';
+    refresh();
+  } catch { $('pairError').textContent = 'Pairing failed. Check the private address and get a new code.'; }
+};
 async function refresh() {
   clearTimeout(timer);
-  if (document.hidden || loading) return;
+  if (linked || document.hidden || loading) return;
   loading = true;
   let delay = 2000;
   try {
@@ -327,25 +378,45 @@ async function refresh() {
       launch = '';
       session = (await call('start',key)).session;
     }
+    if (!local && secure && !session) {
+      await call('resume');
+      session = true;
+    }
     if (!session) throw Error('expired');
-    const data = await call('list',session,selected?.key);
+    let data;
+    try {
+      data = await call('list',session,selected?.key);
+    } catch (error) {
+      // A restarted service has not loaded its saved pairings yet.
+      if (local || error.message !== 'expired') throw error;
+      await call('resume');
+      session = true;
+      data = await call('list',session);
+    }
     if (!document.hidden && session) {
+      $('pair').hidden = true;
+      $('devices').hidden = !local;
       draw(data);
       status('Connected',true);
     }
-  } catch {
+  } catch (error) {
     dismiss();
     clear();
-    status(session ? 'Reconnecting' : 'Disconnected');
-    $('hint').textContent = session ? 'Waiting for the local service…' : 'Run phantab watch to open a new dashboard on this computer.';
+    $('devices').hidden = true;
+    $('pair').hidden = local || !secure || error.message !== 'expired';
+    status(session || error.message !== 'expired' ? 'Reconnecting' : 'Disconnected');
+    $('hint').textContent = session || error.message !== 'expired' ? 'Waiting for the service…' :
+      local || location.hostname==='127.0.0.1' ? 'Run phantab watch on this computer.' :
+      secure ? 'Pair this browser to see all requests and previews.' :
+      'Use the private HTTPS address to pair this browser. Individual handoff links still work here.';
     delay = 5000;
   } finally {
     loading = false;
-    if (session && !document.hidden) timer = setTimeout(refresh,delay);
+    if ((session || (!local && secure && $('pair').hidden)) && !document.hidden) timer = setTimeout(refresh,delay);
   }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { clearTimeout(timer); dismiss(); clear(); }
+  if (document.hidden) { clearTimeout(timer); if (!linked) dismiss(); clear(); }
   else refresh();
 });
 window.addEventListener('pagehide',()=>{dismiss();clear();});
@@ -407,7 +478,7 @@ async function play(view,large) {
   try {
     const res = await fetch('/view/live/'+(large?'expand':'preview'), {
       method:'POST', cache:'no-store',redirect:'error',signal:token.signal,
-      headers:{Authorization:'Bearer '+session,'X-Phantab-Request':id}
+      headers:{...(local ? {Authorization:'Bearer '+session} : {}),'X-Phantab-Request':id}
     });
     if (!res.ok || !res.body) throw Error();
     const reader = res.body.getReader(), utf = new TextDecoder();
@@ -602,7 +673,14 @@ async function takeControl(item) {
   $('message').textContent = 'Opening '+site(item)+'…';
   schedule();
   try {
-    const {state} = await call('take',session,item.id);
+    const {state,panel,request} = await call('take',session,item.id);
+    if (state === 'inline') {
+      shrink();
+      if (document.hidden) call('close',session,panel).catch(()=>{});
+      else openPanel(request,panel,$('recent').querySelector('summary'));
+      $('message').textContent = '';
+      return;
+    }
     $('message').textContent = state==='opened' ? 'Your agent is paused. Finish in Chrome or open the handoff above.' :
       state==='ended' ? 'This page changed. Choose a current request.' : 'Could not open this page. Check Chrome and try again.';
   } catch {
@@ -620,7 +698,8 @@ $('watch').oncancel = e=>{e.preventDefault();shrink();};
 $('watchTake').onclick = ()=>takeControl(expanded?.item);
 
 $('recent').addEventListener('toggle', () => { schedule(); if ($('recent').open) refresh(); });
-refresh();
+if (linked) openPanel(null,linked,$('queue'));
+else refresh();
 </script>
 </body>
 </html>

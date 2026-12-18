@@ -882,9 +882,13 @@ impl Engine {
 
     /// `show(owner, {pageId})`.
     pub(crate) async fn show(&self, owner: &str, args: &Value) -> EngineResult {
+        self.show_for(owner, args, false).await
+    }
+
+    pub(super) async fn show_for(&self, owner: &str, args: &Value, paired_view: bool) -> EngineResult {
         let r = self.get(&Self::page_id(args), owner, false)?;
         let note = HandoffNote::from_args(args, &r.page())?;
-        let shown = self.show_page(&r, args).await?;
+        let shown = self.show_page(&r, args, paired_view).await?;
         // A verification link can already be open when the agent explains the task.
         // Keep the first explanation stable. A detached, ordinary tab gets no injected UI.
         if let Some(note) = note {
@@ -904,7 +908,7 @@ impl Engine {
         Ok(shown)
     }
 
-    async fn show_page(&self, r: &Arc<Rec>, args: &Value) -> EngineResult {
+    async fn show_page(&self, r: &Arc<Rec>, args: &Value, paired_view: bool) -> EngineResult {
         // A watch is refused before anything is shown (`handoff_wake`); without `wakeOn`, nothing changes.
         let wake = self.wake_on_refusal(r, args)?;
         if arg(args, "verification").is_some_and(truthy) {
@@ -955,8 +959,11 @@ impl Engine {
                 Ok(out)
             }
             Ok(v) => {
-                // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
-                self.hand_to_owner(r).await;
+                // Like a linked check, a paired viewer needs the debugger to
+                // stream and relay input (SR-69). No agent argument can set this.
+                if !paired_view {
+                    self.hand_to_owner(r).await;
+                }
                 if !again {
                     let mut s = r.lock();
                     s.next_call += 1;
@@ -1190,6 +1197,7 @@ impl Engine {
             let mut s = r.lock();
             s.paused = false;
             s.reveal = None;
+            s.viewer_controller = None;
             s.task_note = None;
             s.handback = false;
             let handed = std::mem::take(&mut s.handed);
@@ -1322,6 +1330,8 @@ impl Engine {
         url: &str,
         same: bool,
     ) -> Option<String> {
+        let panel = self.panel_viewer(token);
+        let token = panel.as_deref().unwrap_or(token);
         let returned = r.lock().handback;
         let mut note = None;
         for viewer in &mut self.st().viewers {
@@ -1348,6 +1358,10 @@ impl Engine {
         let ended = || EngineError("This handoff has ended.".to_owned());
         let id = self.viewer_page(token, remote);
         let r = id.and_then(|id| self.find(&id)).filter(|r| r.lock().paused).ok_or_else(ended)?;
+        let alias = token.starts_with("panel-");
+        if !alias && action != Some("frame") {
+            self.claim_viewer(&r, token, args)?;
+        }
         let page: Page = r.page();
         let check = super::cast::check_state(&r);
         match action {

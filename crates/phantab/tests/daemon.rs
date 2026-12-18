@@ -181,7 +181,7 @@ fn check_live_routes(port: u16, auth: &str) {
     let view = request(port, "GET", "/view", &[], b"").unwrap();
     assert_eq!(view.status, 200);
     assert!(view.header("content-security-policy").unwrap().contains("frame-ancestors 'none'"));
-    assert!(String::from_utf8_lossy(&view.body).contains("Return to agent"));
+    assert!(String::from_utf8_lossy(&view.body).contains("Working now"));
 
     let live = request(port, "GET", "/view/live", &[], b"").unwrap();
     assert_eq!(live.status, 200);
@@ -190,7 +190,8 @@ fn check_live_routes(port: u16, auth: &str) {
     let panel = request(port, "GET", "/view/live/panel", &[], b"").unwrap();
     assert_eq!(panel.status, 200);
     assert!(panel.header("content-security-policy").unwrap().contains("frame-ancestors 'self'"));
-    assert_eq!(panel.body, view.body);
+    assert_eq!(live.body, view.body);
+    assert!(String::from_utf8_lossy(&panel.body).contains("Return to agent"));
     assert_eq!(live.header("cache-control").as_deref(), Some("no-store"));
     for route in [
         "/view/live/start",
