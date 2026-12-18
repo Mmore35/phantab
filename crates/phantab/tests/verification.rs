@@ -59,12 +59,12 @@ const IDENTITY: (&str, &str) = ("Tailscale-User-Login", "owner@example.test");
 
 impl Lane {
     async fn start(chrome: &PathBuf) -> Self {
-        Self::start_with(chrome, "http", None, None, None).await
+        Self::start_with(chrome, "http", None, None, None, None).await
     }
 
     /// With one writer per site (`siteLock: exclusive`, docs/GUARDRAILS.md), so a check holds its site.
     async fn start_exclusive(chrome: &PathBuf) -> Self {
-        Self::start_with(chrome, "http", None, None, Some("exclusive")).await
+        Self::start_with(chrome, "http", None, None, None, Some("exclusive")).await
     }
 
     /// A lane whose service signs in with the fake provider, answering from `provider.json` in its
@@ -75,6 +75,7 @@ impl Lane {
         Self::start_with(
             chrome,
             "http",
+            None,
             Some(port),
             Some(json!({"values": {"username": "me@example.test"}})),
             None,
@@ -85,12 +86,13 @@ impl Lane {
     /// A lane whose service also runs the remote view, on a free loopback port.
     async fn start_remote(chrome: &PathBuf) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Self::start_with(chrome, "http", Some(port), None, None).await
+        Self::start_with(chrome, "http", None, Some(port), None, None).await
     }
 
     async fn start_with(
         chrome: &PathBuf,
         scheme: &str,
+        bookmark: Option<u16>,
         remote_port: Option<u16>,
         provider: Option<Value>,
         site_lock: Option<&str>,
@@ -109,6 +111,11 @@ impl Lane {
                 "listen": format!("127.0.0.1:{p}"),
                 "publicBaseUrl": format!("{scheme}://{REMOTE_HOST}/"),
                 "trustedIdentity": { "header": IDENTITY.0, "equals": IDENTITY.1 },
+            });
+        }
+        if let Some(old) = bookmark {
+            config["remoteViewer"]["legacyBookmark"] = json!({
+                "listen":format!("127.0.0.1:{old}"), "publicBaseUrl":"http://old.test:8490",
             });
         }
         if let Some(control) = &provider {
@@ -1996,12 +2003,51 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
     lane.finish().await;
 }
 
+/// Real Chrome through two throwaway proxies. See docs/TESTING.md for prerequisites.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Node with Playwright, OpenSSL and PHANTAB_TEST_CHROME"]
+async fn legacy_bookmark_opens_live_in_chrome() {
+    use std::io::Write as _;
+    let chrome = phantab_testkit::skip_unless_chrome().unwrap();
+    let _turn = SERIAL.lock().await;
+    let listeners = [0, 1].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [live, old] = listeners.each_ref().map(|l| l.local_addr().unwrap().port());
+    drop(listeners);
+    let lane = Lane::start_with(&chrome, "https", Some(old), Some(live), None, None).await;
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    assert!(
+        lane.until(Duration::from_secs(10), async || lane
+            .ext
+            .eval(tab, "document.querySelector('#status')?.textContent === 'Connected'")
+            .await
+            == true)
+            .await
+    );
+    lane.open("a", "/engine/basic").await;
+    let code = lane.ext.eval(tab, "(async()=> (await call('invite',session)).code)()").await;
+    let ok = tokio::task::block_in_place(|| {
+        let mut child = std::process::Command::new("node")
+            .arg("tests/common/bookmark.cjs")
+            .arg(lane.rt.path())
+            .arg(old.to_string())
+            .arg(live.to_string())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(code.as_str().unwrap().as_bytes()).unwrap();
+        child.wait().unwrap().success()
+    });
+    lane.finish().await;
+    assert!(ok);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_device() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let lane = Lane::start_with(&chrome, "https", Some(port), None, None).await;
+    let lane = Lane::start_with(&chrome, "https", None, Some(port), None, None).await;
     let origin = format!("https://{REMOTE_HOST}");
     let live = |action: &str, cookie: &str, id: &str| {
         lane.remote(

@@ -2152,6 +2152,12 @@ they apply; these are its own.
   binds the origin and identity. Only hashes and deadlines persist in the private runtime
   directory. A dedicated hostname and a trusted TLS proxy are required. A stolen cookie
   plus forged headers grants device access until expiry or revocation.
+  - The optional legacy HTTP socket has no Live routes. It checks the previous Host,
+    supplied Origin and proxy identity and issues a non-cacheable 302 for exact GET /view
+    only. Location uses the configured HTTPS origin alone. The browser inherits any
+    fragment locally. Use a trusted private transport for that first hop since a network
+    attacker able to rewrite HTTP could substitute a destination. L1 checks the config,
+    daemon tests isolate the sockets and the optional Chrome test follows the redirect.
   - The remote allowlist under `/view/live/` is pair, resume, list, preview, expand,
     take, select, focus and close. No launch exchange or arbitrary dispatch. A check link
     grants only SR-71. A paired alias requires its owning cookie on every request.

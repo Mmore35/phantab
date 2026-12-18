@@ -707,6 +707,14 @@ Test files, by the short names used above:
   HTTPS proxy contract with a disposable service and synthetic headers, including forged
   identity without a cookie, replay, concurrent takeovers, late input and revocation.
   Run `cargo test -p phantab --test verification dashboard` with `PHANTAB_TEST_CHROME` set.
+  Run `cargo test -p phantab --lib --test daemon legacy_bookmark` for the redirect
+  configuration and negative HTTP cases. For the full migration test, set
+  `PHANTAB_TEST_CHROME` to Chrome, put Node and OpenSSL on PATH and make the
+  `playwright` module available to Node (for example via NODE_PATH). Run
+  `cargo test -p phantab --test verification legacy_bookmark -- --ignored`.
+  The test creates disposable HTTP and TLS proxies, checks an expired fragment,
+  pairs through Live, then opens the original bookmark at desktop and phone widths
+  with no waiting checks and a real active fixture preview.
   On a private test route pair two browsers. At desktop and phone widths check an empty
   list, then a moving preview with no checks, two checks, handback, expiry and reload.
   Confirm the preview returns after the last check and a link alone cannot list pages.

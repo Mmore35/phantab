@@ -315,6 +315,7 @@ identity configured, bookmark `/view` on each device. Run `phantab watch` on the
 expand **Paired browsers** and choose **Pair a device**. Enter the code on the other
 device. Each paired browser sees the queue and previews even with no checks waiting.
 Individual links open just one handoff. Finishing it returns you to Live if paired.
+Keep an old HTTP `/view` bookmark with the optional [private redirect](docs/REMOTE.md#keep-an-old-http-bookmark).
 See [remote access](docs/REMOTE.md) for setup and revocation.
 
 Opening another local dashboard replaces only the previous local session.

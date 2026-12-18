@@ -8,7 +8,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Added
 - Bookmark `/view` on paired browsers to see waiting requests and active previews together.
   Pair from `phantab watch` over a private HTTPS route with trusted identity. Individual
-  check links still work without pairing.
+  check links still work without pairing. An optional redirect keeps old private HTTP
+  bookmarks working without serving previews over HTTP.
 
 ## 0.6.18 (2026-12-17)
 

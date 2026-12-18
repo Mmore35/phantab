@@ -131,6 +131,68 @@ fn an_unknown_viewer_key_reads_no_body_and_a_stalled_body_times_out() {
     assert_eq!(try_rpc(port, &token, "status", &json!({}), "test").unwrap().status, 200);
 }
 
+#[test]
+fn legacy_bookmark_redirects_only_the_exact_private_get() {
+    let rt = Runtime::new();
+    let listeners = [0, 1].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [live, old] = listeners.each_ref().map(|l| l.local_addr().unwrap());
+    rt.write_config(&json!({
+        "profileDirectory":"test",
+        "remoteViewer":{
+            "listen":live.to_string(), "publicBaseUrl":"https://live.test:9443",
+            "trustedIdentity":{"header":"X-Owner","equals":"owner"},
+            "legacyBookmark":{"listen":old.to_string(),"publicBaseUrl":"http://old.test:8490"}
+        }
+    }));
+    drop(listeners);
+    let _service = rt.serve();
+    let host = ("Host", "old.test:8490");
+    let owner = ("X-Owner", "owner");
+    let secure = ("Host", "live.test:9443");
+    let get =
+        |method, path, headers: &[(&str, &str)]| request(old.port(), method, path, headers, b"").unwrap();
+    let reply = get(
+        "GET",
+        "/view",
+        &[host, owner, ("X-Forwarded-Host", "evil.test"), ("Forwarded", "host=evil.test")],
+    );
+    assert_eq!(reply.status, 302);
+    assert_eq!(reply.header("location").unwrap(), "https://live.test:9443/view");
+    assert_eq!(reply.header("cache-control").unwrap(), "no-store");
+    assert_eq!(reply.header("referrer-policy").unwrap(), "no-referrer");
+    assert!(reply.body.is_empty() && reply.header("set-cookie").is_none());
+    for headers in [
+        vec![host],
+        vec![host, ("X-Owner", "wrong")],
+        vec![host, owner, owner],
+        vec![secure, owner],
+        vec![host, owner, ("Origin", "https://evil.test")],
+        vec![host, owner, ("Origin", "http://old.test:8490"), ("Origin", "https://evil.test")],
+    ] {
+        let denied = get("GET", "/view", &headers);
+        assert_eq!(denied.status, 403);
+        assert!(denied.header("location").is_none());
+    }
+    for (method, path) in [
+        ("GET", "/view?next=https://evil.test"),
+        ("GET", "/view/"),
+        ("POST", "/view"),
+        ("GET", "/view/live/panel"),
+        ("POST", "/viewer"),
+        ("POST", "/view/live/list"),
+        ("POST", "/view/live/pair"),
+        ("POST", "/rpc"),
+    ] {
+        for authority in [host, secure] {
+            let denied = get(method, path, &[authority, owner]);
+            assert_eq!(denied.status, 404);
+            assert!(denied.header("location").is_none());
+        }
+    }
+    assert_eq!(request(live.port(), "GET", "/view", &[host, owner], b"").unwrap().status, 403);
+    assert_eq!(request(live.port(), "GET", "/view", &[secure, owner], b"").unwrap().status, 200);
+}
+
 /// SR-8, R14, L3: the remote view's listener answers a `/viewer` key that views no link before any body
 /// is read, as the local one does. It reaches the service only through the owner's route (Host and
 /// identity checked first), so the request carries both.

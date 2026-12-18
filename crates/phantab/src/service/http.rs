@@ -356,10 +356,14 @@ enum Viewed {
 /// The remote view's listener (THREAT-MODEL SR-70). It answers the live view and nothing
 /// else: no `/rpc`, `/bridge`, `/health` or `/hello`, so reaching it gives no handle on the service, and
 /// its `/viewer` accepts scoped links and device-bound panels, never a raw local token.
-pub(super) async fn handle_remote(svc: Arc<Service>, req: Request<Incoming>) -> Res {
+pub(super) async fn handle_remote(svc: Arc<Service>, req: Request<Incoming>, redirect_only: bool) -> Res {
     let (parts, body) = req.into_parts();
     let mut body = Some(body);
-    let mut res = remote_route(&svc, &parts, &mut body).await;
+    let mut res = if redirect_only {
+        bookmark_redirect(&svc, &parts)
+    } else {
+        remote_route(&svc, &parts, &mut body).await
+    };
     if let Some(unread) = body {
         drain(unread).await;
     }
@@ -367,6 +371,35 @@ pub(super) async fn handle_remote(svc: Arc<Service>, req: Request<Incoming>) -> 
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    res
+}
+
+// A dedicated socket keeps even a forged HTTPS Host on the old proxy away from Live.
+fn bookmark_redirect(svc: &Service, req: &Parts) -> Res {
+    let RemoteState::Listening(remote) = &svc.remote else { return forbidden() };
+    let (Some(old), Some((name, identity))) = (&remote.legacy, &remote.identity) else { return forbidden() };
+    let h = &req.headers;
+    if req.method != HttpMethod::GET
+        || req.uri != "/view"
+        || req.uri.query().is_some()
+        || req.uri.authority().is_some()
+    {
+        return error(StatusCode::NOT_FOUND, "Not found");
+    }
+    if h.get_all(header::HOST).iter().count() != 1
+        || text(h, &header::HOST) != old.origin.strip_prefix("http://")
+        || h.get_all(header::ORIGIN).iter().count() > 1
+        || h.get(header::ORIGIN).is_some_and(|v| v.as_bytes() != old.origin.as_bytes())
+        || h.get_all(name.as_str()).iter().count() != 1
+        || !h.get(name.as_str()).is_some_and(|v| same_secret(v.as_bytes(), identity.as_bytes()))
+    {
+        return error(StatusCode::FORBIDDEN, "Not allowed");
+    }
+    // No fragment in Location: the browser inherits an old #handoff locally.
+    let Ok(target) = HeaderValue::from_str(&format!("{}/view", remote.origin)) else { return forbidden() };
+    let mut res = Response::new(Out::whole(Vec::new()));
+    *res.status_mut() = StatusCode::FOUND;
+    res.headers_mut().insert(header::LOCATION, target);
     res
 }
 

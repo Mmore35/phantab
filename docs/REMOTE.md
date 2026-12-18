@@ -32,6 +32,45 @@ previews and can control handoffs. On loss of a device use **Revoke all devices*
 the local dashboard. This also cancels unused codes. Pair again on trusted devices.
 A service restart retains pairings. Clearing browser cookies requires a new code.
 
+## Keep an old HTTP bookmark
+
+Use this only on a trusted, encrypted private network. The first HTTP hop cannot
+authenticate its destination on its own. Prefer bookmarking HTTPS directly where possible.
+
+1. Provision a private HTTPS proxy with a valid certificate for a dedicated name.
+   Stop the old HTTP forwarding rule **before** reusing its backend port for Live.
+2. Replace the old `remoteViewer` setting with this example, substituting the
+   actual HTTPS name, old bookmark origin and owner identity. Use canonical origins
+   without paths, default ports, credentials, queries or fragments.
+
+   ```json
+   "remoteViewer": {
+     "listen": "127.0.0.1:8491",
+     "publicBaseUrl": "https://mypc.example.ts.net",
+     "trustedIdentity": { "header": "Tailscale-User-Login", "equals": "<owner's tailnet login>" },
+     "legacyBookmark": {
+       "listen": "127.0.0.1:8492",
+       "publicBaseUrl": "http://mypc:8490"
+     }
+   }
+   ```
+
+3. Restart Phantab and check that `browser_status` reports the HTTPS URL, listening
+   and identity checked. An invalid address or either port failing to bind disables both.
+4. Forward private HTTPS on port 443 to `http://127.0.0.1:8491` and private HTTP
+   port 8490 to **`http://127.0.0.1:8492`**. Preserve Host, Origin and the complete
+   request path on each route. Both proxies must replace any supplied identity header
+   with the authenticated login. Never point HTTP at the HTTPS backend.
+5. From an owner device, `curl -i http://mypc:8490/view` should return 302 with
+   `Location: https://mypc.example.ts.net/view` and no cookie. Test the identity header
+   on both routes (expect 302 on the old one). Open the old bookmark, verify the HTTPS
+   address and pair each browser as above. Subsequent opens go straight to Live.
+
+Only exact `GET /view` redirects. No query, panel, API or pairing request is forwarded.
+The browser carries an old `#token` to the HTTPS page, which clears it and opens only
+that handoff. Newly issued links already use HTTPS. To retire the redirect, remove the
+old proxy rule and `legacyBookmark`, then restart. Keep the HTTPS route and pairings.
+
 ## Individual links and HTTP fallback
 
 The loopback listener serves Live, its panel and restricted actions. It rejects RPC,
