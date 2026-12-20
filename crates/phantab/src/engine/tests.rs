@@ -3693,6 +3693,31 @@ async fn a_profile_the_service_does_not_allow_says_why() {
     assert_eq!(f.engine.target(&json!({ "profile": "Work" })).unwrap().profile.as_ref(), "Profile 2");
 }
 
+#[tokio::test]
+async fn store_bridge_explains_why_a_second_profile_needs_the_unpacked_bridge() {
+    let f = fixture_profiles_with(Recording::new(), None, None, &["Profile 2"], None, |_, config| {
+        config.other.insert("storeBridge".to_owned(), json!(true));
+    });
+    let e = &f.engine;
+    let args = json!({ "url": "https://fixture.invalid/x", "profile": "Profile 2" });
+    assert_eq!(
+        err(e.open("a", &args).await),
+        "The Chrome Web Store bridge works in one profile only: Person 1 (P). To use Work (Profile 2), the owner must switch to the unpacked bridge with phantab install --bridge-source unpacked, then restart only the phantab service once its pages are drained; never close Chrome."
+    );
+    assert_eq!(e.target(&json!({ "profile": "P" })).unwrap().profile, usual());
+    assert!(err(e.target(&json!({ "profile": "Nobody" }))).starts_with("Unknown Chrome profile Nobody."));
+
+    let excluded = fixture_profiles_with(Recording::new(), None, None, &["Profile 2"], None, |_, config| {
+        config.other_profiles = None;
+        config.other.insert("storeBridge".to_owned(), json!(true));
+        config.other.insert("excludeProfiles".to_owned(), json!(["Profile 2"]));
+    });
+    assert_eq!(
+        err(excluded.engine.target(&json!({ "profile": "Work" }))),
+        "The Chrome Web Store bridge works in one profile only: Person 1 (P). Work (Profile 2) is also left out of the profiles agents may use. The owner can switch to the unpacked bridge and allow it with phantab install --bridge-source unpacked --add-profile \"Profile 2\", then restart only the phantab service once its pages are drained; never close Chrome."
+    );
+}
+
 /// SR-76, guardrails `full`: phantab never starts a profile; it waits for the owner to open one, then
 /// says how.
 #[tokio::test(start_paused = true)]
