@@ -1921,6 +1921,10 @@ async fn the_viewer_takes_at_most_twenty_actions_a_second_and_ends_with_the_hand
     assert_eq!(err(e.viewer_call("wrong", Some("click"), &click, false).await), "This handoff has ended.");
     // A local token is no use on the remote listener.
     assert_eq!(err(e.viewer_call("t0k3n", Some("click"), &click, true).await), "This handoff has ended.");
+    e.viewer_call("t0k3n", Some("click"), &click, false).await.unwrap();
+    assert!(e.viewer_call("l1nk", Some("click"), &click, true).await.is_err());
+    assert!(e.viewer_call("t0k3n", Some("click"), &json!({"controller":"second"}), false).await.is_err());
+    r.lock().viewer_actions.clear();
     // Pointer moves have their own, larger allowance, so a drag does not starve the clicks.
     let mv = json!({ "type": "move", "x": 10, "y": 20 });
     for _ in 0..super::ops::VIEWER_MOVES_PER_SECOND {

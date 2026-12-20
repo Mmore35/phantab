@@ -1,5 +1,5 @@
 //! The service's HTTP surface: `/health`, `/view`, `/viewer`, `/rpc` and the `/bridge` upgrade; and the
-//! remote view's listener, which answers only `/view` and `/viewer`.
+//! remote view's listener, which has no RPC or bridge.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -26,7 +26,7 @@ use crate::util::{json_error, same_secret};
 /// (THREAT-MODEL SR-7).
 const VIEWER: &[u8] = include_bytes!("../../assets/viewer.html");
 const VIEWER_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'";
-// Embedding is confined to the loopback dashboard and its dedicated child.
+// Embedding is confined to the dashboard and its dedicated child.
 const LIVE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'";
 const PANEL_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'self'";
 const BODY_LIMIT: usize = 65_536;
@@ -246,37 +246,26 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
             None => error(StatusCode::BAD_REQUEST, "Invalid nonce"),
         };
     }
-    if method == HttpMethod::GET && url == "/view/live" {
+    if method == HttpMethod::GET && matches!(url.as_str(), "/view" | "/view/live") {
         return live_page(include_bytes!("../../assets/live.html"), LIVE_CSP);
     }
     if method == HttpMethod::GET && url == "/view/live/panel" {
         return live_page(VIEWER, PANEL_CSP);
     }
-    if method == HttpMethod::GET && url == "/view" {
-        return viewer_page();
-    }
     if method != HttpMethod::POST {
         return error(StatusCode::NOT_FOUND, "Not found");
     }
-    if let Some(action @ ("start" | "list" | "focus" | "select" | "close" | "preview" | "expand" | "take")) =
-        url.strip_prefix("/view/live/")
+    if let Some(
+        action @ ("invite" | "revoke" | "start" | "list" | "focus" | "select" | "close" | "preview"
+        | "expand" | "take"),
+    ) = url.strip_prefix("/view/live/")
     {
-        // Neither the remote listener nor a link for an individual viewer can list other requests.
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
         if key.len() != 48 || svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst) {
             return error(StatusCode::FORBIDDEN, "Open Phantab Live again.");
         }
-        if matches!(action, "preview" | "expand") {
-            return match svc.engine.preview(key, request, action == "expand").await {
-                Ok(rx) => pictures(rx),
-                Err(_) => error(StatusCode::FORBIDDEN, "Preview unavailable."),
-            };
-        }
-        return match svc.engine.dashboard(key, action, request).await {
-            Ok(value) => finish(StatusCode::OK, &value),
-            Err(_) => error(StatusCode::FORBIDDEN, "Open Phantab Live again."),
-        };
+        return live_call(svc, key, action, request).await;
     }
     if url == "/viewer" {
         return viewer_post(svc, h, body, false).await;
@@ -304,8 +293,17 @@ fn live_page(html: &'static [u8], csp: &'static str) -> Res {
     res
 }
 
-fn viewer_page() -> Res {
-    embedded_page(VIEWER)
+async fn live_call(svc: &Service, key: &str, action: &str, request: &str) -> Res {
+    if matches!(action, "preview" | "expand") {
+        return match svc.engine.preview(key, request, action == "expand").await {
+            Ok(rx) => pictures(rx),
+            Err(_) => error(StatusCode::FORBIDDEN, "Preview unavailable."),
+        };
+    }
+    match svc.engine.dashboard(key, action, request).await {
+        Ok(value) => finish(StatusCode::OK, &value),
+        Err(_) => error(StatusCode::FORBIDDEN, "Open Phantab Live again."),
+    }
 }
 
 fn embedded_page(html: &'static [u8]) -> Res {
@@ -321,6 +319,21 @@ async fn viewer_post(svc: &Arc<Service>, h: &HeaderMap, body: &mut Option<Incomi
         .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
         .unwrap_or_default();
     let key = auth.strip_prefix("Bearer ").unwrap_or(&auth).to_owned();
+    let remote = if key.starts_with("panel-") {
+        let owner = if remote {
+            let Some(device) = device_key(svc, h, None) else { return forbidden() };
+            Some(device)
+        } else {
+            None
+        };
+        if !svc.engine.panel_owner(&key, owner.as_deref()) {
+            return forbidden();
+        }
+        // Resolve only the leased alias, never a raw local viewer token.
+        false
+    } else {
+        remote
+    };
     // SR-8: a key that views no hand-off on this listener gets the answer an ended one gets, before its
     // body is read, as /rpc checks its bearer first.
     if !svc.engine.viewer_known(&key, remote) {
@@ -342,11 +355,15 @@ enum Viewed {
 
 /// The remote view's listener (THREAT-MODEL SR-70). It answers the live view and nothing
 /// else: no `/rpc`, `/bridge`, `/health` or `/hello`, so reaching it gives no handle on the service, and
-/// its `/viewer` takes only the tokens of links (`remote` viewers), never a local hand-off's.
-pub(super) async fn handle_remote(svc: Arc<Service>, req: Request<Incoming>) -> Res {
+/// its `/viewer` accepts scoped links and device-bound panels, never a raw local token.
+pub(super) async fn handle_remote(svc: Arc<Service>, req: Request<Incoming>, redirect_only: bool) -> Res {
     let (parts, body) = req.into_parts();
     let mut body = Some(body);
-    let mut res = remote_route(&svc, &parts, &mut body).await;
+    let mut res = if redirect_only {
+        bookmark_redirect(&svc, &parts)
+    } else {
+        remote_route(&svc, &parts, &mut body).await
+    };
     if let Some(unread) = body {
         drain(unread).await;
     }
@@ -354,6 +371,35 @@ pub(super) async fn handle_remote(svc: Arc<Service>, req: Request<Incoming>) -> 
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    res
+}
+
+// A dedicated socket keeps even a forged HTTPS Host on the old proxy away from Live.
+fn bookmark_redirect(svc: &Service, req: &Parts) -> Res {
+    let RemoteState::Listening(remote) = &svc.remote else { return forbidden() };
+    let (Some(old), Some((name, identity))) = (&remote.legacy, &remote.identity) else { return forbidden() };
+    let h = &req.headers;
+    if req.method != HttpMethod::GET
+        || req.uri != "/view"
+        || req.uri.query().is_some()
+        || req.uri.authority().is_some()
+    {
+        return error(StatusCode::NOT_FOUND, "Not found");
+    }
+    if h.get_all(header::HOST).iter().count() != 1
+        || text(h, &header::HOST) != old.origin.strip_prefix("http://")
+        || h.get_all(header::ORIGIN).iter().count() > 1
+        || h.get(header::ORIGIN).is_some_and(|v| v.as_bytes() != old.origin.as_bytes())
+        || h.get_all(name.as_str()).iter().count() != 1
+        || !h.get(name.as_str()).is_some_and(|v| same_secret(v.as_bytes(), identity.as_bytes()))
+    {
+        return error(StatusCode::FORBIDDEN, "Not allowed");
+    }
+    // No fragment in Location: the browser inherits an old #handoff locally.
+    let Ok(target) = HeaderValue::from_str(&format!("{}/view", remote.origin)) else { return forbidden() };
+    let mut res = Response::new(Out::whole(Vec::new()));
+    *res.status_mut() = StatusCode::FOUND;
+    res.headers_mut().insert(header::LOCATION, target);
     res
 }
 
@@ -381,12 +427,80 @@ async fn remote_route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incomin
     }
     let url = req.uri.to_string();
     if req.method == HttpMethod::GET && url == "/view" {
-        return viewer_page();
+        return live_page(include_bytes!("../../assets/live.html"), LIVE_CSP);
+    }
+    if req.method == HttpMethod::GET && url == "/view/live/panel" {
+        return live_page(VIEWER, PANEL_CSP);
     }
     if req.method == HttpMethod::POST && url == "/viewer" {
         return viewer_post(svc, h, body, true).await;
     }
+    if req.method == HttpMethod::POST
+        && let Some(
+            action @ ("pair" | "resume" | "list" | "preview" | "expand" | "take" | "select" | "focus"
+            | "close"),
+        ) = url.strip_prefix("/view/live/")
+    {
+        return remote_live(svc, h, action).await;
+    }
     error(StatusCode::NOT_FOUND, "Not found")
+}
+
+fn forbidden() -> Res {
+    error(StatusCode::FORBIDDEN, "Pair this browser from Phantab Live.")
+}
+
+const COOKIE: &str = "__Host-phantab-live";
+
+fn device_key(svc: &Service, h: &HeaderMap, issued: Option<&str>) -> Option<String> {
+    use sha2::{Digest as _, Sha256};
+    let RemoteState::Listening(route) = &svc.remote else { return None };
+    let (name, identity) = route.identity.as_ref()?;
+    // Loopback alone cannot authenticate a proxy. Even a caller forging all
+    // its headers needs the independently issued device cookie (SR-105).
+    if !route.origin.starts_with("https://")
+        || text(h, &header::ORIGIN)? != route.origin
+        || h.get_all(header::ORIGIN).iter().count() != 1
+        || h.get_all(header::HOST).iter().count() != 1
+        || h.get_all(name.as_str()).iter().count() != 1
+        || svc.stopping.load(Ordering::SeqCst)
+        || svc.handing_over.load(Ordering::SeqCst)
+    {
+        return None;
+    }
+    let cookie = issued.or_else(|| {
+        text(h, &header::COOKIE)?.split(';').find_map(|part| {
+            let (k, v) = part.trim().split_once('=')?;
+            (k == COOKIE).then_some(v)
+        })
+    })?;
+    if cookie.len() != 48 || !cookie.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let scope = format!("{}\0{name}\0{identity}\0{cookie}", route.origin);
+    Some(format!("device-{}", crate::util::hex(&Sha256::digest(scope.as_bytes()))))
+}
+
+async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
+    let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
+    if action == "pair" {
+        let Ok(cookie) = crate::util::random_hex(24) else { return forbidden() };
+        let Some(key) = device_key(svc, h, Some(&cookie)) else { return forbidden() };
+        if request.len() != 12 || svc.engine.dashboard(&key, "connect", request).await.is_err() {
+            return forbidden();
+        }
+        let mut res = finish(StatusCode::OK, &json!({}));
+        let value = format!("{COOKIE}={cookie}; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict");
+        if let Ok(header) = HeaderValue::from_str(&value) {
+            res.headers_mut().insert(header::SET_COOKIE, header);
+        }
+        return res;
+    }
+    let Some(key) = device_key(svc, h, None) else { return forbidden() };
+    if action == "resume" {
+        return live_call(svc, &key, "connect", "").await;
+    }
+    live_call(svc, &key, action, request).await
 }
 
 /// The engine's SR-8 refusals (too many viewer actions or pointer moves a second), which the engine

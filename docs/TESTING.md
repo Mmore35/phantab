@@ -231,7 +231,12 @@ nvm's or Homebrew's newer node first for the run.
   50008369318, attempt 2) with 17 pictures in the one second it then sampled, the rest of the run at its
   usual pace; the cause is not known. Windows gives 32 to 34, and 23 once held to one core. It now takes the
   middle of five seconds, and a failure lists each second's pictures beside the page's own paints: few
-  paints is a slow runner, many with few pictures is the stream. Either is a real failure.
+  paints is a slow runner, many with few pictures is the stream. Either is a real failure. On a Mac
+  with real Chrome (2026-12-19) it failed the other way, 36 to 38 pictures a second against 35 at a
+  steady 60 paints, on main as on PR 145. The pacer subtracted a lag it measured only when a picture
+  came after its ack. The test's still start pushed that lag up, and it was never measured again once
+  the page moved. Acks are now timed from the previous ack (`ack_due`, `engine/cast.rs`), and a unit
+  test there models it, so any count past 35 is a real failure.
 - Lane 4's `a_handover_keeps_two_clients_hidden_pages_in_the_next_service` failed twice on the `ci` macOS
   runner (PR 120's run, attempts 3 and 4) at its fill before the handover, with "the page did not confirm in
   time, but it may still have landed": the answer the engine gives, as designed, when an input outlasts its
@@ -430,6 +435,7 @@ exists.
 
 | Hostile input | Where the tests are |
 |---|---|
+| A caller forges proxy headers, replays a pairing code or uses another device’s control panel | `lib`, `verification` (real Chrome) |
 | A web page calls the local service: a foreign `Origin`, a rebound `Host`, no token or a near-miss token, a body before the key is known | `daemon` |
 | Another user or program on the machine reads the endpoint, the runtime folder or the binary folder, or links the runtime folder elsewhere | `daemon` |
 | A program posing as the service, or as our extension, asks the native host for the token | `cli_host` |
@@ -702,8 +708,21 @@ Test files, by the short names used above:
   selection, expiry, personal tabs and key separation. Lane 3 opens the dashboard in headless
   Chrome, checks literal agent text, opens and dismisses a panel, switches to the
   existing isolated viewer, returns to Live and hands the page back. The daemon tests
-  check the local headers and authentication. The remote verification test checks that every
-  dashboard route is unavailable through the owner's remote listener.
+  check the local headers and authentication. The remote verification tests (SR-105) exercise the
+  HTTPS proxy contract with a disposable service and synthetic headers, including forged
+  identity without a cookie, replay, concurrent takeovers, late input and revocation.
+  Run `cargo test -p phantab --test verification dashboard` with `PHANTAB_TEST_CHROME` set.
+  Run `cargo test -p phantab --lib --test daemon legacy_bookmark` for the redirect
+  configuration and negative HTTP cases. For the full migration test, set
+  `PHANTAB_TEST_CHROME` to Chrome, put Node and OpenSSL on PATH and make the
+  `playwright` module available to Node (for example via NODE_PATH). Run
+  `cargo test -p phantab --test verification legacy_bookmark -- --ignored`.
+  The test creates disposable HTTP and TLS proxies, checks an expired fragment,
+  pairs through Live, then opens the original bookmark at desktop and phone widths
+  with no waiting checks and a real active fixture preview.
+  On a private test route pair two browsers. At desktop and phone widths check an empty
+  list, then a moving preview with no checks, two checks, handback, expiry and reload.
+  Confirm the preview returns after the last check and a link alone cannot list pages.
 - Lane 3, verification hand-off: `verification` against the `verify/*` pages with a fake
   CDP extension and `PHANTAB_TEST_WINDOWS=none` (pop-up and hide are the logged `markShown true` and
   `markShown false`). It proves the grace, the pop-up, the hide, a check that clears by itself never

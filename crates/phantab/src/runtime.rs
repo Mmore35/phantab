@@ -110,13 +110,22 @@ impl Config {
 pub struct RemoteViewer {
     /// `127.0.0.1:PORT` or `[::1]:PORT`.
     pub listen: String,
-    /// The address the owner's other device opens, such as `http://mypc:8490`. Its host is the only
-    /// `Host` the listener answers.
+    /// A separate redirect-only listener for a previous HTTP bookmark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_bookmark: Option<LegacyBookmark>,
+    /// The address the owner's other device opens.
     pub public_base_url: String,
     /// A header the route in front adds and the owner's device cannot forge, and the one value it must
     /// carry (Tailscale Serve's `Tailscale-User-Login`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_identity: Option<TrustedIdentity>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LegacyBookmark {
+    pub listen: String,
+    pub public_base_url: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -129,6 +138,7 @@ pub struct TrustedIdentity {
 #[derive(Debug, Clone)]
 pub struct RemoteListen {
     pub addr: std::net::SocketAddr,
+    pub legacy: Option<BookmarkListen>,
     /// `publicBaseUrl` without a trailing slash; links are `{base}/view#token`.
     pub base: String,
     /// The exact `Host` a request must carry.
@@ -137,6 +147,25 @@ pub struct RemoteListen {
     pub origin: String,
     /// `(lower-case header name, value)`.
     pub identity: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BookmarkListen {
+    pub addr: std::net::SocketAddr,
+    pub origin: String,
+}
+
+impl LegacyBookmark {
+    fn checked(&self) -> Option<BookmarkListen> {
+        let addr: std::net::SocketAddr = self.listen.parse().ok()?;
+        let origin = self.public_base_url.strip_suffix('/').unwrap_or(&self.public_base_url);
+        let url = url::Url::parse(origin).ok()?;
+        (addr.ip().is_loopback()
+            && addr.port() != 0
+            && url.scheme() == "http"
+            && url.origin().ascii_serialization() == origin)
+            .then(|| BookmarkListen { addr, origin: origin.to_owned() })
+    }
 }
 
 impl RemoteViewer {
@@ -164,10 +193,7 @@ impl RemoteViewer {
             && url.query().is_none()
             && url.fragment().is_none();
         let Some(name) = url.host_str().filter(|_| bare) else {
-            return Err(format!(
-                "remoteViewer.publicBaseUrl must be an http(s) address with no path, such as http://mypc:8490, not {:?}",
-                self.public_base_url
-            ));
+            return Err("remoteViewer.publicBaseUrl must be an http(s) address with no path, such as http://mypc:8490".into());
         };
         let host = url.port().map_or_else(|| name.to_owned(), |p| format!("{name}:{p}"));
         let identity = match &self.trusted_identity {
@@ -184,7 +210,22 @@ impl RemoteViewer {
                 Some((t.header.to_ascii_lowercase(), t.equals.clone()))
             }
         };
+        let legacy = if let Some(old) = &self.legacy_bookmark {
+            let source = old.checked().ok_or("Invalid remoteViewer.legacyBookmark address")?;
+            if identity.is_none()
+                || url.scheme() != "https"
+                || source.addr == addr
+                || source.origin.strip_prefix("http://") == Some(host.as_str())
+                || url.origin().ascii_serialization() != trimmed
+            {
+                return Err("legacyBookmark needs a separate HTTP origin and loopback port, an HTTPS publicBaseUrl and trustedIdentity.".into());
+            }
+            Some(source)
+        } else {
+            None
+        };
         Ok(RemoteListen {
+            legacy,
             addr,
             base: format!("{}://{host}", url.scheme()),
             host,
@@ -1270,7 +1311,13 @@ mod tests {
     }
 
     fn remote(listen: &str, url: &str) -> Result<RemoteListen, String> {
-        RemoteViewer { listen: listen.into(), public_base_url: url.into(), trusted_identity: None }.checked()
+        RemoteViewer {
+            legacy_bookmark: None,
+            listen: listen.into(),
+            public_base_url: url.into(),
+            trusted_identity: None,
+        }
+        .checked()
     }
 
     /// SR-70: the remote view listens on loopback only, and answers one exact Host.
@@ -1301,6 +1348,7 @@ mod tests {
         }
         let with = |header: &str, equals: &str| {
             RemoteViewer {
+                legacy_bookmark: None,
                 listen: "127.0.0.1:8491".into(),
                 public_base_url: "http://mypc:8490".into(),
                 trusted_identity: Some(TrustedIdentity { header: header.into(), equals: equals.into() }),
@@ -1313,6 +1361,34 @@ mod tests {
         );
         assert!(with("not a header", "x").is_err());
         assert!(with("Tailscale-User-Login", "").is_err());
+    }
+
+    #[test]
+    fn legacy_bookmark_requires_two_private_listeners_and_authenticated_https() {
+        let config = serde_json::json!({
+            "listen":"127.0.0.1:8491", "publicBaseUrl":"https://live.test",
+            "trustedIdentity":{"header":"X-Owner","equals":"owner"},
+            "legacyBookmark":{"listen":"127.0.0.1:8492","publicBaseUrl":"http://old.test:8490"}
+        });
+        let valid = |value| serde_json::from_value::<RemoteViewer>(value).unwrap().checked().is_ok();
+        assert!(valid(config.clone()));
+        for (field, bad) in [
+            ("/trustedIdentity", None),
+            ("/publicBaseUrl", Some("http://live.test")),
+            ("/publicBaseUrl", Some("https://live.test/view")),
+            ("/publicBaseUrl", Some("https://user:pass@live.test")),
+            ("/publicBaseUrl", Some("https://live.test/?next=evil")),
+            ("/publicBaseUrl", Some("https://live.test/#token")),
+            ("/legacyBookmark/listen", Some("0.0.0.0:8492")),
+            ("/legacyBookmark/listen", Some("127.0.0.1:8491")),
+            ("/legacyBookmark/publicBaseUrl", Some("https://old.test")),
+            ("/legacyBookmark/publicBaseUrl", Some("http://old.test/view")),
+            ("/legacyBookmark/publicBaseUrl", Some("http://live.test")),
+        ] {
+            let mut changed = config.clone();
+            *changed.pointer_mut(field).unwrap() = serde_json::json!(bad);
+            assert!(!valid(changed), "{field} {bad:?}");
+        }
     }
 
     /// SR-76: only real profile folders other than the usual one, each once, in the owner's order.

@@ -3,6 +3,18 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- Bookmark `/view` on paired browsers to see waiting requests and active previews together.
+  Pair from `phantab watch` over a private HTTPS route with trusted identity. Individual
+  check links still work without pairing. An optional redirect keeps old private HTTP
+  bookmarks working without serving previews over HTTP.
+
+### Fixed
+- Live view streams stay at about 30 pictures a second. After a still moment, a fast machine sent up to
+  38 a second.
+
 ## 0.6.18 (2026-12-17)
 
 ### Added

@@ -175,6 +175,7 @@ button[aria-pressed=true],button[aria-pressed=true]:hover:not(:disabled),#type,#
 <script>
 // Never persist the bearer token or put it back in the address bar.
 const token = location.hash.slice(1);
+const controller = crypto.getRandomValues(new Uint32Array(4)).join('-');
 history.replaceState(null, '', location.pathname);
 const $ = id => document.getElementById(id);
 const screen = $('screen'), stage = $('stage'), entry = $('entry'), paint = screen.getContext('2d');
@@ -197,7 +198,7 @@ let chain = Promise.resolve(), pending = 0, generation = 0;
 async function rpc(action, args = {}) {
   const response = await fetch('/viewer', {
     method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
-    body: JSON.stringify({action, args}), signal: AbortSignal.timeout(action === 'frame' ? 10000 : 30000)
+    body: JSON.stringify({action, args:{...args,controller}}), signal: AbortSignal.timeout(action === 'frame' ? 10000 : 30000)
   });
   const data = await response.json();
   if (data.error) throw new Error(data.error);
@@ -226,6 +227,9 @@ function end(heading, detail) {
   stopStream();
   screen.width = screen.height = 0;
   status('Ended');
+  if (location.pathname === '/view/live/panel' && window.parent !== window) {
+    window.parent.postMessage({handoff:'ended'},location.origin);
+  }
   panel(heading, detail);
   $('heading').tabIndex = -1;
   $('heading').focus();

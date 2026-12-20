@@ -123,9 +123,9 @@ async fn serve() -> anyhow::Result<()> {
         match config.remote_viewer.as_ref().map(crate::runtime::RemoteViewer::checked) {
             None => (RemoteState::Off, None),
             Some(Err(e)) => (RemoteState::Failed(e), None),
-            Some(Ok(r)) => match TcpListener::bind(r.addr).await {
-                Ok(l) => (RemoteState::Listening(r), Some(l)),
-                Err(e) => (RemoteState::Failed(format!("remoteViewer.listen {}: {e}", r.addr)), None),
+            Some(Ok(r)) => match bind_remote(&r).await {
+                Ok(listeners) => (RemoteState::Listening(r), Some(listeners)),
+                Err(e) => (RemoteState::Failed(e), None),
             },
         };
     if let RemoteState::Failed(e) = &remote {
@@ -196,8 +196,11 @@ async fn serve() -> anyhow::Result<()> {
     svc.write_endpoint(port)?;
     tokio::spawn(sweep(Arc::clone(&svc)));
     tokio::spawn(on_signals(Arc::clone(&svc)));
-    if let Some(l) = remote_listener {
-        tokio::spawn(serve_remote(Arc::clone(&svc), l));
+    if let Some((live, legacy)) = remote_listener {
+        tokio::spawn(serve_remote(Arc::clone(&svc), live, false));
+        if let Some(old) = legacy {
+            tokio::spawn(serve_remote(Arc::clone(&svc), old, true));
+        }
     }
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -231,9 +234,27 @@ where
         .await;
 }
 
+// Bind both before advertising either. A failed migration must be visible in status.
+async fn bind_remote(
+    route: &crate::runtime::RemoteListen,
+) -> Result<(TcpListener, Option<TcpListener>), String> {
+    let live = TcpListener::bind(route.addr)
+        .await
+        .map_err(|e| format!("remoteViewer.listen {}: {e}", route.addr))?;
+    let legacy = match &route.legacy {
+        Some(old) => Some(
+            TcpListener::bind(old.addr)
+                .await
+                .map_err(|e| format!("remoteViewer.legacyBookmark.listen {}: {e}", old.addr))?,
+        ),
+        None => None,
+    };
+    Ok((live, legacy))
+}
+
 /// The remote view's listener: the live view and nothing else (`http::handle_remote`). No upgrades, so
 /// the bridge cannot join here.
-async fn serve_remote(svc: Arc<Service>, listener: TcpListener) {
+async fn serve_remote(svc: Arc<Service>, listener: TcpListener, redirect_only: bool) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -243,7 +264,7 @@ async fn serve_remote(svc: Arc<Service>, listener: TcpListener) {
         tokio::spawn(async move {
             let handler = service_fn(move |req| {
                 let svc = Arc::clone(&svc);
-                async move { Ok::<_, Infallible>(http::handle_remote(svc, req).await) }
+                async move { Ok::<_, Infallible>(http::handle_remote(svc, req, redirect_only).await) }
             });
             let _ = http1::Builder::new()
                 .timer(TokioTimer::new())

@@ -99,6 +99,8 @@ pub(crate) struct RecState {
     pub sign_in_blanking: bool,
     /// While a sign-up's password sits in the page: digests, never a value.
     pub sign_up_on_page: Option<Arc<OnPage>>,
+    /// The individual viewer that most recently sent input, for this request.
+    pub viewer_controller: Option<(u64, Instant)>,
     /// Viewer actions in the last second (SR-8).
     pub viewer_actions: VecDeque<Instant>,
     /// Viewer pointer moves in the last second, counted apart: a drag sends many.
@@ -315,6 +317,7 @@ impl Rec {
                 sign_in_account: None,
                 sign_in_blanking: false,
                 sign_up_on_page: None,
+                viewer_controller: None,
                 viewer_actions: VecDeque::new(),
                 viewer_moves: VecDeque::new(),
                 pointer_held: None,
