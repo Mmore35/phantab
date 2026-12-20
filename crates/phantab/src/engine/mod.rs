@@ -99,6 +99,17 @@ pub(crate) struct Check {
     reload: reload::Reload,
 }
 
+impl Check {
+    fn record(&mut self, check: ProfileCheck) -> ProfileCheck {
+        self.verified = check == ProfileCheck::Ok;
+        self.last_error = match &check {
+            ProfileCheck::Ok => None,
+            ProfileCheck::Failed { error, .. } => Some(error.clone()),
+        };
+        check
+    }
+}
+
 /// `staleBridge`'s first words: what Chrome runs, when the bridge code is not this service's version, or
 /// None when it is. Chrome can keep running an older worker under newer files, across its restarts too
 /// (Chrome 158 ran the worker of 0.6.2 under files of 0.6.5 and then 0.6.7, so passkeys were refused): the
@@ -437,7 +448,11 @@ impl Engine {
                     self.reloads.send_modify(|n| *n += 1);
                 }
                 self.on_link_restore(&profile);
-                self.verify(&profile);
+                if let ProfileCheck::Failed { final_: false, error } = self.verify(&profile)
+                    && self.setup.config.store_bridge()
+                {
+                    self.retry_store_check(profile.clone(), error);
+                }
                 if *profile == *USUAL {
                     self.apply_quiet();
                 }
@@ -647,7 +662,7 @@ impl Engine {
 
     fn verify(&self, profile: &Profile) -> ProfileCheck {
         let check = self.profile_check(profile)();
-        self.record_check(profile, check)
+        Self::check_mut(&mut self.st(), profile).record(check)
     }
 
     /// `require_browser`'s check, on tokio's blocking pool. It reads every file of the installed extension
@@ -657,18 +672,40 @@ impl Engine {
         let check = tokio::task::spawn_blocking(self.profile_check(profile)).await.unwrap_or_else(|e| {
             ProfileCheck::Failed { final_: true, error: format!("Chrome profile check failed: {e}") }
         });
-        self.record_check(profile, check)
+        Self::check_mut(&mut self.st(), profile).record(check)
     }
 
-    fn record_check(&self, profile: &Profile, check: ProfileCheck) -> ProfileCheck {
-        let mut st = self.st();
-        let c = Engine::check_mut(&mut st, profile);
-        c.verified = check == ProfileCheck::Ok;
-        c.last_error = match &check {
-            ProfileCheck::Ok => None,
-            ProfileCheck::Failed { error, .. } => Some(error.clone()),
-        };
-        check
+    /// Chrome can write the Store entry after the hello. During setup the only calls may be
+    /// status reads, which do not run `require_browser`'s retry loop. Back off while Chrome
+    /// has yet to write the entry, keeping status itself independent of the file checks.
+    fn retry_store_check(&self, profile: Profile, pending: String) {
+        let Some(link) = self.bridge().link_id_in(&profile) else { return };
+        let weak = self.me.clone();
+        tokio::spawn(async move {
+            let mut delay = std::time::Duration::from_secs(1);
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some(engine) = weak.upgrade() else { return };
+                if engine.bridge().link_id_in(&profile) != Some(link) {
+                    return;
+                }
+                let Ok(check) = tokio::task::spawn_blocking(engine.profile_check(&profile)).await else {
+                    return;
+                };
+                // A new link or a browser call may have superseded this check while it read the files.
+                let mut st = engine.st();
+                let c = Self::check_mut(&mut st, &profile);
+                if engine.bridge().link_id_in(&profile) != Some(link)
+                    || c.last_error.as_ref() != Some(&pending)
+                {
+                    return;
+                }
+                if !matches!(c.record(check), ProfileCheck::Failed { final_: false, .. }) {
+                    return;
+                }
+                delay = (delay * 2).min(std::time::Duration::from_secs(30));
+            }
+        });
     }
 
     /// The bridge connects by itself; a cold service gives Chrome a moment to relaunch the host. Another

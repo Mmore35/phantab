@@ -427,6 +427,43 @@ fn untrusted_hosts_near_miss_tokens_and_the_hello() {
 }
 
 #[test]
+fn status_rechecks_a_store_bridge_recorded_after_the_hello() {
+    let rt = Runtime::new();
+    let profile = rt.user_data_dir().join("Default");
+    std::fs::create_dir(&profile).unwrap();
+    rt.write_config(&json!({
+        "profileDirectory": "Default", "userDataDir": rt.user_data_dir(), "storeBridge": true
+    }));
+    let svc = rt.serve();
+    let auth = format!("Bearer {}", svc.endpoint.token);
+    let (code, stream) = upgrade(svc.endpoint.port, &[("Authorization", &auth)], "/bridge-store");
+    assert_eq!(code, 101);
+    let _ext = fake_extension(stream.unwrap(), "one", |m| json!({ "id": m["id"], "result": {} }));
+    let status = || svc.rpc("status", &json!({}), "test")["result"].clone();
+    let pending =
+        "Chrome has not recorded the store bridge in this profile yet. Check again after installation.";
+    assert!(wait_until(Duration::from_secs(5), || status()["lastError"] == pending));
+
+    // Chrome writes Preferences after the worker connects. The fake has no reviewed package:
+    // the next check must reach the file check and must not trust the entry alone.
+    let id = include_str!("../../../extension/store-id.txt").trim();
+    let package: Value =
+        serde_json::from_str(include_str!("../../../onboarding/store-package.json")).unwrap();
+    let version = package["manifest"]["version"].as_str().unwrap();
+    let entry = json!({ "location": 1, "from_webstore": true, "path": format!("{id}\\{version}_0") });
+    let prefs = json!({ "extensions": { "settings": { (id): entry } } });
+    std::fs::write(profile.join("Secure Preferences"), prefs.to_string()).unwrap();
+    let _ = wait_until(Duration::from_secs(5), || status()["lastError"] != pending);
+    let checked = status();
+    assert_eq!(checked["connected"], true);
+    assert_eq!(checked["profileVerified"], false);
+    assert_eq!(
+        checked["lastError"],
+        "Chrome Web Store bridge: could not verify the profile and extension files. Check Chrome and reinstall the matching store version."
+    );
+}
+
+#[test]
 fn the_engine_lists_tabs_through_a_fake_extension() {
     let rt = Runtime::new();
     rt.install_extension_in_profile();
