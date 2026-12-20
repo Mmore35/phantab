@@ -3,6 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- Live view streams stay at about 30 pictures a second. After a still moment, a fast machine sent up to
+  38 a second.
+
 ## 0.6.18 (2026-12-17)
 
 ### Added
