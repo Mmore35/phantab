@@ -83,7 +83,7 @@ impl Engine {
         Ok(Target { profile: Arc::from(folder), name: Some(name) })
     }
 
-    /// Why `arg` names no allowed profile, when it names a real one: left out by the owner
+    /// Why `arg` names no allowed profile, when it names a real one: Store bridge, left out by the owner
     /// (`excludeProfiles`), or not in the list this service read at its start (made since the last install,
     /// or `allProfiles: false` and never named). Otherwise `unknown`, the resolver's own answer. The
     /// service never widens its list itself: that is the installer's, read once at start (SR-76).
@@ -93,10 +93,11 @@ impl Engine {
         let real: Vec<&str> =
             found.iter().map(String::as_str).filter(|f| paths::valid_profile_dir(f)).collect();
         let Ok(folder) = bridge::resolve_profile(names, &real, arg) else { return EngineError(unknown) };
-        let label = match names.iter().find(|(f, _)| *f == folder) {
+        let label_for = |folder: &str| match names.iter().find(|(f, _)| f == folder) {
             Some((_, name)) => format!("{name} ({folder})"),
-            None => folder.clone(),
+            None => folder.to_owned(),
         };
+        let label = label_for(&folder);
         let listed = |key: &str| {
             self.setup
                 .config
@@ -106,12 +107,27 @@ impl Engine {
                 .is_some_and(|a| a.iter().any(|v| v == folder.as_str()))
         };
         let restart = "then restart only the phantab service once its pages are drained; never close Chrome";
-        if listed("excludeProfiles") {
+        let excluded = listed("excludeProfiles");
+        let manual = self.setup.config.other.get("allProfiles") == Some(&Value::Bool(false));
+        if self.setup.config.store_bridge() {
+            let usual = label_for(self.usual_folder());
+            let limit = format!("The Chrome Web Store bridge works in one profile only: {usual}.");
+            let saved = self.setup.config.other_profiles.as_ref().is_some_and(|p| p.contains(&folder));
+            if excluded || (manual && !saved) {
+                return EngineError(format!(
+                    "{limit} {label} is also left out of the profiles agents may use. The owner can switch to the unpacked bridge and allow it with phantab install --bridge-source unpacked --add-profile \"{folder}\", {restart}."
+                ));
+            }
+            return EngineError(format!(
+                "{limit} To use {label}, the owner must switch to the unpacked bridge with phantab install --bridge-source unpacked, {restart}."
+            ));
+        }
+        if excluded {
             return EngineError(format!(
                 "Chrome profile {label} is left out of the profiles agents may use. The owner brings it back with phantab install --add-profile \"{folder}\", {restart}."
             ));
         }
-        let how = if self.setup.config.other.get("allProfiles") == Some(&Value::Bool(false)) {
+        let how = if manual {
             format!("phantab install --add-profile \"{folder}\"")
         } else {
             "phantab install (it picks up every profile but those left out)".to_owned()

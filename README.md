@@ -552,7 +552,10 @@ types it into the page. The agent never sees it, and it presses the site's own b
 login is named after the site and the day, so you can find it in your vault.
 
 ## Another Chrome profile
-Agents may use every Chrome profile you have, each only once you load the bridge in it. Install gives
+The Chrome Web Store bridge works only in your chosen profile. To use more profiles, remove the Store
+extension, run `phantab install --bridge-source unpacked` and restart the service once its pages are closed.
+
+With the unpacked bridge, agents may use each Chrome profile once you load its copy. Install gives
 each profile besides your usual one its own copy of the bridge in
 `<runtime>/extension-profiles/<folder>/extension`. In each profile you want agents in, load that copy
 once at chrome://extensions (Developer mode, Load unpacked); install prints the step for each profile
