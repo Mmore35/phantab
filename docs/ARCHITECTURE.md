@@ -113,8 +113,12 @@ whatever was not taken back, as after any dropped link. A call that arrives mean
 to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent sees nothing but a slower
 call.
 
-The extension and the service are one version (a test holds the manifest to the crate, and another holds
-`CODE_VERSION` in `background.ts` to the manifest). Chrome can keep running an older worker under newer
+The Store bridge has its own version in `onboarding/store-package.json`. The engine compares the
+worker's `code` with that pin and reports `staleBridge` and `storeUpdate` for a mismatch or missing code.
+Chrome handles Store updates.
+
+The unpacked extension and the service share a version. Tests hold the manifest to the crate and
+`CODE_VERSION` in `background.ts` to the manifest. Chrome can keep running an older worker under newer
 files, across its restarts too (Chrome 158 ran the worker of 0.6.2 under the files of 0.6.8), and
 getManifest() then names a newer version than the code. The hello names both (`version`, the
 manifest's, and `code`, from 0.6.8); a link whose code is not the service's version, or names none, puts

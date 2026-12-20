@@ -427,6 +427,49 @@ fn untrusted_hosts_near_miss_tokens_and_the_hello() {
 }
 
 #[test]
+fn store_status_compares_worker_code_with_the_pinned_package() {
+    let package: Value =
+        serde_json::from_str(include_str!("../../../onboarding/store-package.json")).unwrap();
+    let pinned = package["manifest"]["version"].as_str().unwrap();
+    let status_for = |code: &str| {
+        let rt = Runtime::new();
+        rt.write_config(&json!({
+            "profileDirectory": "Default", "userDataDir": rt.user_data_dir(), "storeBridge": true
+        }));
+        let svc = rt.serve();
+        let auth = format!("Bearer {}", svc.endpoint.token);
+        let (http, stream) = upgrade(svc.endpoint.port, &[("Authorization", &auth)], "/bridge-store");
+        assert_eq!(http, 101);
+        let mut stream = stream.unwrap();
+        let hello = json!({ "version": pinned, "code": code, "protocol": 1, "instance": "store" });
+        stream.write_all(&common::frame(&json!({ "hello": hello }))).unwrap();
+        assert_eq!(common::read_frame(&mut stream).unwrap()["welcome"], true);
+        // The profile has no installed files. Its independent check runs after the engine reads the code.
+        let status = || svc.rpc("status", &json!({}), "test")["result"].clone();
+        assert!(wait_until(Duration::from_secs(5), || status()["lastError"].is_string()));
+        let checked = status();
+        assert_eq!(checked["connected"], true);
+        assert_eq!(checked["profileVerified"], false);
+        checked
+    };
+
+    let current = status_for(pinned);
+    assert_eq!(current.get("staleBridge"), None, "{}", current["bridgeUpdate"]);
+    assert_eq!(current["bridgeUpdate"], json!({ "state": "current", "code": pinned }));
+
+    // A current manifest alone cannot vouch for the worker Chrome kept running.
+    let stale = status_for("0.6.10");
+    assert_eq!(stale["bridgeUpdate"]["state"], "storeUpdate");
+    assert_eq!(stale["bridgeUpdate"]["code"], "0.6.10");
+    assert_eq!(
+        stale["staleBridge"],
+        format!(
+            "Chrome runs phantab bridge code of 0.6.10; the pinned Chrome Web Store version is {pinned}. Check for updates to the Phantab extension in the Chrome Web Store."
+        )
+    );
+}
+
+#[test]
 fn status_rechecks_a_store_bridge_recorded_after_the_hello() {
     let rt = Runtime::new();
     let profile = rt.user_data_dir().join("Default");

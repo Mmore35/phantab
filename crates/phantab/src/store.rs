@@ -11,6 +11,12 @@ const ID: &str = include_str!("../../../extension/store-id.txt").trim_ascii();
 const PACKAGE: &str = include_str!("../../../onboarding/store-package.json");
 const PUBLIC: &str = include_str!("../../../onboarding/store-public.txt");
 
+/// The reviewed Store package ships independently of the desktop app.
+pub(crate) static PINNED_VERSION: std::sync::LazyLock<Option<String>> = std::sync::LazyLock::new(|| {
+    let package: Value = serde_json::from_str(PACKAGE).ok()?;
+    package["manifest"]["version"].as_str().map(str::to_owned)
+});
+
 pub(crate) fn id(store: bool) -> &'static str {
     if store { ID } else { crate::install::EXTENSION_ID }
 }

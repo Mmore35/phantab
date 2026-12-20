@@ -12,6 +12,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   bookmarks working without serving previews over HTTP.
 
 ### Fixed
+- Phantab no longer asks for a Chrome Web Store update when the bridge already runs the pinned Store version.
 - Phantab rechecks the Store bridge when Chrome records it after connecting, without a service restart.
 - Tests: the rejected widget test no longer takes screenshots during the reload, which could stall it on macOS.
 - Live view streams stay at about 30 pictures a second. After a still moment, a fast machine sent up to

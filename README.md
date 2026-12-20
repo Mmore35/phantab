@@ -232,15 +232,19 @@ argument is `mcp`:
 Run the installer once first (with a Claude Code config, an empty `{}` file will do), so the Chrome
 profile, the extension and the native messaging host are set up. `phantab doctor` says what is set up
 and what is not. Its status names the `version` the service runs; when that is not the client's own,
-`browser_status` adds `serviceStale`, which says how to restart the service. When Chrome runs bridge
-code of another version than the service, which Chrome can keep doing under updated files even across
-its restarts, status adds `staleBridge`: phantab reloads the bridge itself, in a hidden window, once
-no agent page is open in that Chrome profile. Chrome turns an unpacked extension off when it reloads
-with Developer mode off, so phantab reloads it only while Developer mode is on at chrome://extensions
-in that profile; `staleBridge` says when it is off, and turning it on once is all it takes. Status also
+`browser_status` adds `serviceStale`, which says how to restart the service. For the Chrome Web Store
+bridge, status compares the running code with the Store package pinned by phantab. A mismatch adds
+`staleBridge` and sets `bridgeUpdate.state` to `storeUpdate`.
+
+For an unpacked bridge, status adds `staleBridge` when the running code differs from the service
+version. Chrome can keep running old code under updated files even across restarts. Phantab reloads
+the bridge in a hidden window once no agent page is open in that Chrome profile. Chrome turns an
+unpacked extension off when it reloads with Developer mode off, so phantab reloads it only while
+Developer mode is on at chrome://extensions in that profile. `staleBridge` says when it is off. Status also
 gives each profile's `bridgeUpdate`: `{"state","code","reason"}`, with `state` one of `current`,
-`closed`, `connecting` (just after the service starts), `due`, `reloading`, `launchFailed`, `timedOut`, `stillOld`, `oldFiles`, `devModeOff` and
-`devModeUnknown`. A reload is done only when a new bridge worker connects running the service's code.
+`closed`, `connecting` (just after the service starts), `due`, `reloading`, `launchFailed`, `timedOut`,
+`stillOld`, `oldFiles`, `devModeOff`, `devModeUnknown` or `storeUpdate`. A reload is done only when a new
+bridge worker connects running the service's code.
 
 The 16 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
 `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`,
