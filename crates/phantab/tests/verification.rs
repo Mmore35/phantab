@@ -1359,6 +1359,43 @@ async fn a_reset_asks_nothing_and_cancels_nothing_the_owner_started() {
     lane.finish().await;
 }
 
+fn reset_frame_live(fixtures: &FixtureServer, frame: impl FnOnce() -> Value) -> bool {
+    // A screenshot across the reload can stall the fake bridge's ordered replies for this tab.
+    // Wait off the bridge until the new document requests its iframe (the fixtures are no-store).
+    if !fixtures.requests().iter().any(|r| r.path.starts_with("/captcha-frame/")) {
+        return false;
+    }
+    let f = frame();
+    f["result"]["checking"] == true && f["result"].get("resetting").is_none()
+}
+
+#[test]
+fn a_reset_poll_does_not_capture_the_document_being_replaced() {
+    let fixtures = FixtureServer::start().unwrap();
+    let get = |path| assert_eq!(common::request(fixtures.port(), "GET", path, &[], b"").unwrap().status, 200);
+    let widget = "/captcha-frame/www.google.com/recaptcha/api2/anchor?k=fixture&fixture=verify/box";
+    get(widget);
+    fixtures.clear_requests();
+    get("/verify/widget");
+    // A capture stranded by the reload holds up even the next frame in the fake bridge's reply queue.
+    let stalled = std::cell::Cell::new(false);
+    assert!(!reset_frame_live(&fixtures, || {
+        stalled.set(true);
+        json!({"error": "Page.captureScreenshot timed out."})
+    }));
+    get(widget);
+    assert!(
+        reset_frame_live(&fixtures, || {
+            if stalled.get() {
+                json!({"error": "Page.getLayoutMetrics timed out."})
+            } else {
+                json!({"result": {"checking": true}})
+            }
+        }),
+        "reset 1: live again"
+    );
+}
+
 /// The site replaces its widget with an error on the same page, without the owner touching it: Phantab
 /// reloads the page for a fresh check on the same link, 3 times, and the fourth ends the view `rejected`
 /// (SR-102). An error beside a widget still up is no rejection. Phantab sends the page no input.
@@ -1395,6 +1432,7 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
     let widget_up = async || lane.ext.eval(tab, "!!document.querySelector('iframe')").await == json!(true);
     let mut back_in = Vec::new();
     for n in 1..=3 {
+        lane.fixtures.clear_requests();
         let rejected = Instant::now();
         lane.ext.eval(tab, REJECT).await;
         assert!(
@@ -1406,11 +1444,11 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
         assert_eq!(Lane::token_of(&snap), token, "reset {n} keeps the link");
         assert!(
             lane.until(Duration::from_secs(8), async || {
-                let f = frame();
-                f["result"]["checking"] == true && f["result"].get("resetting").is_none() && widget_up().await
+                reset_frame_live(&lane.fixtures, frame) && widget_up().await
             })
             .await,
-            "reset {n}: live again"
+            "reset {n}: live again, requests since rejection: {:?}",
+            lane.fixtures.requests().into_iter().map(|r| r.path).collect::<Vec<_>>()
         );
         back_in.push(rejected.elapsed());
         let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
