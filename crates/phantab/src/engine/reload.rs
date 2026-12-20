@@ -276,7 +276,7 @@ impl Engine {
             (Reload::Reloading { .. }, _, _) | (_, true, Some(_)) => self.reload_plan(profile, reload),
             (Reload::Failed { failure, at, .. }, false, _) => Plan::Failed(failure.clone(), at.clone()),
             (_, true, None) => {
-                return json!({ "state": "current", "code": env!("CARGO_PKG_VERSION") });
+                return json!({ "state": "current", "code": code });
             }
             (Reload::Idle, false, _) if self.started.elapsed() < CONNECTING => {
                 let reason = "phantab started moments ago, and a bridge connects within seconds of a start.";

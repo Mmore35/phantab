@@ -181,10 +181,10 @@ names the installed build.
 
 | `state` | Meaning | Exit |
 |---|---|---|
-| `current` | The service and every connected bridge run the installed build. A profile with no Chrome open is checked when it next connects (`deferred`); one whose bridge has not connected in the 30 s after the service started is waited for first. | 0 |
+| `current` | The service and connected unpacked bridges run the installed build. A connected Chrome Web Store bridge runs the pinned Store version, which can differ from the service version. The check allows 30 s after the service starts for bridges to connect. A profile with no Chrome open is checked when it next connects (`deferred`). | 0 |
 | `notRunning` | No service runs. Its next start is the installed build, but nothing running proves it yet. | 0 |
 | `pending` | A reload the service makes by itself has not happened yet: an agent page is open in that profile, the reload is under way, or its Chrome closed first. Run it again later. | 0 |
-| `error` | A service of another build, or a bridge that will not run the installed build without someone: the reload page did not open, the bridge did not reload or came back on old code, Developer mode is off or cannot be read, or its files are of another version. `reason` names the profile and says what to do. | 1 |
+| `error` | The service runs another build or a bridge needs help to run its expected version. The Store worker may differ from the pinned package. For an unpacked bridge, the reload page did not open, the bridge did not reload or came back on old code, Developer mode is off or cannot be read, or its files are of another version. `reason` names the profile and says what to do. | 1 |
 
 - **What counts toward the three failures.** The release's checks and its install: a file that is not
   what GitHub, the `.sha256` or `SHA256SUMS.txt` say, a zip holding more than its folder, or an install

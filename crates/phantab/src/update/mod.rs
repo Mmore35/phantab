@@ -68,7 +68,7 @@ const USAGE: &str = "\
 Usage: phantab update            install the latest published release, handing pages over
        phantab update --min-age 48h [--retry-blocked]   highest stable upgrade old enough
        phantab update --health   check that every running piece (service, bridges, agent processes)
-                                 is the installed build
+                                 is current
 
 Needs the GitHub CLI (gh), signed in. Prints one JSON object; see docs/INSTALL-WINDOWS.md § Updating.
 ";
@@ -837,8 +837,8 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
 /// `phantab update --health`: prints one JSON object, `state` and `reason`, with every running piece
 /// under `pieces` (the service, each Chrome profile's bridge, each agent process: [`pieces`]) and each
 /// profile's `bridgeUpdate` under `bridges` as well, and says `reason` on stderr.
-/// - `current` (exit 0): the running service runs the installed build, and so does every bridge connected
-///   to it: a bridge it was reloading counts only once its new worker's handshake names this code. A
+/// - `current` (exit 0): the service runs the installed build and each connected bridge runs its expected
+///   version (the pinned package for the Store). A reload counts only after the new worker's handshake. A
 ///   profile with no Chrome open is checked when it next connects (`deferred` names it); one `connecting`
 ///   just after the service's start is asked about again until it connects or is closed.
 /// - `notRunning` (exit 0): no service runs. Its next start runs the installed build, as every start is
@@ -894,10 +894,12 @@ async fn healthy(
         let bridges = bridge_updates(&status);
         let (mut failed, mut waiting, mut gone, mut deferred) = (vec![], vec![], vec![], vec![]);
         let mut connecting = false;
+        let mut same_version = true;
         for (profile, update) in bridges.as_object().into_iter().flatten() {
             let said = bridge_said(&status, profile, update);
             match update.get("state").and_then(Value::as_str).unwrap_or("current") {
-                "current" => {}
+                // The Store bridge can be current on a different version from the service.
+                "current" => same_version &= update["code"] == installed,
                 "closed" if watched.contains(profile) => gone.push(said),
                 "closed" => deferred.push(profile.clone()),
                 // Its bridge may be on its way back after the service's start: asked again until it
@@ -927,7 +929,11 @@ async fn healthy(
                 );
                 return answer("pending", why, Some(&status));
             }
-            let said = format!("The browser service and every connected bridge run {installed}.");
+            let said = if same_version {
+                format!("The browser service and every connected bridge run {installed}.")
+            } else {
+                format!("The browser service runs {installed}. Every connected bridge is current.")
+            };
             if deferred.is_empty() {
                 return answer("current", said, Some(&status));
             }
@@ -1392,6 +1398,16 @@ mod tests {
         let current = json!({ "state": "current", "code": "0.7.0" });
         let fake = Fake { status: Some(with_bridge(&current)), ..Fake::running("") };
         assert_eq!(health_of(&fake)["bridges"], json!({ "P": current }));
+    }
+
+    #[test]
+    fn health_accepts_a_current_store_bridge_on_its_own_version() {
+        let current = json!({ "state": "current", "code": "0.6.11" });
+        let fake = Fake { status: Some(with_bridge(&current)), ..Fake::running("") };
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current");
+        assert_eq!(answer["bridges"]["P"], current);
+        assert_eq!(answer["reason"], "The browser service runs 0.7.0. Every connected bridge is current.");
     }
 
     /// A bridge being reloaded is waited for through the link's drop, which says nothing of its code, and

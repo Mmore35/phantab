@@ -110,23 +110,28 @@ impl Check {
     }
 }
 
-/// `staleBridge`'s first words: what Chrome runs, when the bridge code is not this service's version, or
+/// `staleBridge`'s first words: what Chrome runs, when the bridge code is not the expected version, or
 /// None when it is. Chrome can keep running an older worker under newer files, across its restarts too
 /// (Chrome 158 ran the worker of 0.6.2 under files of 0.6.5 and then 0.6.7, so passkeys were refused): the
 /// manifest's version is then newer than the code, and only the code's own (`code`, from bridge 0.6.8)
-/// tells. Status ends the line with what becomes of it ([`reload::Plan`]): phantab reloads the bridge.
-pub(crate) fn stale_bridge(manifest: Option<&str>, code: Option<&str>) -> Option<String> {
-    let ours = env!("CARGO_PKG_VERSION");
+/// tells. Status ends the line with what becomes of it ([`reload::Plan`]).
+fn stale_bridge(store: bool, manifest: Option<&str>, code: Option<&str>) -> Option<String> {
+    let (expected, source) = if store {
+        let Some(version) = crate::store::PINNED_VERSION.as_deref() else {
+            return Some("Phantab could not read the pinned Chrome Web Store version.".to_owned());
+        };
+        (version, "the pinned Chrome Web Store version is")
+    } else {
+        (env!("CARGO_PKG_VERSION"), "this phantab is")
+    };
     match (code, manifest) {
-        (Some(code), _) if code == ours => None,
-        (Some(code), _) => {
-            Some(format!("Chrome runs phantab bridge code of {code}; this phantab is {ours}."))
-        }
-        (None, Some(manifest)) if manifest == ours => Some(format!(
-            "Chrome runs phantab bridge code older than its manifest ({manifest}), too old to name its version; this phantab is {ours}."
+        (Some(code), _) if code == expected => None,
+        (Some(code), _) => Some(format!("Chrome runs phantab bridge code of {code}; {source} {expected}.")),
+        (None, Some(manifest)) if manifest == expected => Some(format!(
+            "Chrome runs phantab bridge code older than its manifest ({manifest}), too old to name its version; {source} {expected}."
         )),
         (None, manifest) => Some(format!(
-            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); this phantab is {ours}.",
+            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); {source} {expected}.",
             manifest.unwrap_or("no version")
         )),
     }
@@ -407,7 +412,8 @@ impl Engine {
     fn on_event(&self, event: BridgeEvent) {
         match event {
             BridgeEvent::Connect { profile, version, code, instance } => {
-                let stale = stale_bridge(version.as_deref(), code.as_deref());
+                let stale =
+                    stale_bridge(self.setup.config.store_bridge(), version.as_deref(), code.as_deref());
                 let (was, reloaded) = {
                     let mut st = self.st();
                     let check = Engine::check_mut(&mut st, &profile);
@@ -433,7 +439,7 @@ impl Engine {
                     _ => String::new(),
                 };
                 let version = version.as_deref().unwrap_or("of no stated version");
-                // The code's version only when it is not this service's (`staleBridge`).
+                // The code's version only when it differs from the expected one (`staleBridge`).
                 let code = match (&code, &stale) {
                     (_, None) => String::new(),
                     (Some(c), Some(_)) => format!(" (code {c})"),
