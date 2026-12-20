@@ -231,7 +231,12 @@ nvm's or Homebrew's newer node first for the run.
   50008369318, attempt 2) with 17 pictures in the one second it then sampled, the rest of the run at its
   usual pace; the cause is not known. Windows gives 32 to 34, and 23 once held to one core. It now takes the
   middle of five seconds, and a failure lists each second's pictures beside the page's own paints: few
-  paints is a slow runner, many with few pictures is the stream. Either is a real failure.
+  paints is a slow runner, many with few pictures is the stream. Either is a real failure. On a Mac
+  with real Chrome (2026-12-19) it failed the other way, 36 to 38 pictures a second against 35 at a
+  steady 60 paints, on main as on PR 145. The pacer subtracted a lag it measured only when a picture
+  came after its ack. The test's still start pushed that lag up, and it was never measured again once
+  the page moved. Acks are now timed from the previous ack (`ack_due`, `engine/cast.rs`), and a unit
+  test there models it, so any count past 35 is a real failure.
 - Lane 4's `a_handover_keeps_two_clients_hidden_pages_in_the_next_service` failed twice on the `ci` macOS
   runner (PR 120's run, attempts 3 and 4) at its fill before the handover, with "the page did not confirm in
   time, but it may still have landed": the answer the engine gives, as designed, when an input outlasts its

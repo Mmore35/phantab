@@ -11,6 +11,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   check links still work without pairing. An optional redirect keeps old private HTTP
   bookmarks working without serving previews over HTTP.
 
+### Fixed
+- Live view streams stay at about 30 pictures a second. After a still moment, a fast machine sent up to
+  38 a second.
+
 ## 0.6.18 (2026-12-17)
 
 ### Added

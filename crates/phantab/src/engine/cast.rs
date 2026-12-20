@@ -28,9 +28,11 @@ use crate::util::{lock, truthy};
 const QUALITY: u8 = 60;
 /// The longest side of a picture, in pixels. Chrome sends CSS pixels, so a phone-sized page comes whole.
 const MAX_SIDE: u32 = 1280;
-/// About 30 pictures a second: the acks are paced so that pictures come this far apart, and Chrome
-/// sends the next only after the ack.
+/// About 30 pictures a second: acks go out this far apart, and Chrome sends a picture only for an ack.
 pub(crate) const MIN_GAP: Duration = Duration::from_millis(33);
+/// A tile's acks go this far apart, about 6 pictures a second: a small tile must not pay for a full-rate
+/// cast.
+const TILE_GAP: Duration = Duration::from_millis(167);
 /// During a check, after this long with no new picture, one sharp still of the check: the screencast's
 /// pictures are CSS pixels, soft on a phone's screen once zoomed.
 const STILL_AFTER: Duration = Duration::from_millis(150);
@@ -116,31 +118,31 @@ impl Drop for View {
     }
 }
 
-/// Acks each picture the view side has, so that pictures come [`MIN_GAP`] apart. Chrome sends the next
-/// picture a while after the ack (`lag`, measured and smoothed), so the ack goes out that long before
-/// the gap ends: waiting the whole gap and then the lag would make it 20 a second, not 30.
+/// Acks each picture the view side has, so that pictures come [`MIN_GAP`] apart ([`TILE_GAP`] for a
+/// tile). Chrome keeps up to two pictures in flight and sends one more for each ack, so the rate is the
+/// acks' rate: each ack goes out a gap after the one before, or when its picture arrives if that is
+/// later ([`ack_due`]).
 async fn ack_pictures(bridge: Arc<Bridge>, profile: Profile, tab: TabId, mut frames: CastSink, tile: bool) {
+    let gap = if tile { TILE_GAP } else { MIN_GAP };
     let mut acked: Option<Instant> = None;
-    let mut lag = Duration::ZERO;
     while frames.changed().await.is_ok() {
         let Some((ack, at)) = frames.borrow_and_update().as_ref().map(|f| (f.ack, Instant::from_std(f.at)))
         else {
             continue;
         };
-        if let Some(t) = acked
-            && at > t
-        {
-            lag = (lag * 3 + (at - t).min(MIN_GAP)) / 4;
-        }
-        // Never two acks closer than the gap less the lag: a picture Chrome sent before the last ack is
-        // acked no sooner than one sent after it.
-        let from = acked.map_or(at, |t| at.max(t));
-        // Throttle Chrome at the source. A small tile must not pay for a full-rate cast.
-        let gap = if tile { Duration::from_millis(167) } else { MIN_GAP.saturating_sub(lag) };
-        tokio::time::sleep_until(from + gap).await;
+        tokio::time::sleep_until(ack_due(acked, gap, at)).await;
         acked = Some(Instant::now());
         let _ = bridge.op_in(&profile, "liveCastAck", json!({ "tabId": tab, "frame": ack })).await;
     }
+}
+
+/// When to ack a picture that arrived `at`: a gap after the last ack, never before the picture is here.
+/// The acks were once timed from the picture's arrival, less a lag measured only when a picture came
+/// after its ack. A still page left that lag near the whole gap, and once the page moved, a picture was
+/// always waiting at the ack, so it was never measured again: acks came too close, and a Mac painting
+/// at 60 a second got 36 to 38 pictures a second (`the_phone_view_streams_live_frames`, 2026-12-19).
+fn ack_due(acked: Option<Instant>, gap: Duration, at: Instant) -> Instant {
+    acked.map_or(at, |t| at.max(t + gap))
 }
 
 /// The stream's wire form of one picture: a 4-byte big-endian length and the JSON header, then a 4-byte
@@ -509,6 +511,68 @@ pub(crate) type Casts = Mutex<HashMap<(Profile, TabId), Weak<Cast>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pictures a second over seconds 2 to 5 of a model Chrome that paints every `paint` once a still
+    /// first second is over (a paint each 300 ms), holds up to `in_flight` pictures unacked (Chrome's own
+    /// limit is two) and delivers each `delay` after its paint, acked as [`ack_pictures`] does: the newest
+    /// picture, at [`ack_due`]. The pacer once ran fast after a still start (see [`ack_due`]).
+    fn paced(paint: Duration, in_flight: u32, delay: Duration, gap: Duration) -> Vec<usize> {
+        let tick = Duration::from_micros(100);
+        let start = Instant::now();
+        let (mut next_paint, mut unacked, mut arriving) = (Duration::ZERO, 0, Vec::new());
+        let (mut fresh, mut acked, mut due): (Option<Duration>, Option<Instant>, Option<Instant>) =
+            (None, None, None);
+        let mut per_second = [0; 6];
+        let mut t = Duration::ZERO;
+        while t < Duration::from_secs(6) {
+            if t >= next_paint {
+                next_paint += if t < Duration::from_secs(1) { Duration::from_millis(300) } else { paint };
+                if unacked < in_flight {
+                    unacked += 1;
+                    arriving.push(t + delay);
+                }
+            }
+            for at in arriving.extract_if(.., |a| *a <= t) {
+                per_second[usize::try_from(at.as_secs()).unwrap()] += 1;
+                fresh = Some(at);
+            }
+            if due.is_some_and(|d| start + t >= d) {
+                (due, acked, unacked) = (None, Some(start + t), unacked - 1);
+            }
+            if due.is_none()
+                && let Some(at) = fresh.take()
+            {
+                due = Some(ack_due(acked, gap, start + at));
+            }
+            t += tick;
+        }
+        per_second[2..].to_vec()
+    }
+
+    #[test]
+    fn pictures_come_about_30_a_second_however_soon_chrome_answers_an_ack() {
+        let ms = Duration::from_millis;
+        for (paint, in_flight, delay) in [
+            (Duration::from_micros(16_667), 2, ms(1)),
+            (Duration::from_micros(16_667), 2, ms(5)),
+            (Duration::from_micros(16_667), 2, ms(20)),
+            (Duration::from_micros(8_333), 2, ms(3)),
+            (Duration::from_micros(16_667), 1, ms(2)),
+            (Duration::from_micros(16_667), 1, ms(10)),
+        ] {
+            let seconds = paced(paint, in_flight, delay, MIN_GAP);
+            assert!(
+                seconds.iter().all(|n| (29..=31).contains(n)),
+                "{seconds:?} a second at a paint every {paint:?}, {in_flight} in flight, {delay:?} late"
+            );
+        }
+        // A page that paints fewer than 30 a second sends every one of them.
+        let seconds = paced(ms(40), 2, ms(5), MIN_GAP);
+        assert!(seconds.iter().all(|n| (24..=26).contains(n)), "{seconds:?}");
+        // A tile's cast is held to about 6 a second.
+        let seconds = paced(Duration::from_micros(16_667), 2, ms(5), TILE_GAP);
+        assert!(seconds.iter().all(|n| (5..=7).contains(n)), "{seconds:?}");
+    }
 
     #[test]
     fn a_chunk_is_two_length_prefixed_parts() {
