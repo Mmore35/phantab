@@ -786,6 +786,10 @@ dropped. `phantab.log` in the runtime folder (`%LOCALAPPDATA%\phantab` on Window
 and down with its reason, each new extension worker, and each call that ran out of time. It holds no
 page address or content, and it is cut to the last 256 KB or so, with one older file `phantab.log.1`.
 
+**Which calls are slow?** `timing.log` in the same folder has one line for each call: when it ended, which
+tool it was, how many milliseconds it took and whether it failed, nothing else. It stays on your computer
+and is cut the same way.
+
 **Does it work with Edge, Brave or Firefox?** It is built and tested for Google Chrome 125 or later.
 Other browsers are not supported.
 

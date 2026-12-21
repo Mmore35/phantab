@@ -8,6 +8,10 @@
 //! showed: only what the link and the calls' timing say, and of a call's error only the timeout it
 //! reports ([`timeout_said`]). At [`MAX_BYTES`] the file becomes
 //! `phantab.log.1`, replacing the one before, so the two never pass twice that.
+//!
+//! `timing.log` beside it has one line for every call, `<ISO time> <method> <ms> ms <ok|failed>`, so what
+//! a change did to phantab's speed is read off real use, not guessed. It is a file of its own so that many
+//! calls never push the events out. It holds nothing else: no page, no client, no argument, no error.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,25 +22,32 @@ use crate::util::{iso_now, lock};
 
 /// The log's file name in the runtime folder.
 pub const FILE: &str = "phantab.log";
-/// The size at which the log is moved aside and a new one started.
+/// The file name of the calls' times, in the same folder.
+pub const TIMING_FILE: &str = "timing.log";
+/// The size at which either log is moved aside and a new one started.
 pub const MAX_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug)]
 pub struct EventLog {
+    events: Lines,
+    timing: Lines,
+}
+
+/// One of the two files.
+#[derive(Debug)]
+struct Lines {
     path: PathBuf,
     /// One writer at a time, so a rotation never splits a line.
     writing: Mutex<()>,
 }
 
-impl EventLog {
-    /// The log in the runtime folder `dir`.
-    #[must_use]
-    pub fn in_dir(dir: &Path) -> Self {
-        Self { path: dir.join(FILE), writing: Mutex::new(()) }
+impl Lines {
+    fn at(path: PathBuf) -> Self {
+        Self { path, writing: Mutex::new(()) }
     }
 
     /// Appends `what` as one line. A log that cannot be written is skipped: it never fails a call.
-    pub fn note(&self, what: &str) {
+    fn add(&self, what: &str) {
         let _one = lock(&self.writing);
         if std::fs::metadata(&self.path).is_ok_and(|m| m.len() >= MAX_BYTES) {
             let _ = std::fs::rename(&self.path, self.path.with_extension("log.1"));
@@ -47,10 +58,23 @@ impl EventLog {
         let line = what.replace(['\r', '\n'], " ");
         let _ = writeln!(file, "{} {line}", iso_now());
     }
+}
 
-    /// Notes a call that ran out of time: one that took `limit` or longer (the client gave up on it at
+impl EventLog {
+    /// The log in the runtime folder `dir`.
+    #[must_use]
+    pub fn in_dir(dir: &Path) -> Self {
+        Self { events: Lines::at(dir.join(FILE)), timing: Lines::at(dir.join(TIMING_FILE)) }
+    }
+
+    /// Appends `what` to the event log as one line.
+    pub fn note(&self, what: &str) {
+        self.events.add(what);
+    }
+
+    /// Notes how long a call took, in `timing.log`, and in the event log one that ran out of time: one that took `limit` or longer (the client gave up on it at
     /// that point, so its answer reached no one), or one whose error is a timeout. A call that ended in
-    /// time with any other answer is not noted.
+    /// time with any other answer is not an event.
     pub fn call_ended<T>(
         &self,
         method: &str,
@@ -58,6 +82,11 @@ impl EventLog {
         out: &Result<T, impl std::fmt::Display>,
         limit: Duration,
     ) {
+        self.timing.add(&format!(
+            "{method} {} ms {}",
+            took.as_millis(),
+            if out.is_ok() { "ok" } else { "failed" }
+        ));
         let said = out.as_ref().err().and_then(|e| timeout_said(&e.to_string()));
         if took >= limit {
             let ended = match (out, &said) {
@@ -115,7 +144,11 @@ mod tests {
     use super::*;
 
     fn lines(dir: &Path) -> Vec<String> {
-        std::fs::read_to_string(dir.join(FILE))
+        lines_of(dir, FILE)
+    }
+
+    fn lines_of(dir: &Path, file: &str) -> Vec<String> {
+        std::fs::read_to_string(dir.join(file))
             .unwrap_or_default()
             .lines()
             .map(|l| l.split_once(' ').unwrap().1.to_owned())
@@ -168,6 +201,19 @@ mod tests {
                 "call snapshot failed on a timeout after 75 s: Page.enable timed out.",
             ]
         );
+    }
+
+    /// Every call's time is kept, and of the call nothing but its method and whether it failed.
+    #[test]
+    fn every_call_s_time_is_noted_and_nothing_a_page_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = EventLog::in_dir(dir.path());
+        let limit = Duration::from_secs(90);
+        log.call_ended("snapshot", Duration::from_millis(412), &Ok::<_, String>(()), limit);
+        let said = Err::<(), _>("#pay: covered by <div> at https://shop.example/order/4471".to_owned());
+        log.call_ended("act", Duration::from_millis(10_150), &said, limit);
+        assert_eq!(lines_of(dir.path(), TIMING_FILE), ["snapshot 412 ms ok", "act 10150 ms failed"]);
+        assert!(!dir.path().join(FILE).exists());
     }
 
     #[test]
