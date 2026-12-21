@@ -3,6 +3,14 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Added
+- With quiet debugging on, agent pages stay fast while other programs keep the computer busy: Phantab
+  also starts Chrome with `--disable-renderer-backgrounding`, so hidden pages no longer run at the lowest
+  priority. Your own background tabs are no longer held back either. It counts from Chrome's next start,
+  or `phantab chrome restart-quiet`.
+
 ## 0.6.19 (2026-12-21)
 
 ### Added

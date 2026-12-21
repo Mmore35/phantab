@@ -1614,18 +1614,20 @@ they apply; these are its own.
 - **SR-48** The binary that the service, MCP server and native host run from sits in a folder that
   only the owner (and SYSTEM/administrators) can write, checked like SR-10 at install and at service
   start. The native host manifest `path` is that binary, absolute. *L1.*
-- **SR-49** Quiet debugging adds or removes only `--silent-debugger-extension-api`, and only where
+- **SR-49** Quiet debugging adds or removes only `--silent-debugger-extension-api` and
+  `--disable-renderer-backgrounding` (hidden pages keep normal priority; it grants nothing and opens
+  nothing), and only where
   the configured Chrome starts: HKCU Run values whose command starts with the quoted configured Chrome
   path, and on Windows this user's own `.lnk` shortcuts that target that path (on, only those on the
   configured user-data dir); on macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without
   that label. phantab never changes another account's Chrome: all users' shortcuts (the `ProgramData`
   Start menu, the Public Desktop) are only reported, as are `OneDrive` Desktop shortcuts, whose change
-  would sync to the owner's other PCs. Uninstall takes the flag off before any other write and forgets
+  would sync to the owner's other PCs. Uninstall takes the flags off before any other write and forgets
   the answer only once that succeeded.
   It is on only by the owner's answer at an install terminal (the question states the trade-off: every
-  debugger extension then attaches silently) or explicit `install --quiet-debugging on`; an install
+  debugger extension then attaches silently, and the owner's background tabs keep normal priority) or explicit `install --quiet-debugging on`; an install
   with neither changes nothing. `off`, and uninstall, take it away again. Restarting Chrome to pick the
-  flag up is the owner's: `phantab chrome restart-quiet` runs only at a terminal on a typed y (no
+  flags up is the owner's: `phantab chrome restart-quiet` runs only at a terminal on a typed y (no
   `--yes`, no MCP tool, no automatic restart), refuses while agent pages are open, and quits only the
   browser process on the configured user-data dir, by pid (the Restart Manager's shutdown on Windows,
   `SIGTERM` on macOS, after reading the pid's arguments again), never by image name and never forced.
@@ -2254,7 +2256,7 @@ These remain after every requirement holds. The README must say them in plain wo
 - **R11 Windows crash reporting.** If an administrator turned on WER LocalDumps, a crash dump of the
   service, or of `phantab bitwarden connect`, can hold a token or a credential (the master password
   during `connect`).
-- **R12 Machine load.** A busy machine stalls hidden pages and can turn calls into timeouts. Timeouts say an action may have landed; they cannot say whether it did.
+- **R12 Machine load.** A busy machine stalls hidden pages and can turn calls into timeouts, far less so in a Chrome started with quiet debugging's flags (SR-49). Timeouts say an action may have landed; they cannot say whether it did.
 - **R13 The isolated-headless Chrome's debugging port. Fixed 2026-11-05.** phantab's launch until then started that Chrome with `--remote-debugging-port=0`. That port
   has no authentication, so any local process, another user's included, that found it could drive the
   page and read what was typed into it during a live-view takeover (security review, 2026-11-04). Now

@@ -4,8 +4,18 @@ use std::fmt::Write as _;
 
 use crate::{Result, TOKEN_PREFIX, WindowError, WindowSpec};
 
-/// The flag Chrome reads only from the command line that starts its browser process.
+/// Hides Chrome's debugging bar. Chrome reads it only from the command line that starts its browser process.
 pub const QUIET_FLAG: &str = "--silent-debugger-extension-api";
+
+/// Keeps the renderers of hidden windows at normal priority; Chrome reads it where it reads [`QUIET_FLAG`].
+/// Without it Chrome runs a hidden window's renderer at idle priority, so while other programs keep the
+/// cores busy an agent page waits seconds for each answer. It covers every page of that Chrome: the owner's
+/// own background tabs keep normal priority too.
+pub const PRIORITY_FLAG: &str = "--disable-renderer-backgrounding";
+
+/// What quiet debugging puts on whatever starts the owner's Chrome. The rewrites below write the two side by
+/// side in this order and take [`PRIORITY_FLAG`] away only there, so one the owner added elsewhere stays.
+pub const START_FLAGS: [&str; 2] = [QUIET_FLAG, PRIORITY_FLAG];
 
 /// A window rect in physical pixels, as `GetWindowRect` gives it to a per-monitor-v2 aware thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,22 +47,24 @@ pub fn check_token(token: &str) -> Result<()> {
 }
 
 /// The Run-entry rewrite: for a value that starts with `"<chrome_path>"` (case-insensitive, quotes
-/// included), the value with [`QUIET_FLAG`] right after the path (`on`) or with every ` <flag>` removed
+/// included), the value with [`START_FLAGS`] right after the path (`on`) or with every copy of them removed
 /// (`!on`). `None` for a value that does not start the browser. Idempotent; the rest of the value is kept.
 pub fn rewrite_run_value(value: &str, chrome_path: &str, on: bool) -> Option<String> {
     let start = format!("\"{chrome_path}\"");
     let split = prefix_len_ignore_case(value, &start)?;
     let (head, rest) = value.split_at(split);
-    let rest = rest.replace(&format!(" {QUIET_FLAG}"), "");
-    Some(if on { format!("{head} {QUIET_FLAG}{rest}") } else { format!("{head}{rest}") })
+    let flags = format!(" {QUIET_FLAG} {PRIORITY_FLAG}");
+    let rest = rest.replace(&flags, "").replace(&format!(" {QUIET_FLAG}"), "");
+    Some(if on { format!("{head}{flags}{rest}") } else { format!("{head}{rest}") })
 }
 
-/// `running` in [`crate::QuietState`], from the command lines of the chrome.exe processes at the configured
-/// path: those without `--type=` are the browser process. `None` when no browser process runs.
-pub fn running_state<'a>(command_lines: impl IntoIterator<Item = &'a str>) -> Option<bool> {
+/// Whether the running browser has `flag` (`running` and `running_priority` in [`crate::QuietState`]), from
+/// the command lines of the chrome.exe processes at the configured path: those without `--type=` are the
+/// browser process. `None` when no browser process runs.
+pub fn running_state<'a>(command_lines: impl IntoIterator<Item = &'a str>, flag: &str) -> Option<bool> {
     let mut browsers = command_lines.into_iter().filter(|line| !line.contains("--type=")).peekable();
     browsers.peek()?;
-    Some(browsers.any(|line| line.contains(QUIET_FLAG)))
+    Some(browsers.any(|line| line.contains(flag)))
 }
 
 /// macOS: from `ps -axww -o args=` output (one process's argv per line), the lines of processes started
@@ -68,16 +80,18 @@ pub fn browser_args_lines<'a>(ps_output: &'a str, chrome_path: &str) -> Vec<&'a 
         .collect()
 }
 
-/// A shortcut's arguments with [`QUIET_FLAG`] first (`on`), or with every whole-word copy of it taken out
-/// (`!on`), and nothing else changed: off after on gives back the original exactly. Idempotent; a flag
-/// already there stays where it is. A copy inside quotes is part of another argument and is left alone.
+/// A shortcut's arguments with [`START_FLAGS`] first (`on`), or with every whole-word copy of them taken out
+/// (`!on`), and nothing else changed: off after on gives back the original exactly. Idempotent; flags
+/// already there stay where they are, and a [`QUIET_FLAG`] alone (an older phantab's) gets
+/// [`PRIORITY_FLAG`] right after it. A copy inside quotes is part of another argument and is left alone.
 pub fn rewrite_shortcut_args(args: &str, on: bool) -> String {
     let found = flag_spans(args);
     if on {
-        return match (found.is_empty(), args.is_empty()) {
-            (false, _) => args.to_owned(),
-            (true, true) => QUIET_FLAG.to_owned(),
-            (true, false) => format!("{QUIET_FLAG} {args}"),
+        return match found.first() {
+            Some(_) if found.iter().any(|&(start, end)| end - start > QUIET_FLAG.len()) => args.to_owned(),
+            Some(&(_, end)) => format!("{} {PRIORITY_FLAG}{}", &args[..end], &args[end..]),
+            None if args.is_empty() => START_FLAGS.join(" "),
+            None => format!("{} {args}", START_FLAGS.join(" ")),
         };
     }
     let mut out = String::with_capacity(args.len());
@@ -98,7 +112,8 @@ pub fn rewrite_shortcut_args(args: &str, on: bool) -> String {
     out
 }
 
-/// The byte spans of [`QUIET_FLAG`] as a whole argument of `args`, outside quotes.
+/// The byte spans of [`QUIET_FLAG`] as a whole argument of `args`, outside quotes, each with the
+/// [`PRIORITY_FLAG`] one space after it when there is one.
 fn flag_spans(args: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut quoted = false;
@@ -111,7 +126,11 @@ fn flag_spans(args: &str) -> Vec<(usize, usize)> {
             if let Some(start) = word_start.take()
                 && &args[start..i] == QUIET_FLAG
             {
-                spans.push((start, i));
+                let pair = args[i..]
+                    .strip_prefix(' ')
+                    .and_then(|rest| rest.strip_prefix(PRIORITY_FLAG))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+                spans.push((start, if pair { i + 1 + PRIORITY_FLAG.len() } else { i }));
             }
         } else if word_start.is_none() {
             word_start = Some(i);
@@ -262,13 +281,13 @@ pub fn app_bundle(chrome_path: &str) -> Option<&str> {
 /// `~/Library/LaunchAgents`.
 pub const LAUNCH_AGENT_LABEL: &str = "dev.phantab.chrome";
 
-/// macOS: the `LaunchAgent` that starts Chrome with [`QUIET_FLAG`] at login (docs/MAC.md Q4):
-/// `/usr/bin/open -a <bundle> --args <flag> [--user-data-dir=<dir>]`, run once at load. `open --args`
+/// macOS: the `LaunchAgent` that starts Chrome with [`START_FLAGS`] at login (docs/MAC.md Q4):
+/// `/usr/bin/open -a <bundle> --args <flags> [--user-data-dir=<dir>]`, run once at load. `open --args`
 /// reaches Chrome only when it is not yet running, so it never restarts one.
 pub fn launch_agent_plist(bundle: &str, user_data_dir: Option<&str>) -> String {
     let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let mut args = vec!["/usr/bin/open".to_owned(), "-a".to_owned(), bundle.to_owned(), "--args".to_owned()];
-    args.push(QUIET_FLAG.to_owned());
+    args.extend(START_FLAGS.map(str::to_owned));
     if let Some(dir) = user_data_dir {
         args.push(format!("--user-data-dir={dir}"));
     }
@@ -400,7 +419,12 @@ mod tests {
     fn run_value_gets_the_flag_after_the_path() {
         let value = format!("\"{CHROME}\" --profile-directory=Default --no-startup-window");
         let on = rewrite_run_value(&value, CHROME, true).unwrap();
-        assert_eq!(on, format!("\"{CHROME}\" {QUIET_FLAG} --profile-directory=Default --no-startup-window"));
+        assert_eq!(
+            on,
+            format!(
+                "\"{CHROME}\" {QUIET_FLAG} {PRIORITY_FLAG} --profile-directory=Default --no-startup-window"
+            )
+        );
         assert_eq!(rewrite_run_value(&on, CHROME, true).unwrap(), on, "on is idempotent");
         let off = rewrite_run_value(&on, CHROME, false).unwrap();
         assert_eq!(off, value);
@@ -410,7 +434,10 @@ mod tests {
     #[test]
     fn run_value_with_nothing_after_the_path() {
         let value = format!("\"{CHROME}\"");
-        assert_eq!(rewrite_run_value(&value, CHROME, true).unwrap(), format!("\"{CHROME}\" {QUIET_FLAG}"));
+        assert_eq!(
+            rewrite_run_value(&value, CHROME, true).unwrap(),
+            format!("\"{CHROME}\" {QUIET_FLAG} {PRIORITY_FLAG}")
+        );
         assert_eq!(rewrite_run_value(&value, CHROME, false).unwrap(), value);
     }
 
@@ -418,7 +445,7 @@ mod tests {
     fn run_value_path_match_ignores_case_and_keeps_the_original_spelling() {
         let value = format!("\"{}\" --x", CHROME.to_uppercase());
         let on = rewrite_run_value(&value, CHROME, true).unwrap();
-        assert_eq!(on, format!("\"{}\" {QUIET_FLAG} --x", CHROME.to_uppercase()));
+        assert_eq!(on, format!("\"{}\" {QUIET_FLAG} {PRIORITY_FLAG} --x", CHROME.to_uppercase()));
     }
 
     #[test]
@@ -426,9 +453,24 @@ mod tests {
         let value = format!("\"{CHROME}\" {QUIET_FLAG} --x {QUIET_FLAG}");
         assert_eq!(
             rewrite_run_value(&value, CHROME, true).unwrap(),
-            format!("\"{CHROME}\" {QUIET_FLAG} --x")
+            format!("\"{CHROME}\" {QUIET_FLAG} {PRIORITY_FLAG} --x")
         );
         assert_eq!(rewrite_run_value(&value, CHROME, false).unwrap(), format!("\"{CHROME}\" --x"));
+    }
+
+    /// The owner's own copy of the priority flag, which phantab did not write, survives on and off.
+    #[test]
+    fn the_owners_own_priority_flag_is_kept() {
+        let value = format!("\"{CHROME}\" --x {PRIORITY_FLAG}");
+        let on = rewrite_run_value(&value, CHROME, true).unwrap();
+        assert_eq!(rewrite_run_value(&on, CHROME, true).unwrap(), on);
+        assert_eq!(rewrite_run_value(&on, CHROME, false).unwrap(), value);
+        for args in [format!("--x {PRIORITY_FLAG}"), format!("{PRIORITY_FLAG} --x"), PRIORITY_FLAG.to_owned()]
+        {
+            let on = rewrite_shortcut_args(&args, true);
+            assert_eq!(rewrite_shortcut_args(&on, true), on, "{args}");
+            assert_eq!(rewrite_shortcut_args(&on, false), args);
+        }
     }
 
     #[test]
@@ -443,13 +485,13 @@ mod tests {
 
     #[test]
     fn running_state_reads_only_the_browser_process() {
-        assert_eq!(running_state([]), None);
-        assert_eq!(running_state(["chrome.exe --type=renderer --silent-debugger-extension-api"]), None);
-        assert_eq!(
-            running_state(["chrome.exe --type=gpu-process", "chrome.exe --no-startup-window"]),
-            Some(false)
-        );
-        assert_eq!(running_state(["chrome.exe", "chrome.exe --silent-debugger-extension-api"]), Some(true));
+        let quiet = |lines: &[&'static str]| running_state(lines.iter().copied(), QUIET_FLAG);
+        assert_eq!(quiet(&[]), None);
+        assert_eq!(quiet(&["chrome.exe --type=renderer --silent-debugger-extension-api"]), None);
+        assert_eq!(quiet(&["chrome.exe --type=gpu-process", "chrome.exe --no-startup-window"]), Some(false));
+        let old = ["chrome.exe", "chrome.exe --silent-debugger-extension-api"];
+        assert_eq!(quiet(&old), Some(true));
+        assert_eq!(running_state(old, PRIORITY_FLAG), Some(false), "each flag is read on its own");
     }
 
     #[test]
@@ -463,8 +505,8 @@ mod tests {
         let lines = browser_args_lines(&ps, chrome);
         let flagged = format!("{chrome} --silent-debugger-extension-api");
         assert_eq!(lines, vec![flagged.as_str(), chrome]);
-        assert_eq!(running_state(lines), Some(true));
-        assert_eq!(running_state(browser_args_lines("/sbin/launchd\n", chrome)), None);
+        assert_eq!(running_state(lines, QUIET_FLAG), Some(true));
+        assert_eq!(running_state(browser_args_lines("/sbin/launchd\n", chrome), QUIET_FLAG), None);
     }
 
     #[test]
@@ -487,20 +529,29 @@ mod tests {
             "https://example.com/?q=--silent-debugger-extension-api",
         ] {
             let on = rewrite_shortcut_args(original, true);
-            assert!(on.starts_with(QUIET_FLAG), "{on:?}");
+            assert!(on.starts_with(&START_FLAGS.join(" ")), "{on:?}");
             assert_eq!(rewrite_shortcut_args(&on, true), on, "on is idempotent: {original:?}");
             assert_eq!(rewrite_shortcut_args(&on, false), original, "off undoes on: {original:?}");
             assert_eq!(rewrite_shortcut_args(original, false), original, "off is idempotent");
         }
-        assert_eq!(rewrite_shortcut_args("", true), QUIET_FLAG);
-        assert_eq!(rewrite_shortcut_args("--x", true), format!("{QUIET_FLAG} --x"));
+        assert_eq!(rewrite_shortcut_args("", true), START_FLAGS.join(" "));
+        assert_eq!(rewrite_shortcut_args("--x", true), format!("{QUIET_FLAG} {PRIORITY_FLAG} --x"));
     }
 
     #[test]
     fn shortcut_args_off_takes_every_whole_word_copy_only() {
         let args = format!("--a {QUIET_FLAG} --b {QUIET_FLAG}");
         assert_eq!(rewrite_shortcut_args(&args, false), "--a --b");
-        assert_eq!(rewrite_shortcut_args(&args, true), args, "a flag already there stays where it is");
+        assert_eq!(
+            rewrite_shortcut_args(&args, true),
+            format!("--a {QUIET_FLAG} {PRIORITY_FLAG} --b {QUIET_FLAG}"),
+            "an older phantab's flag stays where it is and gets the second one"
+        );
+        let both = format!("--a {QUIET_FLAG} --b {QUIET_FLAG} {PRIORITY_FLAG}");
+        assert_eq!(rewrite_shortcut_args(&both, true), both, "flags already there stay where they are");
+        assert_eq!(rewrite_shortcut_args(&both, false), "--a --b");
+        let other = format!("{QUIET_FLAG} {PRIORITY_FLAG}-x");
+        assert_eq!(rewrite_shortcut_args(&other, false), format!("{PRIORITY_FLAG}-x"));
         let longer = format!("{QUIET_FLAG}x --y");
         assert_eq!(rewrite_shortcut_args(&longer, false), longer, "another switch that starts the same");
         let quoted = format!("\"{QUIET_FLAG}\" \"a {QUIET_FLAG} b\"");
@@ -600,7 +651,7 @@ mod tests {
             plist.contains(
                 "<string>/usr/bin/open</string>\n\t\t<string>-a</string>\n\t\t<string>/Applications/Google \
                  Chrome.app</string>\n\t\t<string>--args</string>\n\t\t<string>--silent-debugger-extension-api\
-                 </string>\n\t</array>"
+                 </string>\n\t\t<string>--disable-renderer-backgrounding</string>\n\t</array>"
             ),
             "{plist}"
         );

@@ -301,7 +301,9 @@ fn quiet_debugging_round_trip_on_a_scratch_key() {
     let other = r#""C:\Other\app.exe" --keep"#;
     world.keys.set_run("Browser", &browser);
     world.keys.set_run("Other", other);
-    let flagged = format!(r#""{chrome}" --silent-debugger-extension-api --no-startup-window /prefetch:5"#);
+    let flagged = format!(
+        r#""{chrome}" --silent-debugger-extension-api --disable-renderer-backgrounding --no-startup-window /prefetch:5"#
+    );
     std::fs::create_dir_all(&world.runtime).unwrap();
     std::fs::write(world.runtime.join("config.json"), json!({ "chromeExecutable": chrome }).to_string())
         .unwrap();
@@ -336,7 +338,7 @@ fn quiet_debugging_round_trip_on_scratch_shortcuts() {
     let dir = world.root.join("shortcuts");
     std::fs::create_dir_all(&dir).unwrap();
     let plain = format!(r#"--user-data-dir="{}" --profile-directory=Default"#, world.browser.display());
-    let flagged = format!("--silent-debugger-extension-api {plain}");
+    let flagged = format!("--silent-debugger-extension-api --disable-renderer-backgrounding {plain}");
     let (ours, other) = (dir.join("Chrome.lnk"), dir.join("Other.lnk"));
     lnk::make(&ours, &world.chrome, &plain);
     lnk::make(&other, &world.exe, "--silent-debugger-extension-api");
@@ -349,12 +351,12 @@ fn quiet_debugging_round_trip_on_scratch_shortcuts() {
     };
 
     let on = world.run(&with(&["--quiet-debugging", "on"])).unwrap();
-    assert!(on.contains("1 shortcut start Chrome with the flag (1 changed now)"), "{on}");
+    assert!(on.contains("1 shortcut start Chrome with the flags (1 changed now)"), "{on}");
     assert_eq!(lnk::arguments(&ours), flagged);
     let again = world.run(&with(&["--quiet-debugging", "on"])).unwrap();
     assert!(again.contains("(0 changed now)"), "{again}");
     let off = world.run(&with(&["--quiet-debugging", "off"])).unwrap();
-    assert!(off.contains("phantab took the flag off 1 shortcut."), "{off}");
+    assert!(off.contains("phantab took the flags off 1 shortcut."), "{off}");
     assert_eq!(lnk::arguments(&ours), plain);
     assert_eq!(lnk::arguments(&other), "--silent-debugger-extension-api", "another program's shortcut");
 
@@ -366,7 +368,7 @@ fn quiet_debugging_round_trip_on_scratch_shortcuts() {
     assert!(format!("{:#}", failed.unwrap_err()).contains("nothing was uninstalled"));
     assert!(world.runtime.join("quiet-debugging.on").exists(), "the answer stays for the next uninstall");
     let gone = world.run_as(&argv, true).unwrap();
-    assert!(gone.contains("phantab took the flag off 1 shortcut."), "{gone}");
+    assert!(gone.contains("phantab took the flags off 1 shortcut."), "{gone}");
     assert_eq!(lnk::arguments(&ours), plain);
     assert_eq!(world.answer(), (false, false));
 }
@@ -468,7 +470,9 @@ fn a_no_is_kept_and_without_a_terminal_nothing_is_asked() {
 fn uninstall_turns_quiet_debugging_off() {
     let world = Fixture::new("uninstall-quiet").with_runtime("1");
     let chrome = world.chrome.display().to_string();
-    let flagged = format!(r#""{chrome}" --silent-debugger-extension-api --no-startup-window"#);
+    let flagged = format!(
+        r#""{chrome}" --silent-debugger-extension-api --disable-renderer-backgrounding --no-startup-window"#
+    );
     world.keys.set_run("Browser", &flagged);
     world.run(&world.argv(&[])).unwrap();
     world.run(&world.argv(&["--uninstall"])).unwrap();

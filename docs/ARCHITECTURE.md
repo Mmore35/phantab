@@ -245,8 +245,8 @@ transport.
   context, detached frame, inspected target navigated) instead of matching message text. Display
   strings keep puppeteer's wording where the engine shows them: "… timed out", "Navigation timeout of
   30000 ms exceeded". The engine follows a command's "… timed out." with why it most often happens (a
-  hidden window's renderer runs at idle priority) and what to do. An attach's set-up commands and each
-  document's `Page.createIsolatedWorld` get `attach_timeout` (25 s on relay pages), not the 15 s
+  hidden window's renderer runs at idle priority unless quiet debugging's second flag is on) and what to
+  do. An attach's set-up commands and each document's `Page.createIsolatedWorld` get `attach_timeout` (25 s on relay pages), not the 15 s
   `protocol_timeout`, because that renderer answers them itself.
 - `Browser::launch(LaunchOptions{executable, headless, user_data_dir, args})` uses
   `--remote-debugging-pipe`, so no port is open (THREAT-MODEL R13). On Windows Chrome inherits two pipe
@@ -286,20 +286,25 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
     unwatched is hidden first. A release waits for a keeper hide of that window under way. The thread
     ends when none is kept. The engine hides the window whatever its keep answers; a hand-back that fails
     with its window hidden marks it hidden, and `show` shows such a window again.
-  - `quiet` adds or removes `--silent-debugger-extension-api`, and only that, on the HKCU Run values
+  - `quiet` adds or removes `--silent-debugger-extension-api` and `--disable-renderer-backgrounding`
+    (`START_FLAGS`), and only those, on the HKCU Run values
     and this user's own `.lnk` shortcuts (the user Start menu, Quick Launch with its `User Pinned`
     folders, the user's Desktop) that start the configured Chrome; on, it changes only those on the
     configured user-data dir. All users' shortcuts (the `ProgramData` Start menu, the Public Desktop) and
     those on a `OneDrive` Desktop are read but never written: `sharedShortcuts` and `syncedShortcuts` list
     the ones not in the asked mode. A shortcut it cannot write is reported (`unwritable`), and tried
     again at each bridge connect while quiet is on. It then reads the running browser's command line:
-    `running` is whether the browser on that user-data dir has the flag.
+    `running` is whether the browser on that user-data dir has the first flag, `runningPriority` the
+    second. The second keeps the renderers of hidden windows at normal priority: Chrome otherwise runs
+    them at idle priority, and each navigation can start a new one, so setting a process's priority once
+    does not last. With 2 cores kept busy (2026-12, a throwaway Chrome), a page's median answer took
+    7,338 ms at idle priority and 7 ms with the flag; with nothing else running, 4 to 6 ms either way.
   - `quit_browser` is the Restart Manager's shutdown of that one browser process, registered by pid and
     start time: Chrome is asked to end as at a system restart, saves its session and exits itself.
     Nothing is forced. It returns the pid and the arguments the browser was running with. The shutdown
     and the wait for the exit share one deadline (`QUIT_WAIT`).
 - **macOS** (`mac.rs`, compiled everywhere, so its logic is tested on any OS): `quiet` writes or
-  removes the `dev.phantab.chrome` LaunchAgent (`RunAtLoad`, `open -a <Chrome> --args <flag>`), never a
+  removes the `dev.phantab.chrome` LaunchAgent (`RunAtLoad`, `open -a <Chrome> --args <flags>`), never a
   plist without that label, and reads the running browser's arguments with `ps`. `quit_browser` is a
   `SIGTERM` to that one pid, then a wait for it to exit (`docs/MAC.md` Q4).
 - **Noop**: for headless test lanes.
@@ -309,14 +314,14 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
   asks at a terminal (default yes) unless `--quiet-debugging on|off` gives it; with neither, nothing
   changes and install says how to turn it on.
 - While on, the engine applies `quiet` again at every bridge connect, so a new Chrome shortcut or an
-  updated Run entry gets the flag, and keeps the answer for `status` (`quietDebugging`, with a plain
-  `note` while the running Chrome lacks the flag).
+  updated Run entry gets the flags, and keeps the answer for `status` (`quietDebugging`, with a plain
+  `note` while the running Chrome lacks either flag).
 - `restart_quiet` (CLI `phantab chrome restart-quiet`, at a terminal on a typed y only; no MCP tool
   reaches it) needs quiet on, `chromeExecutable`, and no agent pages. When the browser on the configured
-  user-data dir runs without the flag, it calls `quit_browser`, starts that Chrome again with the
+  user-data dir runs without either flag, it calls `quit_browser`, starts that Chrome again with the
   switches it was running with (`--proxy-server` and the like are kept; positional URLs and the sign-in
   entry's `--no-startup-window` are not), `--user-data-dir` when none was named and it is not Chrome's
-  default, the flag and `--restore-last-session`, and waits for a new bridge link (not the one from
+  default, both flags and `--restore-last-session`, and waits for a new bridge link (not the one from
   before the quit). The quit, the start and the wait fit one budget inside the CLI's 90 s call timeout.
 
 ## What a site can tell
