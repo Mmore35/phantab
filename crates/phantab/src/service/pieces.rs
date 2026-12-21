@@ -35,7 +35,26 @@ struct Heard {
     client: Value,
     front: Value,
     switch: Value,
+    switch_since: Instant,
     seen: Instant,
+}
+
+impl Heard {
+    /// A back can keep asking a front that never starts the switch (for example, without an
+    /// initialize exchange). No front deadline then fires. Count only consecutive heartbeats,
+    /// allowing the full warm-up, idle wait, carry and adopt, plus a beat for the result.
+    fn listed_switch(&self) -> Value {
+        use crate::mcp_front::{CARRY_WITHIN, IDLE_WITHIN, WARM_UP_WITHIN};
+
+        let within = WARM_UP_WITHIN + IDLE_WITHIN + 2 * CARRY_WITHIN + crate::mcp::HEARTBEAT_EVERY;
+        if self.switch["failed"] == false
+            && self.switch["to"] == crate::paths::build_version()
+            && self.seen.saturating_duration_since(self.switch_since) > within
+        {
+            return json!({ "to": self.switch["to"], "failed": true, "reason": "timeout" });
+        }
+        self.switch.clone()
+    }
 }
 
 /// The MCP processes heard within [`MCP_GONE_AFTER`], by client id and pid (0 when it sent none).
@@ -120,14 +139,24 @@ impl McpProcesses {
         {
             self.by.remove(&oldest);
         }
-        let heard = Heard {
+        let mut heard = Heard {
             version: version_of(args),
             started,
             client: client_of(args),
             front: front_of(args),
             switch: switch_of(args),
+            switch_since: now,
             seen: now,
         };
+        if let Some(last) = self.by.get(&key)
+            && now.saturating_duration_since(last.seen) <= MCP_GONE_AFTER
+            && last.started == heard.started
+            && last.version == heard.version
+            && last.front == heard.front
+            && last.switch == heard.switch
+        {
+            heard.switch_since = last.switch_since;
+        }
         self.by.insert(key, heard);
     }
 
@@ -173,7 +202,7 @@ impl McpProcesses {
                         "lastSeenMs": ms,
                         "client": h.client,
                         "front": h.front,
-                        "switch": h.switch,
+                        "switch": h.listed_switch(),
                     })
                 })
                 .collect(),
@@ -272,6 +301,43 @@ mod tests {
         assert_eq!(listed[0]["front"], json!({ "protocol": 1, "version": "0.6.17" }));
         assert_eq!(listed[0]["switch"], json!({ "to": "0.6.18", "failed": true, "reason": "tool-missing" }));
         assert!(!listed.to_string().contains("secret"), "{listed}");
+    }
+
+    #[test]
+    fn a_new_switch_does_not_inherit_a_timeout() {
+        let mut beat = json!({
+            "version": "0.6.17", "pid": 9, "started": 5,
+            "front": { "protocol": 1, "version": "0.6.17" },
+            "switch": { "to": crate::paths::build_version(), "failed": false, "reason": null },
+        });
+        let mut m = McpProcesses::default();
+        let mut now = Instant::now();
+        let stall = |m: &mut McpProcesses, now: &mut Instant, beat: &Value| {
+            for _ in 0..=20 {
+                m.heard("session:a", beat, *now);
+                *now += crate::mcp::HEARTBEAT_EVERY;
+            }
+            assert_eq!(m.listed(*now)[0]["switch"]["reason"], "timeout");
+        };
+        stall(&mut m, &mut now, &beat);
+        let mut failed = beat.clone();
+        failed["switch"]["failed"] = json!(true);
+        failed["switch"]["reason"] = json!("init");
+        m.heard("session:a", &failed, now);
+        assert_eq!(m.listed(now)[0]["switch"], failed["switch"]);
+        now += crate::mcp::HEARTBEAT_EVERY;
+        m.heard("session:a", &beat, now);
+        assert_eq!(m.listed(now)[0]["switch"], beat["switch"], "retry");
+
+        stall(&mut m, &mut now, &beat);
+        beat["started"] = json!(6);
+        m.heard("session:a", &beat, now);
+        assert_eq!(m.listed(now)[0]["switch"], beat["switch"], "reused pid");
+
+        stall(&mut m, &mut now, &beat);
+        now += MCP_GONE_AFTER;
+        m.heard("session:a", &beat, now);
+        assert_eq!(m.listed(now)[0]["switch"], beat["switch"], "gap between beats");
     }
 
     /// An odd or oversize client name, a front with no readable protocol, and a switch reason that is

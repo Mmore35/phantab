@@ -8,6 +8,8 @@
 
 mod http;
 mod pieces;
+#[cfg(test)]
+pub(crate) use pieces::McpProcesses;
 pub(crate) use pieces::SWITCH_REASONS;
 
 use std::collections::HashMap;

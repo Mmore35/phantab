@@ -168,9 +168,10 @@ hands its pages over to it, so no agent loses its page. It needs the GitHub CLI 
 installs a bundle only after checking GitHub's digest, the `.sha256` and the release workflow's build
 attestation. It prints one line of JSON (`current`, `updated`, `pending`, `skipped` or `error`), so you
 can run it by hand or from any scheduler: `docs/INSTALL-WINDOWS.md` § 5. An install from before
-`phantab update` existed is updated by hand once. An agent chat opened under 0.6.17 or later moves to
-each new build by itself within about a minute, its pages kept; one opened earlier keeps working on its
-old build until its agent restarts once.
+`phantab update` existed is updated by hand once. An agent chat opened under 0.6.17 or later usually
+moves to each new build within about a minute and keeps its pages. If the switch fails or stalls,
+`phantab update --health` tells you which agent to restart. A chat opened earlier keeps working on
+its old build until its agent restarts once.
 
 ## Install from source
 ```

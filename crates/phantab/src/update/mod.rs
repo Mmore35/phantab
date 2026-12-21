@@ -1366,6 +1366,48 @@ mod tests {
         );
     }
 
+    /// An old back can keep asking a compatible front to switch without ever hearing that it failed.
+    #[test]
+    fn health_stops_promising_a_switch_that_never_finishes() {
+        let installed = paths::build_version();
+        let beat = json!({
+            "version": "0.6.17", "pid": 9, "started": 5, "client": null,
+            "front": { "protocol": paths::FRONT_PROTOCOL, "version": "0.6.17" },
+            "switch": { "to": installed, "failed": false, "reason": null },
+        });
+        let mut processes = crate::service::McpProcesses::default();
+        let mut now = std::time::Instant::now();
+        let health = |rows: Value| {
+            let status = json!({
+                "version": installed, "profile": "P", "mcp": rows,
+                "bridgeUpdate": { "state": "current", "code": installed },
+            });
+            let fake = Fake { status: Some(status), ..Fake::running("") };
+            let ms = Duration::from_millis;
+            block(healthy(&fake, installed, ms(20), ms(200), ms(1)))
+        };
+        // Even a very old chat gets the full wait for an idle moment.
+        for i in 0..=60 {
+            processes.heard("session:a", &beat, now);
+            if i == 10 {
+                assert_eq!(health(processes.listed(now))["pieces"]["mcp"][0]["moves"], "switching");
+            }
+            now += crate::mcp::HEARTBEAT_EVERY;
+        }
+        let rows = processes.listed(now);
+        let answer = health(rows.clone());
+        assert_eq!(answer["pieces"]["mcp"][0]["moves"], "restart", "{answer}");
+        assert_eq!(answer["state"], "current");
+        assert_eq!(
+            answer["reason"],
+            format!(
+                "The browser service and every connected bridge run {installed}. 1 agent connection runs \
+                 0.6.17, not the installed {installed}. Needs its client restarted once: an agent (pid 9)."
+            )
+        );
+        assert_eq!(rows[0]["switch"], json!({ "to": installed, "failed": true, "reason": "timeout" }));
+    }
+
     /// Just after the service's start, the answer waits until every agent process has checked in.
     #[test]
     fn health_waits_for_every_agent_process_to_check_in_after_a_start() {
