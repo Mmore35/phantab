@@ -148,13 +148,13 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "wait",
-            "Wait for a CSS selector or visible text in the assigned page without stealing focus, for up to seconds (default 15, at most 60); or, with only seconds (up to 60), just pause. With verification true, wait instead for the page's verification check to reach the owner or end (up to seconds, at most 60): its verification.state says how, and its next says what to do; while the owner has it, verification.wake is a command to start in the background before you end your turn, which exits once the check ends. Leave pageId out for the page your last call named.",
+            "Wait for a CSS selector or visible text in the assigned page without stealing focus, for up to seconds (default 15, at most 60); or, with only seconds (up to 60), just pause. To act and then see what came of it, end browser_act's steps with a wait instead: one call. A wait whose time runs out also returns the page as it is. With verification true, wait instead for the page's verification check to reach the owner or end (up to seconds, at most 60): its verification.state says how, and its next says what to do; while the owner has it, verification.wake is a command to start in the background before you end your turn, which exits once the check ends. Leave pageId out for the page your last call named.",
             json!({ "pageId": s(), "selector": s(), "text": s(), "seconds": { "type": "number" }, "verification": { "type": "boolean" } }),
             &[],
         ),
         (
             "act",
-            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label] (a <select>, or a searchable combobox's own text field: the label is typed and the one option of the list that field names with exactly that name is clicked, or nothing is chosen; it never presses Enter), [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url]. A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out; find shows only what holds it, as browser_snapshot's find does), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click (a combobox option a select clicks too), a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
+            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label] (a <select>, or a searchable combobox's own text field: the label is typed and the one option of the list that field names with exactly that name is clicked, or nothing is chosen; it never presses Enter), [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"], [\"navigate\", url], [\"wait\"] (until the page stops changing, at most 10 s; the result says settled false if it had not) or [\"wait\", text, seconds] (until that text shows, at most 15 s unless seconds, up to 60, says otherwise; surer when you know what the page will say). A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out; find shows only what holds it, as browser_snapshot's find does), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click (a combobox option a select clicks too), a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
             act,
             &[],
         ),
@@ -1331,7 +1331,40 @@ fn refused_cut(selector: &str, error: &str) -> bool {
 }
 
 /// What `act`'s `steps` must be, said when they are not.
-const STEPS_FORM: &str = "steps must be a list of actions, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key or combination such as Control+A], [\"type\", text], [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector], [\"hover_xy\", x, y], [\"drag\", selector, to selector], [\"drag_xy\", x, y, toX, toY], [\"upload\", selector, path, more paths], [\"dialog\", \"accept\" or \"dismiss\", prompt text], [\"back\"], [\"forward\"], [\"reload\"] or [\"navigate\", url].";
+const STEPS_FORM: &str = "steps must be a list of actions, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label], [\"press\", key or combination such as Control+A], [\"type\", text], [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector], [\"hover_xy\", x, y], [\"drag\", selector, to selector], [\"drag_xy\", x, y, toX, toY], [\"upload\", selector, path, more paths], [\"dialog\", \"accept\" or \"dismiss\", prompt text], [\"back\"], [\"forward\"], [\"reload\"], [\"navigate\", url], [\"wait\"] or [\"wait\", text, seconds].";
+
+/// How long `["wait"]` gives the page to stop changing, in seconds.
+const SETTLE_SECONDS: u64 = 10;
+
+/// A wait step as the service's `wait` takes it, from the items after `"wait"`: none until the page stops
+/// changing, a text until it shows, and with it the seconds that may take. None when they are anything
+/// else, such as a pause (`["wait", 2500]`), which is what this step is there to replace.
+fn wait_step(parts: &[Value]) -> Option<serde_json::Map<String, Value>> {
+    let mut step = serde_json::Map::new();
+    step.insert("action".into(), json!("wait"));
+    let (text, seconds) = match parts {
+        [] => {
+            step.insert("settled".into(), json!(true));
+            step.insert("seconds".into(), json!(SETTLE_SECONDS));
+            return Some(step);
+        }
+        [Value::String(text)] => (text, None),
+        [Value::String(text), seconds] => (text, Some(seconds)),
+        _ => return None,
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    step.insert("text".into(), json!(text));
+    if let Some(seconds) = seconds {
+        let n = seconds.as_f64().or_else(|| seconds.as_str()?.trim().parse().ok())?;
+        if !(n > 0.0 && n <= 60.0) {
+            return None;
+        }
+        step.insert("seconds".into(), json!(n));
+    }
+    Some(step)
+}
 
 /// Item `n` of `act`'s `steps` as the action fields it stands for: `["fill", "#qty", "2"]` is
 /// `{"action": "fill", "selector": "#qty", "text": "2"}`. In climb
@@ -1362,9 +1395,11 @@ fn act_step(item: &Value, n: usize) -> Result<serde_json::Map<String, Value>, St
         "back" | "forward" | "reload" => &[],
         // Agents wrote a pause as a step, as Playwright scripts do, and retried with the whole list of forms.
         "wait" => {
-            return Err(format!(
-                "steps item {n}: there is no wait step. Call browser_wait (a selector, text or seconds) between two browser_act calls."
-            ));
+            return wait_step(&parts[1..]).ok_or_else(|| {
+                format!(
+                    "steps item {n}: a wait step is [\"wait\"] (until the page stops changing) or [\"wait\", text, seconds] (until that text shows, seconds at most 60). For a selector or a fixed pause call browser_wait."
+                )
+            });
         }
         _ => return Err(bad()),
     };
@@ -1743,7 +1778,7 @@ impl Server {
         }
         let total = steps.len();
         let mut lines = Vec::with_capacity(total);
-        for (i, step) in steps.into_iter().enumerate() {
+        for (i, mut step) in steps.into_iter().enumerate() {
             let what = [step.get("action"), step.get("selector")]
                 .into_iter()
                 .flatten()
@@ -1757,7 +1792,16 @@ impl Server {
             // A followed click is its own method, which a service from before it refuses before any
             // mouse action: as `act`, that service would drop `follow` and click whatever is at x, y.
             let following = step.contains_key("follow");
-            let method = if following { "follow_click" } else { "act" };
+            let method = if following {
+                "follow_click"
+            } else if step.get("action").and_then(Value::as_str) == Some("wait") {
+                // The service's own wait, which reads only: the owner's word is for a step that acts.
+                step.remove("action");
+                step.remove("ownerConfirmed");
+                "wait"
+            } else {
+                "act"
+            };
             let e = match rpc(method, Value::Object(step), &self.client, true).await {
                 Ok(value) => {
                     lines.push(self.answer("act", value, page.clone(), false));
@@ -1973,6 +2017,23 @@ impl Server {
         Ok(page)
     }
 
+    /// What a failed `wait` or `screenshot` says. A wait whose time ran out on a page that answers also shows
+    /// the page: the agent's next call was always a look at it. Any other failure (a page closed or not the
+    /// agent's) has nothing to show.
+    async fn wait_failed(
+        &self,
+        method: &str,
+        e: &str,
+        selector: Option<&str>,
+        page: Option<String>,
+    ) -> String {
+        let said = with_selector_hint(e.to_owned(), &selector.into_iter().collect::<Vec<_>>(), e);
+        if method == "wait" && e.contains("(the page answered ") {
+            return self.and_snapshot(said, page, false, "the failure", None).await;
+        }
+        said
+    }
+
     async fn call(&self, name: &str, arguments: Option<serde_json::Map<String, Value>>) -> CallToolResult {
         let method = match checked(&self.tools, name, arguments.as_ref()) {
             Ok(method) => method,
@@ -2071,12 +2132,8 @@ impl Server {
             }
             // browser_wait and browser_screenshot take a selector too; no other tool's failure gets the hint.
             Err(e) if matches!(method, "wait" | "screenshot") => {
-                let e = e.to_string();
-                failed(
-                    name,
-                    &with_selector_hint(e.clone(), &selector.as_deref().into_iter().collect::<Vec<_>>(), &e),
-                    opened_first,
-                )
+                let said = self.wait_failed(method, &e.to_string(), selector.as_deref(), page).await;
+                failed(name, &said, opened_first)
             }
             Err(e) => failed(name, &e.to_string(), opened_first),
         }
@@ -2815,12 +2872,38 @@ mod tests {
         assert!(!plan(json!({ "action": "click", "selector": "#a" })).2);
     }
 
+    /// A wait step is the service's wait: until the page stops changing, or until a text shows.
+    #[test]
+    fn a_wait_step_waits_for_the_page_to_settle_or_for_a_text() {
+        let step = |v: Value| act_step(&v, 1).map(Value::Object);
+        assert_eq!(
+            step(json!(["wait"])).unwrap(),
+            json!({ "action": "wait", "settled": true, "seconds": 10 })
+        );
+        assert_eq!(step(json!(["wait", "Saved"])).unwrap(), json!({ "action": "wait", "text": "Saved" }));
+        for seconds in [json!(30), json!("30")] {
+            assert_eq!(
+                step(json!(["wait", "Saved", seconds])).unwrap(),
+                json!({ "action": "wait", "text": "Saved", "seconds": 30.0 })
+            );
+        }
+        for bad in [
+            json!(["wait", ""]),
+            json!(["wait", "Saved", 0]),
+            json!(["wait", "Saved", 61]),
+            json!(["wait", "Saved", "soon"]),
+            json!(["wait", "Saved", 5, 5]),
+        ] {
+            assert!(step(bad.clone()).unwrap_err().contains("a wait step is [\"wait\"]"), "{bad}");
+        }
+    }
+
     /// A pause written as a step, and a scroll with two numbers, say what to do instead of listing every form.
     #[test]
     fn a_wait_step_or_two_number_scroll_says_what_to_do() {
         assert_eq!(
             act_step(&json!(["wait", 2500]), 2).unwrap_err(),
-            "steps item 2: there is no wait step. Call browser_wait (a selector, text or seconds) between two browser_act calls."
+            "steps item 2: a wait step is [\"wait\"] (until the page stops changing) or [\"wait\", text, seconds] (until that text shows, seconds at most 60). For a selector or a fixed pause call browser_wait."
         );
         assert_eq!(
             act_step(&json!(["scroll", 0, 400]), 1).unwrap_err(),

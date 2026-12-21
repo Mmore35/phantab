@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use super::handoff_wake::website_origin;
-use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page, take_bound};
+use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page, settle, take_bound};
 use super::record::{Fields, Rec};
 use super::recover::Failed;
 use super::{Engine, PAGE_TEXT_LIMIT, cut};
@@ -771,7 +771,9 @@ impl Engine {
         Ok(Value::Object(out))
     }
 
-    /// `wait(owner, {pageId, selector, text, seconds})`.
+    /// `wait(owner, {pageId, selector, text, seconds})`. With `settled`, which only `browser_act`'s wait step
+    /// sends, it waits until the page stops changing ([`settle`]); one still changing after `seconds`
+    /// answers `settled: false`, not an error, since the steps after it can go on.
     pub(crate) async fn wait(&self, owner: &str, args: &Value) -> EngineResult {
         let id = Self::page_id(args);
         let r = self.get(&id, owner, false)?;
@@ -786,6 +788,20 @@ impl Engine {
         let selector = arg(args, "selector").filter(|v| truthy(v)).cloned();
         let text = arg(args, "text").filter(|v| truthy(v)).cloned();
         let seconds = arg(args, "seconds").and_then(Value::as_f64).filter(|s| *s > 0.0);
+        if arg(args, "settled").is_some_and(truthy) {
+            let within = wait_within(seconds);
+            let settled =
+                self.cdp(&r, None, |page, signal| async move { settle(&page, within, &signal).await }).await;
+            let settled = match settled {
+                Ok(settled) => settled,
+                Err(e) => return Err(self.explain(&r, e).await),
+            };
+            let mut out = Self::describe_reporting(&r);
+            if !settled {
+                out.insert("settled".into(), Value::Bool(false));
+            }
+            return Ok(Value::Object(self.looked(&r, out).await));
+        }
         if selector.is_none() && text.is_none() {
             let Some(seconds) = seconds else {
                 return Err(EngineError(

@@ -192,7 +192,10 @@ Every byte a tool returns costs the agent tokens, so the MCP surface is built to
   above it, and `…` marks each run left out. A line past 1,000 characters is cut around the match. A
   find is not kept as the last snapshot, so the next diff is against what the agent last saw whole.
 - `browser_act` takes `then` (more actions, in order) and `snapshot` (the page after them), so a run of
-  steps and its check is one call. `browser_open` takes `snapshot` (the new page, read at once).
+  steps and its check is one call. A wait among its `steps` is the service's own `wait`: `["wait"]` until
+  the page stops changing (`page_js/settled.js`, `engine::read::settle`), or `["wait", text, seconds]`.
+  It is not a write, so it takes no turn on the page. A wait whose time runs out returns the page's
+  snapshot with the failure. `browser_open` takes `snapshot` (the new page, read at once).
 - Results show page ids by their first 8 characters and leave out page fields unchanged since the last
   result for that page.
 - `browser_wait` and `browser_show` take `verification` (README § When a site asks if you're human);

@@ -10,6 +10,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   also starts Chrome with `--disable-renderer-backgrounding`, so hidden pages no longer run at the lowest
   priority. Your own background tabs are no longer held back either. It counts from Chrome's next start,
   or `phantab chrome restart-quiet`.
+- `browser_act` can wait among its steps: `["wait"]` until the page stops changing, or
+  `["wait", text, seconds]` until a text shows. Acting, waiting and reading the page is one call. A wait
+  whose time runs out now also returns the page as it is.
 
 ### Fixed
 - Chats of clients on MCP 2026-07-28, such as current Claude Code, follow each install by themselves

@@ -1183,6 +1183,29 @@ async fn a_click_waits_for_what_a_request_in_flight_brings_and_gives_up_early_on
     lane.finish().await;
 }
 
+/// `browser_act`'s wait step: it ends once the page has stopped changing, waits past the quiet time while
+/// the page says it is busy, and answers `settled: false` for one that never stops.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_for_the_page_to_settle_ends_when_it_stops_changing_or_says_it_did_not() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_with(&chrome, "parity").await;
+    let page = lane.open("a", "/engine/busy").await;
+    let settle = |seconds: u64| json!({ "pageId": page, "settled": true, "seconds": seconds });
+    for (button, after) in [("#rows", "all 8 rows"), ("#still", "saved")] {
+        lane.act("a", &page, json!({ "action": "click", "selector": button })).await.unwrap();
+        let waited = lane.ok("wait", settle(30), "a").await;
+        assert!(waited.get("settled").is_none(), "{button}: {waited}");
+        assert!(text(&lane.snap("a", &page).await).contains(after), "{button}");
+    }
+    lane.act("a", &page, json!({ "action": "click", "selector": "#forever" })).await.unwrap();
+    let t = Instant::now();
+    let waited = lane.ok("wait", settle(3), "a").await;
+    assert_eq!(waited["settled"], json!(false), "{waited}");
+    assert!(t.elapsed() >= Duration::from_secs(3), "{:?}", t.elapsed());
+    lane.finish().await;
+}
+
 /// A page past the snapshot's limits says where the rest starts (`more`), and reading on from there
 /// gives every control and all the text once. A page within them has no `more`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
