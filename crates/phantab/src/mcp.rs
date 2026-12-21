@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rmcp::model::{
@@ -52,7 +52,7 @@ fn heartbeat_args(started: u64, client: &Value, front: &Value, switch: &Value) -
     })
 }
 
-/// The client app's `{name, version}` from its MCP `initialize` (`clientInfo`), for `phantab update
+/// The client app's `{name, version}` (its MCP `clientInfo`), for `phantab update
 /// --health` to name a chat by. The service checks both and lists what fails as null; one longer than
 /// a heartbeat should carry is not sent at all.
 fn client_app(info: Option<&Implementation>) -> Value {
@@ -316,6 +316,8 @@ struct Server {
     seen: Arc<Mutex<Seen>>,
     /// Set when this process is a front's back (`phantab mcp --back`).
     back: Option<Arc<Back>>,
+    /// The client app ([`client_app`]), once the client has named it.
+    app: Arc<OnceLock<Value>>,
 }
 
 /// How long after a switch to a build failed this back asks for it again.
@@ -1575,6 +1577,15 @@ fn own_page_links(answer: &mut serde_json::Map<String, Value>, url: &str) {
 }
 
 impl Server {
+    /// Takes the client app's name from one of its requests, for the heartbeat.
+    fn met(&self, context: &RequestContext<RoleServer>) {
+        if self.app.get().is_none()
+            && let Some(info) = context.client_info()
+        {
+            let _ = self.app.set(client_app(Some(&info)));
+        }
+    }
+
     fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -2082,16 +2093,18 @@ impl ServerHandler for Server {
     fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, McpError>> + Send + '_ {
+        self.met(&context);
         std::future::ready(Ok(ListToolsResult::with_all_items(self.tools.as_ref().clone())))
     }
 
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        self.met(&context);
         if let Some(back) = &self.back {
             back.state().called = true;
         }
@@ -2143,10 +2156,11 @@ async fn beat(
     peer: &Peer<RoleServer>,
     back: Option<&Back>,
     started: u64,
-    app: &Value,
+    app: &OnceLock<Value>,
     client: &str,
     start: bool,
 ) {
+    let app = app.get().unwrap_or(&Value::Null);
     let (front, switch) = back.map_or((Value::Null, Value::Null), |b| (b.front.clone(), b.switch_arg()));
     let reply = rpc("heartbeat", heartbeat_args(started, app, &front, &switch), client, start).await;
     let Some(back) = back else { return };
@@ -2214,7 +2228,9 @@ pub async fn run(args: &[String]) -> i32 {
         tools: Arc::new(tools),
         seen: Arc::default(),
         back: back.clone(),
+        app: Arc::default(),
     };
+    let app = Arc::clone(&server.app);
     let running = match server.serve(rmcp::transport::io::stdio()).await {
         Ok(r) => r,
         Err(e) => {
@@ -2225,9 +2241,12 @@ pub async fn run(args: &[String]) -> i32 {
     let heartbeat_client = client.clone();
     // This process's build, pid, start and client app ride every heartbeat, so the service lists which
     // build each agent process runs and `phantab update --health` can name one that predates the install
-    // (SR-98). `serve` returns once the client's `initialize` is in, so its `clientInfo` is known here.
+    // (SR-98). The app is known here from an `initialize`; a client on protocol 2026-07-28, which has none,
+    // names itself in each request ([`Server::met`]).
     let peer = running.peer().clone();
-    let app = client_app(peer.peer_info().as_deref().map(|p| &p.client_info));
+    if let Some(info) = peer.peer_info() {
+        let _ = app.set(client_app(Some(&info.client_info)));
+    }
     let started = crate::util::unix_ms();
     tokio::spawn(async move {
         let back = back.as_deref();
@@ -2342,6 +2361,7 @@ mod tests {
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
             back: None,
+            app: Arc::default(),
         };
         {
             let mut seen = server.seen();
@@ -2470,6 +2490,7 @@ mod tests {
             tools: Arc::new(tools_with(true).unwrap()),
             seen: Arc::default(),
             back: None,
+            app: Arc::default(),
         };
         let args = json!({ "pageId": "p", "function": "() => 1", "frame": "f2" }).as_object().cloned();
         let r = server.call("browser_evaluate", args).await;
@@ -2490,6 +2511,7 @@ mod tests {
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
             back: None,
+            app: Arc::default(),
         };
         let args = json!({ "pageId": "p", "evil": 1 }).as_object().cloned();
         let r = server.call("browser_snapshot", args).await;
@@ -2517,6 +2539,7 @@ mod tests {
             tools: Arc::new(listed),
             seen: Arc::default(),
             back: None,
+            app: Arc::default(),
         };
         let mut args = serde_json::Map::new();
         args.insert("aaa".into(), json!("x"));
@@ -2695,6 +2718,7 @@ mod tests {
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
             back: None,
+            app: Arc::default(),
         };
         let refused = |args: Value| {
             let server = server.clone();
@@ -3023,6 +3047,7 @@ mod tests {
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
             back: None,
+            app: Arc::default(),
         };
         assert_eq!(
             server.show(Some("p".into()), last.clone(), false),
@@ -3077,6 +3102,7 @@ mod tests {
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
             back: None,
+            app: Arc::default(),
         };
         let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
         let nav: Vec<&str> = nav.iter().map(String::as_str).collect();
@@ -3415,6 +3441,7 @@ mod tests {
             tools: Arc::new(tools().unwrap()),
             seen: Arc::default(),
             back: None,
+            app: Arc::default(),
         };
         let last = page(&["1,1 a \"A\"", "1,2 a \"B\""], "One\nTwo");
         let scrolled = page(&["1,0 a \"A\"", "1,1 a \"B\""], "One\nTwo");

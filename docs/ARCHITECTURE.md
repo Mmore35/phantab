@@ -71,8 +71,12 @@ proper), passing each JSON-RPC line through after reading its envelope (and a cl
 refuse one the back would not answer by its id). Each heartbeat the back compares its build
 (`paths::build_version`) with the install record's: when they differ and the service already runs the
 installed one, it sends `notifications/phantab/switch`. The front starts a new back from the same path,
-replays the client's `initialize` and `initialized`, and checks that the new back speaks the same
-protocol, has the same server name, is the build asked for and lists every tool the old one did. At the
+opens it as the client opened its chat, and checks that the new back speaks the same protocol, has the
+same server name, is the build asked for and lists every tool the old one did. A client of an older
+protocol opens with `initialize` and `initialized`, which the front replays. One of protocol 2026-07-28
+has no handshake: each request says in its `_meta` which protocol, app and capabilities it has, so the
+front asks `server/discover` and puts the client's `_meta` on each of its own calls. The front also
+answers such a client's `subscriptions/listen` itself, since that stream outlives every back. At the
 first instant with no call in flight, within 5 minutes, it holds the client's lines, moves the chat's
 short page ids across (`phantab/carry`, then `phantab/adopt`), retires the old back, sends
 `notifications/tools/list_changed` when the tools differ, and lets the held lines go. A step that fails
@@ -143,7 +147,7 @@ new worker on old code, or none within 60 s are each a failure of their own, and
 `bridgeUpdate` per profile, which `phantab update --health` reads. For `CONNECTING` (30 s) after the
 service starts, a profile with no link is `connecting`, not `closed`: a bridge connects within seconds
 of a start, and health run just after a handover must wait for it. Each MCP process sends its build,
-pid, start, client app (MCP `initialize`'s `clientInfo`), front and last switch (`front`, `switch`; null
+pid, start, client app (MCP's `clientInfo`), front and last switch (`front`, `switch`; null
 until a process has a front, `FRONT_PROTOCOL` in `paths.rs`) with its 30 s heartbeat, and the reply names
 the service's build (a service before 0.6.17 answers `{ok}` alone). Status lists those heard in the
 last 75 s under `mcp`, never by client id, and `mcpSettling` while the service is younger than a

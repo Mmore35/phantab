@@ -100,6 +100,9 @@ struct Chat {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: mpsc::Receiver<String>,
+    /// What each request carries as `_meta` on protocol 2026-07-28, which has no `initialize`; null on
+    /// an older one.
+    meta: Value,
 }
 
 impl Chat {
@@ -117,7 +120,7 @@ impl Chat {
                 }
             }
         });
-        Self { child, stdin, lines }
+        Self { child, stdin, lines, meta: Value::Null }
     }
 
     fn send(&mut self, message: &Value) {
@@ -146,11 +149,30 @@ impl Chat {
         init["result"].clone()
     }
 
+    /// Opens the chat as a client on protocol 2026-07-28 does: a `server/discover`, then requests that
+    /// each name the protocol and the client.
+    fn discover(&mut self) -> Value {
+        self.meta = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "fixture", "version": "1" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        let found = self.request(1, "server/discover", json!({}));
+        assert!(found["result"]["supportedVersions"].as_array().unwrap().contains(&json!("2026-07-28")));
+        found["result"].clone()
+    }
+
+    fn request(&mut self, id: u64, method: &str, mut params: Value) -> Value {
+        if !self.meta.is_null() {
+            params["_meta"] = self.meta.clone();
+        }
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        self.answer(id, &mut Vec::new())
+    }
+
     /// `browser_status` as the agent sees it.
     fn status(&mut self, id: u64) -> Value {
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call",
-            "params": { "name": "browser_status", "arguments": {} } }));
-        let answer = self.answer(id, &mut Vec::new());
+        let answer = self.request(id, "tools/call", json!({ "name": "browser_status", "arguments": {} }));
         let result = &answer["result"];
         assert_eq!(result["isError"], Value::Null, "{answer}");
         serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
@@ -198,6 +220,33 @@ fn an_open_chat_follows_each_install_and_a_rollback() {
         last = pid(&row);
     }
     assert!(common::alive(front), "the chat's own process never restarted");
+}
+
+/// The same on protocol 2026-07-28, which Claude Code speaks: with no `initialize`, the chat still
+/// names its client in the service's list and still moves to each new build.
+#[test]
+fn a_chat_with_no_initialize_is_named_and_follows_an_install() {
+    let installed = Installed::new("1.0.0");
+    let mut chat = Chat::start(installed.command(&["mcp"]));
+    chat.discover();
+    chat.status(2);
+    let named = json!({ "name": "fixture", "version": "1" });
+    let first = installed.row("of 1.0.0 that names its client", |r| r["client"] == named);
+    assert_eq!(first["version"], json!("1.0.0"));
+
+    let mut last = pid(&first);
+    for (n, version) in [(3, "2.0.0"), (4, "1.5.0")] {
+        installed.install(version);
+        installed.restart_service();
+        let row = installed.row(&format!("of {version}"), |r| r["version"] == version);
+        assert_ne!(pid(&row), last, "a new back");
+        assert!(common::wait_until(WITHIN, || !common::alive(last)), "the old back ends");
+        assert_eq!(chat.status(n)["serviceStale"], Value::Null);
+        let row = installed.row("of the new back that names its client", |r| {
+            r["version"] == version && r["client"] == named
+        });
+        last = pid(&row);
+    }
 }
 
 /// The new back is not the build the install record names: the chat stays on its back, which says why
