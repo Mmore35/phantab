@@ -12,6 +12,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   bookmarks working without serving previews over HTTP.
 
 ### Fixed
+- When an agent stays on an older build and its switch stalls, `phantab update --health` now recommends restarting that agent.
 - When asked for another profile, Phantab now names the one the Chrome Web Store bridge serves and explains how to switch to the unpacked bridge.
 - Phantab no longer asks for a Chrome Web Store update when the bridge already runs the pinned Store version.
 - Phantab rechecks the Store bridge when Chrome records it after connecting, without a service restart.
