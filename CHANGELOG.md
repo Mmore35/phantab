@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.19 (2026-12-21)
 
 ### Added
 - Bookmark `/view` on paired browsers to see waiting requests and active previews together.
