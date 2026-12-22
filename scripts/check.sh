@@ -197,6 +197,7 @@ rustup show active-toolchain
 echo "node $node_version"
 if [ "$chrome" = 1 ]; then echo "PHANTAB_TEST_CHROME=$PHANTAB_TEST_CHROME"; else echo "real-Chrome lanes: off (no --chrome)"; fi
 
+step "automatic release policy" node --test scripts/release-policy.test.mjs
 step "cargo fmt" cargo fmt --all --check
 step "cargo clippy" cargo clippy --workspace --all-targets --locked -- -D warnings
 # Without --all-targets: test-seams is off, as in the release build, so an item only test-seams code

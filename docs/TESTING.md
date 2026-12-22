@@ -6,6 +6,14 @@ test keeps, the shared test kit, and notes on each lane.
 Lane names: `docs/ARCHITECTURE.md` § Test lanes. Security requirements (`SR-n`):
 `docs/THREAT-MODEL.md`.
 
+### Automatic releases
+
+`node --test scripts/release-policy.test.mjs` runs offline as part of `scripts/check.sh`. A disposable
+Git history and fake host exercise the version PR through publication, including holds, stale
+approvals and a lost response. No GitHub credentials are needed. For a read-only check against the
+real repository use `node scripts/reconcile-release.mjs` from a full clone with tags and authenticated
+GitHub CLI. See [activation and recovery](AUTOMATIC-RELEASES.md) before enabling any writes.
+
 ## 1. Lanes
 
 | # | Lane | What it drives | Where | Needs | OS |
