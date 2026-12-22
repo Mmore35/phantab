@@ -506,6 +506,31 @@ fn status_rechecks_a_store_bridge_recorded_after_the_hello() {
     );
 }
 
+/// Load unpacked connects the bridge at once and Chrome lists it seconds later, first without its folder
+/// here: status alone, with no tool call, comes to say the profile is verified.
+#[test]
+fn status_rechecks_an_unpacked_bridge_recorded_after_the_hello() {
+    let rt = Runtime::new();
+    let svc = rt.serve();
+    let auth = format!("Bearer {}", svc.endpoint.token);
+    let (code, stream) = upgrade(svc.endpoint.port, &[("Authorization", &auth)], "/bridge");
+    assert_eq!(code, 101);
+    let _ext = fake_extension(stream.unwrap(), "one", |m| json!({ "id": m["id"], "result": {} }));
+    let status = || svc.rpc("status", &json!({}), "test")["result"].clone();
+    let says = |what: &str| status()["lastError"].as_str().is_some_and(|e| e.contains(what));
+    assert!(wait_until(Duration::from_secs(5), || says("does not list it")));
+
+    let id = phantab::bridge::EXTENSION_ID.as_str();
+    let prefs = json!({ "extensions": { "settings": { (id): { "location": 4 } } } });
+    std::fs::write(rt.user_data_dir().join("test").join("Secure Preferences"), prefs.to_string()).unwrap();
+    assert!(wait_until(Duration::from_secs(10), || says("without its folder")), "{}", status());
+
+    rt.install_extension_in_profile();
+    let verified = || status()["profileVerified"] == json!(true);
+    assert!(wait_until(Duration::from_secs(15), verified), "{}", status());
+    assert_eq!(status()["lastError"], Value::Null);
+}
+
 #[test]
 fn the_engine_lists_tabs_through_a_fake_extension() {
     let rt = Runtime::new();

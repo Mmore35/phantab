@@ -3,6 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- After Load unpacked, status no longer keeps saying that the Chrome profile does not list the bridge
+  until the first task: Phantab checks again by itself once Chrome has recorded it.
+
 ## 0.6.19 (2026-12-21)
 
 ### Added
