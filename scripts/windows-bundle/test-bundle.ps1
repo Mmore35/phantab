@@ -249,8 +249,8 @@ try {
     Invoke-Clm $script "-NativeHostKey '$scratchKey'"
     Check ($LASTEXITCODE -eq 0) 'a second install.ps1 exits 0'
     Check ((Get-Content -LiteralPath (Join-Path $runtime 'config.json') -Raw | ConvertFrom-Json).storeBridge) 'an update keeps the Store bridge'
-    $said = Invoke-Clm $script "-NativeHostKey '$scratchKey' -BridgeSource unpacked" *>&1 | Out-String
-    Check ($said -match 'Load unpacked') '-BridgeSource unpacked gives the folder steps'
+    $said = Invoke-Clm $script "-NativeHostKey '$scratchKey' -BridgeSource Unpacked" *>&1 | Out-String
+    Check ($said -match 'Load unpacked') '-BridgeSource, in any case, gives the folder steps'
     $config = Get-Content -LiteralPath (Join-Path $runtime 'config.json') -Raw | ConvertFrom-Json
     Check ($config.profileDirectory -eq 'Profile 7') "an update keeps the bound profile ($($config.profileDirectory))"
     Invoke-Clm $script "-NativeHostKey '$scratchKey' -ChromeProfile Default"

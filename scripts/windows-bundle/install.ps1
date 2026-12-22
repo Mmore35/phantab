@@ -436,7 +436,8 @@ $flags = @('install', '--runtime', $runtime)
 if (-not $keep) { $flags += @('--user-data-dir', $userData, '--profile', $ChromeProfile) }
 $flags += @('--server-name', $ServerName) + $clients
 if ($NativeHostKey) { $flags += @('--native-host-key', $NativeHostKey) }
-if ($BridgeSource) { $flags += @('--bridge-source', $BridgeSource) }
+# ValidateSet ignores case and keeps what was typed; phantab takes the lower-case word only.
+if ($BridgeSource) { $flags += @('--bridge-source', $BridgeSource.ToLowerInvariant()) }
 if ($QuietDebugging) { $flags += @('--quiet-debugging', 'on') }
 if ($DevTools) { $flags += @('--dev-tools') }
 & $bundled @flags
