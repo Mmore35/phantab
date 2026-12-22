@@ -1773,8 +1773,8 @@ they apply; these are its own.
   collision, before any write. The check stops reading once the files it read pass 64 MiB in all, like install, so it reads
   at most 64 MiB plus the one file of at most 8 MiB that crosses it, and names every recorded file
   past the cap. The profile check (SR-19: at
-  bridge connect and again before every agent call that needs the browser) refuses the bridge with a
-  final error, so with no retry, when a recorded file differs, is gone, has a second name or is no
+  bridge connect, in the background while Chrome has yet to record the bridge, and again before every
+  agent call that needs the browser) refuses the bridge with a final error, so with no retry, when a recorded file differs, is gone, has a second name or is no
   longer a regular file of at most 8 MiB, when a file or folder there is a placeholder or on another
   file system, when the folder holds anything else but those OS files (a file, a link, a FIFO, a
   name a record cannot hold, and on Windows a named NTFS stream on any file or folder there, the
