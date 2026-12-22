@@ -301,8 +301,9 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
     `running` is whether the browser on that user-data dir has the first flag, `runningPriority` the
     second. The second keeps the renderers of hidden windows at normal priority: Chrome otherwise runs
     them at idle priority, and each navigation can start a new one, so setting a process's priority once
-    does not last. With 2 cores kept busy (2026-12, a throwaway Chrome), a page's median answer took
-    7,338 ms at idle priority and 7 ms with the flag; with nothing else running, 4 to 6 ms either way.
+    does not last. With 2 cores kept busy (2026-12, a throwaway Chrome, two runs), a page's median answer
+    took 7,338 and 622 ms at idle priority, 7 and 48 ms with the flag; with nothing else running, 4 to 6 ms
+    either way.
   - `quit_browser` is the Restart Manager's shutdown of that one browser process, registered by pid and
     start time: Chrome is asked to end as at a system restart, saves its session and exits itself.
     Nothing is forced. It returns the pid and the arguments the browser was running with. The shutdown
