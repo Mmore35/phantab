@@ -1,0 +1,49 @@
+name: store-probe
+on:
+  push:
+    branches: [test/store-install-cloud]
+permissions:
+  contents: read
+env:
+  # Google Translate, a public extension by Google: only here to see whether a runner can press the prompt.
+  ID: aapbdbdomjkkjkaonfhkkikfgjllcleb
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          set -x
+          mkdir -p shots; swiftc -O scripts/store-test/ax.swift -o ax
+          open -na "Google Chrome" --args --no-first-run --no-default-browser-check --force-renderer-accessibility "https://chromewebstore.google.com/detail/$ID"
+          sleep 12; pid=$(pgrep -x "Google Chrome" | head -1)
+          screencapture -x shots/1.png || true
+          ./ax "$pid" press '^Add to Chrome$' 40 || { ./ax "$pid" list . | head -80; }
+          sleep 5; screencapture -x shots/2.png || true
+          ./ax "$pid" press '^Add extension$' 30 || { ./ax "$pid" list . | head -80; }
+          sleep 12; screencapture -x shots/3.png || true
+          ls "$HOME/Library/Application Support/Google/Chrome/Default/Extensions/$ID"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: mac, path: shots }
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: |
+          New-Item -ItemType Directory shots | Out-Null
+          function Shot($n) { Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds; $i = New-Object Drawing.Bitmap $b.Width, $b.Height; [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size); $i.Save("$PWD\shots\$n.png") }
+          $u = './scripts/store-test/uia.ps1'
+          Start-Process "$env:ProgramFiles\Google\Chrome\Application\chrome.exe" '--no-first-run', '--no-default-browser-check', '--force-renderer-accessibility', "https://chromewebstore.google.com/detail/$env:ID"
+          Start-Sleep 12; Shot 1
+          pwsh $u -Mode press -Name '^Add to Chrome$' -Seconds 40; if ($LASTEXITCODE) { pwsh $u -Mode list }
+          Start-Sleep 5; Shot 2
+          pwsh $u -Mode press -Name '^Add extension$' -Seconds 30; if ($LASTEXITCODE) { pwsh $u -Mode list }
+          Start-Sleep 12; Shot 3
+          Get-ChildItem "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Extensions\$env:ID" -ErrorAction Stop
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: windows, path: shots }
