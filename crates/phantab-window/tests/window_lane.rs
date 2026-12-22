@@ -38,7 +38,8 @@ mod lane {
 
     use futures_util::{SinkExt, StreamExt};
     use phantab_window::{
-        Browser, HideStrategy, NativeHandle, QUIET_FLAG, QuietRequest, WindowControl, WindowSpec, seams,
+        Browser, HideStrategy, NativeHandle, PRIORITY_FLAG, QUIET_FLAG, QuietRequest, WindowControl,
+        WindowSpec, seams,
     };
     use serde_json::{Value, json};
     use tokio::net::TcpStream;
@@ -664,15 +665,21 @@ mod lane {
         println!("timing: quiet {:?}", t.elapsed());
         // Our own browser runs from this path, on this dir, with the flag.
         assert_eq!((on.run_value, on.running, on.shortcuts), (Some(true), Some(true), 0));
+        assert_eq!(on.running_priority, Some(false), "the lane starts it without the second flag");
         let elsewhere = QuietRequest {
             browser: Browser { user_data_dir: format!("{}-not", dir.display()), ..target.clone() },
             ..ask(true, path, &key_name)
         };
         assert_eq!(w.quiet(&elsewhere).await.unwrap().running, None, "no browser runs on another dir");
-        let flagged = format!("\"{path}\" {QUIET_FLAG} --profile-directory=Default --no-startup-window");
+        let flagged = format!(
+            "\"{path}\" {QUIET_FLAG} {PRIORITY_FLAG} --profile-directory=Default --no-startup-window"
+        );
         assert_eq!(key.get_string("browser").unwrap(), flagged);
         assert_eq!(key.get_type("expandable").unwrap(), windows_registry::Type::ExpandString, "type kept");
-        assert_eq!(key.get_string("expandable").unwrap(), format!("\"{path}\" {QUIET_FLAG} --x"));
+        assert_eq!(
+            key.get_string("expandable").unwrap(),
+            format!("\"{path}\" {QUIET_FLAG} {PRIORITY_FLAG} --x")
+        );
         assert_eq!(key.get_string("other").unwrap(), other);
         assert_eq!(key.get_u32("number").unwrap(), 7);
         assert_eq!(w.quiet(&ask(true, path, &key_name)).await.unwrap().run_value, Some(true));

@@ -418,6 +418,9 @@ impl KeepingService {
                     if call["method"] == "follow_click" {
                         // An older service's own words for a method it does not have, said before it acts.
                         json!({ "error": "Invalid method or client" })
+                    } else if call["args"]["text"] == json!("Never") {
+                        // The service's own words for a wait whose time ran out.
+                        json!({ "error": "Never: text not found after 1 s (the page answered 7 checks)." })
                     } else if let Some(selector) = call["args"]["selector"].as_str() {
                         // Chrome's own words for a selector it cannot parse.
                         json!({ "error": format!("SyntaxError: Failed to execute 'querySelector' on 'Document': '{selector}' is not a valid selector.") })
@@ -625,6 +628,49 @@ fn a_refused_playwright_selector_says_it_must_be_css() {
         assert_eq!(answer["isError"], json!(true), "{tool}: {answer}");
         assert!(text.contains("is not a valid selector"), "{tool}: {text}");
         assert_eq!(text.contains(hint), hinted, "{tool} {arguments}: {text}");
+    }
+}
+
+/// A wait step goes as the service's `wait`, in its place among the actions, with nothing of the act's in
+/// its arguments; and a wait whose time ran out, as a step or as `browser_wait`, shows the page as it is.
+#[test]
+fn a_wait_step_is_the_service_s_wait_and_one_that_ran_out_shows_the_page() {
+    let rt = Runtime::new();
+    let token = "7e".repeat(32);
+    let service = KeepingService::start(&token);
+    let endpoint = rt.path().join("endpoint.json");
+    let endpoint_json = json!({
+        "port": service.port, "token": token, "pid": 1,
+        "protocol": phantab::paths::SERVICE_PROTOCOL, "source": "fake"
+    });
+    std::fs::write(&endpoint, endpoint_json.to_string()).unwrap();
+    let _unadvertise = Unadvertise(endpoint);
+    let mut mcp = Mcp::start(&rt, &[]);
+    mcp.initialize();
+    mcp.call(2, "browser_open", &json!({ "url": "https://a.test/" }));
+    let page = &OPENED[..8];
+    let steps = json!([["press", "Enter"], ["wait"], ["press", "Tab"], ["wait", "Saved", 5]]);
+    let acted = mcp.call(3, "browser_act", &json!({ "pageId": page, "steps": steps }));
+    assert!(acted["isError"].is_null(), "{acted}");
+    assert_eq!(service.methods(), ["open", "act", "wait", "act", "wait", "snapshot"]);
+    // The last step's answer, as the stand-in echoes it.
+    let steps = json!([["wait", "Saved", 5]]);
+    let arguments = json!({ "pageId": page, "steps": steps, "snapshot": false, "ownerConfirmed": true });
+    let echoed = mcp.call(4, "browser_act", &arguments);
+    let echoed: Value = serde_json::from_str(echoed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(echoed["method"], "wait");
+    let args = echoed["args"].as_object().unwrap();
+    assert!(!args.contains_key("action") && !args.contains_key("ownerConfirmed"), "{echoed}");
+    assert_eq!((&args["text"], &args["seconds"]), (&json!("Saved"), &json!(5.0)));
+    for (id, tool, arguments) in [
+        (5, "browser_act", json!({ "pageId": page, "steps": [["wait", "Never", 1]] })),
+        (6, "browser_wait", json!({ "pageId": page, "text": "Never", "seconds": 1 })),
+    ] {
+        let before = service.methods().len();
+        let answer = mcp.call(id, tool, &arguments);
+        assert_eq!(answer["isError"], json!(true), "{tool}: {answer}");
+        assert!(answer["content"][0]["text"].as_str().unwrap().starts_with("Never: text not found"));
+        assert_eq!(service.methods()[before..], ["wait", "snapshot"], "{tool}");
     }
 }
 

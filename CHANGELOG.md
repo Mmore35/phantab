@@ -5,7 +5,22 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Added
+- With quiet debugging on, agent pages stay fast while other programs keep the computer busy: Phantab
+  also starts Chrome with `--disable-renderer-backgrounding`, so hidden pages no longer run at the lowest
+  priority. Your own background tabs are no longer held back either. It counts from Chrome's next start,
+  or `phantab chrome restart-quiet`.
+- `browser_act` can wait among its steps: `["wait"]` until the page stops changing, or
+  `["wait", text, seconds]` until a text shows. Acting, waiting and reading the page is one call. A wait
+  whose time runs out now also returns the page as it is.
+- `timing.log` in the runtime folder keeps how long each piece of work took, such as each step of a
+  `browser_act`: its name, milliseconds and whether it failed. It never holds a page's address or content,
+  and it stays on your computer.
+
 ### Fixed
+- Chats of clients on MCP 2026-07-28, such as current Claude Code, follow each install by themselves
+  again, hear when the tools changed, and are named in `phantab update --health`. The fix counts from
+  the client's next start.
 - After Load unpacked, status no longer keeps saying that the Chrome profile does not list the bridge
   until the first task: Phantab checks again by itself once Chrome has recorded it.
 

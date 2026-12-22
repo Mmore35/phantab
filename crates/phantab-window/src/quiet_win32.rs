@@ -1,6 +1,6 @@
-//! Windows quiet debugging. Chrome reads `--silent-debugger-extension-api` only from the command line that
-//! starts its browser process, so the flag goes where Windows starts Chrome from: its sign-in (Run) entry
-//! and the shortcuts that start it (Start menu, taskbar, Desktop). Only that flag is added or removed, and
+//! Windows quiet debugging. Chrome reads [`crate::START_FLAGS`] only from the command line that starts its
+//! browser process, so the flags go where Windows starts Chrome from: its sign-in (Run) entry
+//! and the shortcuts that start it (Start menu, taskbar, Desktop). Only those are added or removed, and
 //! only on entries and shortcuts whose target is the configured Chrome. All users' shortcuts and those on a
 //! `OneDrive` Desktop are only reported: another account's Chrome starts from the first, and a change to the
 //! second syncs to the owner's other PCs. The running browser is found by
@@ -30,8 +30,8 @@ use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR, s, w};
 use windows_registry::{CURRENT_USER, Type};
 
 use crate::matching::{
-    expand_env, hkcu_subkey, is_browser_process, on_user_data_dir, rewrite_run_value, rewrite_shortcut_args,
-    running_state, windows_args,
+    PRIORITY_FLAG, QUIET_FLAG, expand_env, hkcu_subkey, is_browser_process, on_user_data_dir,
+    rewrite_run_value, rewrite_shortcut_args, running_state, windows_args,
 };
 use crate::win32::{Owned, chrome_pids, command_line, image_path};
 use crate::{
@@ -58,9 +58,11 @@ pub(crate) fn quiet(request: &QuietRequest) -> Result<QuietState> {
     let found =
         if dirs.is_empty() { Shortcuts::default() } else { shortcuts(&dirs, request.mode_on, browser)? };
     let running = browsers(browser)?;
+    let has = |flag| running_state(running.iter().map(|(_, _, line)| line.as_str()), flag);
     Ok(QuietState {
         run_value,
-        running: running_state(running.iter().map(|(_, _, line)| line.as_str())),
+        running: has(QUIET_FLAG),
+        running_priority: has(PRIORITY_FLAG),
         shortcuts: found.in_mode,
         changed: found.changed,
         unwritable: found.unwritable,
@@ -724,22 +726,23 @@ mod tests {
             default_dir: true,
             ..Browser::default()
         };
+        let flags = crate::START_FLAGS.join(" ");
         let tree = vec![ShortcutDir::own(dir.clone(), true)];
         let found = shortcuts(&tree, true, &browser).unwrap();
         assert_eq!((found.in_mode, found.changed), (2, 2), "the default-dir ones start this browser");
         assert!(found.unwritable.is_empty() && found.shared.is_empty() && found.synced.is_empty());
-        assert_eq!(arguments(&plain), "--silent-debugger-extension-api");
-        assert_eq!(arguments(&profile), r#"--silent-debugger-extension-api --profile-directory="Profile 1""#);
+        assert_eq!(arguments(&plain), flags);
+        assert_eq!(arguments(&profile), format!(r#"{flags} --profile-directory="Profile 1""#));
         assert_eq!(arguments(&elsewhere), before[2], "another user-data dir is another browser");
         assert_eq!(arguments(&notepad), before[3]);
         let again = shortcuts(&tree, true, &browser).unwrap();
         assert_eq!((again.in_mode, again.changed), (2, 0), "again changes nothing");
-        assert_eq!(arguments(&plain), "--silent-debugger-extension-api");
+        assert_eq!(arguments(&plain), flags);
 
         let top_only = vec![ShortcutDir::own(dir.clone(), false)];
         let off = shortcuts(&top_only, false, &browser).unwrap();
         assert_eq!((off.in_mode, off.changed), (2, 1), "off: every one that starts Chrome, here");
-        assert_eq!(arguments(&plain), "--silent-debugger-extension-api", "not into subfolders");
+        assert_eq!(arguments(&plain), flags, "not into subfolders");
         shortcuts(&tree, false, &browser).unwrap();
         let after: Vec<String> =
             [&plain, &profile, &elsewhere, &notepad].iter().map(|p| arguments(p)).collect();

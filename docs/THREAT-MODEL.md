@@ -1614,18 +1614,20 @@ they apply; these are its own.
 - **SR-48** The binary that the service, MCP server and native host run from sits in a folder that
   only the owner (and SYSTEM/administrators) can write, checked like SR-10 at install and at service
   start. The native host manifest `path` is that binary, absolute. *L1.*
-- **SR-49** Quiet debugging adds or removes only `--silent-debugger-extension-api`, and only where
+- **SR-49** Quiet debugging adds or removes only `--silent-debugger-extension-api` and
+  `--disable-renderer-backgrounding` (hidden pages keep normal priority; it grants nothing and opens
+  nothing), and only where
   the configured Chrome starts: HKCU Run values whose command starts with the quoted configured Chrome
   path, and on Windows this user's own `.lnk` shortcuts that target that path (on, only those on the
   configured user-data dir); on macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without
   that label. phantab never changes another account's Chrome: all users' shortcuts (the `ProgramData`
   Start menu, the Public Desktop) are only reported, as are `OneDrive` Desktop shortcuts, whose change
-  would sync to the owner's other PCs. Uninstall takes the flag off before any other write and forgets
+  would sync to the owner's other PCs. Uninstall takes the flags off before any other write and forgets
   the answer only once that succeeded.
   It is on only by the owner's answer at an install terminal (the question states the trade-off: every
-  debugger extension then attaches silently) or explicit `install --quiet-debugging on`; an install
+  debugger extension then attaches silently, and the owner's background tabs keep normal priority) or explicit `install --quiet-debugging on`; an install
   with neither changes nothing. `off`, and uninstall, take it away again. Restarting Chrome to pick the
-  flag up is the owner's: `phantab chrome restart-quiet` runs only at a terminal on a typed y (no
+  flags up is the owner's: `phantab chrome restart-quiet` runs only at a terminal on a typed y (no
   `--yes`, no MCP tool, no automatic restart), refuses while agent pages are open, and quits only the
   browser process on the configured user-data dir, by pid (the Restart Manager's shutdown on Windows,
   `SIGTERM` on macOS, after reading the pid's arguments again), never by image name and never forced.
@@ -1933,10 +1935,11 @@ they apply; these are its own.
   a session's pages (SR-26), and `status` answers every token holder, so the list must not hand one
   agent another's id (T24). What a heartbeat sends is checked, and what fails is listed as null: a
   version of 1 to 32 of `0-9 A-Z a-z . + -`, a pid that fits 32 bits, a client app name of 1 to 64 of
-  `0-9 A-Z a-z . + - _` and space (from MCP `initialize`'s `clientInfo`, which the agent's client
-  chooses), a front protocol from 1 to 1000, and a switch reason only from a fixed list of codes, never
-  a back's own words. The list keeps at most 64 processes and drops one unheard for 75 s, and
-  `browser_status` leaves it out of the agent's answer. *L1: `service/pieces.rs` and `service/mod.rs`
+  `0-9 A-Z a-z . + - _` and space (from MCP's `clientInfo`, in `initialize` or a request's `_meta`,
+  which the agent's client chooses), a front protocol from 1 to 1000, and a switch reason only from a
+  fixed list of codes, never a back's own words. The list keeps at most 64 processes and drops one
+  unheard for 75 s, and `browser_status` leaves it out of the agent's answer. *L1: `service/pieces.rs`
+  and `service/mod.rs`
   tests, the status names no client id and odd fields are null; `mcp.rs` test, the agent's status has
   no list; L3: `tests/update.rs`, health names a chat by client app and never by id.*
 - **SR-99** `browser_save_authenticator` (`signin/authenticator.rs`) keeps a site's authenticator key and
@@ -1988,8 +1991,10 @@ they apply; these are its own.
     the reason. A build that is not the installed one (a dev or test build) serves in its own process,
     as before.
   - **What the front reads.** Each line's envelope (`jsonrpc`, `id`, `method`, whether it is an
-    answer), each client call whole to check it, a cancel's request id and the `initialize` exchange;
-    it passes every body on as it came and logs nothing of a page. Its own methods (`phantab/*`,
+    answer), each client call whole to check it, a cancel's request id and how the client opened its
+    chat: the `initialize` exchange, or the protocol, app and capabilities in a call's `_meta`. It
+    answers `subscriptions/listen` itself, with nothing but whether tools can change; it passes every
+    other body on as it came and logs nothing of a page. Its own methods (`phantab/*`,
     `notifications/phantab/*`) and its own request ids (which begin with a NUL) never cross from the
     client to a back or from a back to the client: the client's are refused (`Method not found`,
     `This request id is reserved.`), a cancel or answer of the client's that names one of the front's
@@ -2002,12 +2007,12 @@ they apply; these are its own.
     the back gets is one it answers by its id, and none stays in flight to hold a switch back.
   - **When a back asks to switch.** Only when the installed build differs from its own, the running
     service already is that build, and a switch to it has not failed in the last 10 minutes. The front
-    warms the new back up beside the old one: the same `initialize` (protocol, server name and version
-    checked) and every tool the old back had (`tool-missing` otherwise), within 10 s. It moves the chat
-    only when no call is in flight (a call the client cancelled is not), holding the client's lines
-    meanwhile, and gives up (`timeout`) if no such instant comes within 5 minutes; a failed step keeps
-    the old back and reports a reason from SR-98's fixed list. An answer to a switch's call that comes
-    after the switch has ended is dropped.
+    warms the new back up beside the old one: the same opening, `initialize` or `server/discover`
+    (protocol, server name and version checked) and every tool the old back had (`tool-missing`
+    otherwise), within 10 s. It moves the chat only when no call is in flight (a call the client
+    cancelled is not), holding the client's lines meanwhile, and gives up (`timeout`) if no such
+    instant comes within 5 minutes; a failed step keeps the old back and reports a reason from SR-98's
+    fixed list. An answer to a switch's call that comes after the switch has ended is dropped.
   - **What moves.** `phantab/carry` gives the old back's map of short page ids to whole ones and the
     last page shown; `phantab/adopt` takes it once, before any tool call, with at most 10000 ids, each
     whole id of at most 200 bytes beginning with its short one, none shown two ways, and `last` one of
@@ -2024,9 +2029,11 @@ they apply; these are its own.
     choose what the next chat runs (R1).
   *L1: `mcp_front.rs` (routing, warm-up faults, reserved methods and ids, the flip waits for the call
   in flight, a cancelled call and the idle deadline, byte-order marks and unreadable lines, late
-  answers, odd ids, restarts checked against the client's `initialize` before any line reaches them), `mcp.rs` (switch gating, carry and adopt). L3: `tests/switch.rs` (a chat follows
-  each install and a rollback, a failed switch keeps the chat and says why, a back ends with its front,
-  a back needs a front, a build not installed serves alone).*
+  answers, odd ids, restarts checked against the client's opening before any line reaches them, the
+  same for a client with no `initialize`), `mcp.rs` (switch gating, carry and adopt). L3:
+  `tests/switch.rs` (a chat follows each install and a rollback, with `initialize` and without, a
+  failed switch keeps the chat and says why, a back ends with its front, a back needs a front, a build
+  not installed serves alone).*
 
 - **SR-101** The live view's `stream` (`engine/cast.rs`) shows the hand-off's page as it changes,
   and only that (T108).
@@ -2254,7 +2261,7 @@ These remain after every requirement holds. The README must say them in plain wo
 - **R11 Windows crash reporting.** If an administrator turned on WER LocalDumps, a crash dump of the
   service, or of `phantab bitwarden connect`, can hold a token or a credential (the master password
   during `connect`).
-- **R12 Machine load.** A busy machine stalls hidden pages and can turn calls into timeouts. Timeouts say an action may have landed; they cannot say whether it did.
+- **R12 Machine load.** A busy machine stalls hidden pages and can turn calls into timeouts, far less so in a Chrome started with quiet debugging's flags (SR-49). Timeouts say an action may have landed; they cannot say whether it did.
 - **R13 The isolated-headless Chrome's debugging port. Fixed 2026-11-05.** phantab's launch until then started that Chrome with `--remote-debugging-port=0`. That port
   has no authentication, so any local process, another user's included, that found it could drive the
   page and read what was typed into it during a live-view takeover (security review, 2026-11-04). Now

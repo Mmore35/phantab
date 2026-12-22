@@ -196,12 +196,14 @@ The problem on macOS is **getting it onto Chrome's command line**:
 
 **Built (phantab-window `mac.rs`)**, on the owner's install answer or `--quiet-debugging on`:
 - `quiet` on writes `~/Library/LaunchAgents/dev.phantab.chrome.plist` (label `dev.phantab.chrome`,
-  `RunAtLoad`, `/usr/bin/open -a <the configured Chrome bundle> --args --silent-debugger-extension-api`,
+  `RunAtLoad`, `/usr/bin/open -a <the configured Chrome bundle> --args --silent-debugger-extension-api
+  --disable-renderer-backgrounding`,
   plus `--user-data-dir=` when it is not Chrome's default), through a `.partial` file renamed into
   place. Off removes it. A file at that path without our label is never changed or removed.
 - It does not load the agent into launchd now (that would open Chrome); it takes effect at the next
   login. Install tells the owner to turn Chrome's own "open at login" off.
-- `running` comes from `ps -o args=` on the browser process on the configured user-data dir.
+- `running` and `runningPriority` (one per flag) come from `ps -o args=` on the browser process on the
+  configured user-data dir.
 - `phantab chrome restart-quiet` reads that pid's arguments with `ps` again just before the signal
   and quits only if the pid still runs the same browser with the same arguments, then quits it with
   `SIGTERM` (Chrome's normal quit, which saves the session), waits for it to exit, and starts Chrome

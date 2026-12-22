@@ -54,9 +54,10 @@ pub use win32::seams;
 pub use fake::{Call, Noop, Recording};
 pub use mac::MacWindowControl;
 pub use matching::{
-    LAUNCH_AGENT_LABEL, QUIET_FLAG, ScreenRect, app_bundle, browser_args_lines, check_token, expand_env,
-    is_browser_process, is_our_launch_agent, launch_agent_plist, on_user_data_dir, ps_processes, ps_switches,
-    rect_matches, rewrite_run_value, rewrite_shortcut_args, running_state, user_data_dir_of, windows_args,
+    LAUNCH_AGENT_LABEL, PRIORITY_FLAG, QUIET_FLAG, START_FLAGS, ScreenRect, app_bundle, browser_args_lines,
+    check_token, expand_env, is_browser_process, is_our_launch_agent, launch_agent_plist, on_user_data_dir,
+    ps_processes, ps_switches, rect_matches, rewrite_run_value, rewrite_shortcut_args, running_state,
+    user_data_dir_of, windows_args,
 };
 pub use unsupported::Unsupported;
 
@@ -120,9 +121,11 @@ pub struct QuietState {
     /// Windows: the mode now written to the browser's Run entry, `None` when no entry starts with the
     /// Chrome path. Always `None` on macOS.
     pub run_value: Option<bool>,
-    /// Whether the running browser (the one on the configured user-data dir) has the flag, `None` when
+    /// Whether the running browser (the one on the configured user-data dir) has [`QUIET_FLAG`], `None` when
     /// none runs.
     pub running: Option<bool>,
+    /// The same for [`PRIORITY_FLAG`], which a browser started by an older phantab lacks.
+    pub running_priority: Option<bool>,
     /// Windows: this user's own shortcuts that start the browser, now in the asked mode.
     pub shortcuts: usize,
     /// Windows: how many of those this call rewrote; the rest were in the asked mode already.
@@ -278,12 +281,12 @@ pub trait WindowControl: Send + Sync + std::fmt::Debug {
 
     async fn snapshot(&self) -> Result<Snapshot>;
 
-    /// Windows: adds (`mode_on`) or removes [`QUIET_FLAG`] on each Run entry and each of this user's own
+    /// Windows: adds (`mode_on`) or removes [`START_FLAGS`] on each Run entry and each of this user's own
     /// shortcuts that starts the browser at `chrome_path`, touching no other argument and nothing else,
     /// reports the all users' and `OneDrive` ones it leaves alone, and reports whether the running browser
-    /// has it. The Run key must be under HKCU.
+    /// has them. The Run key must be under HKCU.
     ///
-    /// macOS: writes (`mode_on`) or removes phantab's own `LaunchAgent`, which starts Chrome with the flag
+    /// macOS: writes (`mode_on`) or removes phantab's own `LaunchAgent`, which starts Chrome with the flags
     /// at login (docs/MAC.md Q4), and reports the running browser as above. Never a file it did not write.
     async fn quiet(&self, request: &QuietRequest) -> Result<QuietState>;
 
@@ -510,7 +513,7 @@ mod tests {
         let quiet = QuietState { run_value: Some(true), shortcuts: 2, ..QuietState::default() };
         assert_eq!(
             serde_json::to_string(&quiet).unwrap(),
-            r#"{"runValue":true,"running":null,"shortcuts":2,"changed":0,"unwritable":[],"sharedShortcuts":[],"syncedShortcuts":[],"launchAgent":null}"#
+            r#"{"runValue":true,"running":null,"runningPriority":null,"shortcuts":2,"changed":0,"unwritable":[],"sharedShortcuts":[],"syncedShortcuts":[],"launchAgent":null}"#
         );
         let old: QuietState = serde_json::from_str(r#"{"runValue":true,"running":false}"#).unwrap();
         assert_eq!(old, QuietState { run_value: Some(true), running: Some(false), ..QuietState::default() });

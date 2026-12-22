@@ -198,26 +198,30 @@ terminal asks once, **Hide Chrome's debugging bar?** (Enter is yes), and keeps y
 `--quiet-debugging on|off` answers it without asking. The trade-off: with the bar hidden, every
 extension that uses Chrome's debugger attaches silently, not only phantab's bridge.
 
-Quiet debugging adds Chrome's `--silent-debugger-extension-api` switch to the places your Chrome is
-started from, and nothing else:
+A yes also keeps agent pages fast while your computer is busy. Chrome runs hidden pages at the lowest
+priority, so during a build or a game each step on one could take many seconds. The second switch keeps
+them at normal priority. It covers all of that Chrome, so your own background tabs are no longer held
+back either.
+
+Quiet debugging adds Chrome's `--silent-debugger-extension-api` and `--disable-renderer-backgrounding`
+switches to the places your Chrome is started from, and nothing else:
 - **Windows**: Chrome's sign-in entry in your Run key, and your own Chrome shortcuts in the Start menu,
   the taskbar's pinned items and your Desktop (each checked again at every bridge connect). Shortcuts
   shared by every account on the PC (the all-users Start menu, the Public Desktop) and those on a
   OneDrive Desktop, which syncs to your other PCs, are named but never changed: phantab never changes
   another account's Chrome or another PC's shortcuts. A Chrome started from one of those shows the bar.
-  A shortcut phantab may not write is named too, and left as it was. `off` takes the switch away again
-  and names each shortcut that still has it, with how to take it off.
+  A shortcut phantab may not write is named too, and left as it was. `off` takes the switches away
+  again and names each shortcut that still has them, with how to take them off.
 - **macOS**: a LaunchAgent, `~/Library/LaunchAgents/dev.phantab.chrome.plist`, that opens Chrome with
-  the switch at each login, so a yes also means Chrome opens at login. Turn Chrome's own "open at login"
-  off, or Chrome opens without it. macOS gives no way to add a switch to the Dock or Finder: a Chrome you
+  the switches at each login, so a yes also means Chrome opens at login. Turn Chrome's own "open at login"
+  off, or Chrome opens without them. macOS gives no way to add a switch to the Dock or Finder: a Chrome you
   quit and start again from there has the bar until your next login, or until `phantab chrome
   restart-quiet`.
 
-The switch only counts when Chrome starts, so a Chrome already open keeps the bar. `phantab status`
-says so, and `phantab chrome restart-quiet`, run by you in a terminal, closes that Chrome the way a
-system restart does (its tabs saved) and opens it again with the switches it had, the quiet switch and
-your tabs. It asks first,
-acts only on the Chrome phantab is set up for, and refuses while agent pages are open. phantab never
+The switches only count when Chrome starts, so a Chrome already open keeps the bar and the slow hidden
+pages. `phantab status` says so, and `phantab chrome restart-quiet`, run by you in a terminal, closes
+that Chrome the way a system restart does (its tabs saved) and opens it again with the switches it had,
+these two and your tabs. It asks first, acts only on the Chrome phantab is set up for, and refuses while agent pages are open. phantab never
 restarts Chrome on its own.
 
 ## Connect your agent
@@ -781,6 +785,11 @@ itself, usually within a minute; until then a call fails at once and says when a
 dropped. `phantab.log` in the runtime folder (`%LOCALAPPDATA%\phantab` on Windows) keeps each link up
 and down with its reason, each new extension worker, and each call that ran out of time. It holds no
 page address or content, and it is cut to the last 256 KB or so, with one older file `phantab.log.1`.
+
+**Which calls are slow?** `timing.log` in the same folder has one line for each piece of work the engine
+did: when it ended, what it was, how many milliseconds it took and whether it failed, nothing else. A
+`browser_act` writes one for each of its steps and one for the snapshot after them; `browser_status`
+writes none. It stays on your computer and is cut the same way.
 
 **Does it work with Edge, Brave or Firefox?** It is built and tested for Google Chrome 125 or later.
 Other browsers are not supported.

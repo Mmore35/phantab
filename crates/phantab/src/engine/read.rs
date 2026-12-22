@@ -13,7 +13,7 @@ use super::echo;
 use super::recover::Failed;
 use super::{PAGE_TEXT_LIMIT, cut};
 use crate::engine_api::{EngineError, EngineResult};
-use crate::page_js::{ACTIONABLE, ATTACHED, READ_FRAME};
+use crate::page_js::{ACTIONABLE, ATTACHED, READ_FRAME, SETTLED};
 use crate::signin::{Echo, REDACTED};
 use crate::util::js_string;
 
@@ -167,6 +167,64 @@ pub(crate) async fn poll_attached(
     poll(page, selector, ATTACHED, &args, within, signal, true, true).await
 }
 
+/// Waits until the page has stopped changing, up to `within`: whether it had. It has once the main document
+/// and every website frame ([`website_frames`]) have loaded, show no `aria-busy` element and kept their
+/// size ([`SETTLED`]) for [`GIVE_UP_QUIET`], counted as there only while the document's own requests have
+/// ended. A request the page starts after its load is not seen ([`Page::network_idle`]), so a page that
+/// holds still for that long before its answer comes counts as settled: a wait for the text is surer.
+pub(crate) async fn settle(page: &Page, within: Duration, signal: &Abort) -> Result<bool, Failed> {
+    let end = Instant::now() + within;
+    let mut held: Option<(Vec<Value>, Instant)> = None;
+    while Instant::now() < end && !aborted(Some(signal)) {
+        let now = match tokio::time::timeout_at(end, settled_mark(page)).await {
+            Ok(Err(e)) if !e.is_navigating() => return Err(e.into()),
+            Err(_) | Ok(Err(_)) => None,
+            Ok(Ok(mark)) => mark.filter(|_| page.network_idle()),
+        };
+        held = match (now, held) {
+            (Some(now), Some((last, since))) if now == last => Some((last, since)),
+            (now, _) => now.map(|m| (m, Instant::now())),
+        };
+        if held.as_ref().is_some_and(|(_, since)| since.elapsed() >= GIVE_UP_QUIET) {
+            return Ok(true);
+        }
+        let gap = Duration::from_millis(150);
+        tokio::time::sleep(end.saturating_duration_since(Instant::now()).min(gap)).await;
+    }
+    if aborted(Some(signal)) {
+        return Err(Failed::Unsure(EngineError("The page detached or closed during the wait.".to_owned())));
+    }
+    Ok(false)
+}
+
+/// What [`SETTLED`] answers in the main document and each website frame, each with its frame; none while
+/// one of them is still loading. A frame that cannot be read, or not in time, is left out.
+async fn settled_mark(page: &Page) -> Result<Option<Vec<Value>>, CdpError> {
+    let main = page.main_frame()?;
+    let said = page.evaluate(&main, SETTLED, Vec::new()).await?;
+    let frames = website_frames(page, &main);
+    let asks = frames.iter().map(|f| async move {
+        (f, tokio::time::timeout(READ_TIMEOUT_FRAME, page.evaluate(f, SETTLED, Vec::new())).await)
+    });
+    let mut mark = vec![said];
+    for (frame, answer) in futures_util::future::join_all(asks).await {
+        if let Ok(Ok(v)) = answer {
+            mark.push(if v.is_null() { v } else { json!([frame, v]) });
+        }
+    }
+    Ok((!mark.iter().any(Value::is_null)).then_some(mark))
+}
+
+/// The page's website frames but `main`, in `Page::frames` order: the first [`MAX_FRAMES`].
+fn website_frames(page: &Page, main: &FrameId) -> Vec<FrameId> {
+    page.frames()
+        .into_iter()
+        .filter(|f| f.id != *main && is_website(&f.url))
+        .take(MAX_FRAMES)
+        .map(|f| f.id)
+        .collect()
+}
+
 /// `actionable`'s answer for an element the document does not have: `'not found'` while it loads, or
 /// `['not found', <element count>]` once loaded.
 fn not_found(v: &Value) -> bool {
@@ -189,13 +247,7 @@ async fn check_frames(page: &Page, check: &str, args: &[Value]) -> Result<(Value
     if !not_found(&said) {
         return Ok((said, main));
     }
-    let frames: Vec<FrameId> = page
-        .frames()
-        .into_iter()
-        .filter(|f| f.id != main && is_website(&f.url))
-        .take(MAX_FRAMES)
-        .map(|f| f.id)
-        .collect();
+    let frames = website_frames(page, &main);
     let asks = frames.iter().map(|f| async move {
         let ask = page.evaluate(f, check, args.iter().cloned().map(Arg::Value).collect());
         (f, tokio::time::timeout(READ_TIMEOUT_FRAME, ask).await)
