@@ -19,11 +19,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, FILETIME, HMODULE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    ERROR_FAIL_SHUTDOWN, ERROR_FILE_NOT_FOUND, ERROR_SEM_TIMEOUT, FILETIME, HMODULE, STILL_ACTIVE,
+    WAIT_OBJECT_0,
+};
 use windows::Win32::System::Com::{IPersistFile, STGM_READ};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    GetExitCodeProcess, GetProcessHandleCount, GetProcessTimes, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR, s, w};
@@ -164,7 +168,7 @@ pub(crate) fn quit_browser(browser: &Browser) -> Result<Option<Quit>> {
     let created = created(&process)?;
     // RmShutdown returns only once the process is gone or the Restart Manager gives up, which can take longer
     // than the wait. So it runs on a thread of its own, and this waits on the process, to the one deadline;
-    // a shutdown that fails ends the wait at once.
+    // a shutdown that fails before Chrome was asked ends the wait at once.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("phantab-quit".into())
@@ -172,12 +176,13 @@ pub(crate) fn quit_browser(browser: &Browser) -> Result<Option<Quit>> {
             let _ = tx.send(rm.shut_down(pid, created));
         })
         .map_err(|e| WindowError::Os { context: "start the quit thread", message: e.to_string() })?;
-    let quit = Quit { pid, args: windows_args(&line).into_iter().skip(1).collect() };
+    let mut quit =
+        Quit { pid, args: windows_args(&line).into_iter().skip(1).collect(), still_running: false };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let slice = u32::try_from(left.min(Duration::from_millis(250)).as_millis()).unwrap_or(250);
         // SAFETY: `process` is a handle this module opened with synchronize access and still owns.
-        if unsafe { WaitForSingleObject(process.0, slice) } == WAIT_OBJECT_0 {
+        if unsafe { WaitForSingleObject(process.0, slice) } == WAIT_OBJECT_0 || has_ended(&process) {
             return Ok(Some(quit));
         }
         if let Ok(Err(e)) = rx.try_recv() {
@@ -187,10 +192,30 @@ pub(crate) fn quit_browser(browser: &Browser) -> Result<Option<Quit>> {
             break;
         }
     }
-    Err(WindowError::Os {
-        context: "quit the browser",
-        message: format!("Chrome (pid {pid}) was asked to close but still runs after {QUIT_WAIT:?}"),
-    })
+    quit.still_running = true;
+    Ok(Some(quit))
+}
+
+/// The process has ended even if Windows does not signal it yet: it has an exit code and holds no handle, so
+/// no file, lock or window of its own. Windows can take more than a minute after that to free the memory of
+/// a Chrome that ran for days, and signals the process only then.
+fn has_ended(process: &Owned) -> bool {
+    let mut code = 0u32;
+    // SAFETY: a process handle held open for the call, with query access, and a writable u32.
+    let read = unsafe { GetExitCodeProcess(process.0, &raw mut code) }.is_ok();
+    if !read || i32::try_from(code) == Ok(STILL_ACTIVE.0) {
+        return false;
+    }
+    let mut handles = 0u32;
+    // SAFETY: as above.
+    let counted = unsafe { GetProcessHandleCount(process.0, &raw mut handles) }.is_ok();
+    counted && handles == 0
+}
+
+/// Whether Chrome was asked to close although `RmShutdown` answered `code`: these two say only that it had
+/// not closed when the Restart Manager stopped waiting (about 30 s), and it may close a moment later.
+fn asked_anyway(code: u32) -> bool {
+    [ERROR_FAIL_SHUTDOWN.0, ERROR_SEM_TIMEOUT.0].contains(&code)
 }
 
 /// When the process was created: with the pid, the Restart Manager's name for exactly this process, so a
@@ -281,7 +306,8 @@ fn restart_manager() -> Result<&'static RestartManager> {
 
 impl RestartManager {
     /// Shuts `pid` (created at `created`) down as Windows does for a restart: it is told the session ends
-    /// and closes itself, with no force, so Chrome saves its session as it goes.
+    /// and closes itself, with no force, so Chrome saves its session as it goes. An error means it was not
+    /// asked; one still closing when the Restart Manager gives up is `Ok` ([`asked_anyway`]).
     fn shut_down(&self, pid: u32, created: FILETIME) -> Result<()> {
         let fail = |step: &str, code: u32| WindowError::Os {
             context: "quit the browser",
@@ -305,7 +331,7 @@ impl RestartManager {
         if result.is_ok() {
             // SAFETY: the session started above; flags 0 ask without forcing; no progress callback.
             let code = unsafe { (self.shutdown)(session, 0, std::ptr::null()) };
-            if code != 0 {
+            if code != 0 && !asked_anyway(code) {
                 result = Err(fail("RmShutdown", code));
             }
         }
@@ -632,6 +658,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The two answers that mean Chrome was asked and is only slow to close; any other means it was not.
+    #[test]
+    fn a_slow_close_is_not_a_failed_ask() {
+        assert!(asked_anyway(351) && asked_anyway(121));
+        for code in [6, 14, 29, 160, 350, 1223] {
+            assert!(!asked_anyway(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_process_has_ended_once_it_exited_and_not_before() {
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "set /p x="])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // SAFETY: plain by-value call; the returned handle is owned by `Owned`. The rights `browsers` asks for.
+        let process = Owned(
+            unsafe {
+                OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, child.id())
+            }
+            .unwrap(),
+        );
+        assert!(!has_ended(&process), "it waits for a line");
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(has_ended(&process));
     }
 
     /// A shortcut at `path` to `target` with `args`, made through the same COM calls.

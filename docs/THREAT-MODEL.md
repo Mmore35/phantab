@@ -1631,7 +1631,8 @@ they apply; these are its own.
   `--yes`, no MCP tool, no automatic restart), refuses while agent pages are open, and quits only the
   browser process on the configured user-data dir, by pid (the Restart Manager's shutdown on Windows,
   `SIGTERM` on macOS, after reading the pid's arguments again), never by image name and never forced.
-  The restart keeps the switches the browser ran with. *L1: round-trips on a scratch Run key, a scratch
+  The restart keeps the switches the browser ran with. A browser that closes only after the command's
+  answer is started again if it does so within 2 minutes; nothing is asked to close a second time. *L1: round-trips on a scratch Run key, a scratch
   shortcut folder (install's `--shortcut-dir` too) and a scratch LaunchAgents dir, other values,
   shortcuts and plists untouched; shared and synced shortcuts reported and never written; the CLI
   refusals; L5: the quit of the lane's own Chrome only.*

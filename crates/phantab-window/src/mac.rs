@@ -100,17 +100,16 @@ impl WindowControl for MacWindowControl {
         if !kill(&["-TERM", &pid_arg]).await? {
             return Ok(None);
         }
-        let quit = Quit { pid, args: ps_switches(&args, &browser.chrome_path) };
+        let mut quit = Quit { pid, args: ps_switches(&args, &browser.chrome_path), still_running: false };
         while tokio::time::Instant::now() < deadline {
-            if !kill(&["-0", &pid_arg]).await? {
+            // It was asked, so a check that cannot run is not an error: the next one may.
+            if matches!(kill(&["-0", &pid_arg]).await, Ok(false)) {
                 return Ok(Some(quit));
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Err(WindowError::Os {
-            context: "quit the browser",
-            message: format!("Chrome (pid {pid}) was asked to quit but still runs after {QUIT_WAIT:?}"),
-        })
+        quit.still_running = true;
+        Ok(Some(quit))
     }
 }
 

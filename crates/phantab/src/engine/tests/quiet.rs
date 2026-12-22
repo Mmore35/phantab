@@ -4,7 +4,7 @@
 use phantab_window::{Browser, PRIORITY_FLAG, QUIET_FLAG, QuietState, Quit};
 
 use super::*;
-use crate::engine::quiet::{PRIORITY_PENDING, QUIET_PENDING, restart_args};
+use crate::engine::quiet::{ALREADY_CLOSING, PRIORITY_PENDING, QUIET_PENDING, STILL_CLOSING, restart_args};
 
 /// Each start of Chrome, and the usual profile's link that came back up after it.
 type Restarts = (Arc<Mutex<Vec<Started>>>, Arc<Mutex<Vec<Ext>>>);
@@ -36,12 +36,21 @@ fn restartable(windows: Recording, quiet_on: bool) -> (Fixture, Restarts) {
 }
 
 fn running(running: Option<bool>) -> Recording {
-    Recording::new().with_quiet(QuietState { run_value: Some(true), running, ..QuietState::default() })
+    Recording::new().with_quiet(quiet_state(running))
 }
 
 /// The browser the fake quits: pid 77, running with these switches.
 fn quit(args: &[&str]) -> Option<Quit> {
-    Some(Quit { pid: 77, args: args.iter().map(|a| (*a).to_owned()).collect() })
+    Some(Quit { pid: 77, args: args.iter().map(|a| (*a).to_owned()).collect(), still_running: false })
+}
+
+/// The same browser, asked to close and still running when the wait for it was over.
+fn slow_quit(args: &[&str]) -> Option<Quit> {
+    quit(args).map(|q| Quit { still_running: true, ..q })
+}
+
+fn quiet_state(running: Option<bool>) -> QuietState {
+    QuietState { run_value: Some(true), running, ..QuietState::default() }
 }
 
 fn quits(f: &Fixture) -> Vec<Browser> {
@@ -153,6 +162,53 @@ async fn a_chrome_that_does_not_close_is_not_started_again() {
     assert!(error.starts_with("Chrome did not close, so nothing was restarted"), "{error}");
     assert_eq!(quits(&f).len(), 1);
     assert!(started.lock().unwrap().is_empty());
+}
+
+/// A Chrome that closes only after the answer is started again, once, with the switches it ran with: the
+/// owner asked for a restart, so it never stays closed. A second restart meanwhile asks nothing again.
+#[tokio::test(start_paused = true)]
+async fn a_chrome_that_closes_late_is_started_again() {
+    closes_late(quiet_state(Some(false))).await;
+    // One an older phantab started, with the quiet flag only.
+    closes_late(QuietState { running_priority: Some(false), ..quiet_state(Some(true)) }).await;
+}
+
+async fn closes_late(before: QuietState) {
+    let windows =
+        Recording::new().with_quiet(before).with_quit(slow_quit(&["--proxy-server=127.0.0.1:8080"]));
+    let (f, (started, _up)) = restartable(windows, true);
+    let e = &f.engine;
+    assert_eq!(err(e.restart_quiet().await), STILL_CLOSING);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(started.lock().unwrap().is_empty(), "it still runs");
+    assert_eq!(err(e.restart_quiet().await), ALREADY_CLOSING);
+    assert_eq!(quits(&f).len(), 1, "asked once");
+
+    f.windows.set_quiet(quiet_state(None));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    f.windows.set_quiet(quiet_state(Some(true)));
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    let started = started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    let args = &started[0].1;
+    for arg in ["--proxy-server=127.0.0.1:8080", QUIET_FLAG, PRIORITY_FLAG, "--restore-last-session"] {
+        assert!(args.iter().any(|a| a == arg), "{arg}: {args:?}");
+    }
+}
+
+/// One that stays open is left alone, also when the owner closes it themselves after the 2 minutes; and one
+/// the owner opened again in between, with the flags, is not started twice.
+#[tokio::test(start_paused = true)]
+async fn a_chrome_that_stays_open_or_is_open_again_is_not_started() {
+    for then in [Some(false), Some(true)] {
+        let (f, (started, _up)) = restartable(running(Some(false)).with_quit(slow_quit(&[])), true);
+        assert_eq!(err(f.engine.restart_quiet().await), STILL_CLOSING);
+        f.windows.set_quiet(quiet_state(then));
+        tokio::time::sleep(Duration::from_secs(130)).await;
+        f.windows.set_quiet(quiet_state(None));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(started.lock().unwrap().is_empty(), "{then:?}");
+    }
 }
 
 #[test]

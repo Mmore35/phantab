@@ -79,7 +79,7 @@ struct RecordingState {
     quiet: QuietState,
     /// What `quit_browser` answers: the browser it quit, `None` for no browser running.
     quit: Option<Quit>,
-    /// `quit_browser` fails, as a Chrome that would not close would.
+    /// `quit_browser` fails, as when Chrome could not be asked to close.
     quits_fail: bool,
     /// `None` reads as [`HideStrategy::OsHook`], the strategy whose calls the engine makes most.
     strategy: Option<HideStrategy>,
@@ -343,7 +343,7 @@ mod tests {
         let w = Recording::new()
             .with_arm_answer(Some(NativeHandle(9)))
             .with_quiet(QuietState { run_value: Some(true), running: Some(false), ..QuietState::default() })
-            .with_quit(Some(Quit { pid: 77, args: vec!["--a".into()] }));
+            .with_quit(Some(Quit { pid: 77, args: vec!["--a".into()], still_running: false }));
         let mut guard = w.arm_hide(&WindowSpec::workspace(TOKEN)).await.unwrap();
         assert_eq!(guard.settle().await, Some(NativeHandle(9)));
         assert_eq!(guard.settle().await, Some(NativeHandle(9)));
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(w.quiet(&request).await.unwrap().running, Some(false));
         assert_eq!(
             w.quit_browser(&request.browser).await.unwrap(),
-            Some(Quit { pid: 77, args: vec!["--a".into()] })
+            Some(Quit { pid: 77, args: vec!["--a".into()], still_running: false })
         );
         w.fail_quits(true);
         assert!(w.quit_browser(&request.browser).await.is_err());

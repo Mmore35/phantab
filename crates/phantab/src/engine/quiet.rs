@@ -6,9 +6,11 @@
 //! that starts the owner's Chrome (the Windows sign-in entry and shortcuts, the macOS `LaunchAgent`),
 //! again at each connect, as Chrome may rewrite its own entry when it starts. A Chrome that already runs
 //! without them keeps the bar, or the slow pages, until it restarts: status says so, and `restart_quiet`
-//! restarts it on the owner's word, never by itself (THREAT-MODEL SR-49).
+//! restarts it on the owner's word, never by itself (THREAT-MODEL SR-49). A Chrome that closes only after
+//! that command's answer is started again all the same: the owner asked for a restart, not for a closed Chrome.
 
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use phantab_window::{Browser, QUIT_WAIT, QuietRequest, QuietState, START_FLAGS};
@@ -34,6 +36,14 @@ const _: () = assert!(
     QUIT_WAIT.as_secs() + RECONNECT_WAIT.as_secs() + 10 <= RESTART_BUDGET.as_secs()
         && RESTART_BUDGET.as_secs() + 5 <= crate::runtime::RPC_TIMEOUT.as_secs()
 );
+/// How long after `restart_quiet`'s answer a Chrome it asked to close may still close and be started again
+/// (the answer says 2 minutes), and how often that is checked.
+const LATE_CLOSE_WAIT: Duration = Duration::from_secs(120);
+const LATE_CLOSE_POLL: Duration = Duration::from_secs(2);
+/// The answer when Chrome was asked to close and still runs.
+pub(crate) const STILL_CLOSING: &str = "Chrome was asked to close but is still open. A page may be asking about unsaved changes: look at Chrome and answer it. If Chrome closes in the next 2 minutes, phantab opens it again with its windows and tabs. If it stays open, nothing was restarted.";
+/// The answer to a second restart during that wait.
+pub(crate) const ALREADY_CLOSING: &str = "Chrome was already asked to close, and phantab opens it again once it has. If it is still open 2 minutes after that, run this again.";
 /// Chrome's markers around the `chrome://flags` switches it adds to its own command line at each start: a
 /// restart leaves them, and what is between, to Chrome, which adds them again.
 const FLAGS_BEGIN: &str = "--flag-switches-begin";
@@ -126,6 +136,9 @@ impl Engine {
                 ));
             }
         }
+        if self.st().late_restart.as_ref().is_some_and(|task| !task.is_finished()) {
+            return Err(EngineError(ALREADY_CLOSING.to_owned()));
+        }
         // A kept hidden window would come back as a visible blank window.
         self.close_spare(|_| true).await;
         let before = self.quiet_now().await?;
@@ -152,6 +165,10 @@ impl Engine {
             .map_err(|e| EngineError(format!("Chrome did not close, so nothing was restarted: {e}")))?;
         let running_args = quit.as_ref().map(|q| q.args.as_slice()).unwrap_or_default();
         let args = restart_args(self.start_user_data_dir().as_deref(), running_args);
+        if quit.as_ref().is_some_and(|q| q.still_running) {
+            self.start_once_closed(chrome, args);
+            return Err(EngineError(STILL_CLOSING.to_owned()));
+        }
         (self.setup.start_profile.0)(&chrome, &args).map_err(|e| {
             EngineError(format!("Chrome closed but could not be started again: {e}. Open Chrome yourself; it offers to restore its windows."))
         })?;
@@ -165,6 +182,35 @@ impl Engine {
             "running": after.running,
             "runningPriority": after.running_priority,
         }))
+    }
+
+    /// Starts `chrome` with `args` once the Chrome asked to close has, for up to [`LATE_CLOSE_WAIT`]. Closed
+    /// is two checks in a row that find none running, so one started meanwhile (the owner's own click) is
+    /// seen rather than started twice. A Chrome running with both flags ends the wait; one with the quiet
+    /// flag only may be the one asked to close.
+    fn start_once_closed(&self, chrome: PathBuf, args: Vec<OsString>) {
+        let Some(me) = self.arc() else { return };
+        let task = tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + LATE_CLOSE_WAIT;
+            let mut closed = false;
+            while closed || tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(LATE_CLOSE_POLL).await;
+                match me.quiet_now().await.map(|s| (s.running, s.running_priority)) {
+                    Ok((None, _)) if closed => {
+                        me.log.note(&match (me.setup.start_profile.0)(&chrome, &args) {
+                            Ok(()) => "chrome closed late and was started again".to_owned(),
+                            Err(e) => format!("chrome closed late and could not be started again: {e}"),
+                        });
+                        return;
+                    }
+                    Ok((None, _)) => closed = true,
+                    Ok((Some(true), priority)) if priority != Some(false) => return,
+                    Ok(_) | Err(_) => closed = false,
+                }
+            }
+            me.log.note("chrome was asked to close and stayed open");
+        });
+        self.st().late_restart = Some(task);
     }
 }
 

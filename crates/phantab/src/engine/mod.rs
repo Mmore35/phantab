@@ -156,6 +156,8 @@ pub(crate) struct State {
     checks: HashMap<Profile, Check>,
     last_disconnect: Option<Value>,
     quiet: Option<Value>,
+    /// `restart_quiet` asked Chrome to close, it had not by the answer, and this starts it once it has.
+    late_restart: Option<tokio::task::JoinHandle<()>>,
     /// A closed page's hidden window, kept for its client's next open (`window::Spare`).
     spare: Option<window::Spare>,
     /// What sign-ins saw sites show back, redacted from everything the agent receives ([`echo`]).
