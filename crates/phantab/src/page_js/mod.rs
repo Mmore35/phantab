@@ -154,7 +154,7 @@ pub(crate) mod tests {
     const GOLDEN: &[(&str, &str)] = &[
         ("actionable.js", "d7dce2882d8e53274b13862ece6d8f55622ac23696c86d8ee3b66f84697511c5"),
         ("present.js", "10aef376a543e1a0e9b3957ec0432541bfdb1b37920755c79b8febe5e714d296"),
-        ("settled.js", "7291dd3eccd8b5a7b8cc1c7f048157c31f7d8b0a4afe5e0da1c2daee4a70e892"),
+        ("settled.js", "2b736f71219f79ceaca5ed71a657eb8fbce07ecaf82ef3905a4106baf5bd74d4"),
         ("attached.js", "edfafc9a50abcc12b3d0bcbc015e178d3b25350f530a667029222c8fac9ff01c"),
         ("read_frame.js", "8da0a6419cc5e7e1cdba7355cb66de7a2ee1d77d8acaea01af5bb1d76ac70946"),
         ("follow.js", "43eaa4c0227fc6f8b7d5c99e837570e60cf235c08fcff4145c6ccd8734977042"),

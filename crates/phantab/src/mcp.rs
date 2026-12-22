@@ -154,7 +154,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "act",
-            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label] (a <select>, or a searchable combobox's own text field: the label is typed and the one option of the list that field names with exactly that name is clicked, or nothing is chosen; it never presses Enter), [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"], [\"navigate\", url], [\"wait\"] (until the page stops changing, at most 10 s; the result says settled false if it had not) or [\"wait\", text, seconds] (until that text shows, at most 15 s unless seconds, up to 60, says otherwise; surer when you know what the page will say). A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out; find shows only what holds it, as browser_snapshot's find does), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click (a combobox option a select clicks too), a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
+            "Interact with your assigned page. steps lists the actions to do, in order, each a list: [\"click\", selector], [\"fill\", selector, text], [\"select\", selector, value or label] (a <select>, or a searchable combobox's own text field: the label is typed and the one option of the list that field names with exactly that name is clicked, or nothing is chosen; it never presses Enter), [\"press\", key] (or a combination: [\"press\", \"Control+A\"]), [\"type\", text] (typed at the focus, as after a click_xy on a field), [\"scroll\", deltaY], [\"click_xy\", x, y], [\"hover\", selector] or [\"hover_xy\", x, y] (the pointer over it, as for a menu that opens on hover), [\"drag\", selector, to selector] or [\"drag_xy\", x, y, toX, toY] (pressed there, moved and released on the other), [\"upload\", selector, path, ...] (files from this computer, each a full path, into a file input), [\"dialog\", \"accept\" or \"dismiss\", prompt text] (the answer for the page's next alert, confirm or prompt, used once: put it before the step that opens one; without it a confirm or prompt is dismissed, and the result's dialogs says each one's message and answer), [\"back\"], [\"forward\"], [\"reload\"], [\"navigate\", url], [\"wait\"] (until the page stops changing, at most 10 s; the result says settled false if it had not) or [\"wait\", text, seconds] (until that text shows in the main document, outside any shadow root, at most 15 s unless seconds, up to 60, says otherwise; surer when you know what the page will say). A selector is CSS: Playwright's text=, :has-text() and >> nth= are not. It finds its element in the main document, then in each website frame; a drag's to selector is found in the same frame. The first that fails stops the rest and says which, and the result ends with the page's snapshot after them, or after the failure, as browser_snapshot shows it (snapshot false leaves it out; find shows only what holds it, as browser_snapshot's find does), so a run of steps and its check is one call. action with its fields is the older form of one step, and then of the ones after it (each with this tool's fields but pageId); with them the snapshot comes only with snapshot true. A page handed to the owner (browser_show) refuses your writes until it is handed back; other pages on its site, yours or another agent's, keep working, unless the owner set siteLock exclusive (then one agent at a time changes a site). With guardrails light or full, a click (a combobox option a select clicks too), a drop, a press or a type with a line break or a space that reads as a payment or checkout, a password or two-factor change, or deleting an account or vault items, and every upload, dialog accept, and back, forward or reload onto a page a form sent, is refused until you repeat it with ownerConfirmed true, set only after the owner explicitly approves that step; it covers the first step. Leave pageId out for the page your last call named.",
             act,
             &[],
         ),
@@ -318,6 +318,8 @@ struct Server {
     back: Option<Arc<Back>>,
     /// The client app ([`client_app`]), once the client has named it.
     app: Arc<OnceLock<Value>>,
+    /// Told once [`Server::met`] has named it, for a heartbeat that says so at once.
+    named: Arc<tokio::sync::Notify>,
 }
 
 /// How long after a switch to a build failed this back asks for it again.
@@ -1618,6 +1620,7 @@ impl Server {
             && let Some(info) = context.client_info()
         {
             let _ = self.app.set(client_app(Some(&info)));
+            self.named.notify_one();
         }
     }
 
@@ -2286,8 +2289,9 @@ pub async fn run(args: &[String]) -> i32 {
         seen: Arc::default(),
         back: back.clone(),
         app: Arc::default(),
+        named: Arc::default(),
     };
-    let app = Arc::clone(&server.app);
+    let (app, named) = (Arc::clone(&server.app), Arc::clone(&server.named));
     let running = match server.serve(rmcp::transport::io::stdio()).await {
         Ok(r) => r,
         Err(e) => {
@@ -2315,8 +2319,12 @@ pub async fn run(args: &[String]) -> i32 {
         let every = heartbeat_every();
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         loop {
-            ticks.tick().await;
-            beat(&peer, back, started, &app, &heartbeat_client, true).await;
+            // A client named by its first request is listed by name at once; that beat starts no service.
+            let start = tokio::select! {
+                _ = ticks.tick() => true,
+                () = named.notified() => false,
+            };
+            beat(&peer, back, started, &app, &heartbeat_client, start).await;
         }
     });
     tokio::select! {
@@ -2419,6 +2427,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         {
             let mut seen = server.seen();
@@ -2548,6 +2557,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let args = json!({ "pageId": "p", "function": "() => 1", "frame": "f2" }).as_object().cloned();
         let r = server.call("browser_evaluate", args).await;
@@ -2569,6 +2579,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let args = json!({ "pageId": "p", "evil": 1 }).as_object().cloned();
         let r = server.call("browser_snapshot", args).await;
@@ -2597,6 +2608,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let mut args = serde_json::Map::new();
         args.insert("aaa".into(), json!("x"));
@@ -2776,6 +2788,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let refused = |args: Value| {
             let server = server.clone();
@@ -3131,6 +3144,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         assert_eq!(
             server.show(Some("p".into()), last.clone(), false),
@@ -3186,6 +3200,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
         let nav: Vec<&str> = nav.iter().map(String::as_str).collect();
@@ -3525,6 +3540,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let last = page(&["1,1 a \"A\"", "1,2 a \"B\""], "One\nTwo");
         let scrolled = page(&["1,0 a \"A\"", "1,1 a \"B\""], "One\nTwo");

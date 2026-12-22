@@ -289,6 +289,27 @@ mod tests {
         assert_eq!(off.matches(TAKE_IT_OFF).count(), 3, "each shortcut still flagged says what to do: {off}");
     }
 
+    /// The running Chrome is told apart by both flags: one started before the second flag came hides the
+    /// bar, and only its next start keeps agent pages fast.
+    #[test]
+    fn the_report_says_what_the_running_chrome_lacks() {
+        let said = |on: bool, running: Option<bool>, running_priority: Option<bool>| {
+            let mut out = Vec::new();
+            report(on, &QuietState { running, running_priority, ..QuietState::default() }, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let (slow, bar) = ("started without the flag that keeps agent pages fast", "so the bar shows until");
+        let without = said(true, Some(true), Some(false));
+        assert!(without.contains(slow) && without.contains("phantab chrome restart-quiet"), "{without}");
+        assert!(!without.contains("already has the flags"), "{without}");
+        let with = said(true, Some(true), Some(true));
+        assert!(with.contains("already has the flags") && !with.contains("restart-quiet"), "{with}");
+        let neither = said(true, Some(false), Some(false));
+        assert!(neither.contains(bar) && !neither.contains(slow), "{neither}");
+        assert!(!said(true, None, None).contains("The Chrome running now"));
+        assert!(said(false, Some(true), Some(false)).contains("keeps the flags until it restarts"));
+    }
+
     #[test]
     fn the_answer_is_one_marker_or_the_other() {
         let dir = tempfile::tempdir().unwrap();

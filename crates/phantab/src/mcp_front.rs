@@ -140,6 +140,8 @@ enum Call {
     Adopt,
     /// The opening replayed to a back started after the last one died.
     Restart(u64),
+    /// The first request of such a back, for a client with no handshake.
+    RestartTools(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -606,7 +608,7 @@ impl Front {
     fn answered(&mut self, back: u64, why: Call, answer: &Value, now: Instant, out: &mut Vec<Act>) {
         let ok = answer.get("error").is_none_or(Value::is_null) && answer.get("result").is_some();
         let result = &answer["result"];
-        if let Call::Restart(n) = why {
+        if let Call::Restart(n) | Call::RestartTools(n) = why {
             // Only the answer of the back being checked, in time: one that was ended for coming late
             // gets nothing more.
             if n != self.current || !self.restarting.is_some_and(|(m, by)| m == n && now < by) {
@@ -614,11 +616,19 @@ impl Front {
             }
             // The restart runs whatever build is installed now: it must say what the client was told,
             // and the client lists the tools again, as after a switch.
-            if !ok || self.alike(result).is_err() {
+            let opening = matches!(why, Call::Restart(_));
+            if !ok || (opening && self.alike(result).is_err()) {
                 // It will not serve this client: end it, which starts the next (or ends the front). The
                 // client's lines wait on for that one.
                 self.restarting = Some((n, now + RESTARTS_OVER));
                 out.push(Act::Retire(n));
+                return;
+            }
+            // With no handshake a discover opens nothing: until a first request, the back sends no
+            // heartbeat and a notification ends it. So it gets one before the client's lines, as at a
+            // switch.
+            if opening && self.initialized && matches!(self.opened, Some(Opened::Inline(_))) {
+                self.call(n, "tools/list", Some(json!({})), Call::RestartTools(n), out);
                 return;
             }
             self.restarting = None;
@@ -737,7 +747,7 @@ impl Front {
 
     /// A switch has ended: an answer to one of its calls that comes late is no later switch's.
     fn drop_switch_calls(&mut self) {
-        self.calls.retain(|_, c| matches!(c, Call::Restart(_)));
+        self.calls.retain(|_, c| matches!(c, Call::Restart(_) | Call::RestartTools(_)));
     }
 
     fn release(&mut self, now: Instant, out: &mut Vec<Act>) {
@@ -757,7 +767,7 @@ impl Front {
             // A restarted back that does not answer in time is ended, as one that answers wrongly; its
             // end starts the next. Once: the client's lines wait on for that one.
             self.restarting = Some((n, now + RESTARTS_OVER));
-            self.calls.retain(|_, c| !matches!(c, Call::Restart(m) if *m == n));
+            self.calls.retain(|_, c| !matches!(c, Call::Restart(m) | Call::RestartTools(m) if *m == n));
             out.push(Act::Retire(n));
         }
         if let Some(s) = &self.switch
@@ -773,7 +783,9 @@ impl Front {
     pub(crate) fn back_gone(&mut self, back: u64, started: bool, now: Instant) -> Vec<Act> {
         let mut out = Vec::new();
         self.live.retain(|b| *b != back);
-        self.calls.retain(|_, c| !matches!(c, Call::Tools(n) | Call::Restart(n) if *n == back));
+        self.calls.retain(
+            |_, c| !matches!(c, Call::Tools(n) | Call::Restart(n) | Call::RestartTools(n) if *n == back),
+        );
         if let Some(s) = &self.switch
             && s.back == back
         {
@@ -1753,10 +1765,27 @@ mod tests {
         let calls: Vec<_> = parsed(&acts).into_iter().filter(|(to, _)| to == "back1").collect();
         assert_eq!(calls.len(), 1, "only the discover: {calls:?}");
         assert_eq!(calls[0].1["method"], "server/discover");
+        // The discover opens nothing: a cancel that reached the back before a request would end it.
+        let cancel = line(
+            &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2 } }),
+        );
         let call = inline(&json!(3), "tools/list", &json!({}));
+        assert!(f.client_line(cancel, now).is_empty(), "held until the back is checked");
         assert!(f.client_line(call.clone(), now).is_empty(), "held until the back is checked");
         let acts = f.back_line(1, answer(&calls[0].1["id"], &discovered("1.0.0")), now);
-        assert_eq!(acts, vec![Act::Back(1, call)]);
+        let said = parsed(&acts);
+        assert_eq!(said.len(), 1, "only the back's first request: {said:?}");
+        assert_eq!(said[0].1["params"]["_meta"], inline_client());
+        let first = front_id(&acts, 1, "tools/list");
+        let acts = f.back_line(1, answer(&first, &tools(&["a", "b"])), now);
+        assert_eq!(acts.last(), Some(&Act::Back(1, call)), "{acts:?}");
+        // A back that refuses its first request is ended, as one that refuses its opening.
+        let acts = f.back_gone(1, true, now);
+        let found = answer(&front_id(&acts, 2, "server/discover"), &discovered("1.0.0"));
+        let first = front_id(&f.back_line(2, found, now), 2, "tools/list");
+        let refused =
+            line(&json!({ "jsonrpc": "2.0", "id": first, "error": { "code": -1, "message": "no" } }));
+        assert_eq!(f.back_line(2, refused, now), vec![Act::Retire(2)]);
     }
 
     /// A client that asks `server/discover` and then goes on with an older protocol is one with `initialize`.

@@ -75,7 +75,8 @@ opens it as the client opened its chat, and checks that the new back speaks the 
 same server name, is the build asked for and lists every tool the old one did. A client of an older
 protocol opens with `initialize` and `initialized`, which the front replays. One of protocol 2026-07-28
 has no handshake: each request says in its `_meta` which protocol, app and capabilities it has, so the
-front asks `server/discover` and puts the client's `_meta` on each of its own calls. The front also
+front asks `server/discover` and puts the client's `_meta` on each of its own calls. A discover opens
+nothing, so a back started after a crash gets a `tools/list` too before the client's lines. The front also
 answers such a client's `subscriptions/listen` itself, since that stream outlives every back. At the
 first instant with no call in flight, within 5 minutes, it holds the client's lines, moves the chat's
 short page ids across (`phantab/carry`, then `phantab/adopt`), retires the old back, sends
@@ -305,8 +306,9 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
     `running` is whether the browser on that user-data dir has the first flag, `runningPriority` the
     second. The second keeps the renderers of hidden windows at normal priority: Chrome otherwise runs
     them at idle priority, and each navigation can start a new one, so setting a process's priority once
-    does not last. With 2 cores kept busy (2026-12, a throwaway Chrome), a page's median answer took
-    7,338 ms at idle priority and 7 ms with the flag; with nothing else running, 4 to 6 ms either way.
+    does not last. With 2 cores kept busy (2026-12, a throwaway Chrome, two runs), a page's median answer
+    took 7,338 and 622 ms at idle priority, 7 and 48 ms with the flag; with nothing else running, 4 to 6 ms
+    either way.
   - `quit_browser` is the Restart Manager's shutdown of that one browser process, registered by pid and
     start time: Chrome is asked to end as at a system restart, saves its session and exits itself.
     Nothing is forced. It returns the pid and the arguments the browser was running with. The shutdown

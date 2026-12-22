@@ -249,6 +249,34 @@ fn a_chat_with_no_initialize_is_named_and_follows_an_install() {
     }
 }
 
+/// With no `initialize`, a back that dies is replaced by one that is open at once: it is in the
+/// service's list, by the client's name, before the client asks anything more, and a cancel does not
+/// end it. The heartbeat is too slow here to have done it.
+#[test]
+fn a_back_started_after_a_crash_is_open_before_the_client_asks_again() {
+    let installed = Installed::new("1.0.0");
+    let mut other = Chat::start(installed.command(&["mcp"]));
+    other.initialize();
+    other.status(2);
+    let others = pid(&installed.row("of the first chat", |r| r["version"] == "1.0.0"));
+
+    let mut cmd = installed.command(&["mcp"]);
+    cmd.env("PHANTAB_TEST_HEARTBEAT_MS", "600000");
+    let mut chat = Chat::start(cmd);
+    chat.discover();
+    chat.request(2, "tools/list", json!({}));
+    let named = json!({ "name": "fixture", "version": "1" });
+    let mine = |r: &Value| r["client"] == named && pid(r) != others;
+    let first = pid(&installed.row("that names its client at once", mine));
+    common::kill(first);
+    let next = pid(&installed.row("of the next back", |r| mine(r) && pid(r) != first));
+    chat.send(
+        &json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2 } }),
+    );
+    chat.status(3);
+    assert!(common::alive(next), "the back the cancel reached still serves");
+}
+
 /// The new back is not the build the install record names: the chat stays on its back, which says why
 /// in its heartbeat and does not ask again for ten minutes.
 #[test]
