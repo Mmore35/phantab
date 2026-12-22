@@ -15,7 +15,7 @@ permissions and updates or connect Bitwarden. Apple silicon builds with Phantab 
 native profile picker and connection check. The download page offers the ZIP when Setup is unavailable.
 
 The [Chrome Web Store preview](onboarding/README.md#store-compatibility-preview) is for testing the
-private listing on a separate installation. The public download still uses the unpacked bridge.
+unlisted listing on a separate installation. The public download still uses the unpacked bridge.
 
 It is one small native program, `phantab`, written in Rust, plus a Chrome extension. Any MCP client can
 use it: Claude Code, Codex, or anything else that speaks the Model Context Protocol over stdio. Agents
