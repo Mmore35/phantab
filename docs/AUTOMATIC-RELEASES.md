@@ -18,9 +18,12 @@ disable **Automatic releases** in Actions and cancel the active run.
 A maintainer merge, or the designated fix-only account merging a PR from itself or the
 owner in this repository, can qualify for routine handling. The controller examines the
 new bullets under `Unreleased` in that merge. Each must be under `Fixed` or `Performance`.
-Examples include CDP input handling and profile refusal diagnostics. Profile selection and
-access changes require explicit approval. Changes to the checks and controller do not
-start a batch by themselves but require an exact owner decision before the next release.
+The routine list covers only CDP input state in `input.rs`, the bodies of three mouse
+methods (`send_mouse`, `mouse_click`, `mouse_press_release`) and the profile refusal diagnostic
+(`not_allowed`). Other edits in those mixed files, including passkey handling and profile
+selection, need explicit approval. So do all changes to fill guards, redaction and handoff.
+Changes to the checks and controller do not start a batch by themselves but require an exact
+owner decision before the next release.
 The controller reconstructs each product merge from the reviewed parents and verifies its tree. Never put a feature or breaking change
 through that route. The classifier is conservative. It cannot infer intent from arbitrary code.
 Anyone using the owner's GitHub identity acts as the owner. An agent must have the owner's
@@ -65,9 +68,11 @@ response before any separate deployment.
 1. Keep `RELEASE_ENABLED` unset. Save current rules. Require a PR and enable **Require branches to
    be up to date before merging** on main. Require `windows` and `macos` from GitHub Actions
    (App 15368) with no bypass. Verify the live rules with `GET /repos/{owner}/{repo}/rules/branches/main`.
-   The controller checks for strict status checks before trying to merge. Block force pushes and deletion. Require code owner
-   review for `.github/CODEOWNERS` paths in a separate rule. Only the repository administrator
-   may satisfy that review through a reviewed own PR. Do not give the publisher a main bypass.
+   Block force pushes and deletion. In a separate rule require code owner review for
+   `.github/CODEOWNERS` paths and dismiss stale reviews on push. GitHub authors cannot approve
+   their own PRs. Allow only the repository administrator a pull-request-only bypass of this
+   review rule for independently reviewed owner PRs. The release decision still applies.
+   The controller checks both rules before advancing. Give the publisher no bypass on main.
    Verify the rules against the actual default branch and review the workflow and all its imports.
 2. Create a private GitHub App, no webhook, installed only here. Grant Contents and Pull requests
    read/write, Actions and Attestations read, plus implicit Metadata read. No administration,

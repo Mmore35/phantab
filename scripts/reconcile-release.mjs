@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Github, git, history, workflow } from './release-github.mjs';
-import { classify, due, authorize, assets, routineNotes, strictMain, profiles, diagnosticOnly } from './release-policy.mjs';
+import { classify, due, authorize, assets, routineNotes, strictMain, profiles, diagnosticOnly, page, mouseOnly } from './release-policy.mjs';
 import { paths, next, prepare, version } from './prepare-release.mjs';
 
 const builds = ['build (windows-2025, windows-x64)', 'build (macos-26, macos-arm64)'];
@@ -115,7 +115,6 @@ async function stage(api, ctx) {
   if (dry) return 'Would merge #' + pr.number;
   await recheck();
   assert(!await api.get(tagRef(prepared.tag), true), 'Release tag appeared');
-  strictMain(await api.list('rules/branches/main'));
   const result = await api.mutate('PUT', 'pulls/' + pr.number + '/merge', { sha, merge_method: 'merge' });
   assert(result.merged, 'Release PR was not merged');
   return 'Merged #' + pr.number + '. Wait for main CI.';
@@ -181,11 +180,11 @@ export async function reconcile(api, { tip, bot, fixer, dry = true, now = Date.n
   const base = commit?.parent ?? tip;
   const range = commit ? commits.slice(0, index) : commits;
   const changes = range.map(c => {
-    const diagnostic = c.paths.includes(profiles) &&
-      git('ls-tree', c.parent, '--', profiles).startsWith('100644 blob ') &&
-      git('ls-tree', c.sha, '--', profiles).startsWith('100644 blob ') &&
-      diagnosticOnly(field(c.parent, profiles), field(c.sha, profiles));
-    let kind = classify(c.paths, diagnostic);
+    const limited = (path, check) => c.paths.includes(path) &&
+      git('ls-tree', c.parent, '--', path).startsWith('100644 blob ') &&
+      git('ls-tree', c.sha, '--', path).startsWith('100644 blob ') &&
+      check(field(c.parent, path), field(c.sha, path));
+    let kind = classify(c.paths, { diagnostic: limited(profiles, diagnosticOnly), mouse: limited(page, mouseOnly) });
     if (kind === 'routine') {
       // A changelog can narrow automation, never grant authority. A new feature,
       // missing entry or unclassified note requires explicit owner approval.
@@ -210,6 +209,7 @@ export async function reconcile(api, { tip, bot, fixer, dry = true, now = Date.n
     assert.equal((await api.get(branchRef('main'))).object.sha, tip, 'Main moved');
     assert.deepEqual(await stable(api), last, 'Stable release changed');
     assert.equal(await approvals(api, changes, fixer), undefined, 'Release approval changed');
+    strictMain(await api.list('rules/branches/main'));
   };
   const ctx = { base, branch, prepared, from, bot, dry, recheck };
   if (commit) return ship(api, ctx, commit);

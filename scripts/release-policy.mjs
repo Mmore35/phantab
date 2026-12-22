@@ -7,7 +7,38 @@ const support = /^(?:docs\/(?!INSTALL-(?:MAC|WINDOWS)\.md$)|bench\/|trials\/|cra
 const controls = /^(?:scripts\/(?:security-tests\.txt|check\.sh|(?:prepare-release|reconcile-release|release-policy|release-github)(?:\.test)?\.mjs)|\.github\/(?:CODEOWNERS|workflows\/(?:ci|prepare-release)\.yml))$/;
 // Only the narrow routine surface is delegated. Identity, permissions, interfaces,
 // installer, updater and release tooling always need a revision-bound owner decision.
-const routine = /^crates\/(?:phantab\/src\/engine\/(?:combobox|follow|measure|read|steps|echo|marks|quiet|observe|cast|record|recover|window)|phantab-cdp\/src\/(?:input|page|events))\.rs$/;
+// Do not delegate whole engine modules. Even page reads and recovery enforce
+// sign-in protections. input.rs only computes keyboard and mouse state.
+const input = 'crates/phantab-cdp/src/input.rs';
+export const page = 'crates/phantab-cdp/src/page.rs';
+
+// page.rs also manages WebAuthn. Compare everything outside these existing
+// mouse method bodies, including their signatures. Missing or ambiguous
+// boundaries mean an owner must review the change.
+export function mouseOnly(before, after) {
+  const methods = [
+    '    async fn send_mouse(&self, txn: Txn, params: Value) -> Result<(), CdpError> {',
+    '    pub async fn mouse_click(&self, x: f64, y: f64) -> Result<(), CdpError> {',
+    '    pub(crate) async fn mouse_press_release(&self) -> Result<(), CdpError> {',
+  ];
+  function outside(text) {
+    const lines = text.split('\n');
+    const kept = [];
+    let start = 0;
+    for (const signature of methods) {
+      const i = lines.indexOf(signature);
+      if (i < start || lines.lastIndexOf(signature) !== i) return null;
+      const end = lines.indexOf('    }', i + 1);
+      if (end < 0 || lines.slice(i + 1, end).some(line => line && !line.startsWith('        '))) return null;
+      kept.push(lines.slice(start, i + 1).join('\n'));
+      start = end;
+    }
+    kept.push(lines.slice(start).join('\n'));
+    return kept;
+  }
+  const left = outside(before), right = outside(after);
+  return !!left && !!right && left.every((s, i) => s === right[i]);
+}
 
 export const profiles = 'crates/phantab/src/engine/profiles.rs';
 
@@ -27,11 +58,12 @@ export function diagnosticOnly(before, after) {
   return !!left && !!right && left.every((s, i) => s === right[i]);
 }
 
-export function classify(paths, diagnostic = false) {
+export function classify(paths, { diagnostic = false, mouse = false } = {}) {
   const shipped = paths.filter(path => !support.test(path));
   if (!shipped.length) return 'skip';
   if (shipped.every(path => controls.test(path))) return 'control';
-  return shipped.every(path => routine.test(path) || (path === profiles && diagnostic)) ? 'routine' : 'owner';
+  return shipped.every(path => path === input || (path === page && mouse) ||
+    (path === profiles && diagnostic)) ? 'routine' : 'owner';
 }
 
 // Map added lines to their actual section in the resulting file. Old entries, even
@@ -95,7 +127,9 @@ export function strictMain(rules) {
   const status = rules.find(r => r.type === 'required_status_checks' && r.parameters.strict_required_status_checks_policy &&
     ['windows', 'macos'].every(name => r.parameters.required_status_checks.some(s =>
       s.context === name && s.integration_id === 15368)));
-  assert(status && rules.some(r => r.type === 'pull_request'), 'Main must require a current PR with both GitHub Actions checks');
+  assert(status, 'Main must require a current PR with both GitHub Actions checks');
+  assert(rules.some(r => r.type === 'pull_request' && r.parameters?.require_code_owner_review &&
+    r.parameters.dismiss_stale_reviews_on_push), 'Main must require current code owner review');
 }
 
 export function gate(run, jobs, expected) {

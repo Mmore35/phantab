@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { authorize, classify, due, gate, downloads, assets, routineNotes, strictMain, diagnosticOnly, profiles } from './release-policy.mjs';
+import { authorize, classify, due, gate, downloads, assets, routineNotes, strictMain, diagnosticOnly, profiles, page, mouseOnly } from './release-policy.mjs';
 import { next, prepare, paths } from './prepare-release.mjs';
 import { Github, git } from './release-github.mjs';
 import { reconcile } from './reconcile-release.mjs';
@@ -45,10 +45,10 @@ test('ignore only known support files, bound batching and expedite only actual c
   assert.equal(classify(['CHANGELOG.md', 'crates/phantab/tests/verification.rs', 'docs/TESTING.md']), 'skip');
   assert.equal(classify(['docs/INSTALL-MAC.md']), 'owner');
   assert.equal(classify(['scripts/store-test/run.mjs', '.github/workflows/store-test.yml']), 'skip');
-  assert.equal(classify(['crates/phantab/src/engine/measure.rs', 'CHANGELOG.md']), 'routine');
+  assert.equal(classify(['crates/phantab-cdp/src/input.rs', 'CHANGELOG.md']), 'routine');
   for (const p of ['.github/workflows/release.yml', 'crates/phantab/src/engine/signin_host.rs',
     'Cargo.toml', 'unknown', 'extension/manifest.json', 'scripts/release.sh']) {
-    assert.equal(classify([p, 'crates/phantab/src/engine/read.rs']), 'owner');
+    assert.equal(classify([p, 'crates/phantab-cdp/src/input.rs']), 'owner');
   }
   const minutes = (...times) => times.map(m => ({ at: m * 60000 }));
   assert(!due([], 0, true));
@@ -58,13 +58,15 @@ test('ignore only known support files, bound batching and expedite only actual c
   assert(due(minutes(0), 0, true));
 });
 
-const required = [{ type: 'pull_request' }, { type: 'required_status_checks', parameters: {
+const required = [{ type: 'pull_request', parameters: {
+  require_code_owner_review: true, dismiss_stale_reviews_on_push: true,
+} }, { type: 'required_status_checks', parameters: {
   strict_required_status_checks_policy: true,
   required_status_checks: ['windows', 'macos'].map(context => ({ context, integration_id: 15368 })),
 } }];
 
 test('controls require a decision without starting a batch, even with a routine fix', () => {
-  const product = 'crates/phantab-cdp/src/page.rs';
+  const product = 'crates/phantab-cdp/src/input.rs';
   assert.equal(classify([product, 'crates/phantab-cdp/src/page/tests.rs']), 'routine');
   for (const path of ['scripts/check.sh', '.github/CODEOWNERS', '.github/workflows/ci.yml',
     '.github/workflows/prepare-release.yml', 'scripts/reconcile-release.mjs', 'scripts/release-policy.mjs']) {
@@ -72,6 +74,10 @@ test('controls require a decision without starting a batch, even with a routine 
     assert.equal(classify([product, path]), 'owner');
   }
   strictMain(required);
+  for (const key of ['require_code_owner_review', 'dismiss_stale_reviews_on_push']) {
+    assert.throws(() => strictMain([{ type: 'pull_request', parameters: { ...required[0].parameters, [key]: false } },
+      required[1]]), /code owner review/);
+  }
   for (const property of [{ strict_required_status_checks_policy: false }, { required_status_checks: [] }]) {
     assert.throws(() => strictMain([required[0], { ...required[1], parameters: { ...required[1].parameters, ...property } }]));
   }
@@ -89,11 +95,33 @@ test('only newly added notes under Unreleased Fixed or Performance qualify', () 
   assert(!routineNotes(text, ''));
 });
 
+test('mouse repairs cannot carry a passkey, fill guard, handoff or redaction edit', () => {
+  const source = readFileSync(new URL('../' + page, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const repair = source.replace('settle.ok = r.is_ok();', 'settle.ok = !r.is_err();');
+  const passkey = s => s.replace('"enableUI": false', '"enableUI": true');
+  const files = [page, 'CHANGELOG.md', 'crates/phantab-cdp/src/input.rs'];
+  const kind = (after, ...extra) => classify([...files, ...extra], { mouse: mouseOnly(source, after) });
+  assert.notEqual(repair, source);
+  assert.notEqual(passkey(source), source);
+  assert.equal(kind(repair), 'routine');
+  for (const edit of [passkey(source), passkey(repair), repair + '\nother', repair + source,
+    repair.replace('fn mouse_click', 'fn different'), repair.replace('async fn send_mouse', 'pub async fn send_mouse')]) {
+    assert.equal(kind(edit), 'owner');
+  }
+  for (const module of ['marks', 'read', 'recover', 'echo', 'combobox', 'steps', 'follow', 'measure',
+    'observe', 'cast', 'record', 'window', 'quiet']) {
+    const path = 'crates/phantab/src/engine/' + module + '.rs';
+    assert.equal(classify([path, 'CHANGELOG.md']), 'owner');
+    assert.equal(kind(repair, path), 'owner');
+  }
+  assert.equal(kind(repair, 'crates/phantab-cdp/src/events.rs'), 'owner');
+});
+
 test('profile diagnostics can be routine but profile access changes cannot', () => {
   const before = 'target\n    /// Explanation\n    fn not_allowed(&self) -> EngineError {\n        error("old")\n    }\nnext';
   const after = before.replace('old', 'new');
   assert.equal(classify([profiles]), 'owner');
-  assert.equal(classify([profiles], diagnosticOnly(before, after)), 'routine');
+  assert.equal(classify([profiles], { diagnostic: diagnosticOnly(before, after) }), 'routine');
   for (const edit of [after.replace('target', 'changed'), after + 'new selection', after.replace('error', 'fn extra'),
     after.replace('EngineError', 'String'), '', after + '\n' + before]) assert(!diagnosticOnly(before, edit));
 });
