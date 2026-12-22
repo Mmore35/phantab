@@ -158,6 +158,8 @@ impl Engine {
         let browser = self.quiet_browser();
         // The link up now is the Chrome about to close: only a link after it is the restarted one.
         let old_link = self.bridge().link_id_in(USUAL);
+        // Until Chrome is started again, or the wait for a slow one has taken over.
+        let quitting = Quitting::new(self);
         let quit = self
             .windows
             .quit_browser(&browser)
@@ -173,6 +175,7 @@ impl Engine {
         self.start_again(&chrome, &quit.args).map_err(|e| {
             EngineError(format!("Chrome closed but could not be started again: {e}. Open Chrome yourself; it offers to restore its windows."))
         })?;
+        drop(quitting);
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         let reconnected = self.bridge().wait_new_link_in(USUAL, old_link, RECONNECT_WAIT.min(left)).await;
         let after = self.quiet_now().await?;
@@ -198,9 +201,17 @@ impl Engine {
         self.st().closing()
     }
 
+    /// Whether `restart_quiet` has asked Chrome to close and it is not started again yet, during its call or
+    /// after it.
+    pub(crate) fn restarting(&self) -> bool {
+        let st = self.st();
+        st.quitting || st.closing()
+    }
+
     /// Starts `chrome` once `quit`, the browser asked to close, has: for up to [`LATE_CLOSE_WAIT`]. Closed is
-    /// two looks in a row that find none running, so one started meanwhile is not started twice. Another
-    /// browser on that dir (the owner opened Chrome again) ends the wait.
+    /// two looks in a row that find none running (or the last one before the time is over), so one started
+    /// meanwhile is not started twice. Another browser on that dir (the owner opened Chrome again) ends the
+    /// wait.
     fn start_once_closed(&self, chrome: PathBuf, browser: Browser, quit: Quit) {
         let Some(me) = self.arc() else { return };
         // Held until the task is in place, so nothing sees the wait as over before it began.
@@ -212,7 +223,10 @@ impl Engine {
                 tokio::time::sleep(LATE_CLOSE_POLL).await;
                 match me.windows.browser_pids(&browser).await {
                     Ok(pids) if pids.contains(&quit.pid) => closed = false,
-                    Ok(pids) if !pids.is_empty() => return,
+                    Ok(pids) if !pids.is_empty() => {
+                        me.log.note("chrome closed late and was already opened again");
+                        return;
+                    }
                     Ok(_) if !closed => closed = true,
                     Ok(_) => break,
                     // Says nothing of Chrome: what the look before it found still holds.
@@ -225,9 +239,25 @@ impl Engine {
                     Err(e) => format!("chrome closed late and could not be started again: {e}"),
                 }
             } else {
-                "chrome was asked to close and stayed open".to_owned()
+                "chrome was asked to close and was not seen to in time".to_owned()
             });
         }));
+    }
+}
+
+/// While it lives, [`Engine::restarting`] is true.
+struct Quitting<'a>(&'a Engine);
+
+impl<'a> Quitting<'a> {
+    fn new(engine: &'a Engine) -> Self {
+        engine.st().quitting = true;
+        Self(engine)
+    }
+}
+
+impl Drop for Quitting<'_> {
+    fn drop(&mut self) {
+        self.0.st().quitting = false;
     }
 }
 

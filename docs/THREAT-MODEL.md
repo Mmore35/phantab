@@ -1633,7 +1633,7 @@ they apply; these are its own.
   `SIGTERM` on macOS, after reading the pid's arguments again), never by image name and never forced.
   The restart keeps the switches the browser ran with. A browser that closes only after the command's
   answer is started again if it does so within 2 minutes, without the flags if they were turned off
-  meanwhile; nothing is asked to close a second time, and that wait writes nothing. *L1: the late start,
+  meanwhile; nothing is asked to close a second time, and that wait changes no sign-in entry or shortcut. *L1: the late start,
   and none for a browser that stays open or that the owner opened again; round-trips on a scratch Run
   key, a scratch shortcut folder (install's `--shortcut-dir` too) and a scratch LaunchAgents dir, other values,
   shortcuts and plists untouched; shared and synced shortcuts reported and never written; the CLI

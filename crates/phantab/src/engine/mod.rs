@@ -156,6 +156,9 @@ pub(crate) struct State {
     checks: HashMap<Profile, Check>,
     last_disconnect: Option<Value>,
     quiet: Option<Value>,
+    /// `restart_quiet` asks Chrome to close now, until it has started it again or given that up: no other
+    /// profile's start may come in between ([`Engine::restarting`]).
+    quitting: bool,
     /// `restart_quiet` asked Chrome to close, it had not by the answer, and this starts it once it has. While
     /// it runs, no page opens and the service does not stop ([`Engine::closing`]).
     late_restart: Option<tokio::task::JoinHandle<()>>,
@@ -718,10 +721,11 @@ impl Engine {
     /// The bridge connects by itself; a cold service gives Chrome a moment to relaunch the host. Another
     /// allowed profile that is closed is started ([`Engine::link_up`]).
     pub(crate) async fn require_browser(&self, profile: &Profile) -> EngineResult<()> {
+        // Before the errors `status` keeps: this one is over with the wait.
+        if self.closing() {
+            return Err(EngineError(quiet::RESTARTING.to_owned()));
+        }
         let result = async {
-            if self.closing() {
-                return Err(EngineError(quiet::RESTARTING.to_owned()));
-            }
             // A bridge being reloaded is waited for, not reported down (`reload`).
             self.wait_reload(profile).await?;
             self.link_up(profile).await?;

@@ -205,7 +205,40 @@ async fn nothing_opens_or_stops_while_chrome_closes() {
     assert_eq!(PageService::stop_refusal(e.as_ref()), Some(RESTARTING));
     tokio::time::sleep(Duration::from_secs(130)).await;
     assert_eq!(PageService::stop_refusal(e.as_ref()), None, "it stayed open, so the wait is over");
+    assert_ne!(e.require_browser(&usual()).await.err().map(|e| e.0).as_deref(), Some(RESTARTING));
     assert!(started.lock().unwrap().is_empty());
+}
+
+/// While the restart's own call waits for Chrome to close, an agent's call for another closed profile does
+/// not start one: it would be the Chrome that runs instead, without the owner's windows.
+#[tokio::test(start_paused = true)]
+async fn no_other_profile_starts_while_the_restart_waits() {
+    let started: Arc<Mutex<Vec<Started>>> = Arc::default();
+    let start: Starter = {
+        let started = Arc::clone(&started);
+        Box::new(move |_| {
+            crate::engine_api::StartProfile(Arc::new(move |chrome, args| {
+                started.lock().unwrap().push((chrome.to_path_buf(), args.to_vec()));
+                Ok(())
+            }))
+        })
+    };
+    let windows = running(Some(false)).with_quit(quit(&[])).with_quit_time(Duration::from_secs(40));
+    let f = fixture_profiles(windows, None, None, &["Profile 2"], Some(start));
+    std::fs::write(&f.engine.setup.quiet_marker, "").unwrap();
+    let restart = {
+        let e = Arc::clone(&f.engine);
+        tokio::spawn(async move { e.restart_quiet().await })
+    };
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(quits(&f).len(), 1, "it is closing");
+    assert_eq!(err(f.engine.link_up(&Arc::from("Profile 2")).await), RESTARTING);
+    assert!(started.lock().unwrap().is_empty());
+    restart.await.unwrap().unwrap();
+    assert!(!f.engine.restarting());
+    let started = started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    assert!(started[0].1.iter().any(|a| a == "--restore-last-session"), "{:?}", started[0].1);
 }
 
 /// One that stays open is left alone, also when the owner closes it themselves after the 2 minutes.

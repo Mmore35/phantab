@@ -83,6 +83,8 @@ struct RecordingState {
     quiet: QuietState,
     /// What `quit_browser` answers: the browser it quit, `None` for no browser running.
     quit: Option<Quit>,
+    /// How long `quit_browser` takes to answer.
+    quit_time: std::time::Duration,
     /// What `browser_pids` answers; `None` fails.
     pids: Option<Vec<u32>>,
     /// `quit_browser` fails, as when Chrome could not be asked to close.
@@ -146,6 +148,13 @@ impl Recording {
     #[must_use]
     pub fn with_quit(self, quit: Option<Quit>) -> Self {
         self.state().quit = quit;
+        self
+    }
+
+    /// How long `quit_browser` takes to answer (default none).
+    #[must_use]
+    pub fn with_quit_time(self, time: std::time::Duration) -> Self {
+        self.state().quit_time = time;
         self
     }
 
@@ -282,7 +291,9 @@ impl WindowControl for Recording {
     }
 
     async fn quit_browser(&self, browser: &Browser) -> Result<Option<Quit>> {
-        let state = self.record(Call::QuitBrowser(browser.clone()));
+        let time = self.record(Call::QuitBrowser(browser.clone())).quit_time;
+        tokio::time::sleep(time).await;
+        let state = self.state();
         if state.quits_fail {
             return Err(WindowError::Os {
                 context: "quit the browser",
