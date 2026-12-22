@@ -18,6 +18,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Fixed
 - `phantab install` with a setting and no client file, such as `phantab install --bridge-source unpacked`,
   keeps the clients already registered instead of stopping with an error.
+- `phantab chrome restart-quiet` no longer leaves Chrome closed when Chrome takes long to close, as one
+  with many tabs can: it waits the full 45 seconds even when Windows stops waiting earlier, and a Chrome
+  that closes within 2 minutes after that is opened again too.
 
 ## 0.6.20 (2026-12-22)
 

@@ -260,6 +260,11 @@ impl Engine {
         let args =
             start_args(self.start_user_data_dir().as_deref(), profile, self.setup.quiet_marker.is_file())
                 .map_err(|e| EngineError(format!("Could not start Chrome profile {label}: {e}")))?;
+        // Started while the owner's Chrome closes for its restart, it would be the Chrome that runs instead,
+        // without their windows.
+        if self.restarting() {
+            return Err(EngineError(super::quiet::RESTARTING.to_owned()));
+        }
         (self.setup.start_profile.0)(&chrome, &args)
             .map_err(|e| EngineError(format!("Could not start Chrome profile {label}: {e}")))?;
         if bridge.wait_connected_in(profile, START_WAIT).await {

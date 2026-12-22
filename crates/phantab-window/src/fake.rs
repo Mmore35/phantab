@@ -45,6 +45,9 @@ impl WindowControl for Noop {
     async fn quit_browser(&self, _browser: &Browser) -> Result<Option<Quit>> {
         Ok(None)
     }
+    async fn browser_pids(&self, _browser: &Browser) -> Result<Vec<u32>> {
+        Ok(Vec::new())
+    }
 }
 
 /// One call a [`Recording`] saw, in order.
@@ -59,6 +62,7 @@ pub enum Call {
     Snapshot,
     Quiet(QuietRequest),
     QuitBrowser(Browser),
+    BrowserPids(Browser),
 }
 
 /// Records every call and answers with what the test set up. It keeps a visible/hidden state per handle,
@@ -79,7 +83,11 @@ struct RecordingState {
     quiet: QuietState,
     /// What `quit_browser` answers: the browser it quit, `None` for no browser running.
     quit: Option<Quit>,
-    /// `quit_browser` fails, as a Chrome that would not close would.
+    /// How long `quit_browser` takes to answer.
+    quit_time: std::time::Duration,
+    /// What `browser_pids` answers; `None` fails.
+    pids: Option<Vec<u32>>,
+    /// `quit_browser` fails, as when Chrome could not be asked to close.
     quits_fail: bool,
     /// `None` reads as [`HideStrategy::OsHook`], the strategy whose calls the engine makes most.
     strategy: Option<HideStrategy>,
@@ -141,6 +149,18 @@ impl Recording {
     pub fn with_quit(self, quit: Option<Quit>) -> Self {
         self.state().quit = quit;
         self
+    }
+
+    /// How long `quit_browser` takes to answer (default none).
+    #[must_use]
+    pub fn with_quit_time(self, time: std::time::Duration) -> Self {
+        self.state().quit_time = time;
+        self
+    }
+
+    /// What `browser_pids` answers from now on (default `None`, which fails).
+    pub fn set_browser_pids(&self, pids: Option<&[u32]>) {
+        self.state().pids = pids.map(<[u32]>::to_vec);
     }
 
     /// From now on, `quit_browser` fails (still recorded); `false` ends that.
@@ -271,7 +291,9 @@ impl WindowControl for Recording {
     }
 
     async fn quit_browser(&self, browser: &Browser) -> Result<Option<Quit>> {
-        let state = self.record(Call::QuitBrowser(browser.clone()));
+        let time = self.record(Call::QuitBrowser(browser.clone())).quit_time;
+        tokio::time::sleep(time).await;
+        let state = self.state();
         if state.quits_fail {
             return Err(WindowError::Os {
                 context: "quit the browser",
@@ -279,6 +301,13 @@ impl WindowControl for Recording {
             });
         }
         Ok(state.quit.clone())
+    }
+
+    async fn browser_pids(&self, browser: &Browser) -> Result<Vec<u32>> {
+        self.record(Call::BrowserPids(browser.clone())).pids.clone().ok_or_else(|| WindowError::Os {
+            context: "find the browser",
+            message: "the test failed this look".into(),
+        })
     }
 }
 
@@ -343,7 +372,7 @@ mod tests {
         let w = Recording::new()
             .with_arm_answer(Some(NativeHandle(9)))
             .with_quiet(QuietState { run_value: Some(true), running: Some(false), ..QuietState::default() })
-            .with_quit(Some(Quit { pid: 77, args: vec!["--a".into()] }));
+            .with_quit(Some(Quit { pid: 77, args: vec!["--a".into()], still_running: false }));
         let mut guard = w.arm_hide(&WindowSpec::workspace(TOKEN)).await.unwrap();
         assert_eq!(guard.settle().await, Some(NativeHandle(9)));
         assert_eq!(guard.settle().await, Some(NativeHandle(9)));
@@ -358,7 +387,7 @@ mod tests {
         assert_eq!(w.quiet(&request).await.unwrap().running, Some(false));
         assert_eq!(
             w.quit_browser(&request.browser).await.unwrap(),
-            Some(Quit { pid: 77, args: vec!["--a".into()] })
+            Some(Quit { pid: 77, args: vec!["--a".into()], still_running: false })
         );
         w.fail_quits(true);
         assert!(w.quit_browser(&request.browser).await.is_err());

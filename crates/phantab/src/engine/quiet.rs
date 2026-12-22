@@ -6,12 +6,14 @@
 //! that starts the owner's Chrome (the Windows sign-in entry and shortcuts, the macOS `LaunchAgent`),
 //! again at each connect, as Chrome may rewrite its own entry when it starts. A Chrome that already runs
 //! without them keeps the bar, or the slow pages, until it restarts: status says so, and `restart_quiet`
-//! restarts it on the owner's word, never by itself (THREAT-MODEL SR-49).
+//! restarts it on the owner's word, never by itself (THREAT-MODEL SR-49). A Chrome that closes only after
+//! that command's answer is started again all the same: the owner asked for a restart, not for a closed Chrome.
 
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use phantab_window::{Browser, QUIT_WAIT, QuietRequest, QuietState, START_FLAGS};
+use phantab_window::{Browser, QUIT_WAIT, QuietRequest, QuietState, Quit, START_FLAGS};
 use serde_json::{Map, Value, json};
 
 use super::Engine;
@@ -34,6 +36,14 @@ const _: () = assert!(
     QUIT_WAIT.as_secs() + RECONNECT_WAIT.as_secs() + 10 <= RESTART_BUDGET.as_secs()
         && RESTART_BUDGET.as_secs() + 5 <= crate::runtime::RPC_TIMEOUT.as_secs()
 );
+/// How long after `restart_quiet`'s answer a Chrome it asked to close may still close and be started again
+/// (the answer says 2 minutes), and how often that is checked.
+const LATE_CLOSE_WAIT: Duration = Duration::from_secs(120);
+const LATE_CLOSE_POLL: Duration = Duration::from_secs(2);
+/// The answer when Chrome still runs after [`QUIT_WAIT`].
+pub(crate) const STILL_CLOSING: &str = "phantab tried to close Chrome, and it is still open. It may only be slow, or a page may be asking about unsaved changes: look at Chrome and answer it. If Chrome closes in the next 2 minutes, phantab opens it again with its windows and tabs. If it stays open, nothing was restarted.";
+/// The answer to whatever cannot go on during that wait: another restart, an agent's new page, a stop.
+pub(crate) const RESTARTING: &str = "Chrome is closing for the restart its owner asked for, and phantab opens it again once it has. Try again in 2 minutes.";
 /// Chrome's markers around the `chrome://flags` switches it adds to its own command line at each start: a
 /// restart leaves them, and what is between, to Chrome, which adds them again.
 const FLAGS_BEGIN: &str = "--flag-switches-begin";
@@ -126,6 +136,9 @@ impl Engine {
                 ));
             }
         }
+        if self.closing() {
+            return Err(EngineError(RESTARTING.to_owned()));
+        }
         // A kept hidden window would come back as a visible blank window.
         self.close_spare(|_| true).await;
         let before = self.quiet_now().await?;
@@ -145,35 +158,121 @@ impl Engine {
         let browser = self.quiet_browser();
         // The link up now is the Chrome about to close: only a link after it is the restarted one.
         let old_link = self.bridge().link_id_in(USUAL);
+        // Until Chrome is started again, or the wait for a slow one has taken over.
+        let quitting = Quitting::new(self);
         let quit = self
             .windows
             .quit_browser(&browser)
             .await
             .map_err(|e| EngineError(format!("Chrome did not close, so nothing was restarted: {e}")))?;
-        let running_args = quit.as_ref().map(|q| q.args.as_slice()).unwrap_or_default();
-        let args = restart_args(self.start_user_data_dir().as_deref(), running_args);
-        (self.setup.start_profile.0)(&chrome, &args).map_err(|e| {
+        let quit = match quit {
+            Some(quit) if quit.still_running => {
+                self.start_once_closed(chrome, browser, quit);
+                return Err(EngineError(STILL_CLOSING.to_owned()));
+            }
+            quit => quit.unwrap_or_default(),
+        };
+        self.start_again(&chrome, &quit.args).map_err(|e| {
             EngineError(format!("Chrome closed but could not be started again: {e}. Open Chrome yourself; it offers to restore its windows."))
         })?;
+        drop(quitting);
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         let reconnected = self.bridge().wait_new_link_in(USUAL, old_link, RECONNECT_WAIT.min(left)).await;
         let after = self.quiet_now().await?;
         Ok(json!({
             "restarted": true,
-            "quitPid": quit.map(|q| q.pid),
+            "quitPid": (quit.pid != 0).then_some(quit.pid),
             "reconnected": reconnected,
             "running": after.running,
             "runningPriority": after.running_priority,
         }))
+    }
+
+    /// Starts the Chrome that closed, which ran with `running`. The flags only while quiet debugging is on: the
+    /// owner may have turned it off, or uninstalled, since they asked for the restart.
+    fn start_again(&self, chrome: &Path, running: &[String]) -> std::io::Result<()> {
+        let quiet = self.setup.quiet_marker.is_file();
+        let args = restart_args(self.start_user_data_dir().as_deref(), running, quiet);
+        (self.setup.start_profile.0)(chrome, &args)
+    }
+
+    /// Whether [`Engine::start_once_closed`] waits now.
+    pub(crate) fn closing(&self) -> bool {
+        self.st().closing()
+    }
+
+    /// Whether `restart_quiet` has asked Chrome to close and it is not started again yet, during its call or
+    /// after it.
+    pub(crate) fn restarting(&self) -> bool {
+        let st = self.st();
+        st.quitting || st.closing()
+    }
+
+    /// Starts `chrome` once `quit`, the browser asked to close, has: for up to [`LATE_CLOSE_WAIT`]. Closed is
+    /// two looks in a row that find none running (or the last one before the time is over), so one started
+    /// meanwhile is not started twice. Another browser on that dir (the owner opened Chrome again) ends the
+    /// wait.
+    fn start_once_closed(&self, chrome: PathBuf, browser: Browser, quit: Quit) {
+        let Some(me) = self.arc() else { return };
+        // Held until the task is in place, so nothing sees the wait as over before it began.
+        let mut st = self.st();
+        st.late_restart = Some(tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + LATE_CLOSE_WAIT;
+            let mut closed = false;
+            while tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(LATE_CLOSE_POLL).await;
+                match me.windows.browser_pids(&browser).await {
+                    Ok(pids) if pids.contains(&quit.pid) => closed = false,
+                    Ok(pids) if !pids.is_empty() => {
+                        me.log.note("chrome closed late and was already opened again");
+                        return;
+                    }
+                    Ok(_) if !closed => closed = true,
+                    Ok(_) => break,
+                    // Says nothing of Chrome: what the look before it found still holds.
+                    Err(_) => {}
+                }
+            }
+            me.log.note(&if closed {
+                match me.start_again(&chrome, &quit.args) {
+                    Ok(()) => "chrome closed late and was started again".to_owned(),
+                    Err(e) => format!("chrome closed late and could not be started again: {e}"),
+                }
+            } else {
+                "chrome was asked to close and was not seen to close in time".to_owned()
+            });
+        }));
+    }
+}
+
+/// While it lives, [`Engine::restarting`] is true.
+struct Quitting<'a>(&'a Engine);
+
+impl<'a> Quitting<'a> {
+    fn new(engine: &'a Engine) -> Self {
+        engine.st().quitting = true;
+        Self(engine)
+    }
+}
+
+impl Drop for Quitting<'_> {
+    fn drop(&mut self) {
+        self.0.st().quitting = false;
+    }
+}
+
+impl super::State {
+    pub(crate) fn closing(&self) -> bool {
+        self.late_restart.as_ref().is_some_and(|task| !task.is_finished())
     }
 }
 
 /// The arguments that start the owner's Chrome again: the switches it ran with (`running`, so the owner's
 /// own, `--proxy-server=…` say, are kept), less Chrome's `chrome://flags` block, the sign-in start's
 /// `--no-startup-window` and anything that is not a switch (a URL it opened); then `--user-data-dir` when
-/// those name none and it is not Chrome's default (as [`super::profiles::start_args`]), the flags, and the
-/// session Chrome saved as it closed.
-pub(crate) fn restart_args(user_data_dir: Option<&std::path::Path>, running: &[String]) -> Vec<OsString> {
+/// those name none and it is not Chrome's default (as [`super::profiles::start_args`]), the flags (with
+/// `quiet`), and the session Chrome saved as it closed.
+pub(crate) fn restart_args(user_data_dir: Option<&Path>, running: &[String], quiet: bool) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::new();
     let mut in_flags = false;
     let mut names_dir = false;
@@ -205,7 +304,9 @@ pub(crate) fn restart_args(user_data_dir: Option<&std::path::Path>, running: &[S
         a.push(dir);
         args.insert(0, a);
     }
-    args.extend(START_FLAGS.map(OsString::from));
+    if quiet {
+        args.extend(START_FLAGS.map(OsString::from));
+    }
     args.push(RESTORE.into());
     args
 }

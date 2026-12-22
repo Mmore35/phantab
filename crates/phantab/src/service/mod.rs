@@ -484,6 +484,14 @@ impl Service {
                     Method::Release => svc.engine.release(&client).await,
                     Method::Shutdown => svc.shutdown(),
                     Method::Handover => svc.handover().await,
+                    // Queued behind a handover or a shutdown, it would close Chrome and be gone before starting
+                    // it again.
+                    Method::RestartQuiet if svc.handing_over.load(Ordering::SeqCst) => {
+                        Err(engine_api::HANDING_OVER.into())
+                    }
+                    Method::RestartQuiet if svc.stopping.load(Ordering::SeqCst) => {
+                        Err("The service is stopping, so Chrome was not restarted. Run it again.".into())
+                    }
                     Method::RestartQuiet => svc.engine.restart_quiet().await,
                     Method::CheckWait => {
                         let watch = args.get("watch").and_then(Value::as_str).unwrap_or("");
@@ -509,6 +517,9 @@ impl Service {
         let remaining = self.engine.remaining_pages();
         if !remaining.is_empty() {
             return Err(pages_remain(&remaining).into());
+        }
+        if let Some(why) = self.engine.stop_refusal() {
+            return Err(why.into());
         }
         self.stopping.store(true, Ordering::SeqCst);
         let svc = Arc::clone(self);
@@ -864,9 +875,9 @@ mod tests {
         assert_eq!(ConnTimer::new().extra + HEADER_READ_TIMEOUT, KEPT_IDLE);
     }
 
-    /// An engine with no pages; the routes below never need one.
-    #[derive(Debug)]
-    struct Idle;
+    /// An engine with no pages; the routes below never need one. Its field is its `stop_refusal`.
+    #[derive(Debug, Default)]
+    struct Idle(Option<&'static str>);
 
     #[async_trait::async_trait]
     impl PageService for Idle {
@@ -895,6 +906,31 @@ mod tests {
         fn remaining_pages(&self) -> Vec<(String, bool)> {
             Vec::new()
         }
+        fn stop_refusal(&self) -> Option<&'static str> {
+            self.0
+        }
+    }
+
+    /// `shutdown` leaves the service running while its engine has something to finish, with no page open;
+    /// and once it stops, a restart of Chrome that was queued behind it is not begun.
+    #[tokio::test]
+    async fn a_shutdown_waits_for_what_the_engine_must_finish() {
+        let mut busy = idle_service("t");
+        Arc::get_mut(&mut busy).unwrap().engine = Arc::new(Idle(Some("Chrome is closing")));
+        assert_eq!(busy.shutdown().unwrap_err().0, "Chrome is closing");
+        assert!(!busy.stopping.load(Ordering::SeqCst));
+
+        let stopping = idle_service("t");
+        stopping.stopping.store(true, Ordering::SeqCst);
+        let refused = stopping.dispatch(Method::RestartQuiet, json!({}), "operator".to_owned()).await;
+        assert!(refused.unwrap_err().0.contains("Chrome was not restarted"));
+        stopping.handing_over.store(true, Ordering::SeqCst);
+        let refused = stopping.dispatch(Method::RestartQuiet, json!({}), "operator".to_owned()).await;
+        assert_eq!(
+            refused.unwrap_err().0,
+            engine_api::HANDING_OVER,
+            "the caller sends it to the next service"
+        );
     }
 
     const HOST: &str = "127.0.0.1:1";
@@ -905,7 +941,7 @@ mod tests {
             bridge_route: "/bridge",
             host: HOST.to_owned(),
             token: token.to_owned(),
-            engine: Arc::new(Idle),
+            engine: Arc::new(Idle::default()),
             bridge: Arc::new(Bridge::new()),
             serializer: Serializer::default(),
             clients: Mutex::default(),
