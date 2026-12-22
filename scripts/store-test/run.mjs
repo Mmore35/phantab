@@ -174,11 +174,12 @@ async function typeKeys(...lines) {
   }
 }
 /** chrome://extensions, typed: Chrome opens no such page named on its command line. */
-async function extensionsPage() {
+async function extensionsPage(query = '') {
+  const address = `chrome://extensions/${query}`;
   open('about:blank');
   await sleep(6);
-  if (win) ui('address', 'chrome://extensions');
-  else await typeKeys('keystroke "l" using {command down}', 'keystroke "chrome://extensions"', 'key code 36');
+  if (win) ui('address', address);
+  else await typeKeys('keystroke "l" using {command down}', `keystroke ${JSON.stringify(address)}`, 'key code 36');
   await sleep(4);
 }
 async function loadUnpacked() {
@@ -257,8 +258,8 @@ try {
   await step('back to the unpacked bridge', async () => {
     c.end();
     const bridge = rehearse ? Object.entries(recorded()).find(([, e]) => e.location === 4)[0] : id;
-    await extensionsPage();
-    ui('press', '^Details$', 20);
+    // By ID: Chrome's list may start with an extension of its own, such as Google Docs Offline.
+    await extensionsPage(`?id=${bridge}`);
     ui('press', '^Remove extension$', 20);
     ui('press', '^Remove$', 20);
     await until('Chrome removes the extension', 40, () => !recorded()[bridge]?.path);
