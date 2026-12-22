@@ -37,7 +37,7 @@ repeat {
     var found: AXUIElement?
     _ = walk(app, 0) { e, role, text in
         if mode == "list" { if !text.isEmpty { print(role, text.prefix(120)) }; return false }
-        guard ["AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox"].contains(role),
+        guard ["AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXLink"].contains(role),
             want.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else { return false }
         print("found", role, text); found = e; return true
     }

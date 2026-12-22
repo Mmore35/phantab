@@ -34,7 +34,10 @@ public static class Native {
 $null = [Native]::SetProcessDPIAware()
 $A = [System.Windows.Automation.AutomationElement]
 $T = [System.Windows.Automation.TreeScope]
-$button = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+# A toolbar extension button has no pattern; the "Remove extension" row of a details page is no button.
+$button = New-Object System.Windows.Automation.OrCondition(
+    (New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)),
+    (New-Object System.Windows.Automation.PropertyCondition($A::IsInvokePatternAvailableProperty, $true)))
 $end = (Get-Date).AddSeconds($Seconds)
 do {
     $pids = @(Get-Process chrome -ErrorAction SilentlyContinue).Id
@@ -42,7 +45,7 @@ do {
     foreach ($w in $windows) {
         foreach ($b in $w.FindAll($T::Descendants, $button)) {
             $n = $b.Current.Name
-            if ($Mode -eq 'list') { if ($n) { "$($w.Current.Name) | $n" }; continue }
+            if ($Mode -eq 'list') { if ($n) { "$($w.Current.Name) | $($b.Current.ControlType.ProgrammaticName) | $n" }; continue }
             if ($n -notmatch $Name) { continue }
             "found $n"
             if ($Mode -eq 'find') { exit 0 }
