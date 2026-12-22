@@ -17,10 +17,17 @@ if ($Mode -in 'folder', 'address') {
     Start-Sleep 3
     if ($Mode -eq 'address') { [System.Windows.Forms.SendKeys]::SendWait('^l'); Start-Sleep 1 }
     [System.Windows.Forms.SendKeys]::SendWait($Name); Start-Sleep 1
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
-    # In the picker the first Enter only opens the folder; the second chooses it.
-    if ($Mode -eq 'folder') { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3 }
-    exit 0
+    if ($Mode -eq 'address') { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3; exit 0 }
+    # An Enter may only close the suggestions or open the folder; the last one chooses it.
+    Add-Type 'using System; using System.Runtime.InteropServices; public static class Picker { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); }'
+    foreach ($i in 1..5) {
+        if ([Picker]::FindWindow('#32770', 'Select the extension directory.') -eq [IntPtr]::Zero) {
+            if ($i -eq 1) { 'no folder picker'; exit 1 }
+            "chosen after $($i - 1) Enter"; exit 0
+        }
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
+    }
+    'the folder picker did not close'; exit 1
 }
 Add-Type @'
 using System; using System.Runtime.InteropServices;
