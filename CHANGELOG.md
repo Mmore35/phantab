@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.20 (2026-12-22)
 
 ### Added
 - With quiet debugging on, agent pages stay fast while other programs keep the computer busy: Phantab
