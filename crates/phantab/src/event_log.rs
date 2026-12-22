@@ -9,7 +9,7 @@
 //! reports ([`timeout_said`]). At [`MAX_BYTES`] the file becomes
 //! `phantab.log.1`, replacing the one before, so the two never pass twice that.
 //!
-//! `timing.log` beside it has one line for every call, `<ISO time> <method> <ms> ms <ok|failed>`, so what
+//! `timing.log` beside it has one line for every engine call, `<ISO time> <method> <ms> ms <ok|failed>`, so what
 //! a change did to phantab's speed is read off real use, not guessed. It is a file of its own so that many
 //! calls never push the events out. It holds nothing else: no page, no client, no argument, no error.
 
@@ -72,9 +72,9 @@ impl EventLog {
         self.events.add(what);
     }
 
-    /// Notes how long a call took, in `timing.log`, and in the event log one that ran out of time: one that took `limit` or longer (the client gave up on it at
-    /// that point, so its answer reached no one), or one whose error is a timeout. A call that ended in
-    /// time with any other answer is not an event.
+    /// Notes how long a call took, in `timing.log`, and in the event log one that ran out of time: one
+    /// that took `limit` or longer (the client gave up on it at that point, so its answer reached no one),
+    /// or one whose error is a timeout. A call that ended in time with any other answer is not an event.
     pub fn call_ended<T>(
         &self,
         method: &str,
