@@ -318,6 +318,8 @@ struct Server {
     back: Option<Arc<Back>>,
     /// The client app ([`client_app`]), once the client has named it.
     app: Arc<OnceLock<Value>>,
+    /// Told once [`Server::met`] has named it, for a heartbeat that says so at once.
+    named: Arc<tokio::sync::Notify>,
 }
 
 /// How long after a switch to a build failed this back asks for it again.
@@ -1618,6 +1620,7 @@ impl Server {
             && let Some(info) = context.client_info()
         {
             let _ = self.app.set(client_app(Some(&info)));
+            self.named.notify_one();
         }
     }
 
@@ -2286,8 +2289,9 @@ pub async fn run(args: &[String]) -> i32 {
         seen: Arc::default(),
         back: back.clone(),
         app: Arc::default(),
+        named: Arc::default(),
     };
-    let app = Arc::clone(&server.app);
+    let (app, named) = (Arc::clone(&server.app), Arc::clone(&server.named));
     let running = match server.serve(rmcp::transport::io::stdio()).await {
         Ok(r) => r,
         Err(e) => {
@@ -2315,8 +2319,12 @@ pub async fn run(args: &[String]) -> i32 {
         let every = heartbeat_every();
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
         loop {
-            ticks.tick().await;
-            beat(&peer, back, started, &app, &heartbeat_client, true).await;
+            // A client named by its first request is listed by name at once; that beat starts no service.
+            let start = tokio::select! {
+                _ = ticks.tick() => true,
+                () = named.notified() => false,
+            };
+            beat(&peer, back, started, &app, &heartbeat_client, start).await;
         }
     });
     tokio::select! {
@@ -2419,6 +2427,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         {
             let mut seen = server.seen();
@@ -2548,6 +2557,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let args = json!({ "pageId": "p", "function": "() => 1", "frame": "f2" }).as_object().cloned();
         let r = server.call("browser_evaluate", args).await;
@@ -2569,6 +2579,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let args = json!({ "pageId": "p", "evil": 1 }).as_object().cloned();
         let r = server.call("browser_snapshot", args).await;
@@ -2597,6 +2608,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let mut args = serde_json::Map::new();
         args.insert("aaa".into(), json!("x"));
@@ -2776,6 +2788,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let refused = |args: Value| {
             let server = server.clone();
@@ -3131,6 +3144,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         assert_eq!(
             server.show(Some("p".into()), last.clone(), false),
@@ -3186,6 +3200,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let nav: Vec<String> = (0..20).map(|i| format!("{i},0 a \"Nav {i}\" /n{i}")).collect();
         let nav: Vec<&str> = nav.iter().map(String::as_str).collect();
@@ -3525,6 +3540,7 @@ mod tests {
             seen: Arc::default(),
             back: None,
             app: Arc::default(),
+            named: Arc::default(),
         };
         let last = page(&["1,1 a \"A\"", "1,2 a \"B\""], "One\nTwo");
         let scrolled = page(&["1,0 a \"A\"", "1,1 a \"B\""], "One\nTwo");
