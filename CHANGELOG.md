@@ -8,6 +8,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Fixed
 - After Load unpacked, status no longer keeps saying that the Chrome profile does not list the bridge
   until the first task: Phantab checks again by itself once Chrome has recorded it.
+- Tests: the `store-test` workflow checks a Chrome Web Store installation on GitHub's Windows and Apple silicon machines.
 
 ## 0.6.19 (2026-12-21)
 
