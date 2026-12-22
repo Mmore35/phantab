@@ -21,6 +21,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Chats of clients on MCP 2026-07-28, such as current Claude Code, follow each install by themselves
   again, hear when the tools changed, and are named in `phantab update --health`. The fix counts from
   the client's next start.
+- After Load unpacked, status no longer keeps saying that the Chrome profile does not list the bridge
+  until the first task: Phantab checks again by itself once Chrome has recorded it.
 
 ## 0.6.19 (2026-12-21)
 
