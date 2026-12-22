@@ -147,6 +147,7 @@ fn refuse_a_test_build(_args: &args::Args) -> Result<()> {
 }
 
 /// What an install writes besides the client configs, all decided before the first write.
+#[allow(clippy::struct_excessive_bools, reason = "what the install changed, one field each")]
 struct Prepared {
     bridge_id: &'static str,
     /// The running binary, read once: these bytes are hashed for the record and copied to `bin`, so the
@@ -167,6 +168,9 @@ struct Prepared {
     other_profiles: Vec<Other>,
     /// Profiles this install stopped allowing, whose copies it removes.
     removed_profiles: Vec<Other>,
+    /// Whether an install that was there changed between the Store and the unpacked bridge. A running
+    /// service serves only the one it started with.
+    bridge_switched: bool,
     /// Whether `otherProfiles` changed. A running service read the list at its start (SR-76).
     profiles_changed: bool,
     /// Whether `--dev-tools` turned `devTools` on. A running service read it at its start (SR-90).
@@ -229,9 +233,9 @@ fn execute(
     {
         return quiet::set(&runtime, on, &places, out);
     }
-    let targets = targets(args)?;
     let record_path = runtime.join(RECORD);
     let mut record = load_object(&record_path)?.unwrap_or_default();
+    let targets = targets(args, &record)?;
     let name = server_name(args, &record, &targets)?;
     let binary = runtime.join("bin").join(format!("phantab{}", std::env::consts::EXE_SUFFIX));
     let binary_text = binary.to_string_lossy().into_owned();
@@ -324,15 +328,16 @@ fn execute(
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
     if !args.uninstall {
         install_quiet(args, &runtime, &places, out, terminal)?;
-        restart_stale(&runtime, out)?;
+        restart_stale(&runtime, prepared.as_ref().is_some_and(|p| p.bridge_switched), out)?;
     }
     Ok(())
 }
 
 /// After an install: a service that runs another build is stopped, so its next start runs the one just
-/// installed (`runtime::stop_stale_service` says why the swap alone is not enough). One that still has
-/// pages stays, and the owner is told when to stop it.
-fn restart_stale(runtime: &Path, out: &mut dyn Write) -> Result<()> {
+/// installed (`runtime::stop_stale_service` says why the swap alone is not enough). So is one of the same
+/// build when the install `switched` bridges, as it refuses the new one until it restarts. One that still
+/// has pages stays, and the owner is told when to stop it.
+fn restart_stale(runtime: &Path, switched: bool, out: &mut dyn Write) -> Result<()> {
     let ours = env!("CARGO_PKG_VERSION");
     let endpoint = runtime.join("endpoint.json");
     // On a runtime of its own thread, as `quiet::apply`, so it works from any caller.
@@ -340,20 +345,28 @@ fn restart_stale(runtime: &Path, out: &mut dyn Write) -> Result<()> {
         scope
             .spawn(|| -> Result<_> {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours)))
+                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours, switched)))
             })
             .join()
             .map_err(|_| anyhow!("the check of the running service stopped unexpectedly"))?
     })?;
     if let Some(found) = found {
-        writeln!(out, "{}", stale_line(&found, ours))?;
+        writeln!(out, "{}", stale_line(&found, ours, switched))?;
     }
     Ok(())
 }
 
-/// What the install says of a service of another build: stopped, or kept with its reason.
-fn stale_line(found: &StaleService, ours: &str) -> String {
+/// What the install says of a service it had to stop: stopped, or kept with its reason.
+fn stale_line(found: &StaleService, ours: &str, switched: bool) -> String {
     match found {
+        StaleService::Stopped { .. } if switched => {
+            "The bridge changed; the browser service was stopped, so its next start uses the new one."
+                .to_owned()
+        }
+        StaleService::Kept { why, .. } if switched => format!(
+            "The bridge changed, but the browser service still runs with the old one ({why}) and refuses the \
+             new one: run phantab shutdown once its pages are drained; never close Chrome."
+        ),
         StaleService::Stopped { was } => format!(
             "The browser service ran {}; it was stopped, so its next start runs {ours}.",
             was.as_deref().unwrap_or("an older build")
@@ -405,11 +418,11 @@ fn report(
         writeln!(
             out,
             "Owner step, once: in the usual Chrome profile open {} and click Add to Chrome (skip it if it is \
-             already added). After switching bridge sources, restart the phantab service. The Store bridge \
-             serves this one profile; for more, install with --bridge-source unpacked.",
+             already added). The Store bridge serves this one profile; for more, install with \
+             --bridge-source unpacked.",
             crate::store::page()
         )?;
-        return Ok(());
+        return report_dev_tools(out, prepared);
     }
     writeln!(
         out,
@@ -478,6 +491,10 @@ fn report(
              so it reads them; never close Chrome. Until then it allows the profiles it started with."
         )?;
     }
+    report_dev_tools(out, prepared)
+}
+
+fn report_dev_tools(out: &mut dyn Write, prepared: &Prepared) -> Result<()> {
     if prepared.dev_tools_turned_on {
         writeln!(
             out,
@@ -488,12 +505,37 @@ fn report(
     Ok(())
 }
 
-fn targets(args: &args::Args) -> Result<Vec<Target>> {
+/// A client's entry in the install record: its server name and kind. `None` for the native host, the
+/// binary and any note, which never have both a name and an installed entry.
+pub(crate) fn recorded_client<'a>(key: &str, entry: &'a Value) -> Option<(&'a str, Kind)> {
+    let name = entry.get("serverName").and_then(Value::as_str)?;
+    entry.get("installed")?;
+    let codex = match entry.get("kind").and_then(Value::as_str) {
+        Some(kind) => kind == "codex",
+        None => Path::new(key).extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")),
+    };
+    Some((name, if codex { Kind::Codex } else { Kind::Claude }))
+}
+
+/// The client files named with the flags. An install that names none changes a setting of an install
+/// already there (`phantab install --bridge-source unpacked`), so it keeps the clients of the record,
+/// under `--server-name` when that is given. An uninstall always names its clients.
+fn targets(args: &args::Args, record: &Map<String, Value>) -> Result<Vec<Target>> {
     let refusal = || anyhow!("Select distinct existing client config files explicitly.");
-    let targets: Vec<Target> = (args.codex_configs.iter().map(|p| (p, Kind::Codex)))
+    let mut targets: Vec<Target> = (args.codex_configs.iter().map(|p| (p, Kind::Codex)))
         .chain(args.claude_configs.iter().map(|p| (p, Kind::Claude)))
         .map(|(path, kind)| Target { path: fsops::resolve(path), kind })
         .collect();
+    if targets.is_empty() && !args.uninstall {
+        targets = record
+            .iter()
+            .filter_map(|(key, entry)| recorded_client(key, entry).map(|(name, kind)| (key, name, kind)))
+            .filter(|(key, name, _)| {
+                args.server_name.as_deref().is_none_or(|n| n == *name) && Path::new(key).is_file()
+            })
+            .map(|(key, _, kind)| Target { path: PathBuf::from(key), kind })
+            .collect();
+    }
     if targets.is_empty() || targets.iter().any(|t| !t.path.is_file()) {
         return Err(refusal());
     }
@@ -674,10 +716,13 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         args.extension_dir.is_none() && args.add_profiles.is_empty() && args.all_profiles != Some(true),
     );
     let mut config = existing.unwrap_or_default();
+    let on_store = |config: &Map<String, Value>| config.get("storeBridge") == Some(&Value::Bool(true));
+    let used_store = on_store(&config);
     if let Some(store) = args.store_bridge.or(first_choice) {
         config.insert("storeBridge".to_owned(), Value::Bool(store));
     }
-    let store_bridge = config.get("storeBridge") == Some(&Value::Bool(true));
+    let store_bridge = on_store(&config);
+    let bridge_switched = first_choice.is_none() && store_bridge != used_store;
     let path_text = |p: &PathBuf| Value::String(fsops::resolve(p).to_string_lossy().into_owned());
     if let Some(profile) = &args.profile {
         config.insert("profileDirectory".to_owned(), Value::String(profile.clone()));
@@ -752,6 +797,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         files,
         other_profiles: profiles.allowed,
         removed_profiles: profiles.removed,
+        bridge_switched,
         profiles_changed: profiles.changed,
         dev_tools_turned_on,
         all_profiles: profiles.all,
@@ -1296,15 +1342,19 @@ mod tests {
     fn a_stale_service_is_named_in_one_sentence() {
         let stopped = StaleService::Stopped { was: Some("0.5.0".to_owned()) };
         assert_eq!(
-            stale_line(&stopped, "0.6.2"),
+            stale_line(&stopped, "0.6.2", false),
             "The browser service ran 0.5.0; it was stopped, so its next start runs 0.6.2."
         );
         let kept = StaleService::Kept { was: None, why: "2 agent pages are open".to_owned() };
         assert_eq!(
-            stale_line(&kept, "0.6.2"),
+            stale_line(&kept, "0.6.2", false),
             "The browser service still runs an older build (2 agent pages are open): run phantab shutdown \
              once its pages are drained, so it starts as 0.6.2; never close Chrome."
         );
+        assert!(
+            stale_line(&stopped, "0.6.2", true).starts_with("The bridge changed; the browser service was")
+        );
+        assert!(stale_line(&kept, "0.6.2", true).contains("run phantab shutdown once its pages are drained"));
     }
 
     #[test]
@@ -1401,6 +1451,7 @@ mod tests {
             files: extension_files::read(&src).unwrap(),
             other_profiles: Vec::new(),
             removed_profiles: Vec::new(),
+            bridge_switched: false,
             profiles_changed: false,
             dev_tools_turned_on: false,
             all_profiles: true,

@@ -808,18 +808,19 @@ pub enum StaleService {
     Kept { was: Option<String>, why: String },
 }
 
-/// Stops the service at `endpoint_path` when it runs another build than `ours`, so its next start runs
-/// the binary just installed. Nothing happens when no service answers or it already runs `ours`.
+/// Stops the service at `endpoint_path` when it runs another build than `ours`, or whatever it runs with
+/// `any`, so its next start runs the binary and the settings just installed. Nothing happens when no
+/// service answers or it already runs `ours`.
 ///
 /// Why an install does this: a running service keeps the build it started from, and the install swaps
 /// the file under it. The swap is not enough even when nothing was running: Chrome's native host starts
 /// the service again within about a second of it stopping, so a service stopped just before an install
 /// can start from the old file a moment before the swap, then run the old build for as long as it lives.
 /// A service from before `version` was in its status names none, and counts as another build.
-pub async fn stop_stale_service(endpoint_path: &Path, ours: &str) -> Option<StaleService> {
+pub async fn stop_stale_service(endpoint_path: &Path, ours: &str, any: bool) -> Option<StaleService> {
     let status = rpc_at(endpoint_path, "status", json!({}), "operator", false).await.ok()?;
     let was = status.get("version").and_then(Value::as_str).map(str::to_owned);
-    if was.as_deref() == Some(ours) {
+    if !any && was.as_deref() == Some(ours) {
         return None;
     }
     Some(match rpc_at(endpoint_path, "shutdown", json!({}), "operator", false).await {
@@ -970,23 +971,35 @@ mod tests {
         let fake = Fake::start(&"ef".repeat(32), Behaviour::Keeps).await;
         let path = fake.advertise(dir.path());
         // The fake's status names no version: a service from before the field.
-        assert_eq!(stop_stale_service(&path, "0.6.2").await, Some(StaleService::Stopped { was: None }));
+        assert_eq!(
+            stop_stale_service(&path, "0.6.2", false).await,
+            Some(StaleService::Stopped { was: None })
+        );
         fake.answers("status", json!({ "result": { "version": "0.6.2" } }));
         let before = fake.calls();
-        assert_eq!(stop_stale_service(&path, "0.6.2").await, None, "the same build is left running");
+        assert_eq!(stop_stale_service(&path, "0.6.2", false).await, None, "the same build is left running");
         assert_eq!(fake.calls(), before + 1, "a status only, no shutdown");
+        assert_eq!(
+            stop_stale_service(&path, "0.6.2", true).await,
+            Some(StaleService::Stopped { was: Some("0.6.2".to_owned()) }),
+            "unless the install changed what it must serve"
+        );
         fake.answers("status", json!({ "result": { "version": "0.5.0" } }));
         fake.answers("shutdown", json!({ "error": "Active pages remain." }));
         assert_eq!(
-            stop_stale_service(&path, "0.6.2").await,
+            stop_stale_service(&path, "0.6.2", false).await,
             Some(StaleService::Kept {
                 was: Some("0.5.0".to_owned()),
                 why: "Active pages remain.".to_owned()
             })
         );
         fake.stop().await;
-        assert_eq!(stop_stale_service(&path, "0.6.2").await, None, "no service answers");
-        assert_eq!(stop_stale_service(&dir.path().join("none.json"), "0.6.2").await, None, "no endpoint");
+        assert_eq!(stop_stale_service(&path, "0.6.2", false).await, None, "no service answers");
+        assert_eq!(
+            stop_stale_service(&dir.path().join("none.json"), "0.6.2", false).await,
+            None,
+            "no endpoint"
+        );
     }
 
     /// perf-idle-1, perf-ops-7: one connection, one hello, then every call on it.

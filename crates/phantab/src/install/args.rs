@@ -6,7 +6,8 @@ pub(crate) const USAGE: &str = "\
 Usage: phantab install [flags]      register phantab in the selected MCP clients
        phantab uninstall [flags]    restore what install replaced (same as install --uninstall)
 
-Clients (at least one; only these files are changed):
+Clients (a first install and an uninstall name at least one; only these files are changed. A later
+install that names none keeps the ones it has):
   --codex-config <config.toml>      a Codex config; repeatable
   --claude-config <.claude.json>    a Claude Code config; repeatable
 Browser binding (first install needs all three; later installs keep them):

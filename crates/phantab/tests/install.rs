@@ -678,6 +678,35 @@ fn store_registration_is_exclusive_persistent_and_reversible() {
     verify(phantab::install::EXTENSION_ID);
 }
 
+/// The command the docs and the engine give a Store user who wants more profiles names no client.
+#[test]
+fn an_install_naming_no_client_keeps_the_recorded_ones() {
+    let world = Fixture::new("no-client").with_runtime("1");
+    let claude = world.root.join("claude.json");
+    std::fs::write(&claude, "{}").unwrap();
+    let claude_arg = claude.display().to_string();
+    let with = |extra: &[&str]| {
+        let mut words = world.base();
+        words.extend(extra.iter().map(|s| (*s).to_owned()));
+        words
+    };
+    assert!(world.run(&with(&["--bridge-source", "store"])).is_err(), "nothing is recorded yet");
+    let out = world
+        .run(&world.argv(&["--claude-config", &claude_arg, "--bridge-source", "store", "--dev-tools"]))
+        .unwrap();
+    assert!(out.contains("Add to Chrome") && out.contains("Developer tools turned on"), "{out}");
+    let clients = [std::fs::read(&world.target).unwrap(), std::fs::read(&claude).unwrap()];
+    let out = world.run(&with(&["--bridge-source", "unpacked"])).unwrap();
+    assert!(out.contains("in 2 selected clients") && out.contains("Load unpacked"), "{out}");
+    assert_eq!(world.config()["storeBridge"], json!(false));
+    assert_eq!([std::fs::read(&world.target).unwrap(), std::fs::read(&claude).unwrap()], clients);
+    assert!(world.run(&with(&["--server-name", "other"])).is_err(), "no client has that name");
+    assert!(world.run_as(&with(&[]), true).is_err(), "an uninstall names its clients");
+    // A client file that is gone is left out.
+    std::fs::remove_file(&claude).unwrap();
+    assert!(world.run(&with(&[])).unwrap().contains("in 1 selected clients"));
+}
+
 /// Runs a built copy of phantab laid out as a bundle, the extension beside it and no --extension-dir.
 fn bundle_run(world: &Fixture, extra: &[&str]) -> String {
     let mut argv = world.argv(extra);
@@ -726,6 +755,15 @@ fn only_a_first_install_picks_the_store_bridge() {
     assert_eq!(source(&world), Some(json!(false)));
     assert!(out.contains("Load unpacked"), "{out}");
     let (world, _) = first("first-all", &["--all-profiles", "on"]);
+    assert_eq!(source(&world), Some(json!(false)));
+    let (world, _) = first("first-store-all", &["--all-profiles", "on", "--bridge-source", "store"]);
+    assert_eq!(source(&world), Some(json!(true)), "an explicit source always wins");
+    let world = Fixture::new("first-add");
+    std::fs::create_dir_all(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1").join("Preferences"), "{}").unwrap();
+    let mut all = binding(&world);
+    all.extend(["--add-profile".to_owned(), "Profile 1".to_owned()]);
+    bundle_run(&world, &all.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(source(&world), Some(json!(false)));
 
     // An install from before the choice: no key, so it stays unpacked through a replay.

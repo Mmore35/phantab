@@ -30,7 +30,8 @@ pass the following checks.
 
 1. On a separate test machine or OS account, install a build with this change. Use the normal
    `phantab install` command with the intended client and profile arguments. A first install uses
-   the store bridge; on an existing one add `--bridge-source store`. This persists on reinstall. Quit the previous service when idle.
+   the store bridge; on an existing one add `--bridge-source store`. This persists on reinstall.
+   Run it while no agent page is open: the install then stops the service, and says so if it could not.
 2. Use the matching Google-distributed store build in the chosen Chrome profile only. The test
    must use an actual store installation. Loading the ZIP unpacked cannot pass the origin checks.
    Other profile bindings stay saved but are unavailable while using the store bridge.
@@ -38,7 +39,7 @@ pass the following checks.
    and refusal of a second profile. Check both Windows and Apple silicon. If Google rewrote the
    manifest or the actual signed package differs, reconcile those differences before distribution.
 4. To roll back, remove the store extension and repeat the same install command with
-   `--bridge-source unpacked`. Restart the service, load the original unpacked copy, and verify
+   `--bridge-source unpacked`. Load the original unpacked copy, and verify
    the original profile and agent registration.
 
 The `store-test` workflow does steps 1 to 4 on GitHub's Windows and Apple silicon runners

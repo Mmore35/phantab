@@ -564,8 +564,8 @@ login is named after the site and the day, so you can find it in your vault.
 ## Another Chrome profile
 The Chrome Web Store bridge, which a new installation uses, works only in your chosen profile. To use more
 profiles, tick **I use several Chrome profiles** in Setup, or install with `--bridge-source unpacked`. On an
-existing Store installation, remove the Store extension, run `phantab install --bridge-source unpacked` and
-restart the service once its pages are closed.
+existing Store installation, run `phantab install --bridge-source unpacked` while no agent page is open,
+load the copies as it says, and remove the Store extension.
 
 With the unpacked bridge, agents may use each Chrome profile once you load its copy. Install gives
 each profile besides your usual one its own copy of the bridge in

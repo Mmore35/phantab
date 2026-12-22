@@ -42,7 +42,7 @@ The Store extension works in that one profile. For several profiles, install wit
 `bash install.sh --bridge-source unpacked`, and in step 1 use `chrome://extensions` → **Developer mode** on →
 **Load unpacked** → in the picker press Cmd+Shift+G and paste
 `~/Library/Application Support/phantab/extension`. An install that is already there keeps its extension
-unless you add `--bridge-source`. If you removed phantab earlier and install it anew, first remove an old
+unless you add `--bridge-source`; do that while no agent page is open, then remove the other extension. If you removed phantab earlier and install it anew, first remove an old
 unpacked copy at `chrome://extensions`: phantab accepts one of the two, not both.
 
 If it says phantab does not run: a window saying the developer cannot be verified means

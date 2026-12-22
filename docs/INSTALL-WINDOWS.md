@@ -78,7 +78,8 @@ says so).
 The Store extension works in that one profile. For several profiles, add `-BridgeSource unpacked` in step 1,
 and in step 2 use `chrome://extensions` → **Developer mode** on → **Load unpacked** → pick
 `%LOCALAPPDATA%\phantab\extension` (paste it into the folder box). An install that is already there keeps
-its extension unless you add `-BridgeSource`. If you removed phantab earlier and install it anew, first
+its extension unless you add `-BridgeSource`; do that while no agent page is open, then remove the other
+extension. If you removed phantab earlier and install it anew, first
 remove an old unpacked copy at `chrome://extensions`: phantab accepts one of the two, not both.
 
 **No-script install**, when PowerShell refuses scripts (`running scripts is disabled` or `is not

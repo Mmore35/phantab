@@ -1,4 +1,4 @@
-//! Opt-in Chrome Web Store distribution. The unpacked and store hosts never share an origin
+//! Chrome Web Store distribution, which a first install uses. The unpacked and store hosts never share an origin
 //! or an upgrade route, including while an old service is still running (SR-15, SR-19).
 use crate::{
     bridge::{self, ProfileCheck},
