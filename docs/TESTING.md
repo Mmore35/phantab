@@ -430,9 +430,9 @@ The `store-test` workflow (`.github/workflows/store-test.yml`, started by hand) 
 `onboarding/README.md` § Store compatibility preview on throwaway Windows and Apple silicon runners. It
 installs the latest release with `--bridge-source store`, then `scripts/store-test/run.mjs` presses the
 Chrome Web Store's own "Add to Chrome" and "Add extension" buttons: an extension placed by policy or loaded
-unpacked fails phantab's origin checks. The Store page must open for someone who is signed out, so the
-listing has to be unlisted or public. With `rehearse` on, the unpacked bridge is loaded instead and the
-refusal of a second profile, which only a Store bridge makes, is left out. That tries the script itself.
+unpacked fails phantab's checks of a Store bridge. The Store page must open for someone who is signed out,
+so the listing has to be unlisted or public. With `rehearse` on, the unpacked bridge is loaded instead and
+the refusal of a second profile, which only a Store bridge makes, is left out. That tries the script itself.
 Each run leaves its results in the run's summary and a screenshot of every step. The script refuses to run
 anywhere else, because it uses the Chrome profile and phantab install it finds.
 

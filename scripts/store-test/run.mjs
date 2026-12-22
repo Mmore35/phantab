@@ -69,6 +69,8 @@ function open(url, profile = 'Default') {
   const flags = [`--profile-directory=${profile}`, '--no-first-run', '--no-default-browser-check', '--force-renderer-accessibility', '--new-window', url];
   spawn(chrome, flags, { detached: true, stdio: 'ignore' }).unref();
 }
+const chromeRuns = () =>
+  win ? run('tasklist', ['/FI', 'IMAGENAME eq chrome.exe'], false).out.includes('chrome.exe') : chromePid() !== '';
 async function quitChrome() {
   if (win) spawnSync('taskkill', ['/IM', 'chrome.exe']);
   else run('osascript', ['-e', 'tell application "Google Chrome" to quit'], false);
@@ -76,6 +78,7 @@ async function quitChrome() {
   if (win) spawnSync('taskkill', ['/F', '/IM', 'chrome.exe']);
   else run('pkill', ['-x', 'Google Chrome'], false);
   await sleep(2);
+  need(!chromeRuns(), 'Chrome did not quit');
 }
 async function stopService() {
   if (win) run('taskkill', ['/F', '/IM', 'phantab.exe'], false);
@@ -126,8 +129,15 @@ async function until(what, seconds, check) {
     await sleep(2);
   }
 }
+const statusOf = async (c) => JSON.parse((await c.call('browser_status')).text);
+/** doctor prints what drifted beside the service's answer, and exits 0 all the same. */
+function doctor() {
+  const { out } = run(installed, ['doctor']);
+  need(!/^Drift: |^Could not check the install|"staleBridge"/m.test(out), 'doctor reports a problem');
+}
+const registration = () => JSON.stringify(JSON.parse(readFileSync(claude, 'utf8')).mcpServers?.phantab);
 async function connected(c, unpacked = rehearse) {
-  const status = async () => JSON.parse((await c.call('browser_status')).text);
+  const status = () => statusOf(c);
   await until('the bridge connects', 90, async () => (await status()).connected);
   // Status alone re-checks only a Store bridge; the first task re-checks an unpacked one.
   if (unpacked) await exampleTask(c);
@@ -214,7 +224,7 @@ try {
   await step('doctor and profile', async () => {
     c = await client().start();
     await connected(c);
-    run(installed, ['doctor']);
+    doctor();
   });
   await step('first task at example.com', () => exampleTask(c));
   if (!rehearse) await step('second profile refused', async () => {
@@ -227,16 +237,21 @@ try {
     const { pageId } = JSON.parse(r.text.split('\n')[0]);
     need((await c.call('browser_pages')).text.includes(pageId), 'the page is not listed');
     ui('click', '^phantab: agents working', 30);
-    await until('the stop ends the page', 20, async () => !(await c.call('browser_pages')).text.includes(pageId));
-    need(/owner/i.test((await c.call('browser_status')).text), 'the stop is not recorded as the owner’s');
+    await until('the stop ends the page', 20, async () => {
+      const pages = await c.call('browser_pages');
+      return !pages.failed && !pages.text.includes(pageId);
+    });
+    need(/^The owner canceled debugging/.test((await statusOf(c)).lastDisconnect?.reason), 'the stop is not recorded as the owner’s');
   });
   await step('restart', async () => {
+    const { pid } = await statusOf(c);
     c.end();
     await quitChrome();
     await stopService();
     open('about:blank');
     c = await client().start();
     await connected(c);
+    need((await statusOf(c)).pid !== pid, 'the service did not restart');
     await exampleTask(c);
   });
   await step('back to the unpacked bridge', async () => {
@@ -247,22 +262,26 @@ try {
     ui('press', '^Remove extension$', 20);
     ui('press', '^Remove$', 20);
     await until('Chrome removes the extension', 40, () => !recorded()[bridge]?.path);
+    const registered = registration();
+    need(registered, 'the agent registration is gone before the way back');
     install('unpacked');
     await stopService();
     await loadUnpacked();
     c = await client().start();
     await connected(c, true);
-    run(installed, ['doctor']);
+    doctor();
     await exampleTask(c);
-    need(readFileSync(claude, 'utf8').includes('phantab'), 'the agent registration is gone');
+    need(registration() === registered, 'the agent registration changed');
   });
 } catch (e) {
   console.error(e);
+  results.push(['every later check', 'NOT RUN']);
   process.exitCode = 1;
 } finally {
   c?.end();
   const table = results.map(([name, result]) => `| ${name} | ${result} |`).join('\n');
-  const summary = `### Store installation on ${process.platform} ${process.arch}\n\n| Check | Result |\n|---|---|\n${table}\n`;
+  const what = rehearse ? 'Rehearsal with the unpacked bridge, no Store installation,' : 'Store installation';
+  const summary = `### ${what} on ${process.platform} ${process.arch}\n\n| Check | Result |\n|---|---|\n${table}\n`;
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, summary, { flag: 'a' });
 }

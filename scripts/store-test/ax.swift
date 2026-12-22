@@ -3,6 +3,9 @@
 import AppKit
 import ApplicationServices
 
+guard ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted" else {
+    print("Only for a GitHub-hosted runner: this presses buttons in the app it is given."); exit(2)
+}
 let args = CommandLine.arguments
 guard args.count >= 4, let pid = pid_t(args[1]) else { print("usage: ax <pid> press|click|find|list <regex> [seconds]"); exit(2) }
 let mode = args[2]

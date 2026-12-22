@@ -5,6 +5,7 @@
 # click posts the mouse messages: a toolbar extension button has no InvokePattern.
 param([string]$Mode = 'press', [string]$Name = '.', [int]$Seconds = 20)
 $ErrorActionPreference = 'Stop'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Only for a GitHub-hosted runner: this presses buttons in the Chrome it finds.' }
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 if ($Mode -eq 'shot') {
     $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
