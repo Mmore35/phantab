@@ -239,13 +239,14 @@ try {
     await connected(c);
     await exampleTask(c);
   });
-  if (!rehearse) await step('back to the unpacked bridge', async () => {
+  await step('back to the unpacked bridge', async () => {
     c.end();
+    const bridge = rehearse ? Object.entries(recorded()).find(([, e]) => e.location === 4)[0] : id;
     await extensionsPage();
     ui('press', '^Details$', 20);
     ui('press', '^Remove extension$', 20);
     ui('press', '^Remove$', 20);
-    await until('Chrome removes the Store extension', 30, () => !existsSync(join(userData, 'Default', 'Extensions', id)));
+    await until('Chrome removes the extension', 40, () => !recorded()[bridge]?.path);
     install('unpacked');
     await stopService();
     await loadUnpacked();
