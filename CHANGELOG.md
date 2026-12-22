@@ -11,6 +11,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   priority. Your own background tabs are no longer held back either. It counts from Chrome's next start,
   or `phantab chrome restart-quiet`.
 
+### Fixed
+- After Load unpacked, status no longer keeps saying that the Chrome profile does not list the bridge
+  until the first task: Phantab checks again by itself once Chrome has recorded it.
+
 ## 0.6.19 (2026-12-21)
 
 ### Added
