@@ -1,0 +1,8 @@
+# Main must require code owner review for trusted workflows and their executable inputs.
+/.github/ @Mmore35
+/scripts/ @Mmore35
+/.cargo/ @Mmore35
+/rust-toolchain.toml @Mmore35
+/.gitattributes @Mmore35
+/.gitmodules @Mmore35
+/package.json @Mmore35

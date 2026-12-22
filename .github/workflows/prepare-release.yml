@@ -1,0 +1,68 @@
+name: Automatic releases
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '7,17,27,37,47,57 * * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        type: boolean
+        description: Advance a release (requires activation)
+        default: false
+      expedite:
+        type: boolean
+        description: Owner only, waive the batching delay
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  attestations: read
+concurrency:
+  group: phantab-stable
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: >-
+      github.repository == 'Mmore35/phantab' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'schedule' || vars.RELEASE_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: phantab-publisher
+    env:
+      RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+      RELEASE_BOT: ${{ vars.RELEASE_BOT }}
+      FIXER_ID: ${{ vars.RELEASE_FIXER_ID }}
+      EXPEDITE: ${{ inputs.expedite }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - name: Dry run
+        if: vars.RELEASE_ENABLED != 'true' || (github.event_name == 'workflow_dispatch' && !inputs.apply)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/reconcile-release.mjs
+      - name: Mint a short-lived token for this repository only
+        if: vars.RELEASE_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.apply)
+        id: publisher
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-attestations: read
+      - name: Reconcile the next transition
+        if: steps.publisher.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.publisher.outputs.token }}
+        run: node scripts/reconcile-release.mjs --apply
