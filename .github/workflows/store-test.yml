@@ -1,0 +1,44 @@
+name: store-test
+on:
+  push:
+    branches: [test/store-install-cloud]
+permissions:
+  contents: read
+concurrency:
+  group: store-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  store:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - name: the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          name=$([ "$RUNNER_OS" = Windows ] && echo windows-x64 || echo macos-arm64)
+          mkdir -p "$RUNNER_TEMP/release" && cd "$RUNNER_TEMP/release"
+          gh release download -R "$GITHUB_REPOSITORY" -p "phantab-$name-bundle.zip*"
+          if [ "$RUNNER_OS" = Windows ]; then sha256sum -c ./*.sha256; 7z x -y ./*.zip > /dev/null; else shasum -a 256 -c ./*.sha256; unzip -q ./*.zip; fi
+          xattr -dr com.apple.quarantine . 2>/dev/null || true
+          echo "BUNDLE=$(dirname "$(find "$PWD" -maxdepth 3 -name install.ps1 -o -maxdepth 3 -name install.sh | head -n 1)")" >> "$GITHUB_ENV"
+      - name: the button presser
+        if: runner.os == 'macOS'
+        run: swiftc -O scripts/store-test/ax.swift -o scripts/store-test/ax
+      - run: node scripts/store-test/run.mjs "$BUNDLE" "$RUNNER_TEMP/shots" --rehearse
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: screens-${{ matrix.os }}
+          path: ${{ runner.temp }}/shots

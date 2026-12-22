@@ -1,0 +1,255 @@
+// The Store compatibility checks of onboarding/README.md on a throwaway machine: a real installation from the
+// Chrome Web Store, by its own buttons, then doctor, a task at example.com, a second profile's refusal, the
+// toolbar stop, a restart, and the way back to the unpacked bridge. It drives the current user's own Chrome
+// profile and phantab install, so it refuses to run outside a GitHub-hosted runner.
+//   node scripts/store-test/run.mjs <unzipped release bundle> <screenshot folder> [--rehearse]
+// --rehearse leaves the Store out: the same checks on the unpacked bridge, to try this script itself.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+
+if (process.env.GITHUB_ACTIONS !== 'true' || process.env.RUNNER_ENVIRONMENT !== 'github-hosted')
+  throw new Error('Only for a GitHub-hosted runner: this changes the Chrome profile and phantab install it finds.');
+const win = process.platform === 'win32';
+const [bundle, shots] = process.argv.slice(2, 4).map((p) => resolve(p));
+const rehearse = process.argv.includes('--rehearse');
+const here = import.meta.dirname;
+const id = readFileSync(join(here, '../../extension/store-id.txt'), 'utf8').trim();
+const chrome = win
+  ? join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe')
+  : '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const support = join(homedir(), 'Library/Application Support');
+const userData = win ? join(process.env.LOCALAPPDATA, 'Google/Chrome/User Data') : join(support, 'Google/Chrome');
+const runtime = win ? join(process.env.LOCALAPPDATA, 'phantab') : join(support, 'phantab');
+const installed = join(runtime, 'bin', win ? 'phantab.exe' : 'phantab');
+const claude = join(homedir(), '.claude.json');
+mkdirSync(shots, { recursive: true });
+
+const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
+function run(cmd, args, ok = true) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 180_000 });
+  const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
+  console.log(`$ ${cmd} ${args.join(' ')}\n${out}`);
+  if (ok && r.status !== 0) throw new Error(`exit ${r.status ?? r.error}: ${cmd} ${args.join(' ')}`);
+  return { out, code: r.status };
+}
+const results = [];
+async function step(name, body) {
+  console.log(`::group::${name}`);
+  try {
+    await body();
+    results.push([name, 'PASS']);
+  } catch (e) {
+    results.push([name, `FAIL: ${e.message}`]);
+    ui('list', '.', 15, false);
+    throw e;
+  } finally {
+    shot(name);
+    console.log('::endgroup::');
+    console.log(results.at(-1).join(': '));
+  }
+}
+let shotNumber = 0;
+function shot(name) {
+  const file = join(shots, `${String(++shotNumber).padStart(2, '0')}-${name.replace(/\W+/g, '-')}.png`);
+  if (win) spawnSync('pwsh', ['-NoProfile', '-File', join(here, 'uia.ps1'), '-Mode', 'shot', '-Name', file]);
+  else spawnSync('screencapture', ['-x', file]);
+}
+function chromePid() {
+  return spawnSync('pgrep', ['-xo', 'Google Chrome'], { encoding: 'utf8' }).stdout.trim();
+}
+function ui(mode, name, seconds = 30, ok = true) {
+  return win
+    ? run('pwsh', ['-NoProfile', '-File', join(here, 'uia.ps1'), '-Mode', mode, '-Name', name, '-Seconds', `${seconds}`], ok)
+    : run(join(here, 'ax'), [chromePid(), mode, name, `${seconds}`], ok);
+}
+function open(url, profile = 'Default') {
+  const flags = [`--profile-directory=${profile}`, '--no-first-run', '--no-default-browser-check', '--force-renderer-accessibility', '--new-window', url];
+  spawn(chrome, flags, { detached: true, stdio: 'ignore' }).unref();
+}
+async function quitChrome() {
+  if (win) run('taskkill', ['/IM', 'chrome.exe'], false);
+  else run('osascript', ['-e', 'tell application "Google Chrome" to quit'], false);
+  await sleep(5);
+  if (win) run('taskkill', ['/F', '/IM', 'chrome.exe'], false);
+  else run('pkill', ['-x', 'Google Chrome'], false);
+  await sleep(2);
+}
+async function stopService() {
+  if (win) run('taskkill', ['/F', '/IM', 'phantab.exe'], false);
+  else run('pkill', ['-f', installed], false);
+  await sleep(2);
+}
+
+/** One MCP client of the installed phantab. */
+function client() {
+  const p = spawn(installed, ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const waiting = new Map();
+  let next = 1;
+  createInterface({ input: p.stdout }).on('line', (line) => {
+    const m = JSON.parse(line);
+    waiting.get(m.id)?.(m);
+    waiting.delete(m.id);
+  });
+  const send = (method, params) =>
+    new Promise((done, fail) => {
+      const n = next++;
+      const timer = setTimeout(() => fail(new Error(`${method} did not answer`)), 90_000);
+      waiting.set(n, (m) => (clearTimeout(timer), done(m)));
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: n, method, params })}\n`);
+    });
+  return {
+    async start() {
+      await send('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'store-test', version: '1' } });
+      p.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      return this;
+    },
+    async call(name, args = {}) {
+      const { result, error } = await send('tools/call', { name, arguments: args });
+      const text = result?.content?.map((c) => c.text).join('\n') ?? JSON.stringify(error);
+      console.log(`> ${name} ${JSON.stringify(args)}\n${text.slice(0, 1500)}`);
+      return { text, failed: Boolean(result?.isError || error) };
+    },
+    end: () => p.stdin.end(),
+  };
+}
+function need(condition, what) {
+  if (!condition) throw new Error(what);
+}
+async function until(what, seconds, check) {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    if (await check()) return;
+    if (Date.now() > end) throw new Error(`not within ${seconds} s: ${what}`);
+    await sleep(2);
+  }
+}
+const connected = (c) =>
+  until('the bridge connects with its profile verified', 90, async () => {
+    const s = JSON.parse((await c.call('browser_status')).text);
+    return s.connected && s.profileVerified && s.profile === 'Default';
+  });
+async function exampleTask(c) {
+  const opened = await c.call('browser_open', { url: 'https://example.com/', snapshot: true });
+  need(!opened.failed && opened.text.includes('Example Domain'), 'example.com was not read');
+  const closed = await c.call('browser_close', { pageId: JSON.parse(opened.text.split('\n')[0]).pageId });
+  need(!closed.failed, 'the page did not close');
+}
+/** What Chrome recorded about an extension in the Default profile. */
+function recorded(extension) {
+  for (const file of ['Secure Preferences', 'Preferences']) {
+    const path = join(userData, 'Default', file);
+    const entry = existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).extensions?.settings?.[extension];
+    if (entry) return entry;
+  }
+  return undefined;
+}
+const install = (source) =>
+  run(join(bundle, win ? 'phantab.exe' : 'phantab'), ['install', '--claude-config', claude, '--profile', 'Default', '--user-data-dir', userData, '--chrome', chrome, '--bridge-source', source]);
+
+/** chrome://extensions, by the toolbar's own menu: Chrome opens no chrome:// page named on its command line. */
+async function extensionsPage() {
+  open('about:blank');
+  await sleep(6);
+  ui('press', '^Extensions$', 30);
+  ui('press', '^Manage extensions$', 20);
+  await sleep(4);
+}
+async function loadUnpacked() {
+  await extensionsPage();
+  if (ui('find', '^Load unpacked$', 3, false).code !== 0) ui('press', '^Developer mode$', 20);
+  ui('press', '^Load unpacked$', 20);
+  const folder = join(runtime, 'extension');
+  if (win) ui('folder', folder);
+  else {
+    await sleep(3);
+    for (const line of ['keystroke "g" using {command down, shift down}', `keystroke ${JSON.stringify(folder)}`, 'key code 36', 'key code 36']) {
+      run('osascript', ['-e', `tell application "System Events" to ${line}`]);
+      await sleep(2);
+    }
+  }
+}
+
+let c;
+try {
+  await step('two profiles and phantab install', async () => {
+    open('about:blank');
+    await sleep(8);
+    open('about:blank', 'Profile 1');
+    await sleep(8);
+    await quitChrome();
+    need(existsSync(join(userData, 'Profile 1')), 'no second profile to refuse');
+    if (!existsSync(claude)) writeFileSync(claude, '{}\n');
+    install(rehearse ? 'unpacked' : 'store');
+  });
+  if (rehearse) await step('load the unpacked bridge', loadUnpacked);
+  else await step('install from the Chrome Web Store', async () => {
+    open(`https://chromewebstore.google.com/detail/${id}`);
+    await sleep(8);
+    ui('press', '^Add to Chrome$', 60);
+    ui('press', '^Add extension$', 60);
+    const folder = join(userData, 'Default', 'Extensions', id);
+    await until('Chrome unpacks the extension', 60, () => existsSync(folder) && readdirSync(folder).length > 0);
+    // Chrome writes its record some seconds after installing.
+    await until('Chrome records it', 60, () => recorded(id));
+    const { location, from_webstore, path } = recorded(id);
+    console.log({ location, from_webstore, path });
+    need(location === 1 && from_webstore === true, 'not an ordinary Store installation');
+  });
+  await step('doctor and profile', async () => {
+    c = await client().start();
+    await connected(c);
+    run(installed, ['doctor']);
+  });
+  await step('first task at example.com', () => exampleTask(c));
+  if (!rehearse) await step('second profile refused', async () => {
+    const r = await c.call('browser_open', { url: 'https://example.com/', profile: 'Profile 1' });
+    need(r.failed && r.text.includes('works in one profile only'), 'the second profile was not refused for the Store bridge');
+  });
+  await step('toolbar stop', async () => {
+    const r = await c.call('browser_open', { url: 'https://example.com/', mode: 'visible' });
+    need(!r.failed, 'no page to stop');
+    const { pageId } = JSON.parse(r.text.split('\n')[0]);
+    need((await c.call('browser_pages')).text.includes(pageId), 'the page is not listed');
+    ui('click', '^phantab: agents working', 30);
+    await until('the stop ends the page', 20, async () => !(await c.call('browser_pages')).text.includes(pageId));
+    need(/owner/i.test((await c.call('browser_status')).text), 'the stop is not recorded as the owner’s');
+  });
+  await step('restart', async () => {
+    c.end();
+    await quitChrome();
+    await stopService();
+    open('about:blank');
+    c = await client().start();
+    await connected(c);
+    await exampleTask(c);
+  });
+  if (!rehearse) await step('back to the unpacked bridge', async () => {
+    c.end();
+    await extensionsPage();
+    ui('press', '^Details$', 20);
+    ui('press', '^Remove extension$', 20);
+    ui('press', '^Remove$', 20);
+    await until('Chrome removes the Store extension', 30, () => !existsSync(join(userData, 'Default', 'Extensions', id)));
+    install('unpacked');
+    await stopService();
+    await loadUnpacked();
+    c = await client().start();
+    await connected(c);
+    run(installed, ['doctor']);
+    await exampleTask(c);
+    need(readFileSync(claude, 'utf8').includes('phantab'), 'the agent registration is gone');
+  });
+} catch (e) {
+  console.error(e);
+  process.exitCode = 1;
+} finally {
+  c?.end();
+  const table = results.map(([name, result]) => `| ${name} | ${result} |`).join('\n');
+  const summary = `### Store installation on ${process.platform} ${process.arch}\n\n| Check | Result |\n|---|---|\n${table}\n`;
+  console.log(summary);
+  if (process.env.GITHUB_STEP_SUMMARY) writeFileSync(process.env.GITHUB_STEP_SUMMARY, summary, { flag: 'a' });
+}
+process.exit();

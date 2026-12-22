@@ -1,8 +1,33 @@
 # Finds a button of Chrome by its accessible name and presses it, or lists what is there.
-#   uia.ps1 -Mode press|find|list [-Name <regex>] [-Seconds 20]
+#   uia.ps1 -Mode press|click|find|list [-Name <regex>] [-Seconds 20]
+#   uia.ps1 -Mode folder|shot -Name <path>    answers an open folder picker; saves the screen
+# click posts the mouse messages: a toolbar extension button has no InvokePattern.
 param([string]$Mode = 'press', [string]$Name = '.', [int]$Seconds = 20)
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+if ($Mode -eq 'shot') {
+    $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $image = [System.Drawing.Bitmap]::new($r.Width, $r.Height)
+    [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
+    $image.Save($Name); exit 0
+}
+if ($Mode -eq 'folder') {
+    # The picker opens with the folder field focused.
+    Start-Sleep 3
+    [System.Windows.Forms.SendKeys]::SendWait($Name); Start-Sleep 1
+    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
+    exit 0
+}
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Native {
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr h, ref Point p);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+}
+'@
+$null = [Native]::SetProcessDPIAware()
 $A = [System.Windows.Automation.AutomationElement]
 $T = [System.Windows.Automation.TreeScope]
 $button = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
@@ -19,8 +44,22 @@ do {
             if ($Mode -eq 'find') { exit 0 }
             # Chrome ignores input on an install prompt for a moment after showing it.
             Start-Sleep 2
-            $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            'pressed'; exit 0
+            $pattern = $null
+            if ($Mode -eq 'press') {
+                foreach ($p in [System.Windows.Automation.InvokePattern]::Pattern, [System.Windows.Automation.TogglePattern]::Pattern) {
+                    if (-not $b.TryGetCurrentPattern($p, [ref]$pattern)) { continue }
+                    if ($pattern -is [System.Windows.Automation.TogglePattern]) { $pattern.Toggle() } else { $pattern.Invoke() }
+                    'pressed'; exit 0
+                }
+            }
+            $r = $b.Current.BoundingRectangle; $h = [IntPtr]$w.Current.NativeWindowHandle
+            $at = New-Object Native+Point; $at.X = [int]($r.X + $r.Width / 2); $at.Y = [int]($r.Y + $r.Height / 2)
+            $null = [Native]::ScreenToClient($h, [ref]$at)
+            $l = [IntPtr](($at.Y -shl 16) -bor ($at.X -band 0xffff))
+            foreach ($m in @(0x200, 0), @(0x201, 1), @(0x202, 0)) {
+                $null = [Native]::PostMessage($h, $m[0], [IntPtr]$m[1], $l); Start-Sleep -Milliseconds 100
+            }
+            "clicked $($at.X),$($at.Y)"; exit 0
         }
     }
     if ($Mode -eq 'list') { exit 0 }

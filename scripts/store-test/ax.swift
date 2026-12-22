@@ -1,15 +1,17 @@
 // Finds a control of a running app by its accessible name and presses it, or lists what is there.
-//   swift ax.swift <pid> press|find|list <name regex> [seconds]
+//   swift ax.swift <pid> press|click|find|list <name regex> [seconds]
 import AppKit
 import ApplicationServices
 
 let args = CommandLine.arguments
-guard args.count >= 4, let pid = pid_t(args[1]) else { print("usage: ax <pid> press|find|list <regex> [seconds]"); exit(2) }
+guard args.count >= 4, let pid = pid_t(args[1]) else { print("usage: ax <pid> press|click|find|list <regex> [seconds]"); exit(2) }
 let mode = args[2]
 let want = try! NSRegularExpression(pattern: args[3], options: [.caseInsensitive])
 let limit = Double(args.count > 4 ? args[4] : "20")!
+let end = Date().addingTimeInterval(limit)
 let app = AXUIElementCreateApplication(pid)
 guard AXIsProcessTrusted() else { print("NOT TRUSTED for Accessibility"); exit(3) }
+AXUIElementSetMessagingTimeout(app, 3)
 AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
 AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
 
@@ -24,14 +26,13 @@ func label(_ e: AXUIElement) -> String {
     return ""
 }
 func walk(_ e: AXUIElement, _ depth: Int, _ hit: (AXUIElement, String, String) -> Bool) -> Bool {
-    if depth > 60 { return false }
+    if depth > 60 || Date() > end { return false }
     let role = get(e, "AXRole") as? String ?? "?"
     if role == "AXMenuBar" { return false }
     if hit(e, role, label(e)) { return true }
     for c in get(e, "AXChildren") as? [AXUIElement] ?? [] where walk(c, depth + 1, hit) { return true }
     return false
 }
-let end = Date().addingTimeInterval(limit)
 repeat {
     var found: AXUIElement?
     _ = walk(app, 0) { e, role, text in
