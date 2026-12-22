@@ -75,7 +75,8 @@ opens it as the client opened its chat, and checks that the new back speaks the 
 same server name, is the build asked for and lists every tool the old one did. A client of an older
 protocol opens with `initialize` and `initialized`, which the front replays. One of protocol 2026-07-28
 has no handshake: each request says in its `_meta` which protocol, app and capabilities it has, so the
-front asks `server/discover` and puts the client's `_meta` on each of its own calls. The front also
+front asks `server/discover` and puts the client's `_meta` on each of its own calls. A discover opens
+nothing, so a back started after a crash gets a `tools/list` too before the client's lines. The front also
 answers such a client's `subscriptions/listen` itself, since that stream outlives every back. At the
 first instant with no call in flight, within 5 minutes, it holds the client's lines, moves the chat's
 short page ids across (`phantab/carry`, then `phantab/adopt`), retires the old back, sends
