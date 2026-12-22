@@ -14,7 +14,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   `["wait", text, seconds]` until a text shows. Acting, waiting and reading the page is one call. A wait
   whose time runs out now also returns the page as it is.
 - `timing.log` in the runtime folder keeps how long each piece of work took, such as each step of a
-  `browser_act`: its name, milliseconds and whether it failed. It never holds a page's address or content, and it stays on your computer.
+  `browser_act`: its name, milliseconds and whether it failed. It never holds a page's address or content,
+  and it stays on your computer.
 
 ### Fixed
 - Chats of clients on MCP 2026-07-28, such as current Claude Code, follow each install by themselves
