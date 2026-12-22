@@ -425,6 +425,17 @@ profile, `--profile`, `--uninstall` then `--uninstall --remove-files`, and that 
 host manifest, runtime state and client entries did not change. It needs node for its JSON checks; the
 install itself does not. The release workflow runs both bundle tests on its runners.
 
+### Store installation
+The `store-test` workflow (`.github/workflows/store-test.yml`, started by hand) runs the checklist of
+`onboarding/README.md` § Store compatibility preview on throwaway Windows and Apple silicon runners. It
+installs the latest release with `--bridge-source store`, then `scripts/store-test/run.mjs` presses the
+Chrome Web Store's own "Add to Chrome" and "Add extension" buttons: an extension placed by policy or loaded
+unpacked fails phantab's origin checks. The Store page must open for someone who is signed out, so the
+listing has to be unlisted or public. With `rehearse` on, the unpacked bridge is loaded instead and the
+refusal of a second profile, which only a Store bridge makes, is left out. That tries the script itself.
+Each run leaves its results in the run's summary and a screenshot of every step. The script refuses to run
+anywhere else, because it uses the Chrome profile and phantab install it finds.
+
 ### Security lane
 `scripts/security-tests.txt` names the tests that feed phantab a hostile input and need the refusal.
 `scripts/security-check.sh` runs them, and `scripts/check.sh` runs that as one step, so the merge gate

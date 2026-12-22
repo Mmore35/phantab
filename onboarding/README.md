@@ -39,6 +39,9 @@ installation passes the following checks.
    `--bridge-source unpacked`. Restart the service, load the original unpacked copy, and verify
    the original profile and agent registration.
 
+The `store-test` workflow does steps 1 to 4 on GitHub's Windows and Apple silicon runners once the listing
+opens for a signed-out visitor (`docs/TESTING.md` § Store installation).
+
 A private dashboard draft is needed to obtain the actual store identity. The ZIP by itself cannot
 connect to a host that trusts only the current unpacked ID. Follow
 [Chrome’s extension ID guide](https://developer.chrome.com/docs/extensions/reference/manifest/key)

@@ -1,7 +1,11 @@
 name: store-test
 on:
-  push:
-    branches: [test/store-install-cloud]
+  workflow_dispatch:
+    inputs:
+      rehearse:
+        description: Load the unpacked bridge instead of the Store's, to try the script itself
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -12,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025]
+        os: [windows-2025, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -36,7 +40,7 @@ jobs:
       - name: the button presser
         if: runner.os == 'macOS'
         run: swiftc -O scripts/store-test/ax.swift -o scripts/store-test/ax
-      - run: node scripts/store-test/run.mjs "$BUNDLE" "$RUNNER_TEMP/shots" --rehearse
+      - run: node scripts/store-test/run.mjs "$BUNDLE" "$RUNNER_TEMP/shots" ${{ inputs.rehearse && '--rehearse' || '' }}
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
