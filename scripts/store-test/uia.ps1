@@ -18,6 +18,8 @@ if ($Mode -in 'folder', 'address') {
     if ($Mode -eq 'address') { [System.Windows.Forms.SendKeys]::SendWait('^l'); Start-Sleep 1 }
     [System.Windows.Forms.SendKeys]::SendWait($Name); Start-Sleep 1
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
+    # In the picker the first Enter only opens the folder; the second chooses it.
+    if ($Mode -eq 'folder') { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3 }
     exit 0
 }
 Add-Type @'

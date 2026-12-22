@@ -5,7 +5,7 @@
 //   node scripts/store-test/run.mjs <unzipped release bundle> <screenshot folder> [--rehearse]
 // --rehearse leaves the Store out: the same checks on the unpacked bridge, to try this script itself.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -137,17 +137,20 @@ async function exampleTask(c) {
   const closed = await c.call('browser_close', { pageId: JSON.parse(opened.text.split('\n')[0]).pageId });
   need(!closed.failed, 'the page did not close');
 }
-/** What Chrome recorded about an extension in the Default profile. */
-function recorded(extension) {
-  for (const file of ['Secure Preferences', 'Preferences']) {
+/** What Chrome recorded about the extensions in the Default profile, by ID. */
+function recorded() {
+  const all = {};
+  for (const file of ['Preferences', 'Secure Preferences']) {
     const path = join(userData, 'Default', file);
-    const entry = existsSync(path) && JSON.parse(readFileSync(path, 'utf8')).extensions?.settings?.[extension];
-    if (entry) return entry;
+    if (existsSync(path)) Object.assign(all, JSON.parse(readFileSync(path, 'utf8')).extensions?.settings);
   }
-  return undefined;
+  return all;
 }
+const bundled = join(bundle, win ? 'phantab.exe' : 'phantab');
+// The zip keeps no executable bit; the bundle's install.sh sets it too.
+if (!win) chmodSync(bundled, 0o755);
 const install = (source) =>
-  run(join(bundle, win ? 'phantab.exe' : 'phantab'), ['install', '--claude-config', claude, '--profile', 'Default', '--user-data-dir', userData, '--chrome', chrome, '--bridge-source', source]);
+  run(bundled, ['install', '--claude-config', claude, '--profile', 'Default', '--user-data-dir', userData, '--chrome', chrome, '--bridge-source', source]);
 
 async function typeKeys(...lines) {
   for (const line of lines) {
@@ -173,6 +176,8 @@ async function loadUnpacked() {
     await sleep(3);
     await typeKeys('keystroke "g" using {command down, shift down}', `keystroke ${JSON.stringify(folder)}`, 'key code 36', 'key code 36');
   }
+  // 4: Chrome's own mark for an unpacked extension.
+  await until('Chrome loads the unpacked bridge', 40, () => Object.values(recorded()).some((e) => e.location === 4));
 }
 
 let c;
@@ -196,8 +201,8 @@ try {
     const folder = join(userData, 'Default', 'Extensions', id);
     await until('Chrome unpacks the extension', 60, () => existsSync(folder) && readdirSync(folder).length > 0);
     // Chrome writes its record some seconds after installing.
-    await until('Chrome records it', 60, () => recorded(id));
-    const { location, from_webstore, path } = recorded(id);
+    await until('Chrome records it', 60, () => recorded()[id]);
+    const { location, from_webstore, path } = recorded()[id];
     console.log({ location, from_webstore, path });
     need(location === 1 && from_webstore === true, 'not an ordinary Store installation');
   });
