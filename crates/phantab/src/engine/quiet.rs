@@ -239,7 +239,7 @@ impl Engine {
                     Err(e) => format!("chrome closed late and could not be started again: {e}"),
                 }
             } else {
-                "chrome was asked to close and was not seen to in time".to_owned()
+                "chrome was asked to close and was not seen to close in time".to_owned()
             });
         }));
     }

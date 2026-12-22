@@ -160,7 +160,7 @@ pub(crate) struct State {
     /// profile's start may come in between ([`Engine::restarting`]).
     quitting: bool,
     /// `restart_quiet` asked Chrome to close, it had not by the answer, and this starts it once it has. While
-    /// it runs, no page opens and the service does not stop ([`Engine::closing`]).
+    /// it runs, no page opens in it and the service does not stop ([`Engine::closing`]).
     late_restart: Option<tokio::task::JoinHandle<()>>,
     /// A closed page's hidden window, kept for its client's next open (`window::Spare`).
     spare: Option<window::Spare>,
@@ -721,11 +721,10 @@ impl Engine {
     /// The bridge connects by itself; a cold service gives Chrome a moment to relaunch the host. Another
     /// allowed profile that is closed is started ([`Engine::link_up`]).
     pub(crate) async fn require_browser(&self, profile: &Profile) -> EngineResult<()> {
-        // Before the errors `status` keeps: this one is over with the wait.
-        if self.closing() {
-            return Err(EngineError(quiet::RESTARTING.to_owned()));
-        }
         let result = async {
+            if self.closing() {
+                return Err(EngineError(quiet::RESTARTING.to_owned()));
+            }
             // A bridge being reloaded is waited for, not reported down (`reload`).
             self.wait_reload(profile).await?;
             self.link_up(profile).await?;
@@ -750,7 +749,10 @@ impl Engine {
             }
         }
         .await;
-        if let Err(e) = &result {
+        // `status` keeps the error, but not one that is over with the restart.
+        if let Err(e) = &result
+            && e.0 != quiet::RESTARTING
+        {
             Engine::check_mut(&mut self.st(), profile).last_error = Some(e.0.clone());
         }
         result

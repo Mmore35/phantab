@@ -484,11 +484,13 @@ impl Service {
                     Method::Release => svc.engine.release(&client).await,
                     Method::Shutdown => svc.shutdown(),
                     Method::Handover => svc.handover().await,
-                    // Queued behind a shutdown, it would close Chrome and be gone before starting it again.
-                    Method::RestartQuiet
-                        if svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst) =>
-                    {
-                        Err("The service is already stopping.".into())
+                    // Queued behind a handover or a shutdown, it would close Chrome and be gone before starting
+                    // it again.
+                    Method::RestartQuiet if svc.handing_over.load(Ordering::SeqCst) => {
+                        Err(engine_api::HANDING_OVER.into())
+                    }
+                    Method::RestartQuiet if svc.stopping.load(Ordering::SeqCst) => {
+                        Err("The service is stopping, so Chrome was not restarted. Run it again.".into())
                     }
                     Method::RestartQuiet => svc.engine.restart_quiet().await,
                     Method::CheckWait => {
@@ -921,7 +923,14 @@ mod tests {
         let stopping = idle_service("t");
         stopping.stopping.store(true, Ordering::SeqCst);
         let refused = stopping.dispatch(Method::RestartQuiet, json!({}), "operator".to_owned()).await;
-        assert_eq!(refused.unwrap_err().0, "The service is already stopping.");
+        assert!(refused.unwrap_err().0.contains("Chrome was not restarted"));
+        stopping.handing_over.store(true, Ordering::SeqCst);
+        let refused = stopping.dispatch(Method::RestartQuiet, json!({}), "operator".to_owned()).await;
+        assert_eq!(
+            refused.unwrap_err().0,
+            engine_api::HANDING_OVER,
+            "the caller sends it to the next service"
+        );
     }
 
     const HOST: &str = "127.0.0.1:1";

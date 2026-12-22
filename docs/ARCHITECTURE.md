@@ -335,7 +335,7 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
   before the quit). The quit, the start and the wait fit one budget inside the CLI's 90 s call timeout.
   A Chrome asked to close that still runs after the quit's 45 s gets an answer that says so, and the
   engine watches that process for 2 more minutes and starts Chrome the same way if it closes, so a slow
-  close does not leave Chrome closed. Until then no page opens, and a handover and `shutdown` are refused.
+  close does not leave Chrome closed. Until then no page opens in it, and a handover and `shutdown` are refused.
   From the ask to the start, no other profile is started either.
   Another browser started on that dir meanwhile ends the watch. On Windows a Chrome counts as closed
   once it has an exit code and holds no handle: Windows can take over a minute more to free a big one's

@@ -232,7 +232,9 @@ async fn no_other_profile_starts_while_the_restart_waits() {
     };
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(quits(&f).len(), 1, "it is closing");
-    assert_eq!(err(f.engine.link_up(&Arc::from("Profile 2")).await), RESTARTING);
+    let other: Profile = Arc::from("Profile 2");
+    assert_eq!(err(f.engine.require_browser(&other).await), RESTARTING);
+    assert!(f.engine.st().checks.values().all(|c| c.last_error.is_none()), "status does not keep it");
     assert!(started.lock().unwrap().is_empty());
     restart.await.unwrap().unwrap();
     assert!(!f.engine.restarting());
