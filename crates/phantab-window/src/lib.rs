@@ -187,7 +187,7 @@ pub enum ShortcutKind {
     Synced,
 }
 
-/// The browser `quit_browser` closed.
+/// The browser `quit_browser` asked to close.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Quit {
     pub pid: u32,
@@ -195,6 +195,9 @@ pub struct Quit {
     /// switches (`--proxy-server=…`, say). On macOS `ps` joins argv without quoting, so an argument starts at
     /// each ` -` ([`ps_switches`]).
     pub args: Vec<String>,
+    /// It had not exited when [`QUIT_WAIT`] was over. It may still close later, so a caller
+    /// that means to start it again has to watch for that ([`WindowControl::browser_pids`]).
+    pub still_running: bool,
 }
 
 /// What `quiet` is asked to do.
@@ -292,9 +295,16 @@ pub trait WindowControl: Send + Sync + std::fmt::Debug {
 
     /// Quits the running browser on `browser`'s user-data dir the way a system restart does, so Chrome
     /// saves the whole session as it closes, and waits for it to exit, all within [`QUIT_WAIT`]. `Ok(None)`
-    /// when none runs. It acts on that one process, found by its path and user-data dir, never on a process
+    /// when none runs; [`Quit::still_running`] when it had not exited by then; an error only when it was
+    /// surely not asked. It acts on that one process, found by its path and user-data dir, never on a process
     /// name. The default refuses: only Windows and macOS have one.
     async fn quit_browser(&self, _browser: &Browser) -> Result<Option<Quit>> {
+        Err(WindowError::Unsupported(std::env::consts::OS))
+    }
+
+    /// The browser processes that run on `browser`'s user-data dir, found as `quiet` and `quit_browser` find
+    /// them; none that has exited. It only looks: nothing is written, unlike `quiet`.
+    async fn browser_pids(&self, _browser: &Browser) -> Result<Vec<u32>> {
         Err(WindowError::Unsupported(std::env::consts::OS))
     }
 }

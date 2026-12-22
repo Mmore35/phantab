@@ -207,7 +207,8 @@ The problem on macOS is **getting it onto Chrome's command line**:
 - `phantab chrome restart-quiet` reads that pid's arguments with `ps` again just before the signal
   and quits only if the pid still runs the same browser with the same arguments, then quits it with
   `SIGTERM` (Chrome's normal quit, which saves the session), waits for it to exit, and starts Chrome
-  again with the switches it was running with, the flag and `--restore-last-session`.
+  again with the switches it was running with, the flag and `--restore-last-session`. One that takes
+  longer than 45 s to exit is started again if it exits within 2 more minutes.
 - Install's question says that a yes also opens Chrome at each login (the LaunchAgent). A Chrome
   started from the Dock or Finder while already logged in lacks the flag; `status` says so.
 

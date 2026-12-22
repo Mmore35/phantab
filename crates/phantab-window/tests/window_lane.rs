@@ -353,6 +353,7 @@ mod lane {
         let target = lane_browser(&chrome, &browser.dir);
         let quit = w.quit_browser(&target).await.unwrap().expect("the lane's browser runs");
         assert_eq!(quit.pid, browser.child.id(), "the lane's own browser, by its user-data dir");
+        assert!(!quit.still_running, "it closed within the wait");
         let dir_arg = format!("--user-data-dir={}", browser.dir.display());
         assert!(quit.args.contains(&dir_arg), "its own switches come back for the restart: {:?}", quit.args);
         let exited = browser.wait_exit(Duration::from_secs(10));

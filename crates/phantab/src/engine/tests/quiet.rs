@@ -4,7 +4,7 @@
 use phantab_window::{Browser, PRIORITY_FLAG, QUIET_FLAG, QuietState, Quit};
 
 use super::*;
-use crate::engine::quiet::{PRIORITY_PENDING, QUIET_PENDING, restart_args};
+use crate::engine::quiet::{PRIORITY_PENDING, QUIET_PENDING, RESTARTING, STILL_CLOSING, restart_args};
 
 /// Each start of Chrome, and the usual profile's link that came back up after it.
 type Restarts = (Arc<Mutex<Vec<Started>>>, Arc<Mutex<Vec<Ext>>>);
@@ -36,12 +36,21 @@ fn restartable(windows: Recording, quiet_on: bool) -> (Fixture, Restarts) {
 }
 
 fn running(running: Option<bool>) -> Recording {
-    Recording::new().with_quiet(QuietState { run_value: Some(true), running, ..QuietState::default() })
+    Recording::new().with_quiet(quiet_state(running))
 }
 
 /// The browser the fake quits: pid 77, running with these switches.
 fn quit(args: &[&str]) -> Option<Quit> {
-    Some(Quit { pid: 77, args: args.iter().map(|a| (*a).to_owned()).collect() })
+    Some(Quit { pid: 77, args: args.iter().map(|a| (*a).to_owned()).collect(), still_running: false })
+}
+
+/// The same browser, asked to close and still running when the wait for it was over.
+fn slow_quit(args: &[&str]) -> Option<Quit> {
+    quit(args).map(|q| Quit { still_running: true, ..q })
+}
+
+fn quiet_state(running: Option<bool>) -> QuietState {
+    QuietState { run_value: Some(true), running, ..QuietState::default() }
 }
 
 fn quits(f: &Fixture) -> Vec<Browser> {
@@ -155,9 +164,139 @@ async fn a_chrome_that_does_not_close_is_not_started_again() {
     assert!(started.lock().unwrap().is_empty());
 }
 
+/// The restart's answer for a Chrome (pid 77) that ran with `--proxy-server` and is slow to close.
+async fn slow_to_close() -> (Fixture, Restarts) {
+    let windows = running(Some(false)).with_quit(slow_quit(&["--proxy-server=127.0.0.1:8080"]));
+    windows.set_browser_pids(Some(&[77]));
+    let (f, restarts) = restartable(windows, true);
+    assert_eq!(err(f.engine.restart_quiet().await), STILL_CLOSING);
+    (f, restarts)
+}
+
+/// A Chrome that closes only after the answer is started again, once, with the switches it ran with: the
+/// owner asked for a restart, so it never stays closed.
+#[tokio::test(start_paused = true)]
+async fn a_chrome_that_closes_late_is_started_again() {
+    let (f, (started, _up)) = slow_to_close().await;
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(started.lock().unwrap().is_empty(), "it still runs");
+    f.windows.set_browser_pids(Some(&[]));
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    let started = started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    let args = &started[0].1;
+    for arg in ["--proxy-server=127.0.0.1:8080", QUIET_FLAG, PRIORITY_FLAG, "--restore-last-session"] {
+        assert!(args.iter().any(|a| a == arg), "{arg}: {args:?}");
+    }
+    assert_eq!(quits(&f).len(), 1, "asked once");
+    assert!(!f.engine.closing());
+}
+
+/// Until it has closed, nothing opens a page in it, asks it again, or ends the service that starts it again.
+#[tokio::test(start_paused = true)]
+async fn nothing_opens_or_stops_while_chrome_closes() {
+    let (f, (started, _up)) = slow_to_close().await;
+    let e = &f.engine;
+    assert_eq!(err(e.restart_quiet().await), RESTARTING);
+    assert_eq!(quits(&f).len(), 1, "asked once");
+    assert_eq!(err(e.require_browser(&usual()).await), RESTARTING);
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("this service opens it again"), "{refused}");
+    assert_eq!(PageService::stop_refusal(e.as_ref()), Some(RESTARTING));
+    tokio::time::sleep(Duration::from_secs(130)).await;
+    assert_eq!(PageService::stop_refusal(e.as_ref()), None, "it stayed open, so the wait is over");
+    assert_ne!(e.require_browser(&usual()).await.err().map(|e| e.0).as_deref(), Some(RESTARTING));
+    assert!(started.lock().unwrap().is_empty());
+}
+
+/// While the restart's own call waits for Chrome to close, an agent's call for another closed profile does
+/// not start one: it would be the Chrome that runs instead, without the owner's windows.
+#[tokio::test(start_paused = true)]
+async fn no_other_profile_starts_while_the_restart_waits() {
+    let started: Arc<Mutex<Vec<Started>>> = Arc::default();
+    let start: Starter = {
+        let started = Arc::clone(&started);
+        Box::new(move |_| {
+            crate::engine_api::StartProfile(Arc::new(move |chrome, args| {
+                started.lock().unwrap().push((chrome.to_path_buf(), args.to_vec()));
+                Ok(())
+            }))
+        })
+    };
+    let windows = running(Some(false)).with_quit(quit(&[])).with_quit_time(Duration::from_secs(40));
+    let f = fixture_profiles(windows, None, None, &["Profile 2"], Some(start));
+    std::fs::write(&f.engine.setup.quiet_marker, "").unwrap();
+    let restart = {
+        let e = Arc::clone(&f.engine);
+        tokio::spawn(async move { e.restart_quiet().await })
+    };
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(quits(&f).len(), 1, "it is closing");
+    let other: Profile = Arc::from("Profile 2");
+    assert_eq!(err(f.engine.require_browser(&other).await), RESTARTING);
+    assert!(f.engine.st().checks.values().all(|c| c.last_error.is_none()), "status does not keep it");
+    assert!(started.lock().unwrap().is_empty());
+    restart.await.unwrap().unwrap();
+    assert!(!f.engine.restarting());
+    let started = started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    assert!(started[0].1.iter().any(|a| a == "--restore-last-session"), "{:?}", started[0].1);
+}
+
+/// One that stays open is left alone, also when the owner closes it themselves after the 2 minutes.
+#[tokio::test(start_paused = true)]
+async fn a_chrome_that_stays_open_is_not_started() {
+    let (f, (started, _up)) = slow_to_close().await;
+    tokio::time::sleep(Duration::from_secs(130)).await;
+    f.windows.set_browser_pids(Some(&[]));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(started.lock().unwrap().is_empty());
+}
+
+/// Chrome closed and the owner opened it again before the second look: it is not started twice, nor when the
+/// owner then closes that one too.
+#[tokio::test(start_paused = true)]
+async fn a_chrome_the_owner_opened_again_is_not_started() {
+    let (f, (started, _up)) = slow_to_close().await;
+    f.windows.set_browser_pids(Some(&[]));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    f.windows.set_browser_pids(Some(&[78]));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    f.windows.set_browser_pids(Some(&[]));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(started.lock().unwrap().is_empty());
+}
+
+/// A look that fails is no sign that Chrome runs: one seen closed before it is started all the same.
+#[tokio::test(start_paused = true)]
+async fn a_failed_look_does_not_leave_chrome_closed() {
+    let (f, (started, _up)) = slow_to_close().await;
+    f.windows.set_browser_pids(Some(&[]));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    f.windows.set_browser_pids(None);
+    tokio::time::sleep(Duration::from_secs(130)).await;
+    assert_eq!(started.lock().unwrap().len(), 1);
+}
+
+/// Quiet debugging turned off (or an uninstall) during the wait: Chrome comes back without the flags, and
+/// the wait puts none back on the sign-in entry and shortcuts.
+#[tokio::test(start_paused = true)]
+async fn a_late_start_leaves_out_flags_turned_off_meanwhile() {
+    let (f, (started, _up)) = slow_to_close().await;
+    let applied = || f.windows.calls().iter().filter(|c| matches!(c, Call::Quiet(_))).count();
+    let before = applied();
+    std::fs::remove_file(&f.engine.setup.quiet_marker).unwrap();
+    f.windows.set_browser_pids(Some(&[]));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let started = started.lock().unwrap().clone();
+    assert_eq!(started.len(), 1);
+    assert!(!started[0].1.iter().any(|a| a == QUIET_FLAG || a == PRIORITY_FLAG), "{:?}", started[0].1);
+    assert_eq!(applied(), before, "nothing was written");
+}
+
 #[test]
 fn chromes_default_dir_is_not_named_on_the_restart() {
-    assert_eq!(restart_args(None, &[]), [QUIET_FLAG, PRIORITY_FLAG, "--restore-last-session"]);
+    assert_eq!(restart_args(None, &[], true), [QUIET_FLAG, PRIORITY_FLAG, "--restore-last-session"]);
 }
 
 /// The owner's switches come back; Chrome's own flags block, a sign-in start's switches, what is not a
@@ -184,7 +323,7 @@ fn the_restart_keeps_the_owners_switches_only() {
     .collect();
     let dir = std::path::Path::new(r"C:\configured");
     assert_eq!(
-        restart_args(Some(dir), &ran),
+        restart_args(Some(dir), &ran, true),
         [
             "--user-data-dir=D:\\Chrome Data",
             "--proxy-server=socks5://127.0.0.1:1080",

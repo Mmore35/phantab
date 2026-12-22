@@ -550,6 +550,10 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     fn event_log(&self) -> Option<&crate::event_log::EventLog> {
         None
     }
+    /// Why `shutdown` has to wait although no page is open.
+    fn stop_refusal(&self) -> Option<&'static str> {
+        None
+    }
     fn active_pages(&self) -> usize;
     /// Each record's pageId, oldest first, with whether it is an orphaned hand-off: what `shutdown` names
     /// when it refuses.

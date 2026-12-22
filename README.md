@@ -221,8 +221,9 @@ switches to the places your Chrome is started from, and nothing else:
 The switches only count when Chrome starts, so a Chrome already open keeps the bar and the slow hidden
 pages. `phantab status` says so, and `phantab chrome restart-quiet`, run by you in a terminal, closes
 that Chrome the way a system restart does (its tabs saved) and opens it again with the switches it had,
-these two and your tabs. It asks first, acts only on the Chrome phantab is set up for, and refuses while agent pages are open. phantab never
-restarts Chrome on its own.
+these two and your tabs. It asks first, acts only on the Chrome phantab is set up for, and refuses while
+agent pages are open. A Chrome with many tabs can take a minute or two to close: phantab opens it again
+once it has. phantab never restarts Chrome on its own.
 
 ## Connect your agent
 The installer adds an entry named `phantab` to the client configs you name, so the tools appear as
