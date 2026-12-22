@@ -2373,9 +2373,14 @@ These remain after every requirement holds. The README must say them in plain wo
   changed, get a valid attestation from it, and publish the draft. With `phantab update` on a schedule,
   such a release reaches every install that follows the repository within a day, not at the next manual
   update. What narrows it is on GitHub, not in phantab: few people with push access, a ruleset that lets
-  only the owner create `v*` tags, and publishing a draft only after reading what built it (SR-54, T101).
-  The project's repository has such a ruleset since 2026-12-08: only its admins can create, move or
-  delete a `v*` tag. A stolen admin token still passes it, and a fork's own repository has none of it.
+  only admins and the dedicated publisher create `v*` tags, and reviewing changes to what builds
+  them (SR-54, T101). Only admins may move or delete them. The [automatic release procedure](AUTOMATIC-RELEASES.md)
+  restricts the key to the main environment, requires owner review for workflow and script changes,
+  verifies the version PR tree and both CI jobs, then checks the tagged run, exact signer and
+  source digest, asset hashes and draft before publication. A compromised maintainer or app key
+  remains a release authority. GitHub does not atomically bind asset verification to publication.
+  Keep writers few, pause on conflicts and revoke a compromised key immediately. See
+  `scripts/release-policy.test.mjs` for negative cases. Forks need their own controls.
 - **R25 What a screenshot mask leaves showing.** A mask hides the boxes of what its selectors match
   (SR-95). The same value elsewhere on the page, in a closed shadow root, in a frame that is not in
   the picture's area, or drawn by a page that changes what it draws between phantab's measurements
