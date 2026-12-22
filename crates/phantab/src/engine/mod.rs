@@ -454,10 +454,8 @@ impl Engine {
                     self.reloads.send_modify(|n| *n += 1);
                 }
                 self.on_link_restore(&profile);
-                if let ProfileCheck::Failed { final_: false, error } = self.verify(&profile)
-                    && self.setup.config.store_bridge()
-                {
-                    self.retry_store_check(profile.clone(), error);
+                if let ProfileCheck::Failed { final_: false, error } = self.verify(&profile) {
+                    self.retry_pending_check(profile.clone(), error);
                 }
                 if *profile == *USUAL {
                     self.apply_quiet();
@@ -681,10 +679,10 @@ impl Engine {
         Self::check_mut(&mut self.st(), profile).record(check)
     }
 
-    /// Chrome can write the Store entry after the hello. During setup the only calls may be
-    /// status reads, which do not run `require_browser`'s retry loop. Back off while Chrome
-    /// has yet to write the entry, keeping status itself independent of the file checks.
-    fn retry_store_check(&self, profile: Profile, pending: String) {
+    /// Chrome writes a just-installed bridge's entry (Store or unpacked) after the hello. During setup
+    /// the only calls may be status reads, which do not run `require_browser`'s retry loop. Back off
+    /// while Chrome has yet to write the entry, keeping status itself independent of the file checks.
+    fn retry_pending_check(&self, profile: Profile, mut pending: String) {
         let Some(link) = self.bridge().link_id_in(&profile) else { return };
         let weak = self.me.clone();
         tokio::spawn(async move {
@@ -706,9 +704,9 @@ impl Engine {
                 {
                     return;
                 }
-                if !matches!(c.record(check), ProfileCheck::Failed { final_: false, .. }) {
-                    return;
-                }
+                // Still pending, perhaps for another reason: listed now, but without its folder.
+                let ProfileCheck::Failed { final_: false, error } = c.record(check) else { return };
+                pending = error;
                 delay = (delay * 2).min(std::time::Duration::from_secs(30));
             }
         });

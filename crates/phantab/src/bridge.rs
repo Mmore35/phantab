@@ -584,7 +584,7 @@ pub fn profiles_check(
             // 2026-12-06), every extension's record loses its folder and Developer mode goes off, while the
             // already-loaded bridge keeps connecting. Waiting never ends that, and after the next restart
             // the bridge no longer loads. A tool call sees this only after the non-final retry has waited,
-            // but `status` shows a connect's single check, so within ~10 s of a Load unpacked waiting is
+            // but `status` shows the last background check, so within ~10 s of a Load unpacked waiting is
             // still the answer; the error says both, the wait first and briefly.
             Installed::NoPath if here => {
                 return Ok(ProfileCheck::Failed {
