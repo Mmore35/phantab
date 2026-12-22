@@ -19,7 +19,7 @@ Run from the repository root with Node 22 or later. These commands only build lo
 
 ## Store compatibility preview
 
-The private draft has ID `pfkhlgghhmahofkhjapdddkjjbfadlak`. Run
+The unlisted listing has ID `pfkhlgghhmahofkhjapdddkjjbfadlak`. Run
 `node onboarding/store.mjs --verify-id pfkhlgghhmahofkhjapdddkjjbfadlak onboarding/store-public.txt`
 to verify its dashboard public key. The production unpacked ID stays separate. The preview pins the
 0.6.11 draft manifest and file digests in `onboarding/store-package.json`. Review and update that
@@ -39,8 +39,8 @@ installation passes the following checks.
    `--bridge-source unpacked`. Restart the service, load the original unpacked copy, and verify
    the original profile and agent registration.
 
-The `store-test` workflow does steps 1 to 4 on GitHub's Windows and Apple silicon runners once the listing
-opens for a signed-out visitor (`docs/TESTING.md` § Store installation).
+The `store-test` workflow does steps 1 to 4 on GitHub's Windows and Apple silicon runners
+(`docs/TESTING.md` § Store installation). Both passed on 2026-12-22 with phantab 0.6.20 and bridge 0.6.11.
 
 A private dashboard draft is needed to obtain the actual store identity. The ZIP by itself cannot
 connect to a host that trusts only the current unpacked ID. Follow
