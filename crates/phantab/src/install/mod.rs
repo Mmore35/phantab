@@ -404,7 +404,10 @@ fn report(
     if prepared.bridge_id == crate::store::id(true) {
         writeln!(
             out,
-            "Use the Chrome Web Store bridge only in the selected profile. Restart Phantab after switching bridge sources. Other profiles require the unpacked bridge."
+            "Owner step, once: in the usual Chrome profile open {} and click Add to Chrome (skip it if it is \
+             already added). After switching bridge sources, restart the phantab service. The Store bridge \
+             serves this one profile; for more, install with --bridge-source unpacked.",
+            crate::store::page()
         )?;
         return Ok(());
     }
@@ -664,8 +667,14 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     let recorded = existing
         .as_ref()
         .is_some_and(|config| config.get(extension_files::MARKER) == Some(&Value::Bool(true)));
+    // Only a first install picks a bridge by itself. One with a config keeps what it has, an absent
+    // `storeBridge` included (unpacked), so an update never moves anyone. The Store bridge serves one
+    // profile and Google's build, so naming another profile or an own build asks for the unpacked one.
+    let first_choice = existing.is_none().then_some(
+        args.extension_dir.is_none() && args.add_profiles.is_empty() && args.all_profiles != Some(true),
+    );
     let mut config = existing.unwrap_or_default();
-    if let Some(store) = args.store_bridge {
+    if let Some(store) = args.store_bridge.or(first_choice) {
         config.insert("storeBridge".to_owned(), Value::Bool(store));
     }
     let store_bridge = config.get("storeBridge") == Some(&Value::Bool(true));

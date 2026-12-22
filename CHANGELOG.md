@@ -8,6 +8,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Added
 - Tests: the `store-test` workflow checks a Chrome Web Store installation on GitHub's Windows and Apple silicon machines.
 
+### Changed
+- A new installation gets the extension from the Chrome Web Store: Setup opens its page and you click Add to
+  Chrome, with no Developer mode. It works in one Chrome profile; for several, tick "I use several Chrome
+  profiles" in Setup or install with `--bridge-source unpacked`. Existing installations keep what they have.
+
 ## 0.6.20 (2026-12-22)
 
 ### Added

@@ -15,12 +15,13 @@ using the filename Phantab-Setup.exe. If your organization blocks it, ask your a
 1. Open Setup and choose your usual Chrome profile. Agents can act as you on signed-in sites.
    Setup registers the native host for your Windows user, configures Claude Code and adds Codex
    if its config already exists. The embedded installer checks the files before installing them.
-2. Follow the Chrome step in that profile. Chrome requires you to load the extension yourself.
-   Only load it in profiles you want agents to use. Choose **Check connection** to run the local
+   Tick **I use several Chrome profiles** only if agents should work in more than one: you then load
+   the extension by hand in each.
+2. Click **Open the Chrome Web Store**, then **Add to Chrome** and **Add extension** in that profile. With
+   several profiles, Setup shows the folder to load at `chrome://extensions` instead. Choose **Check connection** to run the local
    `doctor` check. Setup reports a disconnected, stale or unverified bridge and checks the standard
    Claude Code and Codex entries. Custom entries may work even if Setup cannot recognize them.
-   If installation verification fails, use the verified ZIP in section 3 to reinstall and reload
-   the extension, then choose **Check again**.
+   If installation verification fails, use the verified ZIP in section 3 to reinstall, then choose **Check again**.
 3. Restart your agent, send the sample request and check for both a Phantab tool call and the
    title **Example Domain**. Click **It worked** for example tasks. Setup cannot see your chat.
 
@@ -70,9 +71,15 @@ says so).
    your Chrome profiles and binds the one you used last (on a re-run, the one it is already bound to).
    If that's the wrong one, add `-ChromeProfile "Profile 1"`. Add `-DevTools` to turn on the developer
    tools (§ 4).
-2. In that Chrome profile: `chrome://extensions` → **Developer mode** on → **Load unpacked** → pick
-   `%LOCALAPPDATA%\phantab\extension` (paste it into the folder box).
+2. In that Chrome profile: open the Chrome Web Store link the script prints → **Add to Chrome** →
+   **Add extension**.
 3. Quit and reopen Claude Code. Ask it to *open example.com with phantab and read the title*.
+
+The Store extension works in that one profile. For several profiles, add `-BridgeSource unpacked` in step 1,
+and in step 2 use `chrome://extensions` → **Developer mode** on → **Load unpacked** → pick
+`%LOCALAPPDATA%\phantab\extension` (paste it into the folder box). An install that is already there keeps
+its extension unless you add `-BridgeSource`. If you removed phantab earlier and install it anew, first
+remove an old unpacked copy at `chrome://extensions`: phantab accepts one of the two, not both.
 
 **No-script install**, when PowerShell refuses scripts (`running scripts is disabled` or `is not
 digitally signed`). This path skips the script's check of every file, so the zip's hash in step 1 is
@@ -86,7 +93,8 @@ the only check: do not skip it. Run in the folder (the `Set-Content` line only i
 Add `--dev-tools` to that line for the developer tools.
 
 **Update:** `phantab update` does it for you, pages kept (§ 5). By hand: quit Claude Code, unzip the new
-bundle, run step 1 again (it keeps your profile), then click the extension's reload button. A phantab
+bundle, run step 1 again (it keeps your profile), then click the reload button of an unpacked extension
+(Chrome updates the Store one itself). A phantab
 service still running the old build is stopped, so it starts again as the new one; if it still has pages,
 the install says so: run `phantab shutdown` once they are drained. Until then the agent's
 `browser_status` shows `serviceStale`. To see which build runs: `phantab --version` names the installed
@@ -115,7 +123,7 @@ Code closes, so after a change restart only the phantab service, once its pages 
 close Chrome), then quit and reopen Claude Code. Install says so when it turns the setting on.
 
 **Check it:** the agent's tool list has the five developer tools after the others. After an update,
-reload the extension at `chrome://extensions`, or it does not relay the developer tools.
+reload an unpacked extension at `chrome://extensions`, or it does not relay the developer tools.
 
 **Chrome DevTools MCP beside it.** Phantab leaves out some of what Chrome DevTools MCP has: insight
 analysis of a trace, Lighthouse audits, a screencast and logpoints (`docs/COMING-FROM-DEVTOOLS-MCP.md`
@@ -140,7 +148,7 @@ trust whoever can push a tag there: `docs/THREAT-MODEL.md` R24). It then checks
 every file against `SHA256SUMS.txt`, and installs with the bundle's own `phantab install` and the same
 settings as your last install (the profile, the client configs, `-DevTools`). The running phantab
 service then hands its pages over to the new build (`docs/ARCHITECTURE.md` § Handover): each agent keeps
-its page, its tabs and its hidden windows. The extension picks up its new files by itself once it holds
+its page, its tabs and its hidden windows. An unpacked extension picks up its new files by itself once it holds
 no page; until then, or if it does not, click its reload button at `chrome://extensions`.
 
 It prints one line of JSON, `state` first:

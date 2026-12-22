@@ -164,8 +164,9 @@ function recorded() {
 const bundled = join(bundle, win ? 'phantab.exe' : 'phantab');
 // The zip keeps no executable bit; the bundle's install.sh sets it too.
 if (!win) chmodSync(bundled, 0o755);
+// With no source, the installer picks for itself: a first install has to end up on the Store bridge.
 const install = (source) =>
-  run(bundled, ['install', '--claude-config', claude, '--profile', 'Default', '--user-data-dir', userData, '--chrome', chrome, '--bridge-source', source]);
+  run(bundled, ['install', '--claude-config', claude, '--profile', 'Default', '--user-data-dir', userData, '--chrome', chrome, ...(source ? ['--bridge-source', source] : [])]);
 
 async function typeKeys(...lines) {
   for (const line of lines) {
@@ -206,7 +207,7 @@ try {
     await quitChrome();
     need(existsSync(join(userData, 'Profile 1')), 'no second profile to refuse');
     if (!existsSync(claude)) writeFileSync(claude, '{}\n');
-    install(rehearse ? 'unpacked' : 'store');
+    install(rehearse ? 'unpacked' : undefined);
   });
   if (rehearse) await step('load the unpacked bridge', loadUnpacked);
   else await step('install from the Chrome Web Store', async () => {

@@ -52,7 +52,8 @@ npm run build:test -- --host dev.phantab.bridge_test_1234   # dist/ plus dist-te
 real-extension test lane registers that host for its own Chrome, so the owner's `dev.phantab.bridge`
 registration is never touched. `--out <dir>` writes the copy elsewhere.
 
-Load it at `chrome://extensions`: turn on Developer mode, click Load unpacked, and pick
+Users get the extension from the Chrome Web Store. To run your own build, install with `--extension-dir`
+and load it at `chrome://extensions`: turn on Developer mode, click Load unpacked, and pick
 `extension/dist`. Branded Chrome 137+ ignores `--load-extension`; for automated runs use Chrome for
 Testing or CDP `Extensions.loadUnpacked` (`CONTRIBUTING.md`, Gotchas).
 

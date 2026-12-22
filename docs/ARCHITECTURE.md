@@ -118,7 +118,8 @@ whatever was not taken back, as after any dropped link. A call that arrives mean
 to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent sees nothing but a slower
 call.
 
-The Store bridge has its own version in `onboarding/store-package.json`. The engine compares the
+A first install uses the Store bridge, unless it asks for more profiles or its own extension folder; a later
+one keeps what `config.json`'s `storeBridge` says, and unset means unpacked. The Store bridge has its own version in `onboarding/store-package.json`. The engine compares the
 worker's `code` with that pin and reports `staleBridge` and `storeUpdate` for a mismatch or missing code.
 Chrome handles Store updates.
 

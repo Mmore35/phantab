@@ -154,7 +154,7 @@ public sealed partial class Setup
             permissions = Bundle.Permissions();
             string report = await Task.Run(Bundle.Doctor);
             activity = Bundle.Activity(report);
-            status = Bundle.Connection(report, Bundle.ExistingProfile()) ?? "Connected to Chrome";
+            status = Bundle.Connection(report, Bundle.ExistingProfile(), Bundle.Store()) ?? "Connected to Chrome";
         }
         catch (Exception) { /* A failed diagnostic must still leave access to repair steps. */ }
         finally { busy = false; }

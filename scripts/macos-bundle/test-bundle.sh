@@ -116,6 +116,8 @@ echo '--- install.sh'
 said="$(run "$script" --chrome "$chrome" 2>&1)"; rc=$?
 echo "$said"
 check 'install.sh exits 0' [ "$rc" = 0 ]
+check 'a first install uses the Store bridge' [ "$(jget "$runtime/config.json" d.storeBridge)" = true ]
+check 'and sends the user to the Chrome Web Store' lacks 'Load unpacked' "$said"
 check "only Local State's profiles are offered" lacks 'Guest Profile|System Profile' "$said"
 check 'the installed binary is the bundled one' [ "$(hash_of "$bin")" = "$(hash_of "$folder/phantab")" ]
 check 'the extension is installed' test -f "$runtime/extension/manifest.json"
@@ -134,10 +136,14 @@ echo '--- install.sh again (an update over itself, another profile used last)'
 local_state Default
 run "$script" >/dev/null 2>&1; rc=$?
 check 'a second install.sh exits 0' [ "$rc" = 0 ]
+check 'an update keeps the Store bridge' [ "$(jget "$runtime/config.json" d.storeBridge)" = true ]
 check 'an update keeps the bound profile' [ "$(jget "$runtime/config.json" d.profileDirectory)" = 'Profile 7' ]
 run "$script" --profile Default >/dev/null 2>&1; rc=$?
 ok=0; [ "$rc" = 0 ] && [ "$(jget "$runtime/config.json" d.profileDirectory)" = Default ] && ok=1
 check '--profile rebinds' [ "$ok" = 1 ]
+said="$(run "$script" --bridge-source unpacked 2>&1)"; rc=$?
+ok=0; [ "$rc" = 0 ] && [[ "$said" == *"Load unpacked"* ]] && ok=1
+check '--bridge-source unpacked gives the folder steps' [ "$ok" = 1 ]
 
 # Uninstall first, then --remove-files on its own run: the second run must see the finished uninstall and
 # only delete the folder (a second `phantab uninstall` would refuse).
@@ -161,10 +167,14 @@ if [ "${2:-}" = --setup ]; then
   swiftc -swift-version 5 -D SETUP_TEST scripts/macos-bundle/Setup.swift -o "$tmp/setup-test" || exit 1
   "$tmp/setup-test" "$home" "$3" "$chrome" || exit 1
   check 'Setup installs the chosen profile instead of the last-used one' [ "$(jget "$runtime/config.json" d.profileDirectory)" = Default ]
+  check 'Setup uses the Store bridge for one profile' [ "$(jget "$runtime/config.json" d.storeBridge)" = true ]
   check 'Setup installs the release binary' [ "$(hash_of "$bin")" = "$(hash_of "$folder/phantab")" ]
   check 'Setup installs the extension' test -f "$runtime/extension/manifest.json"
   run "$script" --uninstall --remove-files || exit 1
   check 'Setup installation can be removed' [ ! -e "$runtime" ]
+  "$tmp/setup-test" "$home" "$3" "$chrome" several || exit 1
+  check 'Setup uses the unpacked bridge for several profiles' [ "$(jget "$runtime/config.json" d.storeBridge)" = false ]
+  run "$script" --uninstall --remove-files || exit 1
 fi
 
 after="$(live_state)"

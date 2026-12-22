@@ -39,7 +39,10 @@ Other:
   --dev-tools                       writes \"devTools\": true to config.json, which turns the
                                     developer tools on (docs/GUARDRAILS.md). Later installs keep it,
                                     with or without the flag
-  --bridge-source store|unpacked   choose one bridge source (store supports the usual profile only)
+  --bridge-source store|unpacked    where Chrome gets the extension: the Chrome Web Store (the usual
+                                    profile only) or a folder you load by hand. A first install uses
+                                    store, or unpacked with --extension-dir, --add-profile or
+                                    --all-profiles on. A later install keeps what it has
   --extension-dir <dir>             the built extension (default: extension/ beside the binary, else in
                                     a debug build the source tree's extension/dist)
   --uninstall                       uninstall instead

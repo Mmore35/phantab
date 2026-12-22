@@ -16,6 +16,8 @@ public static partial class Bundle
     public static string Local { get { return Environment.GetEnvironmentVariable("LOCALAPPDATA"); } }
     public static string Runtime { get { return Path.Combine(Local, "phantab"); } }
 
+    public const string StorePage = "https://chromewebstore.google.com/detail/pfkhlgghhmahofkhjapdddkjjbfadlak";
+
     static Dictionary<string, object> Read(string file)
     {
         return new JavaScriptSerializer { MaxJsonLength = 32000000 }
@@ -49,19 +51,37 @@ public static partial class Bundle
         return (string)Read(config)["profileDirectory"];
     }
 
+    // The bridge this installation accepts: the Store's, or the folder loaded by hand (also when unset).
+    public static bool Store()
+    {
+        object value;
+        return Read(Path.Combine(Runtime, "config.json")).TryGetValue("storeBridge", out value) && Equals(value, true);
+    }
+
+    // A link given to chrome.exe opens in the named profile, also when Chrome is already running.
+    public static ProcessStartInfo StoreLink()
+    {
+        var config = Read(Path.Combine(Runtime, "config.json"));
+        return new ProcessStartInfo((string)config["chromeExecutable"],
+            Quote("--profile-directory=" + config["profileDirectory"]) + " " + StorePage) { UseShellExecute = false };
+    }
+
     // Report only the fields needed for setup. Doctor can include other local details.
-    public static string Connection(string report, string expected)
+    public static string Connection(string report, string expected, bool store)
     {
         var state = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(report);
         object value;
         if (!state.TryGetValue("profile", out value) || !Equals(value, expected))
             return "The service uses another profile. Reopen Setup after restarting the Phantab service.";
         if (state.ContainsKey("staleBridge"))
-            return "The bridge is out of date. Reload Phantab at chrome://extensions and check again.";
+            return store ? "Chrome runs a different version of the extension. Update Phantab and check again." :
+                "The bridge is out of date. Reload Phantab at chrome://extensions and check again.";
         if (!state.TryGetValue("connected", out value) || !Equals(value, true))
-            return "Open the chosen Chrome profile, enable Phantab at chrome://extensions and check again.";
+            return store ? "Open the chosen Chrome profile, add Phantab from the Chrome Web Store and check again." :
+                "Open the chosen Chrome profile, enable Phantab at chrome://extensions and check again.";
         if (!state.TryGetValue("profileVerified", out value) || !Equals(value, true))
-            return "Chrome responded. Check that you loaded the folder shown in Setup in the chosen profile.";
+            return store ? "Chrome responded, but not from the chosen profile. Add Phantab there and check again." :
+                "Chrome responded. Check that you loaded the folder shown in Setup in the chosen profile.";
         return null;
     }
 
@@ -92,9 +112,9 @@ public static partial class Bundle
         return string.Join(" and ", found);
     }
 
-    public static string Diagnose() { return Connection(Doctor(), ExistingProfile()); }
+    public static string Diagnose() { return Connection(Doctor(), ExistingProfile(), Store()); }
 
-    public static void Install(string profile, string testKey)
+    public static void Install(string profile, bool several, string testKey)
     {
         if (!Profiles().ContainsKey(profile) || ExistingProfile() != null)
             throw new InvalidOperationException("Your setup changed. Reopen Phantab Setup to refresh it.");
@@ -109,7 +129,7 @@ public static partial class Bundle
                 FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
                 WorkingDirectory = folder,
                 Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\\install.ps1 -ChromeProfile \"" +
-                    profile + "\"" + (testKey == null ? "" : " -NativeHostKey \"" + testKey + "\""),
+                    profile + "\"" + (several ? " -BridgeSource unpacked" : "") + (testKey == null ? "" : " -NativeHostKey \"" + testKey + "\""),
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true
             };
@@ -217,7 +237,7 @@ public sealed partial class Setup : Form
             }
             if (profiles.Count == 0)
                 throw new Exception("Open Chrome and create or open a profile on this PC, then try again.");
-            LabelAt("Your agent can act as you on sites signed in to this profile. Only load the extension in profiles you want agents to use.", 110, 66);
+            LabelAt("Your agent can act as you on sites signed in to this profile. Only add the extension in profiles you want agents to use.", 110, 66);
             var list = new ComboBox { Left = 36, Top = 184, Width = 554, DropDownStyle = ComboBoxStyle.DropDownList };
             page.Controls.Add(list);
             var keys = new List<string>(profiles.Keys);
@@ -226,13 +246,17 @@ public sealed partial class Setup : Form
             LabelAt("Setup installs Phantab for this Windows user, registers the Chrome bridge and configures Claude Code" +
                 (codex ? " and Codex." : ". To include Codex, create its config.toml first and reopen setup.") +
                 " You’ll add the extension in Chrome next.", 240, 98);
+            var several = new CheckBox { Text = "I use several Chrome profiles", Left = 36, Top = 357, Width = 330,
+                Height = 44, Font = new Font("Segoe UI", 10) };
+            page.Controls.Add(several);
             var install = ActionAt("Install Phantab", 377, 357, 213, async () => {
                 string key = keys[list.SelectedIndex];
                 selected = profiles[key];
+                bool unpacked = several.Checked;
                 busy = true;
                 Heading(1, "Installing Phantab…");
                 LabelAt("Checking files and connecting your apps. Keep this window open.", 120, 70);
-                try { await Task.Run(() => Bundle.Install(key, null)); Chrome(); }
+                try { await Task.Run(() => Bundle.Install(key, unpacked, null)); Chrome(); }
                 catch (Exception ex) { Failure(ex.Message); }
                 finally { busy = false; }
             }, true);
@@ -265,12 +289,28 @@ public sealed partial class Setup : Form
     void Chrome()
     {
         Heading(2, "Add the Chrome extension");
+        if (Bundle.Store())
+        {
+            LabelAt("1. Open the Chrome Web Store in " + selected + ".", 108, 40);
+            ActionAt("Open the Chrome Web Store", 36, 152, 300, OpenStore, true);
+            LabelAt("2. Click Add to Chrome, then Add extension. Come back here and check the connection.", 220, 54);
+            CopyRow(Bundle.StorePage, 278);
+            ActionAt("Control center", 36, 357, 210, Dashboard);
+            ActionAt("Check connection", 340, 357, 250, CheckConnection);
+            return;
+        }
         LabelAt("1. In " + selected + ", paste this into the address bar and press Enter.", 108, 48);
         CopyRow("chrome://extensions", 159);
         LabelAt("2. Turn on Developer mode, then choose Load unpacked. Paste this folder into the folder box and click Select Folder.", 220, 54);
         CopyRow(Path.Combine(Bundle.Runtime, "extension"), 278);
         ActionAt("Control center", 36, 357, 210, Dashboard);
         ActionAt("Check connection", 340, 357, 250, CheckConnection, true);
+    }
+
+    void OpenStore()
+    {
+        try { using (Process.Start(Bundle.StoreLink())) { } }
+        catch (Exception) { MessageBox.Show(this, "Couldn’t open Chrome. Copy the address below into the chosen profile."); }
     }
 
     async void CheckConnection()

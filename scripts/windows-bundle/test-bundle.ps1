@@ -169,21 +169,29 @@ try {
         $choices = $bundle::Profiles()
         Check ($choices.Count -eq 2 -and $choices['Default'] -eq 'Personal  (Default)') 'setup offers named Chrome profiles only'
         $refused = $false
-        try { $bundle::Install('Guest Profile', $scratchKey) } catch { $refused = $true }
+        try { $bundle::Install('Guest Profile', $false, $scratchKey) } catch { $refused = $true }
         Check ($refused -and !(Test-Path $runtime)) 'setup refuses a missing profile before install'
-        $bundle::Install('Default', $scratchKey)
+        # Several profiles need the folder loaded by hand; one profile gets the Store's.
+        $bundle::Install('Default', $true, $scratchKey)
+        Check (!$bundle::Store()) 'several profiles: the unpacked bridge'
+        Invoke-Clm $script '-Uninstall -RemoveFiles'
+        $bundle::Install('Default', $false, $scratchKey)
+        Check ($bundle::Store()) 'one profile: the Store bridge'
+        $link = $bundle::StoreLink()
+        Check ($link.Arguments -eq ('"--profile-directory=Default" ' + $bundle::StorePage) -and $link.FileName -like '*chrome*') 'the Store opens in the chosen profile'
+        Check ($bundle::Connection('{"connected":false,"profile":"Default"}', 'Default', $true) -like '*Web Store*') 'a missing Store bridge says where to add it'
         Check ($bundle::Clients() -eq 'Claude Code and Codex') 'both agent entries point at this executable'
         $healthy = '{"connected":true,"profile":"Default","profileVerified":true}'
-        Check (!$bundle::Connection($healthy, 'Default')) 'verified bridge in the chosen profile'
-        Check ($bundle::Connection($healthy, 'Profile 7') -like '*another profile*') 'different profile is flagged'
-        Check ($bundle::Connection('{"connected":false,"profile":"Default"}', 'Default') -like '*enable*') 'missing bridge gives next action'
-        Check ($bundle::Connection('{"connected":true,"profile":"Default"}', 'Default') -like '*folder*') 'unverified is not ready'
-        Check ($bundle::Connection('{"staleBridge":"old","profile":"Default"}', 'Default') -like '*Reload*') 'stale bridge gives reload steps'
+        Check (!$bundle::Connection($healthy, 'Default', $false)) 'verified bridge in the chosen profile'
+        Check ($bundle::Connection($healthy, 'Profile 7', $false) -like '*another profile*') 'different profile is flagged'
+        Check ($bundle::Connection('{"connected":false,"profile":"Default"}', 'Default', $false) -like '*enable*') 'missing bridge gives next action'
+        Check ($bundle::Connection('{"connected":true,"profile":"Default"}', 'Default', $false) -like '*folder*') 'unverified is not ready'
+        Check ($bundle::Connection('{"staleBridge":"old","profile":"Default"}', 'Default', $false) -like '*Reload*') 'stale bridge gives reload steps'
         Check ($bundle::ExistingProfile() -eq 'Default') 'setup installs the chosen profile over last used'
         Check ((Hash-Of $bin) -eq (Hash-Of (Join-Path $folder.FullName 'phantab.exe'))) 'setup embeds the release binary'
         Check (Test-Path (Join-Path $runtime 'extension\manifest.json')) 'setup installs the Chrome extension'
         $refused = $false
-        try { $bundle::Install('Profile 7', $scratchKey) } catch { $refused = $true }
+        try { $bundle::Install('Profile 7', $false, $scratchKey) } catch { $refused = $true }
         Check ($refused -and $bundle::ExistingProfile() -eq 'Default') 'setup preserves an existing binding'
         $info = $bundle::Activity('{"version":"0.6.11","agentPages":3,"lastError":"do not show"}')
         Check ($info -like '*0.6.11*3' -and $info -notlike '*do not show*') 'control center shows version and activity only'
@@ -210,6 +218,7 @@ try {
     $said = Invoke-Clm $script "-NativeHostKey '$scratchKey'" *>&1 | Out-String
     Write-Host $said
     Check ($LASTEXITCODE -eq 0) 'install.ps1 exits 0'
+    Check ($said -match 'click Add to Chrome' -and $said -notmatch 'Load unpacked') 'a first install sends the user to the Chrome Web Store'
     Check ($said -notmatch 'Guest Profile|System Profile') "only Local State's profiles are offered"
     Check ((Hash-Of $bin) -eq (Hash-Of (Join-Path $folder.FullName 'phantab.exe'))) 'the installed binary is the bundled one'
     Check (Test-Path (Join-Path $runtime 'extension\manifest.json')) 'the extension is installed'
@@ -239,6 +248,9 @@ try {
         '{"profile":{"last_used":"Default","info_cache":{"Default":{"name":"Personal"},"Profile 7":{"name":"Work"}}}}'
     Invoke-Clm $script "-NativeHostKey '$scratchKey'"
     Check ($LASTEXITCODE -eq 0) 'a second install.ps1 exits 0'
+    Check ((Get-Content -LiteralPath (Join-Path $runtime 'config.json') -Raw | ConvertFrom-Json).storeBridge) 'an update keeps the Store bridge'
+    $said = Invoke-Clm $script "-NativeHostKey '$scratchKey' -BridgeSource unpacked" *>&1 | Out-String
+    Check ($said -match 'Load unpacked') '-BridgeSource unpacked gives the folder steps'
     $config = Get-Content -LiteralPath (Join-Path $runtime 'config.json') -Raw | ConvertFrom-Json
     Check ($config.profileDirectory -eq 'Profile 7') "an update keeps the bound profile ($($config.profileDirectory))"
     Invoke-Clm $script "-NativeHostKey '$scratchKey' -ChromeProfile Default"

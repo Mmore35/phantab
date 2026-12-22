@@ -17,6 +17,11 @@ pub(crate) static PINNED_VERSION: std::sync::LazyLock<Option<String>> = std::syn
     package["manifest"]["version"].as_str().map(str::to_owned)
 });
 
+/// The Store page a person adds the bridge from.
+pub(crate) fn page() -> String {
+    format!("https://chromewebstore.google.com/detail/{}", id(true))
+}
+
 pub(crate) fn id(store: bool) -> &'static str {
     if store { ID } else { crate::install::EXTENSION_ID }
 }
