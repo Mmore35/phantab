@@ -41,7 +41,9 @@ export function history(base, tip) {
 export async function retryRead(operation) {
   for (let n = 0; ; n++) {
     try { return await operation(); } catch (error) {
-      if (n >= 2 || !/timeout|timed out|ECONNRESET|TLS handshake|HTTP 50[234]|unexpected EOF|no valid Sigstore/i.test(String(error.stderr ?? ''))) throw error;
+      const transient = error.code === 'ETIMEDOUT' ||
+        /timeout|timed out|ECONNRESET|TLS handshake|HTTP 50[234]|unexpected EOF|no valid Sigstore/i.test(String(error.stderr ?? ''));
+      if (n >= 2 || !transient) throw error;
       await sleep(1000 * 2 ** n);
     }
   }

@@ -2,15 +2,63 @@ import assert from 'node:assert/strict';
 
 // Only known non-distribution paths can disappear from the release clock.
 // Reconsider this list if packaging changes. README files inside packages may ship.
-const support = /^(?:docs\/(?!INSTALL-(?:MAC|WINDOWS)\.md$)|bench\/|trials\/|crates\/[^/]+\/tests\/|crates\/phantab\/src\/engine\/tests(?:\.rs$|\/)|extension\/test\/|scripts\/store-test\/|scripts\/(?:security-tests\.txt|check\.sh|(?:prepare-release|reconcile-release|release-policy|release-github)(?:\.test)?\.mjs)$|\.github\/(?:CODEOWNERS|workflows\/(?:ci|store-test|prepare-release)\.yml)$|(?:README|CONTRIBUTING|CHANGELOG|SECURITY|onboarding\/README)\.md$)/;
+const support = /^(?:docs\/(?!INSTALL-(?:MAC|WINDOWS)\.md$)|bench\/|trials\/|crates\/[^/]+\/tests\/|crates\/phantab-testkit\/|crates\/[^/]+\/src\/.*\/tests(?:\.rs$|\/)|extension\/test\/|scripts\/store-test\/|\.github\/workflows\/store-test\.yml$|(?:README|CONTRIBUTING|CHANGELOG|SECURITY|onboarding\/README)\.md$)/;
+// These changes don't ship bytes, but their approval travels with the next batch.
+const controls = /^(?:scripts\/(?:security-tests\.txt|check\.sh|(?:prepare-release|reconcile-release|release-policy|release-github)(?:\.test)?\.mjs)|\.github\/(?:CODEOWNERS|workflows\/(?:ci|prepare-release)\.yml))$/;
 // Only the narrow routine surface is delegated. Identity, permissions, interfaces,
 // installer, updater and release tooling always need a revision-bound owner decision.
-const routine = /^crates\/phantab\/src\/engine\/(?:combobox|follow|measure|read|steps|echo|marks|quiet|observe)\.rs$/;
+const routine = /^crates\/(?:phantab\/src\/engine\/(?:combobox|follow|measure|read|steps|echo|marks|quiet|observe|cast|record|recover|window)|phantab-cdp\/src\/(?:input|page|events))\.rs$/;
 
-export function classify(paths) {
+export const profiles = 'crates/phantab/src/engine/profiles.rs';
+
+// The refusal diagnostic runs only after target selection failed. Keep actual
+// selection, permissions and profile loading under explicit owner review.
+export function diagnosticOnly(before, after) {
+  const part = /(?:^    \/\/\/[^\n]*\n)*^    fn not_allowed\([^\n]*\) -> EngineError \{\n([\s\S]*?)^    \}$/gm;
+  function split(text) {
+    const matches = [...text.matchAll(part)];
+    if (matches.length !== 1) return null;
+    const [match] = matches;
+    const signature = match[0].match(/^    fn not_allowed.*$/m)[0];
+    if (/^\s*(?:pub\b|(?:async )?fn\b|impl\b|unsafe\b|mod\b|#\[)/m.test(match[1])) return null;
+    return [text.slice(0, match.index), signature, text.slice(match.index + match[0].length)];
+  }
+  const left = split(before), right = split(after);
+  return !!left && !!right && left.every((s, i) => s === right[i]);
+}
+
+export function classify(paths, diagnostic = false) {
   const shipped = paths.filter(path => !support.test(path));
   if (!shipped.length) return 'skip';
-  return shipped.every(path => routine.test(path)) ? 'routine' : 'owner';
+  if (shipped.every(path => controls.test(path))) return 'control';
+  return shipped.every(path => routine.test(path) || (path === profiles && diagnostic)) ? 'routine' : 'owner';
+}
+
+// Map added lines to their actual section in the resulting file. Old entries, even
+// an existing Added heading in Unreleased, are irrelevant to the new decision.
+export function routineNotes(text, patch) {
+  const lines = text.split('\n');
+  let section, heading, bullets = 0;
+  const added = new Set();
+  let index;
+  for (const line of patch.split('\n')) {
+    const hunk = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunk) index = Number(hunk[1]) - 1;
+    else if (index !== undefined && line.startsWith('+')) added.add(index++);
+    else if (index !== undefined && line.startsWith(' ')) index++;
+  }
+  for (const [i, line] of lines.entries()) {
+    if (line.startsWith('## ')) { section = line; heading = ''; }
+    if (line.startsWith('### ')) heading = line;
+    if (!added.has(i) || !line.trim()) continue;
+    if (section !== '## Unreleased') return false;
+    if (line === section) continue;
+    if (!['### Fixed', '### Performance'].includes(heading)) return false;
+    if (/^- \S/.test(line)) bullets++;
+    else if (line !== heading && !/^  \S/.test(line)) return false;
+  }
+  return bullets > 0 && text.split(/^## /m)[1]?.startsWith('Unreleased\n') &&
+    text.match(/^## Unreleased$/gm)?.length === 1;
 }
 
 export function due(changes, now, expedite) {
@@ -39,8 +87,15 @@ export function authorize({ pr, kind, comments, reviews, owner, fixer }) {
   }
   // The designated fix-only account can land tested fixes, never feature or security approvals.
   const trusted = pr.merged_by.id === owner ||
-    (Number.isSafeInteger(fixer) && fixer > 0 && pr.user.id === fixer && pr.merged_by.id === fixer);
+    (Number.isSafeInteger(fixer) && fixer > 0 && [owner, fixer].includes(pr.user.id) && pr.merged_by.id === fixer);
   return kind === 'routine' && trusted && pr.head.repo?.full_name === pr.base.repo.full_name;
+}
+
+export function strictMain(rules) {
+  const status = rules.find(r => r.type === 'required_status_checks' && r.parameters.strict_required_status_checks_policy &&
+    ['windows', 'macos'].every(name => r.parameters.required_status_checks.some(s =>
+      s.context === name && s.integration_id === 15368)));
+  assert(status && rules.some(r => r.type === 'pull_request'), 'Main must require a current PR with both GitHub Actions checks');
 }
 
 export function gate(run, jobs, expected) {

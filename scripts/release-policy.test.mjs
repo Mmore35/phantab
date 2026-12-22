@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { authorize, classify, due, gate, downloads, assets } from './release-policy.mjs';
+import { authorize, classify, due, gate, downloads, assets, routineNotes, strictMain, diagnosticOnly, profiles } from './release-policy.mjs';
 import { next, prepare, paths } from './prepare-release.mjs';
 import { Github, git } from './release-github.mjs';
 import { reconcile } from './reconcile-release.mjs';
@@ -58,6 +58,46 @@ test('ignore only known support files, bound batching and expedite only actual c
   assert(due(minutes(0), 0, true));
 });
 
+const required = [{ type: 'pull_request' }, { type: 'required_status_checks', parameters: {
+  strict_required_status_checks_policy: true,
+  required_status_checks: ['windows', 'macos'].map(context => ({ context, integration_id: 15368 })),
+} }];
+
+test('controls require a decision without starting a batch, even with a routine fix', () => {
+  const product = 'crates/phantab-cdp/src/page.rs';
+  assert.equal(classify([product, 'crates/phantab-cdp/src/page/tests.rs']), 'routine');
+  for (const path of ['scripts/check.sh', '.github/CODEOWNERS', '.github/workflows/ci.yml',
+    '.github/workflows/prepare-release.yml', 'scripts/reconcile-release.mjs', 'scripts/release-policy.mjs']) {
+    assert.equal(classify([path, 'README.md']), 'control');
+    assert.equal(classify([product, path]), 'owner');
+  }
+  strictMain(required);
+  for (const property of [{ strict_required_status_checks_policy: false }, { required_status_checks: [] }]) {
+    assert.throws(() => strictMain([required[0], { ...required[1], parameters: { ...required[1].parameters, ...property } }]));
+  }
+});
+
+test('only newly added notes under Unreleased Fixed or Performance qualify', () => {
+  const text = '## Unreleased\n- Bad\n### Added\n- Other\n### Fixed\n- Real fix\n  Detail\n### Performance\n- Faster\n## 0.6.19\n### Fixed\n- Past\n';
+  const add = line => `@@ -0,0 +${line} @@\n+${text.split('\n')[line - 1]}\n`;
+  assert(routineNotes(text, add(6) + add(7) + add(9)));
+  for (const bad of [2, 4, 12]) {
+    assert(!routineNotes(text, add(bad)));
+    assert(!routineNotes(text, add(6) + add(bad)));
+  }
+  assert(!routineNotes(text, add(7)));
+  assert(!routineNotes(text, ''));
+});
+
+test('profile diagnostics can be routine but profile access changes cannot', () => {
+  const before = 'target\n    /// Explanation\n    fn not_allowed(&self) -> EngineError {\n        error("old")\n    }\nnext';
+  const after = before.replace('old', 'new');
+  assert.equal(classify([profiles]), 'owner');
+  assert.equal(classify([profiles], diagnosticOnly(before, after)), 'routine');
+  for (const edit of [after.replace('target', 'changed'), after + 'new selection', after.replace('error', 'fn extra'),
+    after.replace('EngineError', 'String'), '', after + '\n' + before]) assert(!diagnosticOnly(before, edit));
+});
+
 const decision = (body, id = owner, time = stamp) => ({ body, user: { id }, created_at: time, updated_at: time });
 test('trusted identities, owner refuses, stale or spoofed evidence and same-second races', () => {
   const pr = { head: { sha: 'head', repo: { full_name: repo } }, base: { repo: { full_name: repo } },
@@ -72,6 +112,9 @@ test('trusted identities, owner refuses, stale or spoofed evidence and same-seco
   assert(!check([{ ...ok, updated_at: '2026-12-23' }]));
   assert(!check([{ ...ok, performed_via_github_app: {} }]));
   assert(check([], 'owner', [{ state: 'APPROVED', user: { id: owner }, commit_id: 'head', submitted_at: stamp }]));
+  pr.user.id = owner;
+  assert(check([], 'routine'));
+  assert(!check([]));
   pr.user.id++;
   assert(!check([], 'routine'));
   pr.merged_by.id = owner;
@@ -125,6 +168,7 @@ test('reconcile from stable through tag, attested draft and a lost publication r
   const merge = commit({}, main, head);
   const later = commit({ 'product.rs': 'later' }, merge);
   const foreign = commit({ 'product.rs': 'unexpected' }, main);
+  const injected = commit({ ...input, 'product.rs': 'change', 'unreviewed.rs': 'not in either parent' }, base, feature);
   const changes = [];
   let tip = main, ref, pr, tag, draft, checked = true, approved = true, moved = false, verified = false;
   let latest = { id: 1, tag_name: 'v0.6.20', body: 'Built from ' + base + ' on two machines' };
@@ -141,6 +185,7 @@ test('reconcile from stable through tag, attested draft and a lost publication r
       return values[path];
     },
     async list(path) {
+      if (path === 'rules/branches/main') return required;
       if (path.startsWith('pulls?')) return pr ? [pr] : [];
       if (path === 'commits/' + main + '/pulls') return [mainPR];
       if (path === 'commits/' + merge + '/pulls') return [pr];
@@ -177,6 +222,9 @@ test('reconcile from stable through tag, attested draft and a lost publication r
     },
   };
   const go = (dry = false) => reconcile(api, { tip, bot, fixer, dry, now: Date.parse('2026-12-23') });
+  tip = injected;
+  await assert.rejects(go(), /Merge differs from reviewed content/);
+  tip = main;
   assert.match(await go(true), /Would open/);
   approved = false;
   assert.match(await go(), /Hold/);

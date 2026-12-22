@@ -15,10 +15,16 @@ comment. A new commit needs a new decision. Preserve the decision through public
 Changing or deleting a review record changes what the next run can prove. For an emergency stop,
 disable **Automatic releases** in Actions and cancel the active run.
 
-Only a maintainer merge or an approved fix-only account merging its own change can qualify for
-routine handling. The limited implementation paths in `scripts/release-policy.mjs` and a
-`Fixed` or `Performance` changelog entry are required. Never put a feature or breaking change
+A maintainer merge, or the designated fix-only account merging a PR from itself or the
+owner in this repository, can qualify for routine handling. The controller examines the
+new bullets under `Unreleased` in that merge. Each must be under `Fixed` or `Performance`.
+Examples include CDP input handling and profile refusal diagnostics. Profile selection and
+access changes require explicit approval. Changes to the checks and controller do not
+start a batch by themselves but require an exact owner decision before the next release.
+The controller reconstructs each product merge from the reviewed parents and verifies its tree. Never put a feature or breaking change
 through that route. The classifier is conservative. It cannot infer intent from arbitrary code.
+Anyone using the owner's GitHub identity acts as the owner. An agent must have the owner's
+permission for that exact decision. The controller cannot distinguish account users.
 When in doubt the owner reviews the exact head. Documentation, tests and checks alone do not
 start a release. The installation guides ship in the bundles and count as product changes.
 
@@ -43,6 +49,12 @@ A dispatch with **apply** cleared is read-only.
    the SHA-256 values and GitHub-hosted attestations for the exact workflow, tag and commit. Read
    approvals and draft assets again before publishing. Check the public latest release afterward.
 
+A due candidate stays due. Until the version PR actually merges, a newer main commit requires
+a fresh eligibility check, a refreshed PR head and another CI pass. This can delay a release
+during sustained development. The version merge freezes the contents. Never tag a stale
+side branch to meet a time goal. A read-only dry run can see a successful tag workflow
+without permission to see the draft. It will report that limitation without publishing.
+
 The workflow summary names the current hold or transition. Check `phantab update --health`
 separately for the service, each connected bridge and older clients. Publication proves neither
 local installation nor optional configuration. Rebuild the static download page from the release
@@ -50,8 +62,10 @@ response before any separate deployment.
 
 ## Activation by a repository administrator
 
-1. Keep `RELEASE_ENABLED` unset. Save current rules and require a PR with current successful
-   `windows` and `macos` checks on main. Block force pushes and deletion. Require code owner
+1. Keep `RELEASE_ENABLED` unset. Save current rules. Require a PR and enable **Require branches to
+   be up to date before merging** on main. Require `windows` and `macos` from GitHub Actions
+   (App 15368) with no bypass. Verify the live rules with `GET /repos/{owner}/{repo}/rules/branches/main`.
+   The controller checks for strict status checks before trying to merge. Block force pushes and deletion. Require code owner
    review for `.github/CODEOWNERS` paths in a separate rule. Only the repository administrator
    may satisfy that review through a reviewed own PR. Do not give the publisher a main bypass.
    Verify the rules against the actual default branch and review the workflow and all its imports.

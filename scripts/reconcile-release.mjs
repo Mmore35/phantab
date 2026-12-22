@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Github, git, history, workflow } from './release-github.mjs';
-import { classify, due, authorize, assets } from './release-policy.mjs';
+import { classify, due, authorize, assets, routineNotes, strictMain, profiles, diagnosticOnly } from './release-policy.mjs';
 import { paths, next, prepare, version } from './prepare-release.mjs';
 
 const builds = ['build (windows-2025, windows-x64)', 'build (macos-26, macos-arm64)'];
@@ -29,6 +29,10 @@ const stable = async api => {
 
 async function pull(api, commit) {
   assert(commit.head, 'Unexplained direct change on main ' + commit.sha);
+  // A merge can contain content absent from both parents. Only a clean merge
+  // of the reviewed head onto this exact base establishes what was authorized.
+  assert.equal(git('merge-tree', '--write-tree', commit.parent, commit.head).trim(),
+    git('rev-parse', commit.sha + '^{tree}').trim(), 'Merge differs from reviewed content');
   const matches = (await api.list('commits/' + commit.sha + '/pulls'))
     .filter(p => p.merge_commit_sha === commit.sha && p.base.ref === 'main' && p.merged_at);
   assert.equal(matches.length, 1, 'Cannot attribute ' + commit.sha);
@@ -111,6 +115,7 @@ async function stage(api, ctx) {
   if (dry) return 'Would merge #' + pr.number;
   await recheck();
   assert(!await api.get(tagRef(prepared.tag), true), 'Release tag appeared');
+  strictMain(await api.list('rules/branches/main'));
   const result = await api.mutate('PUT', 'pulls/' + pr.number + '/merge', { sha, merge_method: 'merge' });
   assert(result.merged, 'Release PR was not merged');
   return 'Merged #' + pr.number + '. Wait for main CI.';
@@ -148,6 +153,7 @@ async function ship(api, ctx, commit) {
         r.body === `Built from ${sha} on ${platforms}. Hashes beside each file.`), 'Unexpected draft');
     return r;
   };
+  if (dry && !(await existing()).length) return 'Tag checks passed. Draft may be hidden from this read-only token.';
   const release = await draft();
   const before = assets(release);
   await api.verify(release, sha);
@@ -175,20 +181,25 @@ export async function reconcile(api, { tip, bot, fixer, dry = true, now = Date.n
   const base = commit?.parent ?? tip;
   const range = commit ? commits.slice(0, index) : commits;
   const changes = range.map(c => {
-    let kind = classify(c.paths);
+    const diagnostic = c.paths.includes(profiles) &&
+      git('ls-tree', c.parent, '--', profiles).startsWith('100644 blob ') &&
+      git('ls-tree', c.sha, '--', profiles).startsWith('100644 blob ') &&
+      diagnosticOnly(field(c.parent, profiles), field(c.sha, profiles));
+    let kind = classify(c.paths, diagnostic);
     if (kind === 'routine') {
       // A changelog can narrow automation, never grant authority. A new feature,
       // missing entry or unclassified note requires explicit owner approval.
       const patch = git('diff', '-U0', c.parent, c.sha, '--', 'CHANGELOG.md');
-      const notes = field(c.sha, 'CHANGELOG.md').split(/^## /m)[1] ?? '';
-      if (!/^\+- \S/m.test(patch) || !notes.startsWith('Unreleased\n') ||
-        /^### (?!Fixed$|Performance$)/m.test(notes) || !/^### (Fixed|Performance)$/m.test(notes)) kind = 'owner';
+      if (!routineNotes(field(c.sha, 'CHANGELOG.md'), patch)) kind = 'owner';
     }
     return { ...c, kind };
   }).filter(c => c.kind !== 'skip');
-  if (!changes.length && !commit) return 'No shipping changes since v' + from;
-  assert(changes.length, 'Manual version change');
-  if (!commit && !due(changes, now, expedite)) return 'Batching since ' + new Date(changes[0].at).toISOString();
+  const shipped = changes.filter(c => c.kind !== 'control');
+  if (!shipped.length && !commit) return 'No shipping changes since v' + from;
+  assert(shipped.length, 'Manual version change');
+  if (!commit && !due(shipped, now, expedite) && !await api.get(branchRef('auto-release/' + tag), true)) {
+    return 'Batching since ' + new Date(shipped[0].at).toISOString();
+  }
   const hold = await approvals(api, changes, fixer);
   if (hold) return hold;
   assert(/^[a-z0-9-]+\[bot\]$/.test(bot), 'Missing release identity');
