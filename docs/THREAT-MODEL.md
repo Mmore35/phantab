@@ -1632,8 +1632,10 @@ they apply; these are its own.
   browser process on the configured user-data dir, by pid (the Restart Manager's shutdown on Windows,
   `SIGTERM` on macOS, after reading the pid's arguments again), never by image name and never forced.
   The restart keeps the switches the browser ran with. A browser that closes only after the command's
-  answer is started again if it does so within 2 minutes; nothing is asked to close a second time. *L1: round-trips on a scratch Run key, a scratch
-  shortcut folder (install's `--shortcut-dir` too) and a scratch LaunchAgents dir, other values,
+  answer is started again if it does so within 2 minutes, without the flags if they were turned off
+  meanwhile; nothing is asked to close a second time, and that wait writes nothing. *L1: the late start,
+  and none for a browser that stays open or that the owner opened again; round-trips on a scratch Run
+  key, a scratch shortcut folder (install's `--shortcut-dir` too) and a scratch LaunchAgents dir, other values,
   shortcuts and plists untouched; shared and synced shortcuts reported and never written; the CLI
   refusals; L5: the quit of the lane's own Chrome only.*
 - **SR-50** Client configs are written atomically with the expected-bytes check, keep their original

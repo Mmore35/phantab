@@ -45,6 +45,9 @@ impl WindowControl for Noop {
     async fn quit_browser(&self, _browser: &Browser) -> Result<Option<Quit>> {
         Ok(None)
     }
+    async fn browser_pids(&self, _browser: &Browser) -> Result<Vec<u32>> {
+        Ok(Vec::new())
+    }
 }
 
 /// One call a [`Recording`] saw, in order.
@@ -59,6 +62,7 @@ pub enum Call {
     Snapshot,
     Quiet(QuietRequest),
     QuitBrowser(Browser),
+    BrowserPids(Browser),
 }
 
 /// Records every call and answers with what the test set up. It keeps a visible/hidden state per handle,
@@ -79,6 +83,8 @@ struct RecordingState {
     quiet: QuietState,
     /// What `quit_browser` answers: the browser it quit, `None` for no browser running.
     quit: Option<Quit>,
+    /// What `browser_pids` answers; `None` fails.
+    pids: Option<Vec<u32>>,
     /// `quit_browser` fails, as when Chrome could not be asked to close.
     quits_fail: bool,
     /// `None` reads as [`HideStrategy::OsHook`], the strategy whose calls the engine makes most.
@@ -141,6 +147,11 @@ impl Recording {
     pub fn with_quit(self, quit: Option<Quit>) -> Self {
         self.state().quit = quit;
         self
+    }
+
+    /// What `browser_pids` answers from now on (default `None`, which fails).
+    pub fn set_browser_pids(&self, pids: Option<&[u32]>) {
+        self.state().pids = pids.map(<[u32]>::to_vec);
     }
 
     /// From now on, `quit_browser` fails (still recorded); `false` ends that.
@@ -279,6 +290,13 @@ impl WindowControl for Recording {
             });
         }
         Ok(state.quit.clone())
+    }
+
+    async fn browser_pids(&self, browser: &Browser) -> Result<Vec<u32>> {
+        self.record(Call::BrowserPids(browser.clone())).pids.clone().ok_or_else(|| WindowError::Os {
+            context: "find the browser",
+            message: "the test failed this look".into(),
+        })
     }
 }
 

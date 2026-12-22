@@ -140,6 +140,8 @@ all lib update::release::tests::a_repository_is_owner_slash_name
 # An agent, or any shell without the owner at it, restarts the owner's Chrome (SR-49).
 all cli_host chrome_restart_quiet_is_the_owners_at_a_terminal
 all lib engine::tests::quiet::restart_quiet_needs_quiet_debugging_on_and_no_agent_pages
+all lib engine::tests::quiet::a_chrome_the_owner_opened_again_is_not_started
+all lib engine::tests::quiet::a_late_start_leaves_out_flags_turned_off_meanwhile
 
 # An injected agent uploads the owner's files, accepts a dialog, or sends a form again (SR-89).
 all lib engine::steps::tests::an_upload_sends_only_an_existing_file_named_by_its_full_path

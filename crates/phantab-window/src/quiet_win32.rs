@@ -20,8 +20,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
-    ERROR_FAIL_SHUTDOWN, ERROR_FILE_NOT_FOUND, ERROR_SEM_TIMEOUT, FILETIME, HMODULE, STILL_ACTIVE,
-    WAIT_OBJECT_0,
+    ERROR_FAIL_NOACTION_REBOOT, ERROR_FILE_NOT_FOUND, FILETIME, HMODULE, STILL_ACTIVE, WAIT_OBJECT_0,
 };
 use windows::Win32::System::Com::{IPersistFile, STGM_READ};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
@@ -141,6 +140,11 @@ fn browsers(browser: &Browser) -> Result<Vec<(u32, Owned, String)>> {
         .collect())
 }
 
+/// The pids of [`browsers`], less any that has exited and Windows has not signalled yet.
+pub(crate) fn browser_pids(browser: &Browser) -> Result<Vec<u32>> {
+    Ok(browsers(browser)?.into_iter().filter(|(_, p, _)| !has_ended(p)).map(|(pid, _, _)| pid).collect())
+}
+
 /// A Windows path for comparing: case and the separator's direction do not matter.
 fn normalize(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
@@ -168,7 +172,7 @@ pub(crate) fn quit_browser(browser: &Browser) -> Result<Option<Quit>> {
     let created = created(&process)?;
     // RmShutdown returns only once the process is gone or the Restart Manager gives up, which can take longer
     // than the wait. So it runs on a thread of its own, and this waits on the process, to the one deadline;
-    // a shutdown that fails before Chrome was asked ends the wait at once.
+    // a shutdown that surely asked nothing ends the wait at once.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("phantab-quit".into())
@@ -212,10 +216,11 @@ fn has_ended(process: &Owned) -> bool {
     counted && handles == 0
 }
 
-/// Whether Chrome was asked to close although `RmShutdown` answered `code`: these two say only that it had
-/// not closed when the Restart Manager stopped waiting (about 30 s), and it may close a moment later.
-fn asked_anyway(code: u32) -> bool {
-    [ERROR_FAIL_SHUTDOWN.0, ERROR_SEM_TIMEOUT.0].contains(&code)
+/// Whether Chrome may have been asked to close although `RmShutdown` answered `code`. That answer is the
+/// latest error it met, not what it did: 351 (could not be shut down) also comes for a Chrome that is only
+/// slow and closes a moment later. Just one code says that nothing was shut down.
+fn may_have_asked(code: u32) -> bool {
+    code != ERROR_FAIL_NOACTION_REBOOT.0
 }
 
 /// When the process was created: with the pid, the Restart Manager's name for exactly this process, so a
@@ -306,8 +311,8 @@ fn restart_manager() -> Result<&'static RestartManager> {
 
 impl RestartManager {
     /// Shuts `pid` (created at `created`) down as Windows does for a restart: it is told the session ends
-    /// and closes itself, with no force, so Chrome saves its session as it goes. An error means it was not
-    /// asked; one still closing when the Restart Manager gives up is `Ok` ([`asked_anyway`]).
+    /// and closes itself, with no force, so Chrome saves its session as it goes. An error means it was
+    /// not asked; `Ok` says no more than that it may have been ([`may_have_asked`]).
     fn shut_down(&self, pid: u32, created: FILETIME) -> Result<()> {
         let fail = |step: &str, code: u32| WindowError::Os {
             context: "quit the browser",
@@ -331,7 +336,7 @@ impl RestartManager {
         if result.is_ok() {
             // SAFETY: the session started above; flags 0 ask without forcing; no progress callback.
             let code = unsafe { (self.shutdown)(session, 0, std::ptr::null()) };
-            if code != 0 && !asked_anyway(code) {
+            if code != 0 && !may_have_asked(code) {
                 result = Err(fail("RmShutdown", code));
             }
         }
@@ -660,13 +665,11 @@ mod tests {
         dir
     }
 
-    /// The two answers that mean Chrome was asked and is only slow to close; any other means it was not.
+    /// 351 came for a Chrome that closed a moment later; only 350 says that nothing was shut down.
     #[test]
-    fn a_slow_close_is_not_a_failed_ask() {
-        assert!(asked_anyway(351) && asked_anyway(121));
-        for code in [6, 14, 29, 160, 350, 1223] {
-            assert!(!asked_anyway(code), "{code}");
-        }
+    fn a_shutdown_that_failed_may_still_have_asked() {
+        assert!(may_have_asked(351) && may_have_asked(29));
+        assert!(!may_have_asked(350));
     }
 
     #[test]

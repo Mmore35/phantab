@@ -192,6 +192,8 @@ impl Engine {
                 Some(why)
             } else if st.checks.values().any(|c| c.reload.deadline().is_some()) {
                 Some("the phantab bridge is reloading to run this version")
+            } else if st.closing() {
+                Some("Chrome is closing for the restart its owner asked for, and this service opens it again")
             } else if st.trace.is_some() {
                 Some("a trace is running")
             } else if !st.creating.is_empty() {

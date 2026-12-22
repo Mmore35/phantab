@@ -156,7 +156,8 @@ pub(crate) struct State {
     checks: HashMap<Profile, Check>,
     last_disconnect: Option<Value>,
     quiet: Option<Value>,
-    /// `restart_quiet` asked Chrome to close, it had not by the answer, and this starts it once it has.
+    /// `restart_quiet` asked Chrome to close, it had not by the answer, and this starts it once it has. While
+    /// it runs, no page opens and the service does not stop ([`Engine::closing`]).
     late_restart: Option<tokio::task::JoinHandle<()>>,
     /// A closed page's hidden window, kept for its client's next open (`window::Spare`).
     spare: Option<window::Spare>,
@@ -718,6 +719,9 @@ impl Engine {
     /// allowed profile that is closed is started ([`Engine::link_up`]).
     pub(crate) async fn require_browser(&self, profile: &Profile) -> EngineResult<()> {
         let result = async {
+            if self.closing() {
+                return Err(EngineError(quiet::RESTARTING.to_owned()));
+            }
             // A bridge being reloaded is waited for, not reported down (`reload`).
             self.wait_reload(profile).await?;
             self.link_up(profile).await?;
@@ -905,6 +909,10 @@ impl PageService for Engine {
 
     fn take_handover(&self) -> Vec<(String, std::time::Duration)> {
         Engine::take_handover(self)
+    }
+
+    fn stop_refusal(&self) -> Option<&'static str> {
+        self.closing().then_some(quiet::RESTARTING)
     }
 
     fn remaining_pages(&self) -> Vec<(String, bool)> {

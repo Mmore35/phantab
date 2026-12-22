@@ -334,9 +334,11 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
   default, both flags and `--restore-last-session`, and waits for a new bridge link (not the one from
   before the quit). The quit, the start and the wait fit one budget inside the CLI's 90 s call timeout.
   A Chrome asked to close that still runs after the quit's 45 s gets an answer that says so, and the
-  engine watches for 2 more minutes and starts it the same way if it closes, so a slow close never
-  leaves Chrome closed. On Windows a Chrome counts as closed once it has an exit code and holds no
-  handle: Windows can take over a minute more to free a big one's memory.
+  engine watches that process for 2 more minutes and starts Chrome the same way if it closes, so a slow
+  close never leaves Chrome closed. Until then no page opens, and a handover and `shutdown` are refused.
+  Another browser started on that dir meanwhile ends the watch. On Windows a Chrome counts as closed
+  once it has an exit code and holds no handle: Windows can take over a minute more to free a big one's
+  memory.
 
 ## What a site can tell
 Sites' bot checks score how a tab behaves, and a score past their line walls the page with a check

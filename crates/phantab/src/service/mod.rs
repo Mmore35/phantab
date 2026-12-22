@@ -510,6 +510,9 @@ impl Service {
         if !remaining.is_empty() {
             return Err(pages_remain(&remaining).into());
         }
+        if let Some(why) = self.engine.stop_refusal() {
+            return Err(why.into());
+        }
         self.stopping.store(true, Ordering::SeqCst);
         let svc = Arc::clone(self);
         tokio::spawn(async move {

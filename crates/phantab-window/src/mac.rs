@@ -111,6 +111,10 @@ impl WindowControl for MacWindowControl {
         quit.still_running = true;
         Ok(Some(quit))
     }
+
+    async fn browser_pids(&self, browser: &Browser) -> Result<Vec<u32>> {
+        Ok(browsers(&ps().await?, browser).into_iter().map(|(pid, _)| pid).collect())
+    }
 }
 
 /// Every process's pid and argv. `ps` rather than sysinfo: one short-lived read with no extra dependency and
