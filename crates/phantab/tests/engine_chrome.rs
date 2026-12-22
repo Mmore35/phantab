@@ -1183,8 +1183,8 @@ async fn a_click_waits_for_what_a_request_in_flight_brings_and_gives_up_early_on
     lane.finish().await;
 }
 
-/// `browser_act`'s wait step: it ends once the page has stopped changing, waits past the quiet time while
-/// the page says it is busy, and answers `settled: false` for one that never stops.
+/// `browser_act`'s wait step: it ends once the page has stopped changing, its open shadow roots and
+/// website frames included, waits past the quiet time while the page says it is busy, and answers `settled: false` for one that never stops.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wait_for_the_page_to_settle_ends_when_it_stops_changing_or_says_it_did_not() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -1192,7 +1192,12 @@ async fn a_wait_for_the_page_to_settle_ends_when_it_stops_changing_or_says_it_di
     let lane = Lane::start_with(&chrome, "parity").await;
     let page = lane.open("a", "/engine/busy").await;
     let settle = |seconds: u64| json!({ "pageId": page, "settled": true, "seconds": seconds });
-    for (button, after) in [("#rows", "all 8 rows"), ("#still", "saved")] {
+    for (button, after) in [
+        ("#rows", "all 8 rows"),
+        ("#shadow", "all 8 shadow rows"),
+        ("#framed", "all 8 framed rows"),
+        ("#still", "saved"),
+    ] {
         lane.act("a", &page, json!({ "action": "click", "selector": button })).await.unwrap();
         let waited = lane.ok("wait", settle(30), "a").await;
         assert!(waited.get("settled").is_none(), "{button}: {waited}");

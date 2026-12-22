@@ -1,19 +1,33 @@
 <!doctype html><html><head><meta charset="utf-8"><title>Busy</title></head><body>
-<!-- Three ways to be at work after a click: rows arriving one by one, a still page that says it is busy for longer than the quiet time, and a page that never stops changing. -->
-<button id="rows">Rows</button><button id="still">Still</button><button id="forever">Forever</button>
+<!-- Ways to be at work after a click: rows arriving one by one, in the document, in an open shadow root or in a website frame; a still page that says it is busy for longer than the quiet time; and a page that never stops changing. The spinner nobody sees is marked busy for good, and counts for nothing. -->
+<button id="rows">Rows</button><button id="shadow">Shadow</button><button id="framed">Framed</button>
+<button id="still">Still</button><button id="forever">Forever</button>
 <p id="state">ready</p>
-<div id="list"></div>
+<p aria-busy="true" style="visibility:hidden">spinner</p>
+<div id="list"></div><div id="host"></div>
 <script>
-const state = document.getElementById('state'), list = document.getElementById('list');
-const row = () => list.append(Object.assign(document.createElement('p'), { textContent: 'row' }));
-document.getElementById('rows').onclick = () => {
+const $ = id => document.getElementById(id), framed = location.search === '?framed';
+const root = $('host').attachShadow({ mode: 'open' });
+const row = to => to.append(Object.assign(document.createElement('p'), { textContent: 'row' }));
+const rows = (to, last) => {
   let n = 0;
-  const next = setInterval(() => { row(); if (++n === 8) { clearInterval(next); state.textContent = 'all 8 rows'; } }, 300);
+  const next = setInterval(() => { row(to); if (++n === 8) { clearInterval(next); to.append(last); } }, 300);
 };
-document.getElementById('still').onclick = () => {
-  state.setAttribute('aria-busy', 'true');
-  setTimeout(() => { state.removeAttribute('aria-busy'); state.textContent = 'saved'; }, 3000);
+$('rows').onclick = () => rows($('list'), framed ? 'all 8 framed rows' : 'all 8 rows');
+$('shadow').onclick = () => {
+  const list = document.createElement('div');
+  root.append(list);
+  rows(list, 'all 8 shadow rows');
 };
-document.getElementById('forever').onclick = () => { setInterval(row, 200); };
+$('still').onclick = () => {
+  $('state').setAttribute('aria-busy', 'true');
+  setTimeout(() => { $('state').removeAttribute('aria-busy'); $('state').textContent = 'saved'; }, 3000);
+};
+$('forever').onclick = () => { setInterval(() => row($('list')), 200); };
+if (!framed) {
+  const frame = Object.assign(document.createElement('iframe'), { src: '/engine/busy?framed' });
+  document.body.append(frame);
+  $('framed').onclick = () => frame.contentDocument.getElementById('rows').click();
+}
 </script>
 </body></html>
