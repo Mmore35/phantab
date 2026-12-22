@@ -280,7 +280,7 @@ impl Engine {
 
 /// The arguments that start Chrome profile `folder` without a window: when Chrome runs, it hands them to
 /// the running browser, which opens the profile and nothing else. With quiet debugging on, a Chrome this
-/// starts gets [`phantab_window::QUIET_FLAG`] too, as its sign-in entry would give it. No shell, no other
+/// starts gets [`phantab_window::START_FLAGS`] too, as its sign-in entry would give them. No shell, no other
 /// flag: never a debugging port.
 ///
 /// # Errors
@@ -302,7 +302,7 @@ pub(crate) fn start_args(
     args.push(format!("--profile-directory={folder}").into());
     args.push("--no-startup-window".into());
     if quiet {
-        args.push(phantab_window::QUIET_FLAG.into());
+        args.extend(phantab_window::START_FLAGS.map(OsString::from));
     }
     Ok(args)
 }
@@ -358,7 +358,8 @@ mod tests {
                 "--user-data-dir=/x/y",
                 "--profile-directory=Default",
                 "--no-startup-window",
-                phantab_window::QUIET_FLAG
+                phantab_window::QUIET_FLAG,
+                phantab_window::PRIORITY_FLAG
             ]
         );
     }

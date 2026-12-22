@@ -1,16 +1,17 @@
 //! Quiet debugging: Chrome's debugging bar gone from agent pages ([`phantab_window::QUIET_FLAG`] on the
-//! owner's Chrome), and `restart_quiet`, the owner's way to give the Chrome now running the flag.
+//! owner's Chrome) and those pages at normal priority ([`phantab_window::PRIORITY_FLAG`]), and `restart_quiet`, the owner's
+//! way to give the Chrome now running both flags.
 //!
-//! The flag counts only on the command line that starts the browser process. So it goes on everything
+//! The flags count only on the command line that starts the browser process. So they go on everything
 //! that starts the owner's Chrome (the Windows sign-in entry and shortcuts, the macOS `LaunchAgent`),
 //! again at each connect, as Chrome may rewrite its own entry when it starts. A Chrome that already runs
-//! without it keeps the bar until it restarts: status says so, and `restart_quiet` restarts it on the
-//! owner's word, never by itself (THREAT-MODEL SR-49).
+//! without them keeps the bar, or the slow pages, until it restarts: status says so, and `restart_quiet`
+//! restarts it on the owner's word, never by itself (THREAT-MODEL SR-49).
 
 use std::ffi::OsString;
 use std::time::Duration;
 
-use phantab_window::{Browser, QUIET_FLAG, QUIT_WAIT, QuietRequest, QuietState};
+use phantab_window::{Browser, QUIT_WAIT, QuietRequest, QuietState, START_FLAGS};
 use serde_json::{Map, Value, json};
 
 use super::Engine;
@@ -19,6 +20,8 @@ use crate::engine_api::{EngineError, EngineResult};
 
 /// The note status adds while the running Chrome lacks the flag.
 pub(crate) const QUIET_PENDING: &str = "Chrome's debugging bar still shows on agent pages: the Chrome now running started without the flag, and the bar's X or Cancel ends an agent page. A new window doesn't change that, as hidden agent windows keep the same Chrome running. To fix it now, the owner runs `phantab chrome restart-quiet`: Chrome closes, saving every window and tab, and reopens them with the flag. Otherwise the next Chrome start picks the flag up.";
+/// The note while the running Chrome has the quiet flag only: an older phantab's start.
+pub(crate) const PRIORITY_PENDING: &str = "Agent pages may answer slowly while other programs keep this computer busy: the Chrome now running started without the flag that keeps hidden pages at normal priority. The next Chrome start picks it up; to have it now, the owner runs `phantab chrome restart-quiet`: Chrome closes, saving every window and tab, and reopens them with it.";
 /// Added to the note when some shortcut could not be changed.
 const UNWRITABLE: &str = "Some shortcuts that start Chrome could not be changed (`unwritable`): a Chrome started from one of them shows the bar again.";
 /// How long a restarted Chrome has to reconnect the bridge before the answer reports what it found.
@@ -64,7 +67,7 @@ impl Engine {
         Ok(state)
     }
 
-    /// Puts the flag back on while the owner has quiet debugging on: Chrome may rewrite its own sign-in
+    /// Puts the flags back on while the owner has quiet debugging on: Chrome may rewrite its own sign-in
     /// entry when it starts, so this runs at each connect of the usual profile.
     pub(crate) fn apply_quiet(&self) {
         if !self.setup.quiet_marker.is_file() {
@@ -79,12 +82,15 @@ impl Engine {
         });
     }
 
-    /// `quietDebugging` in status: what the last apply found, with a note when the bar still shows.
+    /// `quietDebugging` in status: what the last apply found, with a note when the bar still shows
+    /// or hidden pages still run at idle priority.
     pub(crate) fn quiet_status(q: &Map<String, Value>) -> Map<String, Value> {
         let mut q = q.clone();
         let mut note = Vec::new();
         if q.get("running") == Some(&Value::Bool(false)) {
             note.push(QUIET_PENDING);
+        } else if q.get("runningPriority") == Some(&Value::Bool(false)) {
+            note.push(PRIORITY_PENDING);
         }
         if q.get("unwritable").and_then(Value::as_array).is_some_and(|u| !u.is_empty()) {
             note.push(UNWRITABLE);
@@ -95,8 +101,8 @@ impl Engine {
         q
     }
 
-    /// `restart_quiet`: the owner's Chrome, running without the flag, closes the way a system restart
-    /// closes it (saving every window and tab) and starts again with the flag and `--restore-last-session`.
+    /// `restart_quiet`: the owner's Chrome, running without one of the flags, closes the way a system restart
+    /// closes it (saving every window and tab) and starts again with both and `--restore-last-session`.
     /// Only the configured Chrome on the configured user-data dir, found by its path and that dir; never
     /// another Chrome, never by a process name. It refuses while agent pages are open, as they would end.
     /// Exclusive in the queue, so no page opens meanwhile.
@@ -124,17 +130,17 @@ impl Engine {
         self.close_spare(|_| true).await;
         let before = self.quiet_now().await?;
         match before.running {
-            Some(true) => {
+            Some(true) if before.running_priority != Some(false) => {
                 return Ok(
-                    json!({ "restarted": false, "running": true, "reason": "The Chrome running already has the flag." }),
+                    json!({ "restarted": false, "running": true, "reason": "The Chrome running already has the flags." }),
                 );
             }
             None => {
                 return Ok(
-                    json!({ "restarted": false, "running": null, "reason": "No Chrome runs on the configured profile now; the next start picks the flag up." }),
+                    json!({ "restarted": false, "running": null, "reason": "No Chrome runs on the configured profile now; the next start picks the flags up." }),
                 );
             }
-            Some(false) => {}
+            Some(_) => {}
         }
         let browser = self.quiet_browser();
         // The link up now is the Chrome about to close: only a link after it is the restarted one.
@@ -157,6 +163,7 @@ impl Engine {
             "quitPid": quit.map(|q| q.pid),
             "reconnected": reconnected,
             "running": after.running,
+            "runningPriority": after.running_priority,
         }))
     }
 }
@@ -164,7 +171,7 @@ impl Engine {
 /// The arguments that start the owner's Chrome again: the switches it ran with (`running`, so the owner's
 /// own, `--proxy-server=…` say, are kept), less Chrome's `chrome://flags` block, the sign-in start's
 /// `--no-startup-window` and anything that is not a switch (a URL it opened); then `--user-data-dir` when
-/// those name none and it is not Chrome's default (as [`super::profiles::start_args`]), the flag, and the
+/// those name none and it is not Chrome's default (as [`super::profiles::start_args`]), the flags, and the
 /// session Chrome saved as it closed.
 pub(crate) fn restart_args(user_data_dir: Option<&std::path::Path>, running: &[String]) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::new();
@@ -185,7 +192,7 @@ pub(crate) fn restart_args(user_data_dir: Option<&std::path::Path>, running: &[S
         }
         if !arg.starts_with('-')
             || SIGN_IN_ONLY.contains(&arg.as_str())
-            || arg == QUIET_FLAG
+            || START_FLAGS.contains(&arg.as_str())
             || arg == RESTORE
         {
             continue;
@@ -198,7 +205,7 @@ pub(crate) fn restart_args(user_data_dir: Option<&std::path::Path>, running: &[S
         a.push(dir);
         args.insert(0, a);
     }
-    args.push(QUIET_FLAG.into());
+    args.extend(START_FLAGS.map(OsString::from));
     args.push(RESTORE.into());
     args
 }

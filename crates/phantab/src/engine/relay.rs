@@ -25,7 +25,8 @@ use crate::util::lock;
 const PROTOCOL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// phantab: an attach's first commands (`Page.enable` and the rest) need the tab's renderer to answer.
-/// Chrome runs the renderer of a hidden window at idle priority (on Windows, `IDLE_PRIORITY_CLASS`;
+/// Unless quiet debugging started it with [`phantab_window::PRIORITY_FLAG`], Chrome runs the renderer of a
+/// hidden window at idle priority (on Windows, `IDLE_PRIORITY_CLASS`;
 /// the screencast `keepRendering` starts does not raise it). When every core is busy, such as during
 /// another program's build, Windows gives a starved idle thread only a moment about every 4 s, so a new
 /// agent window's renderer took 5 to 20 s to answer, and opens failed with "Page.enable timed out." at
