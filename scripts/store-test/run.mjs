@@ -70,10 +70,10 @@ function open(url, profile = 'Default') {
   spawn(chrome, flags, { detached: true, stdio: 'ignore' }).unref();
 }
 async function quitChrome() {
-  if (win) run('taskkill', ['/IM', 'chrome.exe'], false);
+  if (win) spawnSync('taskkill', ['/IM', 'chrome.exe']);
   else run('osascript', ['-e', 'tell application "Google Chrome" to quit'], false);
   await sleep(5);
-  if (win) run('taskkill', ['/F', '/IM', 'chrome.exe'], false);
+  if (win) spawnSync('taskkill', ['/F', '/IM', 'chrome.exe']);
   else run('pkill', ['-x', 'Google Chrome'], false);
   await sleep(2);
 }
@@ -149,26 +149,29 @@ function recorded(extension) {
 const install = (source) =>
   run(join(bundle, win ? 'phantab.exe' : 'phantab'), ['install', '--claude-config', claude, '--profile', 'Default', '--user-data-dir', userData, '--chrome', chrome, '--bridge-source', source]);
 
-/** chrome://extensions, by the toolbar's own menu: Chrome opens no chrome:// page named on its command line. */
+async function typeKeys(...lines) {
+  for (const line of lines) {
+    run('osascript', ['-e', `tell application "System Events" to ${line}`]);
+    await sleep(2);
+  }
+}
+/** chrome://extensions, typed: Chrome opens no such page named on its command line. */
 async function extensionsPage() {
   open('about:blank');
   await sleep(6);
-  ui('press', '^Extensions$', 30);
-  ui('press', '^Manage extensions$', 20);
+  if (win) ui('address', 'chrome://extensions');
+  else await typeKeys('keystroke "l" using {command down}', 'keystroke "chrome://extensions"', 'key code 36');
   await sleep(4);
 }
 async function loadUnpacked() {
   await extensionsPage();
-  if (ui('find', '^Load unpacked$', 3, false).code !== 0) ui('press', '^Developer mode$', 20);
+  if (ui('find', '^Load unpacked$', 5, false).code !== 0) ui('press', '^Developer mode$', 20);
   ui('press', '^Load unpacked$', 20);
   const folder = join(runtime, 'extension');
   if (win) ui('folder', folder);
   else {
     await sleep(3);
-    for (const line of ['keystroke "g" using {command down, shift down}', `keystroke ${JSON.stringify(folder)}`, 'key code 36', 'key code 36']) {
-      run('osascript', ['-e', `tell application "System Events" to ${line}`]);
-      await sleep(2);
-    }
+    await typeKeys('keystroke "g" using {command down, shift down}', `keystroke ${JSON.stringify(folder)}`, 'key code 36', 'key code 36');
   }
 }
 

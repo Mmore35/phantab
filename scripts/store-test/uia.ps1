@@ -1,6 +1,7 @@
 # Finds a button of Chrome by its accessible name and presses it, or lists what is there.
 #   uia.ps1 -Mode press|click|find|list [-Name <regex>] [-Seconds 20]
 #   uia.ps1 -Mode folder|shot -Name <path>    answers an open folder picker; saves the screen
+#   uia.ps1 -Mode address -Name <address>     goes there in the front Chrome window's address bar
 # click posts the mouse messages: a toolbar extension button has no InvokePattern.
 param([string]$Mode = 'press', [string]$Name = '.', [int]$Seconds = 20)
 $ErrorActionPreference = 'Stop'
@@ -11,9 +12,10 @@ if ($Mode -eq 'shot') {
     [System.Drawing.Graphics]::FromImage($image).CopyFromScreen(0, 0, 0, 0, $image.Size)
     $image.Save($Name); exit 0
 }
-if ($Mode -eq 'folder') {
-    # The picker opens with the folder field focused.
+if ($Mode -in 'folder', 'address') {
+    # The picker opens with the folder field focused, and a new Chrome window comes to the front.
     Start-Sleep 3
+    if ($Mode -eq 'address') { [System.Windows.Forms.SendKeys]::SendWait('^l'); Start-Sleep 1 }
     [System.Windows.Forms.SendKeys]::SendWait($Name); Start-Sleep 1
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3
     exit 0
