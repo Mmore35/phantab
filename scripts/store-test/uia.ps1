@@ -16,6 +16,10 @@ if ($Mode -in 'folder', 'address') {
     # The picker opens with the folder field focused, and a new Chrome window comes to the front.
     Start-Sleep 3
     if ($Mode -eq 'address') { [System.Windows.Forms.SendKeys]::SendWait('^l'); Start-Sleep 1 }
+    else {
+        # A picker that opens in the wanted folder goes there again at every Enter and never chooses it.
+        foreach ($keys in 'C:\', '{ENTER}', '^a') { [System.Windows.Forms.SendKeys]::SendWait($keys); Start-Sleep 2 }
+    }
     [System.Windows.Forms.SendKeys]::SendWait($Name); Start-Sleep 1
     if ($Mode -eq 'address') { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 3; exit 0 }
     # An Enter may only close the suggestions or open the folder; the last one chooses it.
