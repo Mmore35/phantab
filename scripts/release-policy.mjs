@@ -8,9 +8,34 @@ const controls = /^(?:scripts\/(?:security-tests\.txt|check\.sh|(?:prepare-relea
 // Only the narrow routine surface is delegated. Identity, permissions, interfaces,
 // installer, updater and release tooling always need a revision-bound owner decision.
 // Do not delegate whole engine modules. Even page reads and recovery enforce
-// sign-in protections. input.rs only computes keyboard and mouse state.
-const input = 'crates/phantab-cdp/src/input.rs';
+// sign-in protections. The guardrails also depend on input.rs's keyboard parser.
+export const inputState = 'crates/phantab-cdp/src/input.rs';
 export const page = 'crates/phantab-cdp/src/page.rs';
+
+// Limit input.rs to mouse transaction bookkeeping and the adjacent mouse tests.
+// The keyboard parser and dispatch, all other methods, the test-module boundary
+// and even the keyboard tests must remain byte-identical.
+export function transactionsOnly(before, after) {
+  const anchors = [
+    "\n/// Mouse state with puppeteer's transactions:",
+    '\n    pub(crate) fn move_to(',
+    '\n#[cfg(test)]\nmod tests {\n',
+    '\n    fn click_stages_move_press_release_together() {',
+    '\n    fn move_while_pressed_reports_button() {',
+  ];
+  function outside(text) {
+    const positions = anchors.map(anchor => text.indexOf(anchor));
+    if (positions.some((p, i) => p < 0 || p !== text.lastIndexOf(anchors[i]) ||
+      (i && p <= positions[i - 1]))) return null;
+    const [state, move, , click, last] = positions;
+    const block = text.slice(state, move);
+    if (!block.includes('\nimpl Mouse {\n') || /\b(?:Keyboard|combo_keys|key_definition|keyboard_layout)\b/.test(block)) return null;
+    if (text.slice(click, last).split('\n').some(line => line && !line.startsWith('    '))) return null;
+    return [text.slice(0, state), text.slice(move, click), text.slice(last)];
+  }
+  const left = outside(before), right = outside(after);
+  return !!left && !!right && left.every((s, i) => s === right[i]);
+}
 
 // page.rs also manages WebAuthn. Compare everything outside these existing
 // mouse method bodies, including their signatures. Missing or ambiguous
@@ -58,11 +83,11 @@ export function diagnosticOnly(before, after) {
   return !!left && !!right && left.every((s, i) => s === right[i]);
 }
 
-export function classify(paths, { diagnostic = false, mouse = false } = {}) {
+export function classify(paths, { diagnostic = false, mouse = false, transactions = false } = {}) {
   const shipped = paths.filter(path => !support.test(path));
   if (!shipped.length) return 'skip';
   if (shipped.every(path => controls.test(path))) return 'control';
-  return shipped.every(path => path === input || (path === page && mouse) ||
+  return shipped.every(path => (path === inputState && transactions) || (path === page && mouse) ||
     (path === profiles && diagnostic)) ? 'routine' : 'owner';
 }
 

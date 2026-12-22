@@ -18,10 +18,10 @@ disable **Automatic releases** in Actions and cancel the active run.
 A maintainer merge, or the designated fix-only account merging a PR from itself or the
 owner in this repository, can qualify for routine handling. The controller examines the
 new bullets under `Unreleased` in that merge. Each must be under `Fixed` or `Performance`.
-The routine list covers only CDP input state in `input.rs`, the bodies of three mouse
+The routine list covers only mouse transaction bookkeeping in `input.rs`, the bodies of three mouse
 methods (`send_mouse`, `mouse_click`, `mouse_press_release`) and the profile refusal diagnostic
-(`not_allowed`). Other edits in those mixed files, including passkey handling and profile
-selection, need explicit approval. So do all changes to fill guards, redaction and handoff.
+(`not_allowed`). Other edits in those mixed files, including keyboard parsing and dispatch,
+passkey handling and profile selection, need explicit approval. So do all changes to fill guards, redaction and handoff.
 Changes to the checks and controller do not start a batch by themselves but require an exact
 owner decision before the next release.
 The controller reconstructs each product merge from the reviewed parents and verifies its tree. Never put a feature or breaking change
@@ -96,6 +96,9 @@ response before any separate deployment.
   twice. After three failed controller runs on one head, inspect the failed step and dispatch
   manually to resume. Do not repeatedly retry a failed test. Apply the normal CI rerun policy
   in CONTRIBUTING.md. For a missing tag build, inspect the tag and event before any manual action.
+- If GitHub refuses a tag or draft after another workflow change reached main, pause and
+  inspect the exact versions of the workflows. Keep the App's permissions unchanged.
+  Use the administrator's manual release path after verifying the original tested commit.
 - On a conflicting tag, unrecognized branch, unexpected draft, stale approval or a changed tree,
   inspect the PR, tag and release together. Never move the tag or replace a published asset.
   Finish a manual release manually. Use a new, higher version for corrections.

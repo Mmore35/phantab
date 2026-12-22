@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { authorize, classify, due, gate, downloads, assets, routineNotes, strictMain, diagnosticOnly, profiles, page, mouseOnly } from './release-policy.mjs';
+import { authorize, classify, due, gate, downloads, assets, routineNotes, strictMain, diagnosticOnly, profiles, page, mouseOnly, inputState, transactionsOnly } from './release-policy.mjs';
 import { next, prepare, paths } from './prepare-release.mjs';
 import { Github, git } from './release-github.mjs';
 import { reconcile } from './reconcile-release.mjs';
@@ -45,10 +45,10 @@ test('ignore only known support files, bound batching and expedite only actual c
   assert.equal(classify(['CHANGELOG.md', 'crates/phantab/tests/verification.rs', 'docs/TESTING.md']), 'skip');
   assert.equal(classify(['docs/INSTALL-MAC.md']), 'owner');
   assert.equal(classify(['scripts/store-test/run.mjs', '.github/workflows/store-test.yml']), 'skip');
-  assert.equal(classify(['crates/phantab-cdp/src/input.rs', 'CHANGELOG.md']), 'routine');
+  assert.equal(classify([inputState, 'CHANGELOG.md']), 'owner');
   for (const p of ['.github/workflows/release.yml', 'crates/phantab/src/engine/signin_host.rs',
     'Cargo.toml', 'unknown', 'extension/manifest.json', 'scripts/release.sh']) {
-    assert.equal(classify([p, 'crates/phantab-cdp/src/input.rs']), 'owner');
+    assert.equal(classify([p, inputState], { transactions: true }), 'owner');
   }
   const minutes = (...times) => times.map(m => ({ at: m * 60000 }));
   assert(!due([], 0, true));
@@ -66,12 +66,12 @@ const required = [{ type: 'pull_request', parameters: {
 } }];
 
 test('controls require a decision without starting a batch, even with a routine fix', () => {
-  const product = 'crates/phantab-cdp/src/input.rs';
-  assert.equal(classify([product, 'crates/phantab-cdp/src/page/tests.rs']), 'routine');
+  const product = inputState;
+  assert.equal(classify([product, 'crates/phantab-cdp/src/page/tests.rs'], { transactions: true }), 'routine');
   for (const path of ['scripts/check.sh', '.github/CODEOWNERS', '.github/workflows/ci.yml',
     '.github/workflows/prepare-release.yml', 'scripts/reconcile-release.mjs', 'scripts/release-policy.mjs']) {
     assert.equal(classify([path, 'README.md']), 'control');
-    assert.equal(classify([product, path]), 'owner');
+    assert.equal(classify([product, path], { transactions: true }), 'owner');
   }
   strictMain(required);
   for (const key of ['require_code_owner_review', 'dismiss_stale_reviews_on_push']) {
@@ -95,11 +95,28 @@ test('only newly added notes under Unreleased Fixed or Performance qualify', () 
   assert(!routineNotes(text, ''));
 });
 
+test('mouse transactions never authorize keyboard or confirmation logic changes', () => {
+  const source = readFileSync(new URL('../' + inputState, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+  const repair = source.replace('self.next += 1;', 'self.next = self.next.wrapping_add(1);');
+  const decide = after => classify([inputState, page, 'CHANGELOG.md'],
+    { transactions: transactionsOnly(source, after), mouse: true });
+  assert.notEqual(repair, source);
+  assert.equal(decide(repair), 'routine');
+  for (const edit of [repair.replace('impl Keyboard {', 'impl Keyboard {\n    // change key dispatch'),
+    repair.replace('pub fn combo_keys', 'pub fn changed_combo_keys'),
+    repair.replace('impl Mouse {', 'impl Keyboard {}\nimpl Mouse {'),
+    repair.replace('fn move_to(', 'fn move_other('),
+    repair.replace('#[cfg(test)]\nmod tests', 'mod tests'), repair + source, repair + '\nextra']) {
+    assert.notEqual(edit, repair);
+    assert.equal(decide(edit), 'owner');
+  }
+});
+
 test('mouse repairs cannot carry a passkey, fill guard, handoff or redaction edit', () => {
   const source = readFileSync(new URL('../' + page, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   const repair = source.replace('settle.ok = r.is_ok();', 'settle.ok = !r.is_err();');
   const passkey = s => s.replace('"enableUI": false', '"enableUI": true');
-  const files = [page, 'CHANGELOG.md', 'crates/phantab-cdp/src/input.rs'];
+  const files = [page, 'CHANGELOG.md'];
   const kind = (after, ...extra) => classify([...files, ...extra], { mouse: mouseOnly(source, after) });
   assert.notEqual(repair, source);
   assert.notEqual(passkey(source), source);

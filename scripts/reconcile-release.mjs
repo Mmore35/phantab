@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { Github, git, history, workflow } from './release-github.mjs';
-import { classify, due, authorize, assets, routineNotes, strictMain, profiles, diagnosticOnly, page, mouseOnly } from './release-policy.mjs';
+import { classify, due, authorize, assets, routineNotes, strictMain, profiles, diagnosticOnly, page, mouseOnly, inputState, transactionsOnly } from './release-policy.mjs';
 import { paths, next, prepare, version } from './prepare-release.mjs';
 
 const builds = ['build (windows-2025, windows-x64)', 'build (macos-26, macos-arm64)'];
@@ -184,7 +184,11 @@ export async function reconcile(api, { tip, bot, fixer, dry = true, now = Date.n
       git('ls-tree', c.parent, '--', path).startsWith('100644 blob ') &&
       git('ls-tree', c.sha, '--', path).startsWith('100644 blob ') &&
       check(field(c.parent, path), field(c.sha, path));
-    let kind = classify(c.paths, { diagnostic: limited(profiles, diagnosticOnly), mouse: limited(page, mouseOnly) });
+    let kind = classify(c.paths, {
+      diagnostic: limited(profiles, diagnosticOnly),
+      mouse: limited(page, mouseOnly),
+      transactions: limited(inputState, transactionsOnly),
+    });
     if (kind === 'routine') {
       // A changelog can narrow automation, never grant authority. A new feature,
       // missing entry or unclassified note requires explicit owner approval.
