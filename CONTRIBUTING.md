@@ -111,10 +111,22 @@ An open chat switches to a new build only when the new build has every tool the 
 `tool-missing` in `phantab update --health`, until its client restarts. Keep a tool's name, and add
 arguments rather than change what an old one means.
 
+### Automatic patch releases
+
+[The release controller](docs/AUTOMATIC-RELEASES.md) batches changes, checks approval at the
+reviewed revision and prepares a version-only PR. For features, sensitive changes and anything
+outside the small routine list, the owner approves the current PR head in GitHub review or
+comments `/release-approve FULL_HEAD_SHA` on that PR. A new head needs a fresh decision.
+Put user-facing changes under `## Unreleased` in CHANGELOG.md. Use `### Fixed` or `### Performance`
+for routine changes. A heading by itself never grants approval.
+
+### Tag builds and manual fallback
+
 Maintainers push a `v*` tag, and `.github/workflows/release.yml` builds both halves on GitHub's
 Windows and macOS runners (`scripts/release.sh --extension <tag>`, then the platform's bundle script
 and its test) and puts them in the tag's draft release (`scripts/release.sh upload <tag>`). A
-maintainer publishes the draft. A PR that touches the release scripts runs the same builds as test
+maintainer publishes a manual draft. With automation enabled, the dedicated app may create
+a new tag and publish only its own verified release sequence. A PR that touches the release scripts runs the same builds as test
 builds. The same steps also run by hand: `release.sh --extension <tag>` and the bundle script on a
 Windows x64 machine and on an Apple silicon Mac, then `release.sh upload <tag>` on each.
 
@@ -124,7 +136,7 @@ from the tag, on a GitHub-hosted runner. A release made by hand has no attestati
 refuses it: installs from it stay manual (`docs/INSTALL-WINDOWS.md`, `docs/INSTALL-MAC.md`). The tag
 must be `v` plus the workspace version in `Cargo.toml`: `release.sh` refuses any other, since
 `phantab update` compares the version an install records with the tag. Whoever can push a `v*` tag can
-make an attested release (THREAT-MODEL R24), so keep that to the maintainers.
+make an attested release (THREAT-MODEL R24), so reserve that for maintainers and the protected publisher.
 
 - Windows bundle (one zip a Windows user installs from with no Rust, Node or repo access,
   `docs/INSTALL-WINDOWS.md`): after `scripts/release.sh [--build-only] --extension <tag>` on Windows,
