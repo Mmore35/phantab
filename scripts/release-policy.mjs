@@ -118,11 +118,35 @@ export function routineNotes(text, patch) {
     text.match(/^## Unreleased$/gm)?.length === 1;
 }
 
-export function due(changes, now, expedite) {
-  if (!changes.length) return false;
+export function batchDelay(changes, now) {
+  if (!changes.length) return 0;
   assert(changes.every(c => Number.isFinite(c.at) && c.at <= now), 'Invalid merge time');
   const times = changes.map(c => c.at);
-  return expedite || now >= Math.min(Math.min(...times) + 7200000, Math.max(...times) + 1800000);
+  return Math.max(0, Math.min(Math.min(...times) + 7200000, Math.max(...times) + 1800000) - now);
+}
+
+export function due(changes, now, expedite) {
+  return changes.length > 0 && (batchDelay(changes, now) === 0 || expedite);
+}
+
+// Notifications are only a reason to re-read GitHub. No ref, asset, decision
+// or executable input from a notification enters the publisher.
+export function trustedWake(event, payload, repo, owner) {
+  if (event === 'issue_comment') {
+    const c = payload.comment;
+    return payload.action === 'created' && !!payload.issue?.pull_request &&
+      c?.user?.id === owner && !c.performed_via_github_app &&
+      /^\/release-approve [a-f0-9]{40}$/.test(c.body?.trim());
+  }
+  if (event !== 'workflow_run') return ['push', 'schedule', 'workflow_dispatch'].includes(event);
+  const run = payload.workflow_run;
+  if (payload.action !== 'completed' || run?.conclusion !== 'success' ||
+      run.head_repository?.full_name !== repo || run.actor?.id !== 372438868) return false;
+  const ci = run.path === '.github/workflows/ci.yml';
+  const release = run.path === '.github/workflows/release.yml';
+  if (run.event === 'pull_request') return (ci || release) && /^auto-release\/v\d+\.\d+\.\d+$/.test(run.head_branch);
+  return run.event === 'push' && ((ci && run.head_branch === 'main') ||
+    (release && /^v\d+\.\d+\.\d+$/.test(run.head_branch)));
 }
 
 // The reviewer posts a standalone decision on the PR. No quotes, branch labels,

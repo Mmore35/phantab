@@ -1,10 +1,11 @@
 // One transition per invocation. The PR, merge, tag, build and draft are the journal.
 // Read git objects as data. Never check out or execute a candidate branch.
 import assert from 'node:assert/strict';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { Github, git, history, workflow } from './release-github.mjs';
-import { classify, due, authorize, assets, routineNotes, strictMain, profiles, diagnosticOnly, page, mouseOnly, inputState, transactionsOnly } from './release-policy.mjs';
+import { batchDelay, trustedWake, classify, due, authorize, assets, routineNotes, strictMain, profiles, diagnosticOnly, page, mouseOnly, inputState, transactionsOnly } from './release-policy.mjs';
 import { paths, next, prepare, version } from './prepare-release.mjs';
 
 const builds = ['build (windows-2025, windows-x64)', 'build (macos-26, macos-arm64)'];
@@ -170,7 +171,7 @@ async function ship(api, ctx, commit) {
   return 'Published and verified ' + tag;
 }
 
-export async function reconcile(api, { tip, bot, fixer, dry = true, now = Date.now(), expedite = false }) {
+async function pending(api, tip) {
   const last = await stable(api);
   const { from } = last;
   const commits = history(last.sha, tip);
@@ -198,6 +199,24 @@ export async function reconcile(api, { tip, bot, fixer, dry = true, now = Date.n
     return { ...c, kind };
   }).filter(c => c.kind !== 'skip');
   const shipped = changes.filter(c => c.kind !== 'control');
+  // Once a version has merged, later products have their own batching deadline.
+  // Detailed approval checks still run against the next published base.
+  const queued = commit ? commits.slice(index + 1).filter(c =>
+    !['skip', 'control'].includes(classify(c.paths))) : [];
+  return { last, from, tag, commit, base, range, changes, shipped, queued };
+}
+
+// A push can be the only event for a batch. Wait once without an App token
+// or the writer lock. A later main push has its own timer and supersedes this one.
+export async function waitForBatch(api, tip, now = Date.now, wait = delay) {
+  const { tag, commit, shipped, queued } = await pending(api, tip);
+  const ms = batchDelay(commit ? queued : shipped, now());
+  if (ms && (commit || !await api.get(branchRef('auto-release/' + tag), true))) await wait(ms);
+  return (await api.get(branchRef('main'))).object.sha === tip;
+}
+
+export async function reconcile(api, { tip, bot, fixer, dry = true, now = Date.now(), expedite = false }) {
+  const { last, from, tag, commit, base, range, changes, shipped } = await pending(api, tip);
   if (!shipped.length && !commit) return 'No shipping changes since v' + from;
   assert(shipped.length, 'Manual version change');
   if (!commit && !due(shipped, now, expedite) && !await api.get(branchRef('auto-release/' + tag), true)) {
@@ -230,20 +249,33 @@ async function main() {
   const env = process.env;
   const write = process.argv[2] === '--apply';
   const api = new Github(write);
+  if (process.argv[2] === '--wake') {
+    const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
+    if (!trustedWake(env.GITHUB_EVENT_NAME, payload, repo, owner)) return;
+    if (env.GITHUB_EVENT_NAME === 'push' && env.RELEASE_ENABLED === 'true' &&
+        !await waitForBatch(api, env.GITHUB_SHA)) return;
+    appendFileSync(env.GITHUB_OUTPUT, 'ready=true\n');
+    return;
+  }
   if (write) {
     assert(env.GITHUB_REPOSITORY === repo && env.GITHUB_REF === 'refs/heads/main' &&
       env.GITHUB_WORKFLOW_REF === repo + '/.github/workflows/' + workflow + '@refs/heads/main' &&
       env.RELEASE_ENABLED === 'true' && env.GITHUB_SHA === git('rev-parse', 'HEAD').trim());
+    assert(trustedWake(env.GITHUB_EVENT_NAME, JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')), repo, owner),
+      'Unexpected release wake');
     if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch') {
-      const previous = (await api.get(`actions/workflows/${workflow}/runs?branch=main&status=completed&per_page=3`)).workflow_runs;
+      const previous = (await api.get(`actions/workflows/${workflow}/runs?branch=main&status=completed&per_page=100`)).workflow_runs
+        .filter(r => r.conclusion !== 'skipped').slice(0, 3);
       assert(previous.length < 3 || !previous.every(r => r.conclusion === 'failure' && r.head_sha === env.GITHUB_SHA),
         'Three failed attempts. Inspect the release and dispatch manually to resume.');
     }
   }
   const expedite = env.EXPEDITE === 'true' && env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
     env.GITHUB_ACTOR_ID === String(owner) && env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR;
-  report(await reconcile(api, { tip: git('rev-parse', 'HEAD').trim(), bot: env.RELEASE_BOT,
-    fixer: Number(env.FIXER_ID), dry: !write, expedite }));
+  const result = await reconcile(api, { tip: git('rev-parse', 'HEAD').trim(), bot: env.RELEASE_BOT,
+    fixer: Number(env.FIXER_ID), dry: !write, expedite });
+  report(result);
+  if (write && result.startsWith('Published and verified ')) appendFileSync(env.GITHUB_OUTPUT, 'published=true\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
