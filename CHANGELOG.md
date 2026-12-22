@@ -12,7 +12,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A new installation gets the extension from the Chrome Web Store: Setup opens its page and you click Add to
   Chrome, with no Developer mode. It works in one Chrome profile; for several, tick "I use several Chrome
   profiles" in Setup or install with `--bridge-source unpacked`. Existing installations keep what they have.
-- Switching an installation between the two extensions stops the browser service, so the new one works at once.
+- Switching an installation between the two extensions stops the browser service, so the new one works at
+  once. With agent pages open the service keeps running, and the install says how to stop it.
 
 ### Fixed
 - `phantab install` with a setting and no client file, such as `phantab install --bridge-source unpacked`,

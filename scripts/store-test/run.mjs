@@ -257,6 +257,7 @@ try {
     await exampleTask(c);
   });
   await step('back to the unpacked bridge', async () => {
+    const { pid } = await statusOf(c);
     c.end();
     const bridge = rehearse ? Object.entries(recorded()).find(([, e]) => e.location === 4)[0] : id;
     // By ID: Chrome's list may start with an extension of its own, such as Google Docs Offline.
@@ -267,10 +268,12 @@ try {
     const registered = registration();
     need(registered, 'the agent registration is gone before the way back');
     install('unpacked');
-    await stopService();
+    // The switch itself stops the service, which would refuse the other bridge. A rehearsal switches nothing.
+    if (rehearse) await stopService();
     await loadUnpacked();
     c = await client().start();
     await connected(c, true);
+    need((await statusOf(c)).pid !== pid, 'the service did not restart for the other bridge');
     doctor();
     await exampleTask(c);
     need(registration() === registered, 'the agent registration changed');

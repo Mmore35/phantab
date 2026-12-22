@@ -517,9 +517,21 @@ pub(crate) fn recorded_client<'a>(key: &str, entry: &'a Value) -> Option<(&'a st
     Some((name, if codex { Kind::Codex } else { Kind::Claude }))
 }
 
+/// Whether the client file at `path` still runs the recorded `entry`'s binary under `name`. The record
+/// keeps a client after it is uninstalled, so the file itself says whether it is registered.
+fn still_registered(path: &Path, kind: Kind, name: &str, entry: &Value) -> Result<bool> {
+    let bytes = std::fs::read(path).context("Could not read it")?;
+    let text = std::str::from_utf8(bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes)).context("not UTF-8")?;
+    let now = match kind {
+        Kind::Codex => codex::entry(&codex::parse(text)?, name)?.as_ref().map(codex::to_json),
+        Kind::Claude => claude::entry(&claude::parse(text)?, name)?,
+    };
+    Ok(now.is_some_and(|now| now.get("command").is_some_and(|c| *c == entry["installed"]["command"])))
+}
+
 /// The client files named with the flags. An install that names none changes a setting of an install
-/// already there (`phantab install --bridge-source unpacked`), so it keeps the clients of the record,
-/// under `--server-name` when that is given. An uninstall always names its clients.
+/// already there (`phantab install --bridge-source unpacked`), so it keeps the clients of the record that
+/// are still registered, under `--server-name` when that is given. An uninstall always names its clients.
 fn targets(args: &args::Args, record: &Map<String, Value>) -> Result<Vec<Target>> {
     let refusal = || anyhow!("Select distinct existing client config files explicitly.");
     let mut targets: Vec<Target> = (args.codex_configs.iter().map(|p| (p, Kind::Codex)))
@@ -527,14 +539,16 @@ fn targets(args: &args::Args, record: &Map<String, Value>) -> Result<Vec<Target>
         .map(|(path, kind)| Target { path: fsops::resolve(path), kind })
         .collect();
     if targets.is_empty() && !args.uninstall {
-        targets = record
-            .iter()
-            .filter_map(|(key, entry)| recorded_client(key, entry).map(|(name, kind)| (key, name, kind)))
-            .filter(|(key, name, _)| {
-                args.server_name.as_deref().is_none_or(|n| n == *name) && Path::new(key).is_file()
-            })
-            .map(|(key, _, kind)| Target { path: PathBuf::from(key), kind })
-            .collect();
+        for (key, entry) in record {
+            let Some((name, kind)) = recorded_client(key, entry) else { continue };
+            let path = PathBuf::from(key);
+            if args.server_name.as_deref().is_none_or(|n| n == name)
+                && path.is_file()
+                && still_registered(&path, kind, name, entry).with_context(|| key.clone())?
+            {
+                targets.push(Target { path, kind });
+            }
+        }
     }
     if targets.is_empty() || targets.iter().any(|t| !t.path.is_file()) {
         return Err(refusal());
@@ -1355,6 +1369,40 @@ mod tests {
             stale_line(&stopped, "0.6.2", true).starts_with("The bridge changed; the browser service was")
         );
         assert!(stale_line(&kept, "0.6.2", true).contains("run phantab shutdown once its pages are drained"));
+    }
+
+    /// Only an install that changes the bridge of an installation already there stops its service.
+    #[test]
+    fn only_a_changed_bridge_counts_as_a_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, browser) = (dir.path().join("state"), dir.path().join("browser"));
+        let extension = dir.path().join("extension");
+        for folder in [&runtime, &browser.join("Default"), &extension] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(browser.join("Default").join("Preferences"), "{}").unwrap();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension/manifest.json");
+        std::fs::copy(manifest, extension.join("manifest.json")).unwrap();
+        let exe = dir.path().join("phantab");
+        std::fs::write(&exe, b"fixture").unwrap();
+        let switched = |config: Option<Value>, source: Option<&str>| {
+            let _ = std::fs::remove_file(runtime.join(CONFIG));
+            if let Some(config) = config {
+                std::fs::write(runtime.join(CONFIG), config.to_string()).unwrap();
+            }
+            let text = |p: &Path| p.display().to_string();
+            let mut words = vec!["--profile".to_owned(), "Default".to_owned()];
+            words.extend(["--user-data-dir".to_owned(), text(&browser), "--chrome".to_owned(), text(&exe)]);
+            words.extend(["--extension-dir".to_owned(), text(&extension)]);
+            words.extend(source.into_iter().flat_map(|s| ["--bridge-source".to_owned(), s.to_owned()]));
+            prepare(&args::parse(&words).unwrap(), &exe, &runtime, "phantab").unwrap().bridge_switched
+        };
+        let has = |store: bool| Some(json!({ "storeBridge": store }));
+        assert!(!switched(None, Some("store")), "a first install has nothing to switch from");
+        assert!(!switched(Some(json!({})), None) && !switched(Some(json!({})), Some("unpacked")));
+        assert!(switched(Some(json!({})), Some("store")), "no key is the unpacked bridge");
+        assert!(switched(has(true), Some("unpacked")) && switched(has(false), Some("store")));
+        assert!(!switched(has(true), None) && !switched(has(true), Some("store")));
     }
 
     #[test]

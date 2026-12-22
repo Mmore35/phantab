@@ -702,8 +702,15 @@ fn an_install_naming_no_client_keeps_the_recorded_ones() {
     assert_eq!([std::fs::read(&world.target).unwrap(), std::fs::read(&claude).unwrap()], clients);
     assert!(world.run(&with(&["--server-name", "other"])).is_err(), "no client has that name");
     assert!(world.run_as(&with(&[]), true).is_err(), "an uninstall names its clients");
-    // A client file that is gone is left out.
+    // A client it was uninstalled from stays out, though the record still names it.
+    world.run_as(&world.argv(&[]), true).unwrap();
+    let removed = std::fs::read(&world.target).unwrap();
+    assert!(world.run(&with(&[])).unwrap().contains("in 1 selected clients"));
+    assert_eq!(std::fs::read(&world.target).unwrap(), removed);
+    // A client file that is gone is left out too, and with none left the install says so.
     std::fs::remove_file(&claude).unwrap();
+    assert!(world.run(&with(&[])).is_err());
+    world.run(&world.argv(&[])).unwrap();
     assert!(world.run(&with(&[])).unwrap().contains("in 1 selected clients"));
 }
 
