@@ -126,11 +126,16 @@ async function until(what, seconds, check) {
     await sleep(2);
   }
 }
-const connected = (c) =>
-  until('the bridge connects with its profile verified', 90, async () => {
-    const s = JSON.parse((await c.call('browser_status')).text);
-    return s.connected && s.profileVerified && s.profile === 'Default';
+async function connected(c, unpacked = rehearse) {
+  const status = async () => JSON.parse((await c.call('browser_status')).text);
+  await until('the bridge connects', 90, async () => (await status()).connected);
+  // Status alone re-checks only a Store bridge; the first task re-checks an unpacked one.
+  if (unpacked) await exampleTask(c);
+  await until('its profile is verified', 60, async () => {
+    const s = await status();
+    return s.profileVerified && s.profile === 'Default';
   });
+}
 async function exampleTask(c) {
   const opened = await c.call('browser_open', { url: 'https://example.com/', snapshot: true });
   need(!opened.failed && opened.text.includes('Example Domain'), 'example.com was not read');
@@ -245,7 +250,7 @@ try {
     await stopService();
     await loadUnpacked();
     c = await client().start();
-    await connected(c);
+    await connected(c, true);
     run(installed, ['doctor']);
     await exampleTask(c);
     need(readFileSync(claude, 'utf8').includes('phantab'), 'the agent registration is gone');
