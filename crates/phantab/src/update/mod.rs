@@ -842,9 +842,10 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
 /// under `pieces` (the service, each Chrome profile's bridge, each agent process: [`pieces`]) and each
 /// profile's `bridgeUpdate` under `bridges` as well, and says `reason` on stderr.
 /// - `current` (exit 0): the service runs the installed build and each connected bridge runs its expected
-///   version (the pinned package for the Store). A reload counts only after the new worker's handshake. A
-///   profile with no Chrome open is checked when it next connects (`deferred` names it); one `connecting`
-///   just after the service's start is asked about again until it connects or is closed.
+///   version (for the Store, the pinned package or a newer one Google signed). A reload counts only after
+///   the new worker's handshake. A profile with no Chrome open is checked when it next connects (`deferred`
+///   names it); one `connecting` just after the service's start is asked about again until it connects or
+///   is closed.
 /// - `notRunning` (exit 0): no service runs. Its next start runs the installed build, as every start is
 ///   from the installed file, but nothing running proves it: it is not `current`.
 /// - `pending` (exit 0): a bridge the service reloads by itself has not yet (an agent page is open in its
