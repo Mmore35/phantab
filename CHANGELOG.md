@@ -3,6 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
+  which could stall it on macOS.
+
 ## 0.6.21 (2026-12-23)
 
 ### Added
