@@ -8,6 +8,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Fixed
 - Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
   which could stall it on macOS.
+- Tests: the test of an authenticator key whose save runs out of time no longer fails on a busy machine.
 
 ## 0.6.21 (2026-12-23)
 

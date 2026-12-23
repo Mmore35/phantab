@@ -1473,11 +1473,21 @@ async fn a_key_the_vault_does_not_show_back_is_not_called_saved() {
     assert_eq!(g.commands(), ["status", "list", "edit"]);
     // Out of time once the write was sent: the key may be there, so it is not the `busy` of one that
     // changed nothing.
+    // On a loaded machine a short budget can end before `slow` starts, where `busy` is right: only a
+    // run whose log shows `slow` is judged, and one without it is made again with twice the time.
     for slow in ["edit", "get"] {
-        let k = Fake::new();
-        k.control(&json!({"delayMs": {slow: 60_000}}));
-        let answer = k.save_key_for(&json!({}), PAGE, false, 6_000).await;
-        assert_eq!(answer, json!({"status": "provider-failed"}), "{slow}");
+        let mut reached = false;
+        for ms in [6_000, 12_000, 24_000, 48_000] {
+            let k = Fake::new();
+            k.control(&json!({"delayMs": {slow: 60_000}}));
+            let answer = k.save_key_for(&json!({}), PAGE, false, ms).await;
+            reached = k.commands().iter().any(|c| c == slow);
+            if reached {
+                assert_eq!(answer, json!({"status": "provider-failed"}), "{slow}");
+                break;
+            }
+        }
+        assert!(reached, "no run got as far as {slow}");
     }
     // A sync that fails after the write still answers: the key is saved on the server.
     let h = Fake::new();
