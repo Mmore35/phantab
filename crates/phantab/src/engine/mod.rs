@@ -117,10 +117,10 @@ impl Check {
 /// tells. Status ends the line with what becomes of it ([`reload::Plan`]).
 fn stale_bridge(store: bool, manifest: Option<&str>, code: Option<&str>) -> Option<String> {
     let (expected, source) = if store {
-        let Some(version) = crate::store::PINNED_VERSION.as_deref() else {
+        let Some(version) = crate::store::expected_version(manifest) else {
             return Some("Phantab could not read the pinned Chrome Web Store version.".to_owned());
         };
-        (version, "the pinned Chrome Web Store version is")
+        (version, "the expected Chrome Web Store version is")
     } else {
         (env!("CARGO_PKG_VERSION"), "this phantab is")
     };

@@ -65,7 +65,7 @@ impl Setup {
         // and the record naming the client config and the installed version.
         let claude = root.join("home").join(".claude.json");
         std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
-        std::fs::write(&claude, "{}").unwrap();
+        std::fs::write(&claude, r#"{"mcpServers":{"phantab":{"command":"p"}}}"#).unwrap();
         std::fs::create_dir_all(root.join("bin")).unwrap();
         std::fs::copy(FAKE_INSTALLER, root.join("bin").join(format!("phantab{EXE}"))).unwrap();
         std::fs::create_dir_all(root.join("extension")).unwrap();
@@ -232,7 +232,7 @@ impl Setup {
     /// name left it. Returns its path.
     fn add_client(&self, name: &str) -> PathBuf {
         let client = self.rt.path().join("home").join(format!("{name}.claude.json"));
-        std::fs::write(&client, "{}").unwrap();
+        std::fs::write(&client, json!({ "mcpServers": { name: { "command": "p" } } }).to_string()).unwrap();
         let path = self.rt.path().join("registration-v2.json");
         let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         record[client.to_string_lossy().as_ref()] =

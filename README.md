@@ -243,7 +243,7 @@ Run the installer once first (with a Claude Code config, an empty `{}` file will
 profile, the extension and the native messaging host are set up. `phantab doctor` says what is set up
 and what is not. Its status names the `version` the service runs; when that is not the client's own,
 `browser_status` adds `serviceStale`, which says how to restart the service. For the Chrome Web Store
-bridge, status compares the running code with the Store package pinned by phantab. A mismatch adds
+bridge, status compares the running code with the installed Store version. A mismatch adds
 `staleBridge` and sets `bridgeUpdate.state` to `storeUpdate`.
 
 For an unpacked bridge, status adds `staleBridge` when the running code differs from the service
@@ -455,7 +455,7 @@ a page it reads, it can do as you, on every site you are signed in to. Read this
   `<all_urls>` (to reach every site), plus `tabs`, `nativeMessaging`, `alarms`, `storage` and
   `scripting`. Those are broad on purpose: they are what lets an agent act in any tab. It has no
   content scripts and nothing a web page can message. From the Chrome Web Store, Google reviews and
-  updates it, and phantab accepts only the version it is pinned to. Loaded unpacked, Chrome does
+  updates it, and phantab accepts only a version it knows or a newer one Google signed. Loaded unpacked, Chrome does
   neither; you install each version yourself.
 - **What it protects.** The service listens only on 127.0.0.1, behind a random token; saved logins are
   filled without the agent ever seeing a password; human checks, and passkeys not saved in your vault,

@@ -26,7 +26,7 @@
 //! running piece (service, bridges, agent processes) with its own state: see [`health`].
 
 mod age;
-mod release;
+pub(crate) mod release;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -291,6 +291,14 @@ pub fn install_flags(runtime: &Path) -> Result<Vec<Vec<String>>> {
             eprintln!("phantab update: {key} is gone, so it is left out of the reinstall.");
             continue;
         }
+        // The record keeps an uninstalled client. One whose entry was edited stays in, and so does a file
+        // that cannot be read: install says why.
+        if matches!(crate::install::entry_now(Path::new(key), kind, name), Ok(None)) {
+            eprintln!(
+                "phantab update: phantab is not registered in {key}, so it is left out of the reinstall."
+            );
+            continue;
+        }
         let flags = by_name.entry(name).or_default();
         flags.push(
             if kind == crate::install::Kind::Codex { "--codex-config" } else { "--claude-config" }.to_owned(),
@@ -298,7 +306,9 @@ pub fn install_flags(runtime: &Path) -> Result<Vec<Vec<String>>> {
         flags.push(key.clone());
     }
     if by_name.is_empty() {
-        bail!("The install record names no client config that still exists; run phantab install with yours");
+        bail!(
+            "The install record names no client config that still has phantab; run phantab install with yours"
+        );
     }
     let runtime = runtime.to_string_lossy().into_owned();
     Ok(by_name
@@ -1567,13 +1577,15 @@ mod tests {
     }
 
     #[test]
-    fn the_install_flags_are_the_recorded_clients_still_there() {
+    fn the_install_flags_are_the_recorded_clients_still_registered() {
         let tmp = tempfile::tempdir().unwrap();
         let (claude, codex, gone) =
             (tmp.path().join("claude.json"), tmp.path().join("config.toml"), tmp.path().join("gone.json"));
-        std::fs::write(&claude, "{}").unwrap();
-        std::fs::write(&codex, "").unwrap();
-        let entry = json!({ "original": null, "installed": {}, "serverName": "phantab" });
+        let removed = tmp.path().join("removed.json");
+        std::fs::write(&claude, r#"{ "mcpServers": { "phantab": { "command": "edited" } } }"#).unwrap();
+        std::fs::write(&codex, "[mcp_servers.phantab]\ncommand = \"p\"\n").unwrap();
+        std::fs::write(&removed, "{}").unwrap();
+        let entry = json!({ "original": null, "installed": { "command": "p" }, "serverName": "phantab" });
         record(
             tmp.path(),
             &json!({
@@ -1583,6 +1595,7 @@ mod tests {
                 (claude.to_string_lossy()): entry,
                 (codex.to_string_lossy()): entry,
                 (gone.to_string_lossy()): entry,
+                (removed.to_string_lossy()): entry,
             }),
         );
         let installs = install_flags(tmp.path()).unwrap();
