@@ -5,15 +5,29 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Fixed
+- Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
+  which could stall it on macOS.
+
+## 0.6.21 (2026-12-23)
+
 ### Added
 - Tests: the `store-test` workflow checks a Chrome Web Store installation on GitHub's Windows and Apple silicon machines.
 
+### Changed
+- A new installation gets the extension from the Chrome Web Store: Setup opens its page and you click Add to
+  Chrome, with no Developer mode. It works in one Chrome profile; for several, tick "I use several Chrome
+  profiles" in Setup or install with `--bridge-source unpacked`. Existing installations keep what they have.
+- Switching an installation between the two extensions stops the browser service, so the new one works at
+  once. With agent pages open the service keeps running, and the install says how to stop it.
+
 ### Fixed
+- `phantab install` with a setting and no client file, such as `phantab install --bridge-source unpacked`,
+  keeps the clients already registered instead of stopping with an error.
 - `phantab chrome restart-quiet` no longer leaves Chrome closed when Chrome takes long to close, as one
   with many tabs can: it waits the full 45 seconds even when Windows stops waiting earlier, and a Chrome
   that closes within 2 minutes after that is opened again too.
-- Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
-  which could stall it on macOS.
+- With light or full guardrails, equivalent key presses now get the same confirmation check.
 
 ## 0.6.20 (2026-12-22)
 

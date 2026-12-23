@@ -195,8 +195,8 @@ On, what each one reaches:
   is read, so a password a form posts stays out. A response body is shown as the site sent it, which
   can hold a token the site puts in a page.
 
-After updating phantab, reload the extension at `chrome://extensions` so it relays the developer
-tools. The threat model's SR-90 and SR-91 have the details.
+After updating phantab, reload an unpacked extension at `chrome://extensions` so it relays the
+developer tools; Chrome updates the Store one by itself. The threat model's SR-90 and SR-91 have the details.
 
 ## Follow (`browser_act` `follow`)
 A followed click (`README.md`) is a `click_xy`, asked about as one, with one difference: the check reads

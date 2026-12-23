@@ -113,9 +113,6 @@ pub(super) fn confirm_message(word: &str, signing_up: bool) -> Option<String> {
     })
 }
 
-/// The keys that operate a focused control: Enter submits a field's form, Space presses a button.
-const PRESSING: &[&str] = &["Enter", "NumpadEnter", " ", "Space", "Spacebar"];
-
 /// The steps asked about whatever the page holds: an upload sends a file from this computer to the site,
 /// and accepting a dialog answers yes to what the page asks (a deletion, a payment, leaving unsaved work).
 /// Dismissing one is free: it is what phantab does with a confirm or prompt anyway.
@@ -139,10 +136,10 @@ fn hows(action: &str, args: &Value) -> Option<Vec<Vec<Value>>> {
         "drag" => Some(vec![vec!["selector".into(), string("to").into()]]),
         "click_xy" => point("x", "y"),
         "drag_xy" => point("toX", "toY"),
-        // A combination is checked by the key it presses last: Control+Enter submits as Enter does.
+        // The page must see the same key value for every spelling of Enter or Space.
         "press" => {
-            let key = phantab_cdp::combo_keys(&string("key")).ok()?.pop()?;
-            PRESSING.contains(&key.as_str()).then(|| vec![vec!["focus".into(), key.into()]])
+            let key = phantab_cdp::combo_key_value(&string("key"))?;
+            matches!(key.as_str(), "Enter" | " ").then(|| vec![vec!["focus".into(), key.into()]])
         }
         // Typed text presses Enter for each line break in it and Space for each space, as `press`
         // would, so it is checked as a press of each it holds.
@@ -382,6 +379,32 @@ mod tests {
         assert!(!Guardrails::Parity.confirms() && !Guardrails::Parity.full());
         assert!(Guardrails::Light.confirms() && !Guardrails::Light.full());
         assert!(Guardrails::Full.confirms() && Guardrails::Full.full());
+    }
+
+    #[test]
+    fn equivalent_enter_presses_ask_the_same_question_as_typed_line_breaks() {
+        let expected = hows("type", &json!({"text": "\n"}));
+        assert_eq!(expected, Some(vec![vec![json!("focus"), json!("Enter")]]));
+        for name in ["Enter", "\r", "\n", "NumpadEnter"] {
+            for prefix in ["", "Shift+", "Control+Shift+"] {
+                let key = format!("{prefix}{name}");
+                assert_eq!(hows("press", &json!({"key": key})), expected, "{key:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn space_presses_still_check_the_focused_control() {
+        for key in [" ", "Space", "Shift+Space"] {
+            assert_eq!(hows("press", &json!({"key": key})), Some(vec![vec![json!("focus"), json!(" ")]]));
+        }
+    }
+
+    #[test]
+    fn ordinary_editing_keys_do_not_request_confirmation() {
+        for key in ["a", "Control+A", "Shift+Tab", "Backspace", "EnterSomething", "a+Enter"] {
+            assert_eq!(hows("press", &json!({"key": key})), None, "{key:?}");
+        }
     }
 
     #[test]

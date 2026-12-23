@@ -14,8 +14,9 @@ In builds with Control Center, reopen Windows Setup to check the Chrome profile,
 permissions and updates or connect Bitwarden. Apple silicon builds with Phantab Setup include a
 native profile picker and connection check. The download page offers the ZIP when Setup is unavailable.
 
-The [Chrome Web Store preview](onboarding/README.md#store-compatibility-preview) is for testing the
-unlisted listing on a separate installation. The public download still uses the unpacked bridge.
+A new installation uses the extension from the Chrome Web Store, which works in one Chrome profile. To
+use several, or your own build, load it by hand instead ([Another Chrome profile](#another-chrome-profile)).
+Existing installations keep the extension they have.
 
 It is one small native program, `phantab`, written in Rust, plus a Chrome extension. Any MCP client can
 use it: Claude Code, Codex, or anything else that speaks the Model Context Protocol over stdio. Agents
@@ -127,7 +128,8 @@ turns short, and a human takes over for checks and passkeys. If you need a clean
 cross-browser testing or Lighthouse audits, one of the tools above is the better fit.
 
 ## Requirements
-- **Google Chrome 125 or later.** The extension is loaded unpacked (Developer mode).
+- **Google Chrome 125 or later.** The extension comes from the Chrome Web Store, or is
+  loaded unpacked (Developer mode).
 - **Windows 10 version 1709 or later (x64)**, or **macOS on Apple silicon (arm64)**.
 - **An MCP client.** The installer writes Claude Code's and Codex's configs; any other stdio MCP client
   can be pointed at the binary (below).
@@ -139,7 +141,7 @@ On Windows x64, look for **Phantab-Setup.exe** in the [latest release](https://g
 It walks you through choosing a Chrome profile, adding the extension and trying your first task.
 [Windows setup](docs/INSTALL-WINDOWS.md) covers verification and what changes on your PC.
 
-After loading the bridge, right-click the toolbar ghost and choose **Options** to check the local
+After adding the extension, right-click the toolbar ghost and choose **Options** to check the local
 connection and copy a first task. Windows Setup also checks the selected profile and standard agent
 settings. See [onboarding](onboarding/README.md) to build the download page and store draft locally.
 
@@ -155,9 +157,11 @@ No Rust or Node needed, no admin rights; everything stays in your user folder.
 
    It checks every file, binds the Chrome profile you used last (`-ChromeProfile` / `--profile` picks
    another), and adds phantab to `~/.claude.json` and to Codex's `~/.codex/config.toml` when that exists.
-3. In that Chrome profile, open `chrome://extensions`, turn on **Developer mode**, click **Load
-   unpacked** and pick the extension folder the script names (`%LOCALAPPDATA%\phantab\extension` on
-   Windows, `~/Library/Application Support/phantab/extension` on macOS).
+3. In that Chrome profile, open the Chrome Web Store link the script prints, click **Add to Chrome** and
+   then **Add extension**. With `-BridgeSource unpacked` / `--bridge-source unpacked` in step 2, open
+   `chrome://extensions` instead, turn on **Developer mode**, click **Load unpacked** and pick the
+   extension folder the script names (`%LOCALAPPDATA%\phantab\extension` on Windows,
+   `~/Library/Application Support/phantab/extension` on macOS).
 4. Restart your agent and ask it to *open example.com with phantab and read the title*.
 
 Step-by-step guides, including what the install says when Windows or macOS blocks an unsigned
@@ -184,7 +188,7 @@ Pass only the configs you have; each must already exist (an empty `{}` is fine f
 The first install binds a Chrome profile: `--profile "Default"` (the folder name inside Chrome's user
 data folder), with `--user-data-dir` and `--chrome` when Chrome is not in its usual place. Install
 copies the binary to `<runtime>/bin` and the extension to `<runtime>/extension`; load that folder
-unpacked as in step 3 above. On Windows with the GNU toolchain, run `. scripts/dev-env.sh` (Git Bash)
+unpacked as in step 3 above (`--extension-dir` on a first install picks the unpacked bridge). On Windows with the GNU toolchain, run `. scripts/dev-env.sh` (Git Bash)
 first (`CONTRIBUTING.md`).
 
 Other install flags: `--all-profiles on|off`, `--add-profile` / `--remove-profile` (below),
@@ -450,8 +454,9 @@ a page it reads, it can do as you, on every site you are signed in to. Read this
 - **The extension's permissions.** The bridge extension asks for `debugger` (to drive tabs) and
   `<all_urls>` (to reach every site), plus `tabs`, `nativeMessaging`, `alarms`, `storage` and
   `scripting`. Those are broad on purpose: they are what lets an agent act in any tab. It has no
-  content scripts and nothing a web page can message. It is loaded unpacked, so Chrome does not review
-  or update it; you install each version yourself.
+  content scripts and nothing a web page can message. From the Chrome Web Store, Google reviews and
+  updates it, and phantab accepts only the version it is pinned to. Loaded unpacked, Chrome does
+  neither; you install each version yourself.
 - **What it protects.** The service listens only on 127.0.0.1, behind a random token; saved logins are
   filled without the agent ever seeing a password; human checks, and passkeys not saved in your vault,
   are left to you. The full model, its open risks included, is `docs/THREAT-MODEL.md`; a security audit
@@ -558,8 +563,10 @@ types it into the page. The agent never sees it, and it presses the site's own b
 login is named after the site and the day, so you can find it in your vault.
 
 ## Another Chrome profile
-The Chrome Web Store bridge works only in your chosen profile. To use more profiles, remove the Store
-extension, run `phantab install --bridge-source unpacked` and restart the service once its pages are closed.
+The Chrome Web Store bridge, which a new installation uses, works only in your chosen profile. To use more
+profiles, tick **I use several Chrome profiles** in Setup, or install with `--bridge-source unpacked`. On an
+existing Store installation, run `phantab install --bridge-source unpacked` while no agent page is open,
+load the copies as it says, and remove the Store extension.
 
 With the unpacked bridge, agents may use each Chrome profile once you load its copy. Install gives
 each profile besides your usual one its own copy of the bridge in

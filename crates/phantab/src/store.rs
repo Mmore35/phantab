@@ -1,4 +1,4 @@
-//! Opt-in Chrome Web Store distribution. The unpacked and store hosts never share an origin
+//! Chrome Web Store distribution, which a first install uses. The unpacked and store hosts never share an origin
 //! or an upgrade route, including while an old service is still running (SR-15, SR-19).
 use crate::{
     bridge::{self, ProfileCheck},
@@ -16,6 +16,11 @@ pub(crate) static PINNED_VERSION: std::sync::LazyLock<Option<String>> = std::syn
     let package: Value = serde_json::from_str(PACKAGE).ok()?;
     package["manifest"]["version"].as_str().map(str::to_owned)
 });
+
+/// The Store page a person adds the bridge from.
+pub(crate) fn page() -> String {
+    format!("https://chromewebstore.google.com/detail/{}", id(true))
+}
 
 pub(crate) fn id(store: bool) -> &'static str {
     if store { ID } else { crate::install::EXTENSION_ID }

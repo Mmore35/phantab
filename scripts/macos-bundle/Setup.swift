@@ -59,7 +59,21 @@ struct Installer {
         return output
     }
 
-    func install(_ folder: String, chromePath: String? = nil) throws {
+    static let storePage = "https://chromewebstore.google.com/detail/pfkhlgghhmahofkhjapdddkjjbfadlak"
+
+    // The bridge this installation accepts: the Store's, or the folder loaded by hand (also when unset).
+    func store() -> Bool { (try? read(config))?["storeBridge"] as? Bool == true }
+
+    // A link given to Chrome's own program opens in the named profile, also when Chrome is already running.
+    func openStore(_ folder: String) throws {
+        guard let chrome = try read(config)["chromeExecutable"] as? String else { return }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: chrome)
+        process.arguments = ["--profile-directory=" + folder, Self.storePage]
+        try process.run()
+    }
+
+    func install(_ folder: String, several: Bool, chromePath: String? = nil) throws {
         guard !FileManager.default.fileExists(atPath: config.path),
               try profiles().contains(where: { $0.folder == folder }) else {
             throw SetupFailure(message: "Your settings changed. Reopen Setup to check your profile.")
@@ -71,6 +85,7 @@ struct Installer {
         _ = try run(URL(fileURLWithPath: "/usr/bin/ditto"), ["-x", "-k", archive.path, temp.path])
         let script = temp.appendingPathComponent("phantab-macos-arm64/install.sh")
         var args = [script.path, "--profile", folder]
+        if several { args += ["--bridge-source", "unpacked"] }
         if let path = chromePath { args += ["--chrome", path] }
         _ = try run(URL(fileURLWithPath: "/bin/bash"), args)
     }
@@ -81,9 +96,13 @@ struct Installer {
               state["profile"] as? String == folder else {
             return "Check the Chrome profile and restart the Phantab service."
         }
-        if state["staleBridge"] != nil { return "Reload Phantab in Chrome and check again." }
+        if state["staleBridge"] != nil {
+            return store() ? "Chrome runs a different version of the extension. Update Phantab and check again."
+                : "Reload Phantab in Chrome and check again."
+        }
         guard state["connected"] as? Bool == true, state["profileVerified"] as? Bool == true else {
-            return "Open the chosen profile and check that the bridge is enabled there."
+            return store() ? "Open the chosen profile, add Phantab from the Chrome Web Store and check again."
+                : "Open the chosen profile and check that the bridge is enabled there."
         }
         return "Connected. Restart your agent and try the first task."
     }
@@ -116,21 +135,34 @@ func setup(_ installer: Installer) throws {
         else { throw SetupFailure(message: "Your existing installation needs repair. See the Mac installation guide.") }
         folder = bound.folder
     } else {
-        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 310, height: 30), pullsDown: false)
+        let picker = NSPopUpButton(frame: NSRect(x: 0, y: 34, width: 310, height: 30), pullsDown: false)
+        let several = NSButton(checkboxWithTitle: "I use several Chrome profiles", target: nil, action: nil)
+        several.frame = NSRect(x: 0, y: 0, width: 310, height: 24)
+        let options = NSView(frame: NSRect(x: 0, y: 0, width: 310, height: 64))
+        options.addSubview(picker)
+        options.addSubview(several)
         picker.addItems(withTitles: profiles.map { $0.label })
         let choice = prompt("Choose your Chrome profile",
             "Agents can act as you on signed-in sites. Setup registers Phantab for this Mac user and configures Claude Code and Codex if its settings exist.",
-            ["Install Phantab", "Cancel"], picker)
+            ["Install Phantab", "Cancel"], options)
         guard choice == 0 else { return }
         folder = profiles[picker.indexOfSelectedItem].folder
-        try installer.install(folder)
+        try installer.install(folder, several: several.state == .on)
     }
     let profile = profiles.first(where: { $0.folder == folder })?.label ?? folder
-    var status = "Open chrome://extensions, enable Developer mode and click Load unpacked. Press ⌘⇧G and paste the folder below."
+    let store = installer.store()
+    var status = store ? "Open the Chrome Web Store, click Add to Chrome, then Add extension. Come back here and check the connection."
+        : "Open chrome://extensions, enable Developer mode and click Load unpacked. Press ⌘⇧G and paste the folder below."
     while true {
-        let choice = prompt("Phantab · " + profile, status + "\n\n" + installer.bridge.path,
-            ["Check connection", "Copy folder", "Copy Chrome address", "First task", "Done"])
+        // The same places in both lists, so one switch serves both.
+        let choice = prompt("Phantab · " + profile, status + "\n\n" + (store ? Installer.storePage : installer.bridge.path),
+            store ? ["Check connection", "Open Chrome Web Store", "Copy Store address", "First task", "Done"]
+                : ["Check connection", "Copy folder", "Copy Chrome address", "First task", "Done"])
         switch choice {
+        case 1 where store:
+            do { try installer.openStore(folder) }
+            catch { status = "Could not open Chrome. Copy the Store address into the chosen profile." }
+        case 2 where store: copy(Installer.storePage)
         case 0: status = (try? installer.connection(folder)) ?? "Could not verify the install. Check the Mac guide and try again."
         case 1: copy(installer.bridge.path)
         case 2: copy("chrome://extensions")
@@ -149,10 +181,13 @@ let fixture = Installer(home: URL(fileURLWithPath: CommandLine.arguments[1]),
                         archive: URL(fileURLWithPath: CommandLine.arguments[2]))
 let choices = try fixture.profiles()
 precondition(choices.map { $0.folder } == ["Default", "Profile 7"])
+precondition(!fixture.store())
 precondition(choices[0].label == "Personal (Default)")
-try fixture.install("Default", chromePath: CommandLine.arguments[3])
+let several = CommandLine.arguments.dropFirst(4).first == "several"
+try fixture.install("Default", several: several, chromePath: CommandLine.arguments[3])
+precondition(fixture.store() != several, "one profile gets the Store bridge, several the unpacked one")
 do {
-    try fixture.install("Profile 7", chromePath: CommandLine.arguments[3])
+    try fixture.install("Profile 7", several: several, chromePath: CommandLine.arguments[3])
     fatalError("Setup replaced an existing binding")
 } catch is SetupFailure {}
 #else

@@ -15,12 +15,17 @@
      the MCP entry to %USERPROFILE%\.claude.json (and to Codex's config.toml when that file exists).
   Nothing outside the user's own profile and HKCU is written.
 
-  Afterwards (your step): in Chrome, chrome://extensions, Developer mode on, Load unpacked,
-  pick %LOCALAPPDATA%\phantab\extension. Then restart Claude Code.
+  Afterwards (your step): add the extension in Chrome. A first install uses the Chrome Web Store's: open
+  the link this script prints and click Add to Chrome. With -BridgeSource unpacked, and on installs that
+  already load the folder: chrome://extensions, Developer mode on, Load unpacked, pick
+  %LOCALAPPDATA%\phantab\extension. Then restart Claude Code.
 
 .PARAMETER ChromeProfile
   The Chrome profile folder to bind ("Default", "Profile 1"). Default: on a first install the profile
   Chrome used last; on a re-run (an update) the profile phantab is already bound to.
+.PARAMETER BridgeSource
+  store: the Chrome Web Store extension, for one Chrome profile. unpacked: the folder you load by hand,
+  needed for several profiles. Default: store on a first install; a re-run keeps what phantab uses.
 .PARAMETER ServerName
   The MCP entry's name. Default phantab.
 .PARAMETER QuietDebugging
@@ -47,6 +52,7 @@
 param(
     [string]$ChromeProfile,
     [string]$ServerName = 'phantab',
+    [ValidateSet('store', 'unpacked')][string]$BridgeSource,
     [switch]$QuietDebugging,
     [switch]$DevTools,
     [switch]$CheckOnly,
@@ -415,7 +421,7 @@ if ($profiles -notcontains $ChromeProfile) {
 if ($keep) {
     Say "  Keeping the profile phantab is bound to, '$ChromeProfile'. To change it, add -ChromeProfile 'Profile 1'."
 } else {
-    Say "  Binding to '$ChromeProfile'. Load the extension in that same Chrome profile."
+    Say "  Binding to '$ChromeProfile'. Add the extension in that same Chrome profile."
 }
 
 if (-not (Test-Path -LiteralPath $claudeConfig)) {
@@ -430,6 +436,8 @@ $flags = @('install', '--runtime', $runtime)
 if (-not $keep) { $flags += @('--user-data-dir', $userData, '--profile', $ChromeProfile) }
 $flags += @('--server-name', $ServerName) + $clients
 if ($NativeHostKey) { $flags += @('--native-host-key', $NativeHostKey) }
+# ValidateSet ignores case and keeps what was typed; phantab takes the lower-case word only.
+if ($BridgeSource) { $flags += @('--bridge-source', $BridgeSource.ToLowerInvariant()) }
 if ($QuietDebugging) { $flags += @('--quiet-debugging', 'on') }
 if ($DevTools) { $flags += @('--dev-tools') }
 & $bundled @flags
@@ -439,8 +447,13 @@ if ($why) { Stop-Install "phantab is installed, but Chrome will not be able to s
 
 Say ''
 Say 'Installed. Two steps left, both yours:'
-Say "  1. In Chrome ($ChromeProfile): open chrome://extensions, turn on Developer mode, click Load unpacked,"
-Say "     and pick $runtime\extension"
+if ((Get-Content -LiteralPath $runtimeConfig -Raw | ConvertFrom-Json).storeBridge) {
+    Say "  1. In Chrome ($ChromeProfile): open this page and click Add to Chrome (skip it if it is already added)."
+    Say '     https://chromewebstore.google.com/detail/pfkhlgghhmahofkhjapdddkjjbfadlak'
+} else {
+    Say "  1. In Chrome ($ChromeProfile): open chrome://extensions, turn on Developer mode, click Load unpacked,"
+    Say "     and pick $runtime\extension"
+}
 Say "  2. Quit and reopen Claude Code. Its MCP entry is '$ServerName'."
 if ($DevTools) {
     Say 'devTools is on in config.json: Claude Code lists the developer tools once it is reopened. A phantab'
