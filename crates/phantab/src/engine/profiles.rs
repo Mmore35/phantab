@@ -210,9 +210,10 @@ impl Engine {
                 return Ok(());
             }
             if self.setup.config.store_bridge() {
-                return Err(EngineError(
-                    "Open the chosen Chrome profile and enable the Phantab Store extension.".to_owned(),
-                ));
+                return Err(EngineError(format!(
+                    "The phantab bridge is not connected. In the usual Chrome profile open {} and click Add to Chrome; if it is already added, open Chrome with that profile and check that the extension is on.",
+                    crate::store::page()
+                )));
             }
             return Err(EngineError(format!(
                 "{NOT_CONNECTED}{} (once). Headless tools do not inherit this login.",

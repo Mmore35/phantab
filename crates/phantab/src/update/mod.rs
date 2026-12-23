@@ -286,21 +286,15 @@ pub fn install_flags(runtime: &Path) -> Result<Vec<Vec<String>>> {
     })?;
     let mut by_name: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (key, entry) in &record {
-        // A client entry is the one kind with both; the native host, the binary and any note have neither.
-        let Some(name) = entry.get("serverName").and_then(Value::as_str) else { continue };
-        if entry.get("installed").is_none() {
-            continue;
-        }
+        let Some((name, kind)) = crate::install::recorded_client(key, entry) else { continue };
         if !Path::new(key).is_file() {
             eprintln!("phantab update: {key} is gone, so it is left out of the reinstall.");
             continue;
         }
-        let codex = match entry.get("kind").and_then(Value::as_str) {
-            Some(kind) => kind == "codex",
-            None => Path::new(key).extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")),
-        };
         let flags = by_name.entry(name).or_default();
-        flags.push(if codex { "--codex-config" } else { "--claude-config" }.to_owned());
+        flags.push(
+            if kind == crate::install::Kind::Codex { "--codex-config" } else { "--claude-config" }.to_owned(),
+        );
         flags.push(key.clone());
     }
     if by_name.is_empty() {

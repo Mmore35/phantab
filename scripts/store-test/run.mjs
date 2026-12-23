@@ -164,8 +164,9 @@ function recorded() {
 const bundled = join(bundle, win ? 'phantab.exe' : 'phantab');
 // The zip keeps no executable bit; the bundle's install.sh sets it too.
 if (!win) chmodSync(bundled, 0o755);
+// With no source, the installer picks for itself: a first install has to end up on the Store bridge.
 const install = (source) =>
-  run(bundled, ['install', '--claude-config', claude, '--profile', 'Default', '--user-data-dir', userData, '--chrome', chrome, '--bridge-source', source]);
+  run(bundled, ['install', '--claude-config', claude, '--profile', 'Default', '--user-data-dir', userData, '--chrome', chrome, ...(source ? ['--bridge-source', source] : [])]);
 
 async function typeKeys(...lines) {
   for (const line of lines) {
@@ -206,7 +207,7 @@ try {
     await quitChrome();
     need(existsSync(join(userData, 'Profile 1')), 'no second profile to refuse');
     if (!existsSync(claude)) writeFileSync(claude, '{}\n');
-    install(rehearse ? 'unpacked' : 'store');
+    install(rehearse ? 'unpacked' : undefined);
   });
   if (rehearse) await step('load the unpacked bridge', loadUnpacked);
   else await step('install from the Chrome Web Store', async () => {
@@ -256,6 +257,7 @@ try {
     await exampleTask(c);
   });
   await step('back to the unpacked bridge', async () => {
+    const { pid } = await statusOf(c);
     c.end();
     const bridge = rehearse ? Object.entries(recorded()).find(([, e]) => e.location === 4)[0] : id;
     // By ID: Chrome's list may start with an extension of its own, such as Google Docs Offline.
@@ -266,10 +268,12 @@ try {
     const registered = registration();
     need(registered, 'the agent registration is gone before the way back');
     install('unpacked');
-    await stopService();
+    // The switch itself stops the service, which would refuse the other bridge. A rehearsal switches nothing.
+    if (rehearse) await stopService();
     await loadUnpacked();
     c = await client().start();
     await connected(c, true);
+    need((await statusOf(c)).pid !== pid, 'the service did not restart for the other bridge');
     doctor();
     await exampleTask(c);
     need(registration() === registered, 'the agent registration changed');

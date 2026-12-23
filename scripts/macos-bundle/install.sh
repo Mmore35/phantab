@@ -13,13 +13,19 @@
 #      ~/.claude.json (and to Codex's ~/.codex/config.toml when that file exists).
 #   Nothing outside your own home folder is written.
 #
-# Afterwards (your step): in Chrome, chrome://extensions, Developer mode on, Load unpacked, pick
+# Afterwards (your step): add the extension in Chrome. A first install uses the Chrome Web Store's: open
+# the link this script prints and click Add to Chrome. With --bridge-source unpacked, and on installs that
+# already load the folder: chrome://extensions, Developer mode on, Load unpacked, pick
 # ~/Library/Application Support/phantab/extension. Then restart Claude Code.
 #
 # Options:
 #   --profile <folder>     the Chrome profile folder to bind ("Default", "Profile 1"). Default: on a first
 #                          install the profile Chrome used last; on a re-run (an update) the one phantab
 #                          is already bound to.
+#   --bridge-source <store|unpacked>
+#                          store: the Chrome Web Store extension, for one Chrome profile. unpacked: the
+#                          folder you load by hand, needed for several profiles. Default: store on a first
+#                          install; a re-run keeps what phantab uses.
 #   --server-name <name>   the MCP entry's name. Default phantab.
 #   --chrome <path>        the Chrome program, when it is not /Applications/Google Chrome.app.
 #   --dev-tools            turns the developer tools on: writes "devTools": true to phantab's config.json
@@ -42,17 +48,20 @@ codex_config="$HOME/.codex/config.toml"
 say() { printf '%s\n' "$*"; }
 stop() { printf '\nphantab install stopped: %s\n' "$*" >&2; exit 1; }
 
-profile="" server_name=phantab chrome="" dev_tools=0 check_only=0 uninstall=0 remove_files=0
+profile="" bridge_source="" server_name=phantab chrome="" dev_tools=0 check_only=0 uninstall=0 remove_files=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile) [ $# -ge 2 ] || stop "--profile needs a folder name"; profile="$2"; shift ;;
+    --bridge-source)
+      case "${2:-}" in store|unpacked) bridge_source="$2" ;; *) stop "--bridge-source needs store or unpacked" ;; esac
+      shift ;;
     --server-name) [ $# -ge 2 ] || stop "--server-name needs a name"; server_name="$2"; shift ;;
     --chrome) [ $# -ge 2 ] || stop "--chrome needs a path"; chrome="$2"; shift ;;
     --dev-tools) dev_tools=1 ;;
     --check-only) check_only=1 ;;
     --uninstall) uninstall=1 ;;
     --remove-files) remove_files=1 ;;
-    -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) stop "unknown option $1 (see bash install.sh --help)" ;;
   esac
   shift
@@ -187,7 +196,7 @@ done
 if [ "$keep" = 1 ]; then
   say "  Keeping the profile phantab is bound to, '$profile'. To change it, add --profile 'Profile 1'."
 else
-  say "  Binding to '$profile'. Load the extension in that same Chrome profile."
+  say "  Binding to '$profile'. Add the extension in that same Chrome profile."
 fi
 
 if [ ! -f "$claude_config" ]; then
@@ -199,6 +208,7 @@ flags=(install --runtime "$runtime")
 [ -z "$chrome" ] || flags+=(--chrome "$chrome")
 flags+=(--server-name "$server_name" --claude-config "$claude_config")
 [ ! -f "$codex_config" ] || flags+=(--codex-config "$codex_config")
+[ -z "$bridge_source" ] || flags+=(--bridge-source "$bridge_source")
 [ "$dev_tools" = 0 ] || flags+=(--dev-tools)
 "$bundled" "${flags[@]}" || stop "phantab install failed (its message is above)."
 said="$("$installed" install --help 2>&1)" || true
@@ -206,8 +216,13 @@ said="$("$installed" install --help 2>&1)" || true
 
 say ""
 say "Installed. Two steps left, both yours:"
-say "  1. In Chrome ($profile): open chrome://extensions, turn on Developer mode, click Load unpacked,"
-say "     and pick $runtime/extension (in the file picker, Cmd+Shift+G and paste that path)"
+if [ "$(json "$runtime/config.json" storeBridge)" = true ]; then
+  say "  1. In Chrome ($profile): open this page and click Add to Chrome (skip it if it is already added)."
+  say "     https://chromewebstore.google.com/detail/pfkhlgghhmahofkhjapdddkjjbfadlak"
+else
+  say "  1. In Chrome ($profile): open chrome://extensions, turn on Developer mode, click Load unpacked,"
+  say "     and pick $runtime/extension (in the file picker, Cmd+Shift+G and paste that path)"
+fi
 say "  2. Quit and reopen Claude Code. Its MCP entry is '$server_name'."
 if [ "$dev_tools" != 0 ]; then
   say "devTools is on in config.json: Claude Code lists the developer tools once it is reopened. A phantab"

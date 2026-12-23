@@ -383,7 +383,9 @@ its anchored words and a test where it must not fire.
 
 ### Native host and bridge
 - **SR-15** In native-host mode, argv[1] must equal exactly `chrome-extension://<phantab id>/` for the
-  selected distribution. Store and unpacked installations each register one origin. Otherwise the host writes one `refused` frame and exits,
+  selected distribution. Store and unpacked installations each register one origin; a first install
+  picks the store's unless it asks for more profiles or its own extension folder, and a later one keeps
+  its own. Otherwise the host writes one `refused` frame and exits,
   before it reads `endpoint.json` or starts the service. *L1: argument check; L4: the real extension
   connects.*
 - **SR-16** The bridge upgrade needs `Upgrade: phantab-bridge`, path `/bridge` for unpacked or
@@ -405,8 +407,8 @@ its anchored words and a test where it must not fire.
   rewrite PNG icons and add its own verification metadata. Those files cannot substitute for the
   pinned executable files. A copied key, a directory alone or a worker claim cannot select a profile.
   Unrecognized releases fail closed pending a reviewed package update. A program with the owner's
-  privileges can still change local browser or service state (R1). Store checks use local fixtures.
-  Verification against Google delivery remains pending.
+  privileges can still change local browser or service state (R1). Store checks use local fixtures; the
+  `store-test` workflow checks a real Google delivery (`docs/TESTING.md`).
   In unpacked mode the entry must be an unpacked install whose `path`, canonicalised, equals
   the installed extension folder. A same-ID extension at another path is refused with a final error.
   Every check reads each Preferences file again; a parse is reused only for bytes whose SHA-256
