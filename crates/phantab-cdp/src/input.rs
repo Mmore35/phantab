@@ -157,6 +157,17 @@ pub fn combo_keys(combo: &str) -> Result<Vec<String>, CdpError> {
     Ok(keys)
 }
 
+/// The final key's browser-visible value, using the same layout and modifiers as dispatch.
+/// Invalid combinations have no value and are rejected by the press itself.
+#[must_use]
+pub fn combo_key_value(combo: &str) -> Option<String> {
+    let keys = combo_keys(combo).ok()?;
+    let (last, held) = keys.split_last()?;
+    let modifiers = held.iter().fold(0, |bits, name| bits | modifier_bit(name));
+    let keyboard = Keyboard { modifiers, ..Keyboard::default() };
+    Some(keyboard.describe(last).ok()?.key)
+}
+
 /// Whether `keys` ([`combo_keys`]) select all: Control+A or Meta+A. Chrome runs no editing shortcut
 /// for keys sent over the protocol on macOS, so the press asks for the command itself there and
 /// everywhere, alike.
@@ -441,6 +452,18 @@ mod tests {
         assert_eq!(p["type"], "rawKeyDown");
         assert_eq!(p["text"], "");
         assert_eq!(p["modifiers"], 2);
+    }
+
+    #[test]
+    fn combo_key_value_matches_the_last_key_down() {
+        for combo in ["Enter", "Control+\r", "Shift+\n", "NumpadEnter", "Space", "Shift+KeyA", "Control++"] {
+            let mut keyboard = Keyboard::default();
+            let mut event = Value::Null;
+            for name in combo_keys(combo).unwrap() {
+                event = keyboard.down(&name).unwrap();
+            }
+            assert_eq!(combo_key_value(combo).as_deref(), event["key"].as_str(), "{combo:?}");
+        }
     }
 
     #[test]
