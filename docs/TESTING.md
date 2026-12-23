@@ -10,7 +10,9 @@ Lane names: `docs/ARCHITECTURE.md` § Test lanes. Security requirements (`SR-n`)
 
 `node --test scripts/release-policy.test.mjs` runs offline as part of `scripts/check.sh`. A disposable
 Git history and fake host exercise the version PR through publication, including holds, stale
-approvals and a lost response. No GitHub credentials are needed. For a read-only check against the
+approvals and a lost response. The fake clock covers the push timer without sleeping, including
+a newer main during the delay. Event fixtures cover spoofed approvals, forked builds and
+wrong workflow, branch or actor. No GitHub credentials are needed. For a read-only check against the
 real repository use `node scripts/reconcile-release.mjs` from a full clone with tags and authenticated
 GitHub CLI. See [activation and recovery](AUTOMATIC-RELEASES.md) before enabling any writes.
 

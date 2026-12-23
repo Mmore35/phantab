@@ -33,9 +33,19 @@ start a release. The installation guides ship in the bundles and count as produc
 
 ## Timing and evidence
 
-The controller runs on main pushes and checks every ten minutes while enabled. It starts a batch
-after 30 minutes of quiet or two hours from the first unreleased product change, whichever comes
-first. Runner delays, reviews and CI can add time. To skip just the batching interval, the owner
+On each main push a read-only job waits until 30 minutes of quiet or two hours from the
+first unreleased product change, whichever comes first. This can occupy a Linux runner for
+up to 30 minutes per push. It holds no publisher credential or writer lock. When main moves,
+the newer push owns the timer. An open version skips the wait. Changes after a version
+merge get their own deadline. A successful publication checks once for an already-due
+next batch, without applying any earlier expedite request.
+
+The owner's new approval command and successful completion of the publisher's version PR,
+main tests and tag build also start checks of current state. Notifications grant no authority.
+Only the protected default branch runs. The controller still fetches approval records and
+verifies each run and every asset. GitHub recorded no scheduled events for over four hours
+after rollout, even though pushes and manual runs worked. Keep the ten-minute schedule as
+a backup. Runner delays, reviews and CI can add time. To skip just the batching interval, the owner
 can dispatch **Automatic releases** on main with both **apply** and **expedite** selected.
 A dispatch with **apply** cleared is read-only.
 
@@ -83,6 +93,8 @@ response before any separate deployment.
    PR cannot use it. Store the App key there as `RELEASE_PRIVATE_KEY`. Configure `RELEASE_CLIENT_ID`,
    `RELEASE_BOT` (the App's login including `[bot]`) and, optionally, `RELEASE_FIXER_ID` (numeric
    account ID of the designated fix-only merger). Review who can merge or edit these settings.
+   When replacing the publisher App, update its numeric bot user ID in the workflow, policy
+   and regression fixtures. The bot user ID differs from the App and installation IDs.
 4. Dispatch a dry run against main. Confirm the expected decision and no writes. Only after the
    review, tests and dry run pass, set repository variable `RELEASE_ENABLED` to `true`. Verify the
    next eligible release through the public GitHub release page, including digest and version.
@@ -92,6 +104,9 @@ response before any separate deployment.
 
 - Disable the workflow to pause between writes. Also cancel a running job and turn off
   `RELEASE_ENABLED` before manual intervention. A write already accepted by GitHub may finish.
+- If a notification is missing, check the Actions history. Dispatch on main with **apply**
+  and leave **expedite** off to resume the normal checks. A paused workflow must stay paused
+  until an administrator resolves the reason for the pause.
 - A missing response is reconciled on the next run. Reads retry transient failures at most
   twice. After three failed controller runs on one head, inspect the failed step and dispatch
   manually to resume. Do not repeatedly retry a failed test. Apply the normal CI rerun policy
