@@ -1328,18 +1328,18 @@ async fn a_reset_asks_nothing_and_cancels_nothing_the_owner_started() {
     lane.ext.eval(tab, guard).await;
     tap("document.getElementById('email')").await;
     assert_eq!(lane.ext.eval(tab, "navigator.userActivation.hasBeenActive").await, json!(true));
+    lane.fixtures.clear_requests();
     lane.ext
         .eval(tab, r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#)
         .await;
     assert!(
         lane.until(Duration::from_secs(8), async || {
-            let f = frame();
-            f["result"]["checking"] == true
-                && f["result"].get("resetting").is_none()
+            reset_frame_live(&lane.fixtures, frame)
                 && lane.ext.eval(tab, "!!document.querySelector('iframe')").await == json!(true)
         })
         .await,
-        "live again with no one at the computer"
+        "live again with no one at the computer, requests since rejection: {:?}",
+        lane.fixtures.requests().into_iter().map(|r| r.path).collect::<Vec<_>>()
     );
     let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
     assert_eq!(snap["verification"]["resets"], 1, "{snap}");

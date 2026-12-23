@@ -12,6 +12,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `phantab chrome restart-quiet` no longer leaves Chrome closed when Chrome takes long to close, as one
   with many tabs can: it waits the full 45 seconds even when Windows stops waiting earlier, and a Chrome
   that closes within 2 minutes after that is opened again too.
+- Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
+  which could stall it on macOS.
 
 ## 0.6.20 (2026-12-22)
 
