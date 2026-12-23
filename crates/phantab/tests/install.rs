@@ -5,6 +5,8 @@
 // Test helpers fail by panicking, like the tests themselves (clippy.toml allows it only inside #[test]).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -676,6 +678,23 @@ fn store_registration_is_exclusive_persistent_and_reversible() {
     verify(store);
     world.run(&world.argv(&["--bridge-source", "unpacked"])).unwrap();
     verify(phantab::install::EXTENSION_ID);
+}
+
+/// The old service is stopped before the quiet-debugging step, the last one and one that can fail:
+/// nothing would stop it after that.
+#[test]
+fn a_switched_bridge_stops_the_service_before_the_quiet_step() {
+    let mut world = Fixture::new("switch-order");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let mut service = rt.serve();
+    let out = world.run(&world.argv(&["--bridge-source", "unpacked"])).unwrap();
+    let stopped = out.find("the browser service was stopped").expect(&out);
+    let quiet = out.find("Chrome's debugging bar shows").expect(&out);
+    assert!(stopped < quiet, "{out}");
+    assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "the service exits");
 }
 
 /// The command the docs and the engine give a Store user who wants more profiles names no client.

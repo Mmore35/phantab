@@ -22,11 +22,19 @@ Run from the repository root with Node 22 or later. These commands only build lo
 The unlisted listing has ID `pfkhlgghhmahofkhjapdddkjjbfadlak`. Run
 `node onboarding/store.mjs --verify-id pfkhlgghhmahofkhjapdddkjjbfadlak onboarding/store-public.txt`
 to verify its dashboard public key. The production unpacked ID stays separate. The preview pins the
-0.6.11 draft manifest and file digests in `onboarding/store-package.json`. Review and update that
-record for each different package. New installations use this bridge, so before a new version goes to
-the Store, first release a phantab that accepts both packages: Chrome updates Store extensions by itself,
-and a phantab that knows only the old package refuses the new one. A Google-delivered installation must
-pass the following checks.
+0.6.11 draft manifest and file digests in `onboarding/store-package.json`. That is the oldest version
+phantab accepts. Chrome updates Store extensions by itself, on its own day, so phantab also accepts a newer
+version that Google signed. Before uploading one:
+
+- Its manifest must be the one in `store-package.json` but for `version`. For any other change, such as a
+  permission, first release a phantab that accepts both manifests: every phantab before it refuses the upload.
+- Its version is three numbers, such as `0.6.22`. Phantab refuses any other form.
+- It must work with every phantab since the one that accepts newer versions, which people update later than
+  Chrome does. Keep the bridge protocol (`PROTOCOL` in `extension/src/background.ts`) and add to messages,
+  never change them.
+- Keep the pin where it is. Raising it refuses everyone whose Chrome has not updated the extension yet.
+
+A Google-delivered installation must pass the following checks.
 
 1. On a separate test machine or OS account, install a build with this change. Use the normal
    `phantab install` command with the intended client and profile arguments. A first install uses

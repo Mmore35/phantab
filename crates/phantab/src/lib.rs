@@ -25,6 +25,7 @@ pub mod service;
 pub mod sign_in_guard;
 pub mod signin;
 mod store;
+mod store_signature;
 pub mod update;
 pub mod util;
 pub mod vaults;

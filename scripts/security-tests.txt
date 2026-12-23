@@ -57,6 +57,8 @@ all bridge a_peer_that_never_says_hello_is_dropped_at_5_s
 all bridge each_allowed_profile_has_its_own_link_and_only_that_link_answers_its_ops
 all bridge protocol_mismatch_and_a_second_live_profile_are_refused_and_a_restarted_worker_replaces_its_link
 all lib engine::tests::a_changed_extension_file_refuses_the_browser_at_once
+all lib store_signature::tests::only_googles_own_signature_over_this_id_and_version_counts
+all lib store::tests::a_newer_version_needs_googles_signature_and_the_reviewed_manifest
 
 # The extension itself: what it may be asked, and by whom (SR-18, SR-20, SR-34).
 all ext:manifest the manifest keeps the bridge permissions and is generic

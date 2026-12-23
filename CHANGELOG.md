@@ -5,7 +5,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Changed
+- A newer version of the Chrome Web Store extension works with this phantab: Chrome installs it by itself, and
+  phantab checks Google's signature on it. A version that asks for more permissions still needs a phantab update.
+
 ### Fixed
+- Running an install again after a switch between the two extensions that failed halfway stops the old browser
+  service, so the new extension connects.
+- `phantab update` no longer registers phantab again in a client it was uninstalled from.
 - Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
   which could stall it on macOS.
 
