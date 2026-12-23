@@ -2382,7 +2382,10 @@ These remain after every requirement holds. The README must say them in plain wo
   them (SR-54, T101). Only admins may move or delete them. The [automatic release procedure](AUTOMATIC-RELEASES.md)
   restricts the key to the main environment, requires owner review for workflow and script changes,
   verifies the version PR tree and both CI jobs, then checks the tagged run, exact signer and
-  source digest, asset hashes and draft before publication. A compromised maintainer or app key
+  source digest, asset hashes and draft before publication. Completion events and approval comments
+  pass through a read-only job first. It checks the source and returns only a fixed signal to the
+  publisher. Neither job checks out the triggering PR or executes its code or artifacts. Both use
+  the protected main revision and independently validate the event. A compromised maintainer or app key
   remains a release authority. GitHub does not atomically bind asset verification to publication.
   Keep writers few, pause on conflicts and revoke a compromised key immediately. See
   `scripts/release-policy.test.mjs` for negative cases. Forks need their own controls.

@@ -4,10 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { authorize, classify, due, gate, downloads, assets, routineNotes, strictMain, diagnosticOnly, profiles, page, mouseOnly, inputState, transactionsOnly } from './release-policy.mjs';
+import { batchDelay, trustedWake, authorize, classify, due, gate, downloads, assets, routineNotes, strictMain, diagnosticOnly, profiles, page, mouseOnly, inputState, transactionsOnly } from './release-policy.mjs';
 import { next, prepare, paths } from './prepare-release.mjs';
 import { Github, git } from './release-github.mjs';
-import { reconcile } from './reconcile-release.mjs';
+import { reconcile, waitForBatch } from './reconcile-release.mjs';
 
 const repo = 'Mmore35/phantab';
 const bot = 'test-release[bot]';
@@ -51,6 +51,12 @@ test('ignore only known support files, bound batching and expedite only actual c
     assert.equal(classify([p, inputState], { transactions: true }), 'owner');
   }
   const minutes = (...times) => times.map(m => ({ at: m * 60000 }));
+  assert.equal(batchDelay([], 0), 0);
+  assert.equal(batchDelay(minutes(0), 0), 1800000);
+  assert.equal(batchDelay(minutes(0, 15), 16 * 60000), 29 * 60000);
+  assert.equal(batchDelay(minutes(0, 110), 111 * 60000), 9 * 60000);
+  assert.equal(batchDelay(minutes(0, 110), 121 * 60000), 0);
+  assert.throws(() => batchDelay(minutes(1), 0), /Invalid merge time/);
   assert(!due([], 0, true));
   assert(!due(minutes(0, 15), 44 * 60000));
   assert(due(minutes(0, 15), 45 * 60000));
@@ -267,6 +273,23 @@ test('reconcile from stable through tag, attested draft and a lost publication r
     },
   };
   const go = (dry = false) => reconcile(api, { tip, bot, fixer, dry, now: Date.parse('2026-12-23') });
+  const clock = () => Date.parse(stamp) + 300000;
+  const waits = [];
+  const timer = async ms => { waits.push(ms); };
+  assert(await waitForBatch(api, main, clock, timer));
+  assert.deepEqual(waits, [1500000]);
+  assert(!await waitForBatch(api, main, clock, async () => { moved = true; }));
+  moved = false;
+  ref = head;
+  assert(await waitForBatch(api, main, clock, timer));
+  ref = undefined;
+  tip = merge;
+  assert(await waitForBatch(api, merge, clock, timer));
+  assert.deepEqual(waits, [1500000]);
+  tip = later;
+  assert(await waitForBatch(api, later, clock, timer));
+  assert.deepEqual(waits, [1500000, 1500000]);
+  assert.deepEqual(changes, []);
   tip = injected;
   await assert.rejects(go(), /Merge differs from reviewed content/);
   tip = main;
@@ -317,9 +340,51 @@ test('reconcile from stable through tag, attested draft and a lost publication r
   assert.equal(git('rev-parse', 'v0.6.21').trim(), merge);
 });
 
-test('publisher workflow cannot run from PR events or restore a job cache', () => {
+test('accept only owner approval notifications and publisher builds from this repository', () => {
+  const wake = (event, payload) => trustedWake(event, payload, repo, owner);
+  const comment = { user: { id: owner }, body: '/release-approve ' + 'a'.repeat(40) };
+  const request = { action: 'created', issue: { pull_request: { url: 'ignored' } }, comment };
+  assert(wake('issue_comment', request));
+  for (const change of [{ action: 'edited' }, { issue: {} }, { comment: { ...comment, user: { id: fixer } } },
+    { comment: { ...comment, performed_via_github_app: {} } }, { comment: { ...comment, body: 'unrelated' } }]) {
+    assert(!wake('issue_comment', { ...request, ...change }));
+  }
+  const ci = '.github/workflows/ci.yml';
+  const build = '.github/workflows/release.yml';
+  const run = { conclusion: 'success', actor: { id: 372438868 }, head_repository: { full_name: repo },
+    event: 'pull_request', path: ci, head_branch: branch };
+  const complete = change => wake('workflow_run', { action: 'completed', workflow_run: { ...run, ...change } });
+  assert(complete({}));
+  assert(complete({ path: build }));
+  assert(complete({ event: 'push', head_branch: 'main' }));
+  assert(complete({ event: 'push', head_branch: release, path: build }));
+  for (const change of [{ actor: { id: owner } }, { head_repository: { full_name: 'fork/phantab' } },
+    { head_repository: null }, { conclusion: 'failure' }, { event: 'workflow_dispatch' }, { head_branch: 'main' },
+    { head_branch: branch + '/extra' }, { path: '.github/workflows/other.yml' },
+    { event: 'push', head_branch: release }, { event: 'push', head_branch: 'main', path: build }]) {
+    assert(!complete(change));
+  }
+  assert(!wake('workflow_run', { action: 'requested', workflow_run: run }));
+  for (const event of ['pull_request', 'pull_request_target', 'unknown']) assert(!wake(event, {}));
+  for (const event of ['push', 'schedule', 'workflow_dispatch']) assert(wake(event, {}));
+});
+
+test('publisher takes only a wake signal and checks out the default branch revision', () => {
   const workflow = readFileSync(new URL('../.github/workflows/prepare-release.yml', import.meta.url), 'utf8');
-  assert.doesNotMatch(workflow, /^  (pull_request|pull_request_target|workflow_run):|uses: .*\/cache@/m);
+  assert.doesNotMatch(workflow, /^  (pull_request|pull_request_target):|uses: .*\/(?:cache|download-artifact)@/m);
+  const [wake, writer] = workflow.split('\n  reconcile:');
+  assert.match(wake, /workflow_run:\n    workflows: \[ci, release\]\n    types: \[completed\]/);
+  assert.match(wake, /permissions:\n      contents: read\n    outputs:/);
+  assert.match(wake, /node scripts\/reconcile-release.mjs --wake/);
+  assert.doesNotMatch(wake, /environment:|secrets\.|concurrency:|--apply/);
+  assert.match(writer, /needs\.wake\.outputs\.ready == 'true'/);
+  assert.match(writer, /group: phantab-stable/);
+  assert.match(writer, /if: steps\.transition\.outputs\.published == 'true'[\s\S]*EXPEDITE: 'false'/);
+  assert.doesNotMatch(writer, /github\.event\./);
+  for (const job of [wake, writer]) {
+    assert.match(job, /ref: \$\{\{ github\.sha \}\}/);
+    assert.doesNotMatch(job, /\$\{\{\s*github\.event\./);
+  }
   assert.match(workflow, /github.ref == 'refs\/heads\/main'/);
   assert.match(workflow, /environment: phantab-publisher/);
   assert.match(workflow, /persist-credentials: false/);
