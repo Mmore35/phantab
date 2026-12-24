@@ -66,6 +66,8 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
     sendResults: new Map(),
     // Debugger sessions by tabId, each with the rejects of its commands still waiting for a reply.
     attached: new Map(),
+    // The screencast each tab runs, by its start's parameters.
+    screencasts: new Map(),
     // How long a command takes to reply, by method (Infinity: never). A detach fails it first, like Chrome.
     sendLag: {},
     // How long after closeTarget replies its tab closes (Infinity: never).
@@ -94,6 +96,7 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
     const pending = state.attached.get(tabId);
     state.attached.delete(tabId);
     state.pageEnabled.delete(tabId);
+    state.screencasts.delete(tabId);
     for (const fail of pending ?? []) fail(Error('Detached while handling command.'));
   };
   // Like Chrome: a closing tab's debugger detaches (target_closed), then the tab and, with its last tab,
@@ -151,6 +154,12 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
             if (lag !== Infinity) setTimeout(() => { pending.delete(reject); resolve(); }, lag);
           });
         }
+        // Like Chrome since 153: a start over a running one is refused, a stop with none running is not.
+        if (method === 'Page.startScreencast') {
+          if (state.screencasts.has(target.tabId)) throw Error('{"code":-32000,"message":"Screencast is already active"}');
+          state.screencasts.set(target.tabId, params);
+        }
+        if (method === 'Page.stopScreencast') state.screencasts.delete(target.tabId);
         if (method === 'Page.enable') state.pageEnabled.add(target.tabId);
         if (method === 'Page.handleJavaScriptDialog' && state.dialogs.delete(target.tabId) && params?.accept) closeTab(target.tabId);
         if (method !== 'Target.closeTarget') return state.sendResults.get(method);

@@ -167,7 +167,9 @@ nvm's or Homebrew's newer node first for the run.
   five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's. Others
   seen failing in a Windows full run at 100% CPU and passing alone at the same head: `verification`'s
   `done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back`, `signin_chrome`'s one case,
-  and three `engine_chrome` cases timing out on `Page.navigate`.
+  three `engine_chrome` cases timing out on `Page.navigate`, and
+  `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end` (`engine_chrome`), whose
+  click on a missing element took 5 s where it allows 4.
 - `cargo test -p phantab-window --lib` ended now and then with exit code 0xc0000409 and tests
   unfinished (`win32`, `quiet_win32`, `secure_dir`), with no test named as failed, only with tests in
   parallel: one test's COM apartment starting as another's, the process's last, ended made the shell
@@ -243,9 +245,12 @@ nvm's or Homebrew's newer node first for the run.
   Three in a row, or any other failed launch, is a real failure.
 - `verification`'s `the_phone_view_streams_live_frames` failed once on that runner (2026-12-17, PR 142's run
   50008369318, attempt 2) with 17 pictures in the one second it then sampled, the rest of the run at its
-  usual pace; the cause is not known. Windows gives 32 to 34, and 23 once held to one core. It now takes the
-  middle of five seconds, and a failure lists each second's pictures beside the page's own paints: few
-  paints is a slow runner, many with few pictures is the stream. Either is a real failure. On a Mac
+  usual pace. Windows gives 32 to 34, and 23 once held to one core. It failed again with a middle second of
+  19 (2026-12-23, main's run 51489789332), and measured there the page itself painted only 16 to 38 times a
+  second, mostly 24 to 30, so 20 pictures was near all it could give. Three of five seconds must now keep up
+  with the page's own paints (`keeps_up`), and a failure lists both for each second. Of the streams measured
+  there, 19 did so in at least four seconds, and 10 slowed on purpose to 60 or 100 ms a picture in at most
+  one, so a failure is still a real one. On a Mac
   with real Chrome (2026-12-19) it failed the other way, 36 to 38 pictures a second against 35 at a
   steady 60 paints, on main as on PR 145. The pacer subtracted a lag it measured only when a picture
   came after its ack. The test's still start pushed that lag up, and it was never measured again once
@@ -720,7 +725,8 @@ Test files, by the short names used above:
   light and a dark page, below the window, drawn late, as a link, and two of them; a `MemorySource`, never
   a vault. It reads the QR code with the real `phantab read-qr` child, then signs in with the code.
 - The Working now tests (SR-104) check two different Chrome pages by pixel colour,
-  collapse, expansion, pointer and takeover. To compare the same local fixtures with
+  collapse, expansion, pointer and takeover, and that a preview whose picture never came asks
+  for it again (`dashboard_preview_asks_again_for_a_picture_that_never_came`). To compare the same local fixtures with
   previews off and on, set PHANTAB_TEST_CHROME to Chrome's path and PHANTAB_WATCH_TRIAL
   to 1 and run `cargo test --locked -p phantab --test verification dashboard_watch_trial -- --nocapture`.
   The three pairs report 100 alternating key actions per sample and framed bytes during
@@ -757,7 +763,8 @@ Test files, by the short names used above:
   every case the only input the page gets is the owner's own (relayed) input; Phantab sends none.
 - Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
   The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
-  then at least 20 pictures a second (about 30, paced; the middle of five seconds) while the page moves.
+  then at least 20 pictures a second (about 30, paced), or two thirds of the paints of a page that paints fewer
+  than 30 times (never under 12), in three of five seconds while the page moves.
   The owner's press shows within 500 ms (about 20 ms measured), a fifth view of one page gets 429, a closed
   view frees its place, and the stream and the cast end with the check, also the window's size in each
   picture's header.
