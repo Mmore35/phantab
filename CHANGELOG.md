@@ -37,6 +37,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   do not answer (seen on Shopify's login), instead of `not-ready` on every call. [171]
 - The error of a hidden page that another extension's frame keeps detached names `browser_show`, which gives the
   owner the same tab with a half-done sign-in still in it, instead of only a retry or closing the page. [175]
+- A hidden page its owner gave back, or one another extension's menu cut off, is attached again also when clearing
+  other extensions' frames gets no answer on a busy computer: phantab gave up there without trying to attach.
 - Tests: on a busy machine, the test of one agent's snapshots during another's slow navigation and the test of
   how often a wait checks the page no longer fail.
 - Tests: on a busy machine, the test that a snapshot reads the page and its website frames at once no longer fails.
