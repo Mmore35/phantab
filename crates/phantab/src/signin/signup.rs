@@ -514,7 +514,7 @@ async fn sign_up_from(
     r.set_sign_in(Some(Phase::Running));
     let _running = Running(Arc::clone(&r));
     let outcome = match r.recover().await {
-        Ok(()) => unread(r.as_ref(), Box::pin(run(host, &r, &asks, given, start)).await),
+        Ok(()) => unread(r.as_ref(), Box::pin(run(host, &r, &asks, given, start)).await).await,
         Err(_) => unattached(r.as_ref()),
     };
     Ok(label_sign_up(&outcome))

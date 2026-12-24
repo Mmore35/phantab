@@ -1291,20 +1291,39 @@ pub(super) fn unattached(r: &dyn SignInRecord) -> Outcome {
 
 /// `out`, or [`unattached`]'s answer where the page is still detached and `out` only says it could not be
 /// read: `not-ready`, `failed` / `page-moved` and `failed` / `error`. Chrome cut phantab off during the call
-/// and a re-attach failed, so waiting for the page, as those ask, does not help.
-pub(super) fn unread(r: &dyn SignInRecord, out: Outcome) -> Outcome {
+/// and has not attached again since, so waiting for the page, as those ask, does not help.
+pub(super) async fn unread(r: &dyn SignInRecord, out: Outcome) -> Outcome {
     let blind = match out.status {
         "not-ready" => true,
         "failed" => matches!(out.reason, Some("page-moved" | "error")),
         _ => false,
     };
-    if blind && r.detached() { unattached(r) } else { out }
+    if blind && detach_seen(r).await { unattached(r) } else { out }
+}
+
+/// Whether the page is detached, given 500 ms to show it: Chrome fails a command at once, and the extension
+/// reports the detach behind it 200 ms later (`background.ts`, `onDetach`).
+async fn detach_seen(r: &dyn SignInRecord) -> bool {
+    let end = Instant::now() + ms(500);
+    while !r.detached() && r.is_current() && Instant::now() < end {
+        sleep(ms(25)).await;
+    }
+    r.detached()
 }
 
 /// Whether a saved passkey went unused for what the page did, not the vault or the owner's settings: on a
 /// detached page, each of these is what a page that cannot be read looks like.
 fn page_gave_out(why: &str) -> bool {
     matches!(why, "no-watch" | "asked-late" | "no-control" | "page-moved" | "reopen-failed")
+}
+
+/// A passkey wall no saved passkey went into: `wall`, saying why. Where the page was detached meanwhile and a
+/// re-attach fails, [`unattached`]'s answer: there is no page to hand the owner or to go round the wall on.
+async fn passkey_unused(r: &dyn SignInRecord, wall: Outcome, why: &'static str) -> Outcome {
+    if page_gave_out(why) && detach_seen(r).await && r.recover().await.is_err() {
+        return unattached(r).keeping_echo(wall);
+    }
+    wall.why(why)
 }
 
 /// Clears `r.signIn` when the call ends while it is still `running`, however it ends.
@@ -1371,16 +1390,14 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     // as the owner's password manager would answer it. `Err(why)` leaves the wall the owner's, saying why.
     let outcome = if is_passkey_wall(&outcome) {
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start)).await {
-            Ok(Ok(o)) => o,
-            // No wall to hand the owner while phantab is not connected to the page.
-            Ok(Err(why)) if page_gave_out(why) && r.detached() => unattached(r.as_ref()),
-            Ok(Err(why)) => outcome.why(why),
+            Ok(Ok(o)) => o.keeping_echo(outcome),
+            Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await,
             Err(Thrown) => Outcome::FAILED,
         }
     } else {
         outcome
     };
-    let outcome = unread(r.as_ref(), outcome);
+    let outcome = unread(r.as_ref(), outcome).await;
     let mut out = label(&outcome);
     // The caller chose one method. No owner popup, password suggestion or automatic hand-off.
     if args["passkeyOnly"] == true {

@@ -277,7 +277,7 @@ async fn save_from(
     let outcome = match r.recover().await {
         Ok(()) => {
             let out = Box::pin(run(host, &r, &asks, given, start)).await.unwrap_or_else(|why| why);
-            unread(r.as_ref(), out)
+            unread(r.as_ref(), out).await
         }
         Err(_) => unattached(r.as_ref()),
     };

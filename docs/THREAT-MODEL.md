@@ -1393,12 +1393,12 @@ its anchored words and a test where it must not fire.
   value echoed, the sign-in goes on to its outcome with `echoed: true` and a fixed note, and from then
   on, in every `guardrails` mode and for the service's life, phantab redacts every form of the value
   (`[redacted]`) from every answer and error the agent gets (snapshots, text, URLs, tab titles, act,
-  wait and status results), holding only keyed digests of them, never a value (SR-38). A screenshot of that tab is refused until the tab closes, a fresh
-  attach to it included. With no key to redact by, the page is held as unconfirmed instead. A
-  snapshot's text is redacted before it is cut to a part (SR-34), wherever a read-on starts. Not
-  covered: the owner's live view, a value cut by another length limit (a control's name at 160
-  characters, the `tabs` limits) or split across DOM nodes, screenshots of another tab the site
-  opens, and a service restart.
+  wait and status results), holding only keyed digests of them, never a value (SR-38). A screenshot
+  of that tab is refused until the tab closes, a fresh attach to it included. With no key to redact
+  by, the page is held as unconfirmed instead. A snapshot's text is redacted before it is cut to a
+  part (SR-34), wherever a read-on starts. Not covered: the owner's live view, a value cut by another
+  length limit (a control's name at 160 characters, the `tabs` limits) or split across DOM nodes,
+  screenshots of another tab the site opens, and a service restart.
   *L1: `engine::read` (a part that starts or ends at each unit of a value); L3: scripted sign-in
   pages, and `signin_echo` (each echo fixture through `phantab serve`, and read-ons that cut the value
   on a long page); L4.*
