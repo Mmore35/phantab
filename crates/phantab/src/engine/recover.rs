@@ -14,7 +14,7 @@ use super::read::Abort;
 use super::record::{Detached, Fields, Rec};
 use super::relay::{Linked, fire};
 use super::{Engine, PAGE_TEXT_LIMIT, RELOAD, cut};
-use crate::bridge::ForeignPage;
+use crate::bridge::{BridgeError, ForeignPage};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::util::{js_string, truthy, uuid_v4};
 
@@ -410,8 +410,11 @@ impl Engine {
         let mut p: Option<Linked> = None;
         let mut error: Option<String> = None;
         let mut scan: Option<String> = None;
+        // The sweep got no answer: Chrome answers it only once every frame has run it, so on a busy PC one
+        // slow frame holds it up. The attach is tried all the same, once, as Chrome may well allow it.
+        let mut unswept = String::new();
         for i in 0..(if hidden { 3 } else { 1 }) {
-            if p.is_some() {
+            if p.is_some() || !unswept.is_empty() {
                 break;
             }
             if i > 0 {
@@ -430,6 +433,7 @@ impl Engine {
                             // The extension's words for a failure inside the page (SR-32).
                             .map(|e| cut(&js_string(Some(e)), PAGE_TEXT_LIMIT));
                     }
+                    Err(e @ BridgeError::Timeout { .. }) => unswept = format!("{sweep} failed: {e} Then "),
                     Err(e) => {
                         let e = e.to_string();
                         return Err(stuck(&if e.contains("Unknown bridge operation") {
@@ -463,7 +467,7 @@ impl Engine {
             return Err(format!("{message} The page has since ended."));
         }
         let Some(linked) = p else {
-            return Err(stuck(&unattached(&why, hidden, error.as_deref(), scan)));
+            return Err(stuck(&(unswept + &unattached(&why, hidden, error.as_deref(), scan))));
         };
         let generation = {
             let mut s = r.lock();
