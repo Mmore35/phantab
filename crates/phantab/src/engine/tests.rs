@@ -35,6 +35,9 @@ const FIXTURE: &str = "https://fixture.invalid/";
 /// A test's own answer to an op: `Some(Ok)` or `Some(Err)` replies, `None` falls through to the default.
 type Handler = Box<dyn Fn(&str, &Value) -> Option<Result<Value, String>> + Send + Sync>;
 
+/// A [`Handler`]'s error for an op the extension takes and never answers.
+const NO_ANSWER: &str = "no answer";
+
 /// The extension's end of the bridge link. It answers every op (see [`default_answer`]) and records it.
 struct Ext {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
@@ -126,6 +129,7 @@ impl Ext {
                         let answer = custom.unwrap_or_else(|| default_answer(&op, &args, &out));
                         let reply = match answer {
                             Ok(result) => json!({ "id": m["id"], "result": result }),
+                            Err(error) if error == NO_ANSWER => continue,
                             Err(error) => json!({ "id": m["id"], "error": error }),
                         };
                         let _ = out.send(reply);
@@ -2208,6 +2212,45 @@ async fn os_hook_arms_the_hide_before_the_window_exists_and_shows_after_marking_
     // Workspace pages lease their site like any other.
     e.close("a", &id).await.unwrap();
     assert!(ext.closed(11).await);
+}
+
+/// Report 2026-12-24: on a busy PC the extension did not answer `clearForeignFrames` in time, and a page its
+/// owner gave back stayed detached, though nothing kept it from being attached. A sweep with no answer is
+/// followed by the attach all the same; only an attach that fails too leaves the page detached, after that
+/// one sweep, and the error gives both reasons and `browser_show`.
+#[tokio::test(start_paused = true)]
+async fn a_page_given_back_is_attached_again_when_its_frame_sweep_gets_no_answer() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": "https://fixture.invalid/x" })).await.unwrap();
+    let id = json!({ "pageId": opened["pageId"], "ownerConfirmed": true });
+    let sweeps = |from: usize| ext.ops()[from..].iter().filter(|op| *op == "clearForeignFrames").count();
+
+    e.show("a", &id).await.unwrap();
+    assert!(e.find(opened["pageId"].as_str().unwrap()).unwrap().lock().handed, "shown with no debugger");
+    ext.set_handler(|op, _| (op == "clearForeignFrames").then(|| Err(NO_ANSWER.to_owned())));
+    let from = ext.ops().len();
+    let back = e.resume("a", &id).await.unwrap();
+    assert!(back["detached"].is_null(), "{back}");
+    assert_eq!(sweeps(from), 1, "{:?}", ext.ops());
+    e.snapshot("a", &id).await.unwrap();
+
+    e.show("a", &id).await.unwrap();
+    ext.set_handler(|op, _| match op {
+        "clearForeignFrames" => Some(Err(NO_ANSWER.to_owned())),
+        "attach" => Some(Err("refused".to_owned())),
+        _ => None,
+    });
+    let from = ext.ops().len();
+    let failed = err(e.resume("a", &id).await);
+    assert!(
+        failed.contains(
+            "still detached: clearing the page for the re-attach failed: The phantab bridge did not answer \
+             clearForeignFrames in 15 s. Then re-attaching failed (refused). Retry, or call browser_show"
+        ),
+        "{failed}"
+    );
+    assert_eq!(sweeps(from), 1, "{:?}", ext.ops());
 }
 
 /// Whether a `Hide` of `handle` comes right after a `KeepHidden` of it, anywhere in `calls` from
