@@ -1061,6 +1061,29 @@ async fn a_shown_check_whose_frames_do_not_answer_is_a_wall() {
     .await;
 }
 
+/// A form that is no sign-in says so beside a shown check that does not answer, as it does beside one that
+/// does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_form_that_is_no_sign_in_says_so_beside_a_silent_check() {
+    let cases = [
+        ("card-fields", "cards", json!(true)),
+        ("new-password", "newPassword", json!(true)),
+        ("pay-button", "refuse", json!("pay-button")),
+    ];
+    // At once: each waits out two reads of a frame that never answers.
+    futures_util::future::join_all(cases.map(|(reason, field, value)| async move {
+        let docs = vec![doc("F", 1, LOGIN, sign_in_form()), silent("C", 2, HCAPTCHA_BOX)];
+        let mut form = report(&["username", "password"]);
+        form[field] = value;
+        let lane = Lane::new(Script::new(docs, form)).await;
+        let said = lane.sign().await;
+        assert_eq!((&said["status"], &said["reason"]), (&json!("not-a-sign-in"), &json!(reason)));
+        assert_eq!(lane.requests(), 0, "{reason}");
+        assert!(lane.typed_nothing(), "{reason}");
+    }))
+    .await;
+}
+
 /// The control: a silent frame that is no check may hold the form, so the call answers `not-ready`, with
 /// a shown check beside it or without; and so it does for a silent check that shows nothing, which is no
 /// wall.
