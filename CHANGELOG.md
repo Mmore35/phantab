@@ -5,6 +5,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Fixed
+- Tests: the Windows test of a window kept hidden when the wait behind it fails no longer times out at random
+  when another test shows a window at the same moment [99].
+
+## 0.6.22 (2026-12-23)
+
 ### Changed
 - A newer version of the Chrome Web Store extension works with this phantab: Chrome installs it by itself, and
   phantab checks Google's signature on it. A version that asks for more permissions still needs a phantab update.
@@ -15,8 +21,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - `phantab update` no longer registers phantab again in a client it was uninstalled from.
 - Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
   which could stall it on macOS.
-- Tests: the Windows test of a window kept hidden when the wait behind it fails no longer times out at random
-  when another test shows a window at the same moment [99].
 
 ## 0.6.21 (2026-12-23)
 
