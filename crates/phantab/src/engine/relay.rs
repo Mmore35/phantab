@@ -209,8 +209,9 @@ fn attach_failed(e: CdpError) -> EngineError {
         return EngineError(format!(
             "{e} Chrome had not answered the tab after {} s. Chrome runs a tab in a hidden window at low \
              priority, so a machine with every core busy can hold it up that long; try again when the \
-             machine is less busy.",
-            ATTACH_TIMEOUT.as_secs()
+             machine is less busy. {}",
+            ATTACH_TIMEOUT.as_secs(),
+            super::STARVED_REMEDY
         ));
     }
     e.into()
@@ -229,6 +230,7 @@ mod tests {
             e.0
         );
         assert!(e.0.contains("try again when the machine is less busy"));
+        assert!(e.0.ends_with(super::super::STARVED_REMEDY), "{}", e.0);
         let other = attach_failed(CdpError::Other("Protocol error (Page.enable): nope".into()));
         assert_eq!(other.0, "Protocol error (Page.enable): nope");
     }

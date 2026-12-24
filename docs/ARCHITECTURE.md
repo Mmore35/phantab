@@ -168,7 +168,7 @@ next service reloads that bridge itself. The welcome names no version since 0.6.
 | Thing | Value |
 |---|---|
 | Runtime dir | env `PHANTAB_RUNTIME`; else Windows `%LOCALAPPDATA%\phantab`, macOS `~/Library/Application Support/phantab` |
-| Event log | `phantab.log` in the runtime dir: link up (extension version and worker) and down (reason), calls that timed out or ran past the client's 90 s; at 256 KiB it becomes `phantab.log.1` (`event_log.rs`) |
+| Event log | `phantab.log` in the runtime dir: link up (extension version and worker) and down (reason), calls that timed out or ran past the client's 90 s, pages Chrome detached, sign-in calls that answered `failed` with their reason; at 256 KiB it becomes `phantab.log.1` (`event_log.rs`) |
 | Call times | `timing.log` beside it, cut the same way: one line per engine call with its method, milliseconds (its wait in the queue included) and `ok` or `failed`, nothing of the page or the client |
 | Native host name | `dev.phantab.bridge` |
 | Bridge HTTP upgrade | `Upgrade: phantab-bridge` on `/bridge` |

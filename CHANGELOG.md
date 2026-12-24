@@ -6,8 +6,23 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Fixed
+- A sign-in, sign-up or authenticator save on a page Chrome cut phantab off from answers `failed` /
+  `detached` and says what to do, where it answered only `error`. [174]
+- A sign-in that gave up while the password or code was in the page, and could not confirm it was cleared,
+  now holds the page until it is, as one that submitted already did. [174]
+- `phantab.log` keeps each page Chrome cut phantab off from, and each of those calls that answered
+  `failed`, with its reason. [174]
+- When no other extension's frame was seen in such a tab, the error gives the reason the page could not
+  be reached again, where it blamed an extension nobody saw. [174]
+- A hidden page that does not answer, or cannot be opened, on a busy computer: the error now points to
+  `browser_status`, which says when Chrome runs without the switch that keeps hidden pages at normal
+  priority, also while the debugging bar still shows, and that `phantab chrome restart-quiet` puts it on. [174]
 - `browser_sign_in` answers `wall` with the reason `captcha` on a login page with a human check whose own frames
   do not answer (seen on Shopify's login), instead of `not-ready` on every call. [171]
+- The error of a hidden page that another extension's frame keeps detached names `browser_show`, which gives the
+  owner the same tab with a half-done sign-in still in it, instead of only a retry or closing the page. [175]
+- Tests: on a busy machine, the test of one agent's snapshots during another's slow navigation and the test of
+  how often a wait checks the page no longer fail.
 - Tests: the Windows test of a window kept hidden when the wait behind it fails no longer times out at random
   when another test shows a window at the same moment. [99]
 

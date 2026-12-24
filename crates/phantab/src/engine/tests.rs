@@ -212,7 +212,10 @@ fn a_page_s_url_is_reported_cut() {
 fn a_command_that_timed_out_says_why() {
     let said =
         EngineError::from(phantab_cdp::CdpError::Timeout { method: "Page.createIsolatedWorld".into() });
-    assert_eq!(said.0, format!("Page.createIsolatedWorld timed out. {}", super::STARVED));
+    assert_eq!(
+        said.0,
+        format!("Page.createIsolatedWorld timed out. {} {}", super::STARVED, super::STARVED_REMEDY)
+    );
     assert!(said.0.contains("low priority") && said.0.contains("a reload does not"), "{}", said.0);
     assert!(!said.0.contains("  "), "{}", said.0);
     let waited = EngineError::from(phantab_cdp::CdpError::WaitTimeout { ms: 10, last: None });
@@ -1107,6 +1110,81 @@ async fn another_extensions_frame_detaches_but_keeps_the_page_without_tab_open_o
     e.close("a", &json!({ "pageId": failed.id })).await.unwrap();
 }
 
+/// Owner report 2026-12-23: Chrome detached a page the owner could see, a sign-in there answered `failed` /
+/// `error`, and `phantab.log` had no line of it. All three calls name the detach and what to do, the log
+/// keeps the detach and each failed call, and neither repeats what the tab framed (SR-32).
+#[tokio::test]
+async fn a_sign_in_on_a_page_chrome_keeps_detached_says_so_and_the_log_keeps_it() {
+    let f = fixture_profiles_with(Recording::new(), None, None, &[], None, |_, config| {
+        config.sign_in_provider = Some(json!({ "command": ["never-started"] }));
+    });
+    let ext = Ext::connect(f.engine.bridge()).await;
+    let e = &f.engine;
+    e.require_browser(&usual()).await.unwrap();
+    ext.set_handler(|op, _| (op == "attach").then(|| Err("Cannot attach to this target.".to_owned())));
+    let visible = |tab| Fields { mode: "visible".into(), tab_id: Some(tab), ..Fields::default() };
+    let r = rec(e, "a", FIXTURE, visible(5)).await;
+    ext.send(detach_event(5, false));
+    assert!(until_true(Duration::from_secs(2), || r.lock().detached.is_some()).await);
+
+    let page = json!({ "pageId": r.id });
+    let sign_up = json!({ "pageId": r.id, "username": "new-user@example.test" });
+    for (method, args) in [
+        (EngineMethod::SignIn, &page),
+        (EngineMethod::SignInPasskey, &page),
+        (EngineMethod::SignUp, &sign_up),
+        (EngineMethod::SaveAuthenticator, &page),
+    ] {
+        let said = PageService::call(e.as_ref(), method, args.clone(), "a").await.unwrap();
+        assert_eq!(said["status"], "failed", "{method:?}: {said}");
+        assert_eq!(said["reason"], "detached", "{method:?}: {said}");
+        assert!(said["next"].as_str().is_some_and(|n| n.contains("browser_snapshot")), "{method:?}: {said}");
+    }
+    // The snapshot it points at gives the re-attach's own error, and blames no extension nobody saw.
+    let snapshot = err(e.snapshot("a", &page).await);
+    assert!(snapshot.contains("re-attaching failed (Cannot attach to this target."), "{snapshot}");
+    assert!(snapshot.contains("click elsewhere in it, then retry"), "{snapshot}");
+    assert!(!snapshot.contains("The other extension"), "{snapshot}");
+
+    // With a menu seen in the tab, the snapshot names it as before.
+    let menu = rec(e, "a", FIXTURE, visible(6)).await;
+    ext.send(detach_event(6, true));
+    assert!(until_true(Duration::from_secs(2), || menu.lock().detached.is_some()).await);
+    let snapshot = err(e.snapshot("a", &json!({ "pageId": menu.id })).await);
+    assert!(
+        snapshot.contains(&format!("click elsewhere in that tab to close {PM}'s autofill menu")),
+        "{snapshot}"
+    );
+
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    for line in [
+        "page detached by Chrome (target_closed): no other extension's frame was seen in its tab",
+        "page detached by Chrome (target_closed): another extension's autofill menu was in its tab",
+        "call sign_in answered failed: detached",
+        "call sign_in_passkey answered failed: detached",
+        "call sign_up answered failed: detached",
+        "call save_authenticator answered failed: detached",
+    ] {
+        assert!(log.contains(line), "no {line:?} in:\n{log}");
+    }
+    for never in [PM, "fixture.invalid", "new-user", r.id.as_str()] {
+        assert!(!log.contains(never), "{never} in:\n{log}");
+    }
+}
+
+/// A sign-in that answers anything but `failed` is no event for the log.
+#[tokio::test]
+async fn the_log_has_no_line_for_a_sign_in_that_did_not_fail() {
+    let (f, _ext) = connected(Recording::new()).await;
+    let r = rec(&f.engine, "a", FIXTURE, Fields::default()).await;
+    let said = PageService::call(f.engine.as_ref(), EngineMethod::SignIn, json!({ "pageId": r.id }), "a")
+        .await
+        .unwrap();
+    assert_eq!(said["status"], "no-provider");
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    assert!(!log.contains("sign_in"), "{log}");
+}
+
 #[tokio::test]
 async fn calls_check_the_owner_and_a_handed_page_refuses_writes_but_not_reads() {
     let f = fixture_with(Recording::new(), None, Some("full"));
@@ -1425,6 +1503,7 @@ async fn re_attaching_a_hidden_page_stops_at_six_a_minute() {
                     .contains(&format!("{PM}'s autofill menu keeps coming back (6 re-attaches this minute)")),
                 "{message}"
             );
+            assert!(message.ends_with(super::recover::SHOW_IT), "{message}");
         }
     }
     assert!(has(e, &r));
@@ -1468,6 +1547,63 @@ async fn an_action_a_detach_interrupts_is_never_replayed_but_a_read_runs_once_mo
     assert_eq!(e.cdp(&r, None, &detach_mid_call).await.unwrap(), 3);
     assert_eq!(runs.load(Ordering::SeqCst), 3);
     assert!(r.lock().detached.is_none());
+}
+
+/// An email-first sign-in: filling the email makes a password manager put its frame in the hidden tab,
+/// Chrome detaches the agent and refuses it while that frame is there. The errors name the way on that
+/// keeps the sign-in, giving the owner the same tab, and that way works on the detached page. Nothing is
+/// typed again and the tab is never closed.
+#[tokio::test]
+async fn a_hidden_page_an_extensions_frame_keeps_detached_says_show_hands_the_owner_the_same_tab() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": "https://fixture.invalid/x" })).await.unwrap();
+    let id = json!({ "pageId": opened["pageId"], "ownerConfirmed": true });
+    let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    let tab = r.lock().tab_id.unwrap();
+    // The first command of the fill brings the frame up; it stays until the owner is done with it.
+    let in_tab = Arc::new(AtomicBool::new(false));
+    let (frame, out) = (Arc::clone(&in_tab), ext.out.clone());
+    ext.set_handler(move |op, _| match op {
+        "send" if !frame.swap(true, Ordering::SeqCst) => {
+            out.send(detach_event(tab, true)).unwrap();
+            Some(Err("Debugger is not attached to the tab.".to_owned()))
+        }
+        "attach" if frame.load(Ordering::SeqCst) => {
+            Some(Err("Cannot access a chrome-extension:// URL of different extension".to_owned()))
+        }
+        _ => None,
+    });
+    let from = ext.calls().len();
+    let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "a@fixture.invalid" });
+    let filled = err(e.act("a", &fill, false).await);
+    assert!(filled.contains("The page is still detached: re-attaching failed"), "{filled}");
+    assert!(filled.ends_with("may or may not have taken effect: snapshot before repeating it."), "{filled}");
+    let read = err(e.snapshot("a", &id).await);
+    for message in [&filled, &read] {
+        assert!(message.contains(super::recover::SHOW_IT), "{message}");
+        assert!(!message.contains("or close the page"), "{message}");
+    }
+    let sent = ext.calls()[from..].iter().filter(|(op, _)| op == "send").count();
+    assert_eq!(sent, 1, "the fill was sent again");
+
+    // What the errors say to do: the same tab, on the owner's screen and theirs.
+    let shown = e.show("a", &id).await.unwrap();
+    assert_eq!(
+        (&shown["handoff"], &shown["exactPage"], &shown["onScreen"], &shown["paused"], &shown["pageId"]),
+        (&json!("actual-tab"), &json!(true), &json!(true), &json!(true), &opened["pageId"])
+    );
+    assert_eq!(err(e.snapshot("a", &id).await), super::recover::HANDED);
+    // Handed back with the frame still there, the error says the same, and showing works again.
+    let back = err(e.resume("a", &id).await);
+    assert!(back.contains("The page was with its owner"), "{back}");
+    assert!(back.ends_with(super::recover::SHOW_IT), "{back}");
+    assert_eq!(e.show("a", &id).await.unwrap()["exactPage"], json!(true));
+    // The owner is done, so the frame is gone: the agent has the same page again.
+    ext.set_handler(|_, _| None);
+    e.resume("a", &id).await.unwrap();
+    assert_eq!(e.snapshot("a", &id).await.unwrap()["pageId"], opened["pageId"]);
+    assert!(!ext.ops().contains(&"closeTab".to_owned()), "{:?}", ext.ops());
 }
 
 /// A page whose every page function throws, as a selector the page cannot parse does. It has an isolated
@@ -1628,8 +1764,9 @@ async fn check_times(cost: Duration, quick: bool) -> Vec<tokio::time::Instant> {
 }
 
 // perf-ops-15: a quick wait checks every 50 ms early on, but a check that costs the page more than
-// 10 ms (a heavy page's layout) keeps the old 150 ms gap from the first check on.
-#[tokio::test]
+// 10 ms (a heavy page's layout) keeps the old 150 ms gap from the first check on. On paused time, as a busy
+// machine makes a light page's check cost more than 10 ms too.
+#[tokio::test(start_paused = true)]
 async fn a_quick_wait_checks_a_light_page_sooner_and_a_heavy_page_no_more_often() {
     let gaps = |t: &[tokio::time::Instant]| t.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
     let heavy = Duration::from_millis(20);
