@@ -1043,16 +1043,22 @@ async fn a_check_frame_that_does_not_say_it_is_hidden_keeps_the_wall() {
 
 /// A check that shows on the page is a wall also when its own frames do not answer, as hCaptcha's two on
 /// Shopify's login did not (2026-12-23): the call answered `not-ready` every time, so the agent called
-/// again and again instead of handing the page to the owner.
+/// again and again instead of handing the page to the owner. It stays one where the page does not say
+/// whether the check shows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shown_check_whose_frames_do_not_answer_is_a_wall() {
-    let puzzle = Doc { hidden: true, ..silent("P", 3, HCAPTCHA_PUZZLE) };
-    let docs = vec![doc("F", 1, LOGIN, sign_in_form()), silent("C", 2, HCAPTCHA_BOX), puzzle];
-    let lane = Lane::new(Script::new(docs, report(&["username"]))).await;
+    // At once: each waits out two reads of the frames that never answer.
+    let cases = [("yes", Shows::Yes), ("no answer", Shows::Hang), ("error", Shows::Throws)];
+    futures_util::future::join_all(cases.map(|(case, shows)| async move {
+        let puzzle = Doc { hidden: true, ..silent("P", 3, HCAPTCHA_PUZZLE) };
+        let docs = vec![doc("F", 1, LOGIN, sign_in_form()), silent("C", 2, HCAPTCHA_BOX), puzzle];
+        let lane = Lane::new(Script { shows, ..Script::new(docs, report(&["username"])) }).await;
 
-    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "captcha"}));
-    assert_eq!(lane.requests(), 0, "a walled sign-in asks for nothing");
-    assert!(lane.typed_nothing());
+        assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "captcha"}), "{case}");
+        assert_eq!(lane.requests(), 0, "{case}: a walled sign-in asks for nothing");
+        assert!(lane.typed_nothing(), "{case}");
+    }))
+    .await;
 }
 
 /// The control: a silent frame that is no check may hold the form, so the call answers `not-ready`, with

@@ -102,9 +102,10 @@ impl Scan {
         self.unread == 0 && self.card_frame.is_some()
     }
 
-    /// A check shows on the page, and only checks' own frames did not answer. Whether it shows is asked of
-    /// the document that holds it, so the wall is known without them (Shopify's login behind hCaptcha,
-    /// 2026-12-23, answered `not-ready` on every call). Any other silent frame may hold the form.
+    /// `captcha`, and only checks' own frames did not answer. Whether a check shows is asked of the
+    /// document that holds it, not of its frames, so their silence leaves that answer as it is, the wall
+    /// that [`challenge_shows`] makes of no answer included (Shopify's login behind hCaptcha, 2026-12-23,
+    /// answered `not-ready` on every call). Any other silent frame may hold the form.
     fn walled(&self) -> bool {
         self.captcha && self.unread == self.unread_checks && self.card_frame.is_some()
     }
