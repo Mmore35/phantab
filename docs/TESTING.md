@@ -8,7 +8,8 @@ Lane names: `docs/ARCHITECTURE.md` § Test lanes. Security requirements (`SR-n`)
 
 ### Automatic releases
 
-`node --test scripts/release-policy.test.mjs` runs offline as part of `scripts/check.sh`. A disposable
+`node --test scripts/release-policy.test.mjs scripts/store-upload.test.mjs` runs offline as part of
+`scripts/check.sh`. The second covers the Chrome Web Store upload against a fake Store. A disposable
 Git history and fake host exercise the version PR through publication, including holds, stale
 approvals and a lost response. The fake clock covers the push timer without sleeping, including
 a newer main during the delay. Event fixtures cover spoofed approvals, forked builds and

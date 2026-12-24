@@ -39,6 +39,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Tests: on a busy machine, the test that a snapshot reads the page and its website frames at once no longer fails.
 - Tests: the Windows test of a window kept hidden when the wait behind it fails no longer times out at random
   when another test shows a window at the same moment. [99]
+- Release tooling: a published release can also send its extension to the Chrome Web Store, where Google reviews
+  it before Chrome updates anyone. It stops for the owner when the extension would ask for anything new. Off
+  until the owner connects the Store account.
 
 ## 0.6.23 (2026-12-24)
 
