@@ -167,7 +167,9 @@ nvm's or Homebrew's newer node first for the run.
   five with the CPU at 93 to 100%. Run a failing one alone before taking it for the change's. Others
   seen failing in a Windows full run at 100% CPU and passing alone at the same head: `verification`'s
   `done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back`, `signin_chrome`'s one case,
-  and three `engine_chrome` cases timing out on `Page.navigate`.
+  three `engine_chrome` cases timing out on `Page.navigate`, and
+  `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end` (`engine_chrome`), whose
+  click on a missing element took 5 s where it allows 4.
 - `cargo test -p phantab-window --lib` ended now and then with exit code 0xc0000409 and tests
   unfinished (`win32`, `quiet_win32`, `secure_dir`), with no test named as failed, only with tests in
   parallel: one test's COM apartment starting as another's, the process's last, ended made the shell

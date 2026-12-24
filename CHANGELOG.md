@@ -3,7 +3,13 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.23 (2026-12-24)
+
+0.6.22 was never released: its changes are in this version.
+
+### Changed
+- A newer version of the Chrome Web Store extension works with this phantab: Chrome installs it by itself, and
+  phantab checks Google's signature on it. A version that asks for more permissions still needs a phantab update.
 
 ### Fixed
 - The live pictures (Phantab Live's previews, the phone view) work again on Chrome 153 and later, which refuses a
@@ -13,19 +19,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   still no longer stays empty or shows how the page looked before its last change.
 - Tests: the live view's picture rate is held against what the page painted, as GitHub's Macs paint the test
   page only about 25 times a second.
-
-## 0.6.22 (2026-12-23)
-
-### Changed
-- A newer version of the Chrome Web Store extension works with this phantab: Chrome installs it by itself, and
-  phantab checks Google's signature on it. A version that asks for more permissions still needs a phantab update.
-
-### Fixed
 - Running an install again after a switch between the two extensions that failed halfway stops the old browser
   service, so the new extension connects.
 - `phantab update` no longer registers phantab again in a client it was uninstalled from.
 - Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
   which could stall it on macOS.
+- Tests: a test Chrome that hangs at the test's first window is replaced instead of failing the case.
+- Tests: on a busy machine, the test of an authenticator key whose save runs out of time no longer fails, nor does
+  the Windows test of what covers a shown window when another copy of the tests runs on the same desktop.
 
 ## 0.6.21 (2026-12-23)
 
