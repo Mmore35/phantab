@@ -402,11 +402,17 @@ its anchored words and a test where it must not fire.
 - **SR-19** The profile check accepts the bridge only when the configured profile lists the phantab
   ID and no other profile does, subject to SR-76 for unpacked copies. In store mode the usual profile
   alone may list the configured store ID. Every entry must be an internal store installation whose
-  relative path is exactly that ID and a pinned version with a numeric installation suffix. The host
-  checks the installed public key, manifest and package files against the reviewed draft. Chrome can
+  relative path is exactly that ID and the pinned version or a newer one, with a numeric installation
+  suffix. The host checks the installed public key, manifest and package files of the pinned version
+  against the reviewed draft. A newer version must have the reviewed manifest but for its version, so it
+  cannot ask for more, and Google's own signature (`_metadata/verified_contents.json`, checked with the
+  key in `onboarding/webstore-signing-key.txt`) over this ID, this version and every file. So whoever can
+  upload to the listing decides what a newer version does, once Google has reviewed it. Chrome can
   rewrite PNG icons and add its own verification metadata. Those files cannot substitute for the
-  pinned executable files. A copied key, a directory alone or a worker claim cannot select a profile.
-  Unrecognized releases fail closed pending a reviewed package update. A program with the owner's
+  executable files. A copied key, a directory alone or a worker claim cannot select a profile. An older
+  version, another manifest or a signature by another key fails closed pending a phantab that knows it.
+  *L1: the real signed 0.6.11 package as the newer version, each refusal (`store`, `store_signature`).*
+  A program with the owner's
   privileges can still change local browser or service state (R1). Store checks use local fixtures; the
   `store-test` workflow checks a real Google delivery (`docs/TESTING.md`).
   In unpacked mode the entry must be an unpacked install whose `path`, canonicalised, equals

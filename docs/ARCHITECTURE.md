@@ -119,9 +119,11 @@ to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent s
 call.
 
 A first install uses the Store bridge, unless it asks for more profiles or its own extension folder; a later
-one keeps what `config.json`'s `storeBridge` says, and unset means unpacked. The Store bridge has its own version in `onboarding/store-package.json`. The engine compares the
-worker's `code` with that pin and reports `staleBridge` and `storeUpdate` for a mismatch or missing code.
-Chrome handles Store updates.
+one keeps what `config.json`'s `storeBridge` says, and unset means unpacked. The Store bridge has its own
+version in `onboarding/store-package.json`. Chrome updates it by itself: a newer version is accepted when
+Google signed it and its manifest is the reviewed one but for the version (`store.rs`,
+`store_signature.rs`). The engine compares the worker's `code` with the pin, or with the newer version its
+manifest names, and reports `staleBridge` and `storeUpdate` for a mismatch or missing code.
 
 The unpacked extension and the service share a version. Tests hold the manifest to the crate and
 `CODE_VERSION` in `background.ts` to the manifest. Chrome can keep running an older worker under newer

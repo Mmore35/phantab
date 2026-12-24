@@ -255,6 +255,7 @@ fn execute(
         Some(host_site(args, host_saved.as_ref(), prepared.as_ref())?)
     };
     let registered = site.as_ref().map(host::Site::read).transpose()?.flatten();
+    let switched = prepared.as_ref().is_some_and(|p| switches_bridge(p, registered.as_deref()));
     let host_value = site.as_ref().map(|s| s.value(&manifest_path, &manifest)).unwrap_or_default();
     if args.uninstall {
         if let Some(saved) = &host_saved
@@ -316,19 +317,13 @@ fn execute(
             quiet::report(false, state, out)?;
         }
     } else {
-        if cfg!(windows) {
-            fsops::atomic(&manifest_path, manifest.as_bytes(), None)?;
-        }
-        if let Some(site) = &site
-            && registered.as_deref() != Some(host_value.as_str())
-        {
-            site.write(Some(&host_value))?;
-        }
+        write_host(site.as_ref(), registered.as_deref(), &host_value, &manifest_path, &manifest)?;
     }
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
     if !args.uninstall {
+        // Before the last step that can fail: nothing else would stop the old service after it.
+        restart_stale(&runtime, switched, out)?;
         install_quiet(args, &runtime, &places, out, terminal)?;
-        restart_stale(&runtime, prepared.as_ref().is_some_and(|p| p.bridge_switched), out)?;
     }
     Ok(())
 }
@@ -520,13 +515,18 @@ pub(crate) fn recorded_client<'a>(key: &str, entry: &'a Value) -> Option<(&'a st
 /// Whether the client file at `path` still runs the recorded `entry`'s binary under `name`. The record
 /// keeps a client after it is uninstalled, so the file itself says whether it is registered.
 fn still_registered(path: &Path, kind: Kind, name: &str, entry: &Value) -> Result<bool> {
+    let now = entry_now(path, kind, name)?;
+    Ok(now.is_some_and(|now| now.get("command").is_some_and(|c| *c == entry["installed"]["command"])))
+}
+
+/// What the client file at `path` has under `name` now, whoever wrote it.
+pub(crate) fn entry_now(path: &Path, kind: Kind, name: &str) -> Result<Option<Value>> {
     let bytes = std::fs::read(path).context("Could not read it")?;
     let text = std::str::from_utf8(bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes)).context("not UTF-8")?;
-    let now = match kind {
+    Ok(match kind {
         Kind::Codex => codex::entry(&codex::parse(text)?, name)?.as_ref().map(codex::to_json),
         Kind::Claude => claude::entry(&claude::parse(text)?, name)?,
-    };
-    Ok(now.is_some_and(|now| now.get("command").is_some_and(|c| *c == entry["installed"]["command"])))
+    })
 }
 
 /// The client files named with the flags. An install that names none changes a setting of an install
@@ -1072,6 +1072,44 @@ fn host_manifest(binary: &str, id: &str) -> Result<String> {
     Ok(serde_json::to_string_pretty(&manifest)? + "\n")
 }
 
+/// Registers phantab's native host, unless `registered` says it already is.
+fn write_host(
+    site: Option<&host::Site>,
+    registered: Option<&str>,
+    value: &str,
+    manifest_path: &Path,
+    manifest: &str,
+) -> Result<()> {
+    if cfg!(windows) {
+        fsops::atomic(manifest_path, manifest.as_bytes(), None)?;
+    }
+    match site {
+        Some(site) if registered != Some(value) => site.write(Some(value)),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the service may still serve the bridge used before this install. An install that stopped halfway
+/// wrote the config and not the host, or not what comes after it: the host then still names the other bridge.
+fn switches_bridge(prepared: &Prepared, registered: Option<&str>) -> bool {
+    prepared.bridge_switched || names_other_bridge(registered, prepared.bridge_id)
+}
+
+/// Whether the `registered` native host (on Windows the path of its manifest, on macOS the manifest itself)
+/// admits phantab's other bridge than `id`.
+fn names_other_bridge(registered: Option<&str>, id: &str) -> bool {
+    let manifest = if cfg!(windows) {
+        registered.and_then(|path| std::fs::read_to_string(path).ok())
+    } else {
+        registered.map(str::to_owned)
+    };
+    let other = [true, false].map(crate::store::id).into_iter().find(|other| *other != id);
+    let origins = other.map(|other| json!([format!("chrome-extension://{other}/")]));
+    manifest
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|m| m.get("allowed_origins") == origins.as_ref())
+}
+
 /// Uninstall goes back to where install registered; an install must register where the record says.
 fn host_site(args: &args::Args, saved: Option<&Value>, prepared: Option<&Prepared>) -> Result<host::Site> {
     let saved_location = saved.and_then(|s| s["location"].as_str());
@@ -1403,6 +1441,24 @@ mod tests {
         assert!(switched(Some(json!({})), Some("store")), "no key is the unpacked bridge");
         assert!(switched(has(true), Some("unpacked")) && switched(has(false), Some("store")));
         assert!(!switched(has(true), None) && !switched(has(true), Some("store")));
+    }
+
+    /// A switch that stopped before the host was written is still a switch when the install is run again.
+    #[test]
+    fn a_host_that_names_the_other_bridge_counts_as_a_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native-host.json");
+        let registered = |id: &str| {
+            let manifest = host_manifest("phantab", id).unwrap();
+            std::fs::write(&path, &manifest).unwrap();
+            if cfg!(windows) { path.display().to_string() } else { manifest }
+        };
+        let (store, unpacked) = (crate::store::id(true), crate::store::id(false));
+        assert!(names_other_bridge(Some(&registered(unpacked)), store));
+        assert!(names_other_bridge(Some(&registered(store)), unpacked));
+        assert!(!names_other_bridge(Some(&registered(store)), store));
+        assert!(!names_other_bridge(Some(&registered("another-extension")), store));
+        assert!(!names_other_bridge(Some("gone"), store) && !names_other_bridge(None, store));
     }
 
     #[test]

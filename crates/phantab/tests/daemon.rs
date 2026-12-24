@@ -431,7 +431,7 @@ fn store_status_compares_worker_code_with_the_pinned_package() {
     let package: Value =
         serde_json::from_str(include_str!("../../../onboarding/store-package.json")).unwrap();
     let pinned = package["manifest"]["version"].as_str().unwrap();
-    let status_for = |code: &str| {
+    let status_for = |manifest: &str, code: &str| {
         let rt = Runtime::new();
         rt.write_config(&json!({
             "profileDirectory": "Default", "userDataDir": rt.user_data_dir(), "storeBridge": true
@@ -441,7 +441,7 @@ fn store_status_compares_worker_code_with_the_pinned_package() {
         let (http, stream) = upgrade(svc.endpoint.port, &[("Authorization", &auth)], "/bridge-store");
         assert_eq!(http, 101);
         let mut stream = stream.unwrap();
-        let hello = json!({ "version": pinned, "code": code, "protocol": 1, "instance": "store" });
+        let hello = json!({ "version": manifest, "code": code, "protocol": 1, "instance": "store" });
         stream.write_all(&common::frame(&json!({ "hello": hello }))).unwrap();
         assert_eq!(common::read_frame(&mut stream).unwrap()["welcome"], true);
         // The profile has no installed files. Its independent check runs after the engine reads the code.
@@ -453,20 +453,25 @@ fn store_status_compares_worker_code_with_the_pinned_package() {
         checked
     };
 
-    let current = status_for(pinned);
+    let current = status_for(pinned, pinned);
     assert_eq!(current.get("staleBridge"), None, "{}", current["bridgeUpdate"]);
     assert_eq!(current["bridgeUpdate"], json!({ "state": "current", "code": pinned }));
 
     // A current manifest alone cannot vouch for the worker Chrome kept running.
-    let stale = status_for("0.6.10");
+    let stale = status_for(pinned, "0.6.10");
     assert_eq!(stale["bridgeUpdate"]["state"], "storeUpdate");
     assert_eq!(stale["bridgeUpdate"]["code"], "0.6.10");
     assert_eq!(
         stale["staleBridge"],
         format!(
-            "Chrome runs phantab bridge code of 0.6.10; the pinned Chrome Web Store version is {pinned}. Check for updates to the Phantab extension in the Chrome Web Store."
+            "Chrome runs phantab bridge code of 0.6.10; the expected Chrome Web Store version is {pinned}. Check for updates to the Phantab extension in the Chrome Web Store."
         )
     );
+
+    // Chrome updated the extension by itself: the worker must run that version's code.
+    assert_eq!(status_for("9.0.0", "9.0.0").get("staleBridge"), None);
+    let stale = status_for("9.0.0", pinned)["staleBridge"].as_str().unwrap().to_owned();
+    assert!(stale.contains("the expected Chrome Web Store version is 9.0.0"), "{stale}");
 }
 
 #[test]
