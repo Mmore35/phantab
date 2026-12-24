@@ -94,6 +94,7 @@ const OTHER_REASONS: &[&str] = &[
     "guard-file",
     "debug-logging",
     "page-ended",
+    "detached",
     "blank-unconfirmed",
     "error",
     // A code step on a site the call opted in for (SR-97). The email may contain only a link.
@@ -142,6 +143,7 @@ const SIGN_UP_REASONS: &[&str] = &[
     "page-moved",
     "not-taken",
     "page-ended",
+    "detached",
     "debug-logging",
     "blank-unconfirmed",
     "rejected",
@@ -184,6 +186,7 @@ const SAVE_KEY_REASONS: &[&str] = &[
     "not-https",
     "page-moved",
     "page-ended",
+    "detached",
     "debug-logging",
     "blank-unconfirmed",
     "guard-file",
@@ -215,12 +218,28 @@ impl Outcome {
         Outcome { echoed: Some(echoed), ..self }
     }
 
+    /// This answer, saying that the site showed a value back where `earlier`, the same call's, says so.
+    pub(crate) const fn keeping_echo(self, earlier: Outcome) -> Self {
+        if self.echoed.is_some() { self } else { Outcome { echoed: earlier.echoed, ..self } }
+    }
+
     /// The same answer, saying why a saved passkey was not used ([`PASSKEY_WHY`]).
     pub(crate) const fn why(self, why: &'static str) -> Self {
         Outcome { why: Some(why), ..self }
     }
 
     pub(crate) const FAILED: Outcome = Outcome::with("failed", "error");
+}
+
+/// The `next` of a call whose page is detached and was not attached again. A literal: what the page
+/// or the other extension said is in `browser_snapshot`'s own error, which tells an agent what to do.
+pub(crate) const DETACHED: &str = "phantab lost its connection to this page and was not reconnected during this call. Another extension's menu, such as a password manager's, may be open in the tab. Call browser_snapshot on this page: it reads the page if the connection is back, or says what is in the way. Then make this call again.";
+
+/// Adds [`DETACHED`] to a `failed` / `detached` answer.
+fn detached_next(v: &Outcome, out: &mut Map<String, Value>) {
+    if v.status == "failed" && v.reason == Some("detached") {
+        out.insert("next".into(), DETACHED.into());
+    }
 }
 
 /// `label(v)`: the status when it is one, the reason when it is one, the count of an `ambiguous`; then
@@ -239,6 +258,7 @@ pub(crate) fn label(v: &Outcome) -> Value {
     {
         out.insert("count".into(), n.into());
     }
+    detached_next(v, &mut out);
     if v.status == "not-a-sign-in" && v.reason.is_some_and(|r| SIGN_UP_SHAPED.contains(&r)) {
         out.insert("next".into(), "browser_sign_up".into());
     }
@@ -279,6 +299,7 @@ pub(crate) fn label_sign_up(v: &Outcome) -> Value {
     {
         out.insert("count".into(), n.into());
     }
+    detached_next(v, &mut out);
     Value::Object(out)
 }
 
@@ -300,6 +321,7 @@ pub(crate) fn label_save_key(v: &Outcome) -> Value {
     {
         out.insert("count".into(), n.into());
     }
+    detached_next(v, &mut out);
     Value::Object(out)
 }
 
@@ -350,6 +372,11 @@ mod tests {
         assert!(shown["note"].as_str().is_some_and(|n| n.contains("reset")), "{shown}");
         let keys: Vec<&String> = shown.as_object().unwrap().keys().collect();
         assert_eq!(keys, ["status", "echoed", "note"]);
+        // A later answer of the same call keeps the notice, and its own where it has one.
+        let shown = Outcome::with("wall", "passkey").echoed(Echoed::Password);
+        assert_eq!(Outcome::FAILED.keeping_echo(shown).echoed, Some(Echoed::Password));
+        assert_eq!(Outcome::FAILED.echoed(Echoed::Code).keeping_echo(shown).echoed, Some(Echoed::Code));
+        assert_eq!(Outcome::FAILED.keeping_echo(Outcome::FAILED), Outcome::FAILED);
         let code = label(&Outcome::with("stopped", "rejected").echoed(Echoed::Code));
         assert_eq!((&code["reason"], &code["echoed"]), (&json!("rejected"), &json!(true)));
         assert!(code["note"].as_str().is_some_and(|n| n.contains("code") && !n.contains("reset")));
@@ -367,6 +394,20 @@ mod tests {
             r#"{"status":"not-a-sign-in","reason":"two-passwords","next":"browser_sign_up"}"#
         );
         assert_eq!(label(&Outcome::with("not-a-sign-in", "card-fields"))["next"], Value::Null);
+    }
+
+    /// A page Chrome detached is told apart from any other failure in all three calls, with what to do.
+    #[test]
+    fn a_detached_page_is_named_with_what_to_do() {
+        let detached = Outcome::with("failed", "detached");
+        for out in [label(&detached), label_sign_up(&detached), label_save_key(&detached)] {
+            assert_eq!(out, json!({"status": "failed", "reason": "detached", "next": DETACHED}));
+        }
+        for out in
+            [label(&Outcome::FAILED), label_sign_up(&Outcome::FAILED), label_save_key(&Outcome::FAILED)]
+        {
+            assert_eq!(out, json!({"status": "failed", "reason": "error"}));
+        }
     }
 
     /// `browser_sign_in`'s description sends an agent to the README for what a status means: every

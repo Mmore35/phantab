@@ -212,7 +212,10 @@ fn a_page_s_url_is_reported_cut() {
 fn a_command_that_timed_out_says_why() {
     let said =
         EngineError::from(phantab_cdp::CdpError::Timeout { method: "Page.createIsolatedWorld".into() });
-    assert_eq!(said.0, format!("Page.createIsolatedWorld timed out. {}", super::STARVED));
+    assert_eq!(
+        said.0,
+        format!("Page.createIsolatedWorld timed out. {} {}", super::STARVED, super::STARVED_REMEDY)
+    );
     assert!(said.0.contains("low priority") && said.0.contains("a reload does not"), "{}", said.0);
     assert!(!said.0.contains("  "), "{}", said.0);
     let waited = EngineError::from(phantab_cdp::CdpError::WaitTimeout { ms: 10, last: None });
@@ -1105,6 +1108,81 @@ async fn another_extensions_frame_detaches_but_keeps_the_page_without_tab_open_o
         "{message}"
     );
     e.close("a", &json!({ "pageId": failed.id })).await.unwrap();
+}
+
+/// Owner report 2026-12-23: Chrome detached a page the owner could see, a sign-in there answered `failed` /
+/// `error`, and `phantab.log` had no line of it. All three calls name the detach and what to do, the log
+/// keeps the detach and each failed call, and neither repeats what the tab framed (SR-32).
+#[tokio::test]
+async fn a_sign_in_on_a_page_chrome_keeps_detached_says_so_and_the_log_keeps_it() {
+    let f = fixture_profiles_with(Recording::new(), None, None, &[], None, |_, config| {
+        config.sign_in_provider = Some(json!({ "command": ["never-started"] }));
+    });
+    let ext = Ext::connect(f.engine.bridge()).await;
+    let e = &f.engine;
+    e.require_browser(&usual()).await.unwrap();
+    ext.set_handler(|op, _| (op == "attach").then(|| Err("Cannot attach to this target.".to_owned())));
+    let visible = |tab| Fields { mode: "visible".into(), tab_id: Some(tab), ..Fields::default() };
+    let r = rec(e, "a", FIXTURE, visible(5)).await;
+    ext.send(detach_event(5, false));
+    assert!(until_true(Duration::from_secs(2), || r.lock().detached.is_some()).await);
+
+    let page = json!({ "pageId": r.id });
+    let sign_up = json!({ "pageId": r.id, "username": "new-user@example.test" });
+    for (method, args) in [
+        (EngineMethod::SignIn, &page),
+        (EngineMethod::SignInPasskey, &page),
+        (EngineMethod::SignUp, &sign_up),
+        (EngineMethod::SaveAuthenticator, &page),
+    ] {
+        let said = PageService::call(e.as_ref(), method, args.clone(), "a").await.unwrap();
+        assert_eq!(said["status"], "failed", "{method:?}: {said}");
+        assert_eq!(said["reason"], "detached", "{method:?}: {said}");
+        assert!(said["next"].as_str().is_some_and(|n| n.contains("browser_snapshot")), "{method:?}: {said}");
+    }
+    // The snapshot it points at gives the re-attach's own error, and blames no extension nobody saw.
+    let snapshot = err(e.snapshot("a", &page).await);
+    assert!(snapshot.contains("re-attaching failed (Cannot attach to this target."), "{snapshot}");
+    assert!(snapshot.contains("click elsewhere in it, then retry"), "{snapshot}");
+    assert!(!snapshot.contains("The other extension"), "{snapshot}");
+
+    // With a menu seen in the tab, the snapshot names it as before.
+    let menu = rec(e, "a", FIXTURE, visible(6)).await;
+    ext.send(detach_event(6, true));
+    assert!(until_true(Duration::from_secs(2), || menu.lock().detached.is_some()).await);
+    let snapshot = err(e.snapshot("a", &json!({ "pageId": menu.id })).await);
+    assert!(
+        snapshot.contains(&format!("click elsewhere in that tab to close {PM}'s autofill menu")),
+        "{snapshot}"
+    );
+
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    for line in [
+        "page detached by Chrome (target_closed): no other extension's frame was seen in its tab",
+        "page detached by Chrome (target_closed): another extension's autofill menu was in its tab",
+        "call sign_in answered failed: detached",
+        "call sign_in_passkey answered failed: detached",
+        "call sign_up answered failed: detached",
+        "call save_authenticator answered failed: detached",
+    ] {
+        assert!(log.contains(line), "no {line:?} in:\n{log}");
+    }
+    for never in [PM, "fixture.invalid", "new-user", r.id.as_str()] {
+        assert!(!log.contains(never), "{never} in:\n{log}");
+    }
+}
+
+/// A sign-in that answers anything but `failed` is no event for the log.
+#[tokio::test]
+async fn the_log_has_no_line_for_a_sign_in_that_did_not_fail() {
+    let (f, _ext) = connected(Recording::new()).await;
+    let r = rec(&f.engine, "a", FIXTURE, Fields::default()).await;
+    let said = PageService::call(f.engine.as_ref(), EngineMethod::SignIn, json!({ "pageId": r.id }), "a")
+        .await
+        .unwrap();
+    assert_eq!(said["status"], "no-provider");
+    let log = std::fs::read_to_string(f.dir.path().join("phantab.log")).unwrap();
+    assert!(!log.contains("sign_in"), "{log}");
 }
 
 #[tokio::test]

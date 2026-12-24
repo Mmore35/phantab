@@ -3,10 +3,11 @@
 //! `status` keeps only the last disconnect.
 //!
 //! One line per event, `<ISO time> <what>`: a link up (the extension's version and worker, and whether
-//! the worker is a new one), a link down with its reason, a call that failed on a timeout, and a call
-//! that ran past the client's limit. It never holds a page's URL, a call's arguments or anything a page
-//! showed: only what the link and the calls' timing say, and of a call's error only the timeout it
-//! reports ([`timeout_said`]). At [`MAX_BYTES`] the file becomes
+//! the worker is a new one), a link down with its reason, a call that failed on a timeout, a call that ran
+//! past the client's limit, a page Chrome detached, and a sign-in, sign-up or authenticator save that
+//! answered `failed`, with its fixed reason. It never holds a page's URL, a call's arguments or anything a
+//! page showed: only what the link, a detach and the calls' timing say, those fixed words, and of a call's
+//! error only the timeout it reports ([`timeout_said`]). At [`MAX_BYTES`] the file becomes
 //! `phantab.log.1`, replacing the one before, so the two never pass twice that.
 //!
 //! `timing.log` beside it has one line for every engine call, `<ISO time> <method> <ms> ms <ok|failed>`, so what

@@ -4,7 +4,9 @@
 use phantab_window::{Browser, PRIORITY_FLAG, QUIET_FLAG, QuietState, Quit};
 
 use super::*;
-use crate::engine::quiet::{PRIORITY_PENDING, QUIET_PENDING, RESTARTING, STILL_CLOSING, restart_args};
+use crate::engine::quiet::{
+    PRIORITY_PENDING, PRIORITY_TOO, QUIET_PENDING, RESTARTING, STILL_CLOSING, restart_args,
+};
 
 /// Each start of Chrome, and the usual profile's link that came back up after it.
 type Restarts = (Arc<Mutex<Vec<Started>>>, Arc<Mutex<Vec<Ext>>>);
@@ -356,7 +358,11 @@ async fn status_says_the_bar_still_shows_until_chrome_restarts() {
         "the bar is gone, so no word of it"
     );
     e.st().quiet = Some(json!({ "running": false, "runningPriority": false }));
-    assert_eq!(e.status_map()["quietDebugging"]["note"], QUIET_PENDING, "one restart fixes both");
+    assert_eq!(
+        e.status_map()["quietDebugging"]["note"],
+        format!("{QUIET_PENDING} {PRIORITY_TOO}"),
+        "one restart fixes both, and the slow pages are said too"
+    );
     e.st().quiet =
         Some(json!({ "runValue": true, "running": false, "shortcuts": 2, "unwritable": ["C:/x.lnk"] }));
     let note = e.status_map()["quietDebugging"]["note"].as_str().unwrap().to_owned();

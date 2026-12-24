@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use super::read::Abort;
 use super::record::{Detached, Fields, Rec};
 use super::relay::{Linked, fire};
-use super::{Engine, OTHER_EXTENSION, PAGE_TEXT_LIMIT, RELOAD, cut};
+use super::{Engine, PAGE_TEXT_LIMIT, RELOAD, cut};
 use crate::bridge::ForeignPage;
 use crate::engine_api::{EngineError, EngineResult};
 use crate::util::{js_string, truthy, uuid_v4};
@@ -75,26 +75,24 @@ impl From<Failed> for EngineError {
 }
 
 /// Why a re-attach found no page, and what to do: a hand-off names no other extension, a hidden page's
-/// guard says what it saw, and a page the owner can see is theirs to clear. A hidden page can be shown
-/// ([`SHOW_IT`]).
-fn unattached(
-    handoff: bool,
-    hidden: bool,
-    name: &str,
-    menu: &str,
-    error: Option<&str>,
-    scan: Option<String>,
-) -> String {
+/// guard says what it saw, and a page the owner can see is theirs to clear. With no other extension's frame
+/// seen there, a menu is only the likeliest cause, so the re-attach's own error is given too. A hidden page
+/// can be shown ([`SHOW_IT`]).
+fn unattached(d: &Detached, hidden: bool, error: Option<&str>, scan: Option<String>) -> String {
     let error = error.unwrap_or("undefined");
-    if handoff {
+    let theirs = d.name.as_ref().map(|name| format!("{name}'s {}", d.menu));
+    if d.handoff {
         let or = if hidden { SHOW_IT } else { "or close the page." };
         format!("re-attaching failed ({error}). Retry, {or}")
     } else if hidden {
-        let scan = scan.map(|s| format!("; looking for {name}'s {menu} failed in {s}")).unwrap_or_default();
+        let theirs = theirs.as_deref().unwrap_or("another extension's frame");
+        let scan = scan.map(|s| format!("; looking for {theirs} failed in {s}")).unwrap_or_default();
         format!("re-attaching failed ({error}){scan}. Retry, {SHOW_IT}")
+    } else if let Some(theirs) = theirs {
+        format!("click elsewhere in that tab to close {theirs} (or turn it off for this site), then retry.")
     } else {
         format!(
-            "click elsewhere in that tab to close {name}'s {menu} (or turn it off for this site), then retry."
+            "re-attaching failed ({error}). Another extension's menu, such as a password manager's, may be open in that tab: click elsewhere in it, then retry."
         )
     }
 }
@@ -196,8 +194,7 @@ impl Engine {
     /// `detach(r, message, foreign)`: keeps the record, detached, for its next call to re-attach. Fails
     /// waits and navigations in flight now instead of after their timeouts.
     pub(crate) fn detach(&self, r: &Arc<Rec>, message: &str, foreign: Option<&ForeignPage>) {
-        let name =
-            foreign.map_or_else(|| OTHER_EXTENSION.to_owned(), |f| self.extension_name(&r.profile, &f.id));
+        let name = foreign.map(|f| self.extension_name(&r.profile, &f.id));
         let menu = if foreign.is_some_and(|f| f.url.ends_with("/overlay/menu.html")) {
             "autofill menu"
         } else {
@@ -205,8 +202,13 @@ impl Engine {
         };
         let (link, calls) = {
             let mut s = r.lock();
-            s.detached =
-                Some(Detached { message: message.to_owned(), at: Instant::now(), name: Some(name), menu });
+            s.detached = Some(Detached {
+                message: message.to_owned(),
+                at: Instant::now(),
+                name,
+                handoff: false,
+                menu,
+            });
             s.detaches += 1;
             // Chrome ends a debugging session's emulation with it; a recovered page starts with none.
             s.emulation.clear();
@@ -218,6 +220,16 @@ impl Engine {
         for (_, call) in calls {
             let _ = call.send(true);
         }
+        // Never the extension's ID or name: the page in the tab chooses the address it frames (SR-32).
+        let seen = if foreign.is_some() {
+            format!("another extension's {menu} was in its tab")
+        } else {
+            "no other extension's frame was seen in its tab".to_owned()
+        };
+        self.log.note(&format!(
+            "page detached{} by Chrome (target_closed): {seen}; its next call re-attaches it",
+            super::log_profile(&r.profile)
+        ));
         // Last, so a woken call finds the old route closed and the calls in flight failed. The bridge's
         // `detach` op for that route is only fired (`close_route`), and an `attach` sent before it would
         // be detached by it. This relies on `recover_once` awaiting before it attaches (a 1 s sleep for a
@@ -261,6 +273,7 @@ impl Engine {
                 message: HANDED_BACK.to_owned(),
                 at: Instant::now(),
                 name: None,
+                handoff: true,
                 menu: "frame",
             });
             s.detaches += 1;
@@ -357,13 +370,16 @@ impl Engine {
     // Hidden agent windows lose the other extension's frames first; a tab the owner can see is never
     // changed.
     async fn recover_once(&self, r: &Arc<Rec>) -> Result<(), String> {
-        let Some(Detached { message, at, name, menu }) = r.lock().detached.clone() else { return Ok(()) };
-        // A hand-off's detach had no other extension behind it, so its failures name none.
-        let (handoff, name) = (name.is_none(), name.unwrap_or_else(|| OTHER_EXTENSION.to_owned()));
-        let (again, sweep) = if handoff {
-            ("the page keeps detaching".to_owned(), "clearing the page for the re-attach".to_owned())
-        } else {
-            (format!("{name}'s {menu} keeps coming back"), format!("removing {name}'s {menu}"))
+        let Some(why) = r.lock().detached.clone() else { return Ok(()) };
+        let message = &why.message;
+        // Failures name another extension only where one was seen: a hand-off had none behind it.
+        let (again, sweep) = match (&why.name, why.menu) {
+            (Some(name), menu) => {
+                (format!("{name}'s {menu} keeps coming back"), format!("removing {name}'s {menu}"))
+            }
+            (None, _) => {
+                ("the page keeps detaching".to_owned(), "clearing the page for the re-attach".to_owned())
+            }
         };
         let hidden = r.hidden_workspace();
         let tab = r.lock().tab_id;
@@ -372,7 +388,7 @@ impl Engine {
         // await, and the hidden page's `clearForeignFrames` below, also let `detach()`'s fired `detach`
         // op go first.
         if !hidden {
-            tokio::time::sleep_until(at + Duration::from_secs(1)).await;
+            tokio::time::sleep_until(why.at + Duration::from_secs(1)).await;
         }
         let stuck = |fix: &str| format!("{message} The page is still detached: {fix}");
         if hidden {
@@ -447,7 +463,7 @@ impl Engine {
             return Err(format!("{message} The page has since ended."));
         }
         let Some(linked) = p else {
-            return Err(stuck(&unattached(handoff, hidden, &name, menu, error.as_deref(), scan)));
+            return Err(stuck(&unattached(&why, hidden, error.as_deref(), scan)));
         };
         let generation = {
             let mut s = r.lock();

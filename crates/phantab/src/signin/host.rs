@@ -130,6 +130,9 @@ pub trait Host: Send + Sync {
     }
 }
 
+/// Why a held page stays held while phantab is not connected to it: retrying alone does not free it.
+const UNREACHED: &str = " phantab is not connected to this page now. If that lasts, another extension's menu, such as a password manager's, may be open in the tab: click elsewhere in it or, if you opened the page, close it.";
+
 /// For the engine's other calls on a page: refuses while a sign-in runs, and
 /// while one ended without confirming it blanked the password field, starting a re-blank then.
 ///
@@ -143,9 +146,10 @@ pub fn check_call(record: &Arc<dyn SignInRecord>) -> Result<(), EngineError> {
         }
         Some(Phase::Unblanked) => {
             super::pipeline::start_reblank(record);
-            Err(EngineError(
-                "A sign-in could not confirm it blanked the password field. Retry in a moment.".into(),
-            ))
+            let why = if record.detached() { UNREACHED } else { "" };
+            Err(EngineError(format!(
+                "A sign-in could not confirm it blanked the password field. Retry in a moment.{why}"
+            )))
         }
     }
 }
