@@ -27,6 +27,11 @@ pub(crate) const HANDED: &str = "Page is with the owner, detached so the site se
 /// The detach a hand-back re-attaches from, named in its errors.
 pub(crate) const HANDED_BACK: &str = "The page was with its owner, with no debugger attached.";
 
+/// What to do with a hidden page that stays detached. Showing it needs no debugger, so it works while another
+/// extension's frame keeps phantab off the tab, and the owner gets the tab as it is: a sign-in half done
+/// there goes on, where closing the page would end it.
+pub(crate) const SHOW_IT: &str = "or call browser_show on this pageId: it works while the page is detached, and gives the owner this same tab as it is, to go on there or to close what is in the way. Closing the page loses what is in it.";
+
 /// How long a failed call waits for Chrome to report a detach that may have caused it.
 const DETACH_REPORT: Duration = Duration::from_millis(500);
 
@@ -70,7 +75,8 @@ impl From<Failed> for EngineError {
 }
 
 /// Why a re-attach found no page, and what to do: a hand-off names no other extension, a hidden page's
-/// guard says what it saw, and a page the owner can see is theirs to clear.
+/// guard says what it saw, and a page the owner can see is theirs to clear. A hidden page can be shown
+/// ([`SHOW_IT`]).
 fn unattached(
     handoff: bool,
     hidden: bool,
@@ -81,10 +87,11 @@ fn unattached(
 ) -> String {
     let error = error.unwrap_or("undefined");
     if handoff {
-        format!("re-attaching failed ({error}). Retry, or close the page.")
+        let or = if hidden { SHOW_IT } else { "or close the page." };
+        format!("re-attaching failed ({error}). Retry, {or}")
     } else if hidden {
         let scan = scan.map(|s| format!("; looking for {name}'s {menu} failed in {s}")).unwrap_or_default();
-        format!("re-attaching failed ({error}){scan}. Retry, or close the page.")
+        format!("re-attaching failed ({error}){scan}. Retry, {SHOW_IT}")
     } else {
         format!(
             "click elsewhere in that tab to close {name}'s {menu} (or turn it off for this site), then retry."
@@ -374,7 +381,7 @@ impl Engine {
             s.recoveries.retain(|t| now.duration_since(*t) < MINUTE);
             if s.recoveries.len() >= RECOVERIES_PER_MINUTE {
                 return Err(stuck(&format!(
-                    "{again} ({RECOVERIES_PER_MINUTE} re-attaches this minute). Retry in a minute, or close the page."
+                    "{again} ({RECOVERIES_PER_MINUTE} re-attaches this minute). Retry in a minute, {SHOW_IT}"
                 )));
             }
             s.recoveries.push(now);
