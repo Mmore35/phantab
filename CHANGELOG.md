@@ -3,6 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- Tests: the live view's picture rate is held against what the page painted, as GitHub's Macs paint the test
+  page only about 25 times a second.
+
 ## 0.6.22 (2026-12-23)
 
 ### Changed

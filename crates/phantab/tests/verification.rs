@@ -1005,8 +1005,8 @@ async fn the_phone_view_streams_live_frames() {
         .count();
     assert!(stills <= 2, "{stills} stills while the held check stood still");
 
-    // While the page moves, pictures come at 20 a second or more: the middle of five seconds, as a busy
-    // runner can stall for part of one.
+    // While the page moves, pictures keep up with it (`keeps_up`) in most of five seconds, as a busy runner
+    // can stall for part of one.
     lane.ext
         .eval(
             a_tab,
@@ -1047,8 +1047,8 @@ async fn the_phone_view_streams_live_frames() {
     assert_eq!(last.header["image"]["width"].as_f64(), window[0].as_f64(), "{}", last.header);
     assert_eq!(last.header["image"]["height"].as_f64(), window[1].as_f64(), "{}", last.header);
     assert!(
-        in_second >= 20,
-        "{in_second} pictures in a second while the page moves; (sent, painted): {seconds:?}"
+        seconds.iter().filter(|(sent, painted)| keeps_up(*sent, *painted)).count() >= 3,
+        "too few pictures while the page moves; (sent, painted) each second: {seconds:?}"
     );
     assert!(
         in_second <= 35,
@@ -1087,6 +1087,27 @@ async fn the_phone_view_streams_live_frames() {
         ms(ended.saturating_duration_since(hidden))
     );
     lane.finish().await;
+}
+
+/// Whether a second's pictures keep up with the page's own paints: 20 of them, or two thirds of the paints
+/// of a page that paints fewer than 30 times. GitHub's Macs paint this page 16 to 38 times a second, and a
+/// stream cannot send what was not painted. Under 5 pictures is never enough. Measured there on
+/// 2026-12-23: 19 streams kept up in at least 4 of 5 seconds, 10 slowed to 60 or 100 ms a picture in at
+/// most 1.
+fn keeps_up(sent: usize, painted: u64) -> bool {
+    sent as u64 >= (painted * 2 / 3).clamp(5, 20)
+}
+
+#[test]
+fn a_stream_keeps_up_with_what_the_page_paints() {
+    // At full speed 20 is the least, whatever the paints.
+    assert!(keeps_up(20, 60) && keeps_up(30, 60) && keeps_up(20, 120));
+    assert!(!keeps_up(19, 60) && !keeps_up(19, 30));
+    // Seconds measured on GitHub's Macs, 2026-12-23: main's failed run, then a stream slowed to 60 ms.
+    assert!([(19, 25), (18, 23), (23, 30), (23, 29), (18, 23)].iter().all(|s| keeps_up(s.0, s.1)));
+    assert!(![(14, 29), (15, 26), (15, 32), (13, 21), (17, 30)].iter().any(|s| keeps_up(s.0, s.1)));
+    // Nor is a page that stands still, or hardly moves, an excuse.
+    assert!(!keeps_up(4, 6) && !keeps_up(0, 0));
 }
 
 /// A JPEG's width and height, from its frame header.

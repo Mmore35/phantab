@@ -239,9 +239,12 @@ nvm's or Homebrew's newer node first for the run.
   Three in a row, or any other failed launch, is a real failure.
 - `verification`'s `the_phone_view_streams_live_frames` failed once on that runner (2026-12-17, PR 142's run
   50008369318, attempt 2) with 17 pictures in the one second it then sampled, the rest of the run at its
-  usual pace; the cause is not known. Windows gives 32 to 34, and 23 once held to one core. It now takes the
-  middle of five seconds, and a failure lists each second's pictures beside the page's own paints: few
-  paints is a slow runner, many with few pictures is the stream. Either is a real failure. On a Mac
+  usual pace. Windows gives 32 to 34, and 23 once held to one core. It failed again with a middle second of
+  19 (2026-12-23, main's run 51489789332), and measured there the page itself painted only 16 to 38 times a
+  second, mostly 24 to 30, so 20 pictures was near all it could give. Three of five seconds must now keep up
+  with the page's own paints (`keeps_up`), and a failure lists both for each second. Of the streams measured
+  there, 19 did so in at least four seconds, and 10 slowed on purpose to 60 or 100 ms a picture in at most
+  one, so a failure is still a real one. On a Mac
   with real Chrome (2026-12-19) it failed the other way, 36 to 38 pictures a second against 35 at a
   steady 60 paints, on main as on PR 145. The pacer subtracted a lag it measured only when a picture
   came after its ack. The test's still start pushed that lag up, and it was never measured again once
@@ -753,7 +756,8 @@ Test files, by the short names used above:
   every case the only input the page gets is the owner's own (relayed) input; Phantab sends none.
 - Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
   The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
-  then at least 20 pictures a second (about 30, paced; the middle of five seconds) while the page moves.
+  then at least 20 pictures a second (about 30, paced), or two thirds of the paints of a page that paints fewer
+  than 30 times, in three of five seconds while the page moves.
   The owner's press shows within 500 ms (about 20 ms measured), a fifth view of one page gets 429, a closed
   view frees its place, and the stream and the cast end with the check, also the window's size in each
   picture's header.
