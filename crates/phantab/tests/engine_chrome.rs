@@ -23,9 +23,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cdp_extension::CdpExtension;
+use cdp_extension::{CdpExtension, TestChrome};
 use common::{Runtime, Service, upgrade};
-use phantab_cdp::Browser;
 use phantab_testkit::FixtureServer;
 use serde_json::{Value, json};
 
@@ -34,7 +33,7 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// One service on a temp runtime, with the CDP-backed extension connected to it.
 struct Lane {
     ext: CdpExtension,
-    browser: Arc<Browser>,
+    browser: Arc<TestChrome>,
     svc: Service,
     rt: Runtime,
     fixtures: FixtureServer,
