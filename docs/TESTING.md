@@ -757,7 +757,7 @@ Test files, by the short names used above:
 - Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
   The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
   then at least 20 pictures a second (about 30, paced), or two thirds of the paints of a page that paints fewer
-  than 30 times, in three of five seconds while the page moves.
+  than 30 times (never under 12), in three of five seconds while the page moves.
   The owner's press shows within 500 ms (about 20 ms measured), a fifth view of one page gets 429, a closed
   view frees its place, and the stream and the cast end with the check, also the window's size in each
   picture's header.

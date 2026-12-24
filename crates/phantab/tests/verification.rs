@@ -933,7 +933,7 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
 }
 
 /// The phone's live view streams the page (THREAT-MODEL SR-101): a sharp picture at once, then each
-/// repaint as Chrome paints it, at least 20 a second while the page moves, the owner's press seen within
+/// repaint as Chrome paints it, keeping up with the page while it moves, the owner's press seen within
 /// a moment, at most four views of one page, and the stream over when the check is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_phone_view_streams_live_frames() {
@@ -1091,11 +1091,11 @@ async fn the_phone_view_streams_live_frames() {
 
 /// Whether a second's pictures keep up with the page's own paints: 20 of them, or two thirds of the paints
 /// of a page that paints fewer than 30 times. GitHub's Macs paint this page 16 to 38 times a second, and a
-/// stream cannot send what was not painted. Under 5 pictures is never enough. Measured there on
-/// 2026-12-23: 19 streams kept up in at least 4 of 5 seconds, 10 slowed to 60 or 100 ms a picture in at
-/// most 1.
+/// stream cannot send what was not painted. Under 12 pictures is never enough, as a
+/// stream can also slow the page itself. Measured there on 2026-12-23: 19 streams kept up in at least 4 of
+/// 5 seconds, 10 slowed to 60 or 100 ms a picture in at most 1.
 fn keeps_up(sent: usize, painted: u64) -> bool {
-    sent as u64 >= (painted * 2 / 3).clamp(5, 20)
+    sent as u64 >= (painted * 2 / 3).clamp(12, 20)
 }
 
 #[test]
@@ -1107,7 +1107,7 @@ fn a_stream_keeps_up_with_what_the_page_paints() {
     assert!([(19, 25), (18, 23), (23, 30), (23, 29), (18, 23)].iter().all(|s| keeps_up(s.0, s.1)));
     assert!(![(14, 29), (15, 26), (15, 32), (13, 21), (17, 30)].iter().any(|s| keeps_up(s.0, s.1)));
     // Nor is a page that stands still, or hardly moves, an excuse.
-    assert!(!keeps_up(4, 6) && !keeps_up(0, 0));
+    assert!(!keeps_up(11, 11) && !keeps_up(0, 0));
 }
 
 /// A JPEG's width and height, from its frame header.
