@@ -146,6 +146,17 @@ test('live view starts and stops that arrive together leave the screencast the l
   }
 });
 
+test('a tab hidden while a live view of it comes and goes is kept rendering', async () => {
+  const fake = await startWorker();
+  await fake.op('attach', { tabId: 5 });
+  await Promise.all([
+    fake.op('keepRendering', { tabId: 5 }),
+    fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 800, maxHeight: 600 }),
+    fake.op('liveCastStop', { tabId: 5 }),
+  ]);
+  assert.equal(fake.state.screencasts.get(5)?.maxWidth, 32);
+});
+
 test('a live view that Chrome will not start leaves a hidden tab on its tiny screencast', async () => {
   const fake = await startWorker();
   await fake.op('attach', { tabId: 5 });

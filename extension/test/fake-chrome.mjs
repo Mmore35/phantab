@@ -154,7 +154,7 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
             if (lag !== Infinity) setTimeout(() => { pending.delete(reject); resolve(); }, lag);
           });
         }
-        // Like Chrome since 156: a start over a running one is refused, a stop with none running is not.
+        // Like Chrome since 153: a start over a running one is refused, a stop with none running is not.
         if (method === 'Page.startScreencast') {
           if (state.screencasts.has(target.tabId)) throw Error('{"code":-32000,"message":"Screencast is already active"}');
           state.screencasts.set(target.tabId, params);

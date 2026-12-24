@@ -31,7 +31,7 @@ const casting = new Set<number>(); // hidden agent tabs kept rendering by keepRe
 const liveCasting = new Set<number>();
 // keepRendering's screencast: tiny, every 60th frame, each frame acked here and never forwarded.
 const KEEP_RENDERING = { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 } as const;
-// Starts the tab's screencast in place of any it has. Chrome 156 and later refuse a start over a running one
+// Starts the tab's screencast in place of any it has. Chrome 153 and later refuse a start over a running one
 // ("Screencast is already active"), and a started one sends a picture at once, though the page holds still.
 // Both go in one turn: with a wait between them another op's stop or start would land there.
 const startCast = (tabId: number, params: object) => Promise.all([
@@ -559,8 +559,10 @@ const ops: Record<string, (args: Args) => unknown> = {
   async keepRendering({ tabId }) {
     ownTab(tabId);
     // A live view's screencast already keeps it rendering; its end puts this one back (liveCastStop).
-    if (!liveCasting.has(tabId)) await startCast(tabId, KEEP_RENDERING);
+    // Counted before the wait, so that a live view that ends meanwhile puts it back too.
     casting.add(tabId);
+    try { if (!liveCasting.has(tabId)) await startCast(tabId, KEEP_RENDERING); }
+    catch (e) { casting.delete(tabId); throw e; }
     return {};
   },
   // SR-101: the live view's pictures. The tab's screencast restarts at the view's size, every frame, and its

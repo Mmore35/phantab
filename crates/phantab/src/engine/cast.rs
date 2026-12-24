@@ -42,8 +42,11 @@ pub(super) const REARM_AFTER: Duration = Duration::from_secs(2);
 /// How often the window's size, and a check's box for the zoom, are read again.
 const BOX_EVERY: Duration = Duration::from_millis(500);
 /// After a sharp still, the cast's pictures that came during its capture or this soon after it are
-/// passed over: the capture's own repaint would replace the still and ask for another.
+/// passed over: the capture's own repaint would replace the still and ask for another. By every view of the
+/// tab: the repaint reaches them all, and two that each settled alone could set each other off without end.
 const STILL_SETTLE: Duration = Duration::from_millis(300);
+/// The longest a capture under way holds the cast's pictures back; its end sets [`STILL_SETTLE`].
+const CAPTURE_HOLD: Duration = Duration::from_secs(2);
 /// A reader that makes no room for a picture this long is dropped: it holds the tab's cast and its place.
 const STALLED: Duration = Duration::from_secs(10);
 /// Live views of one tab at once. Each is a stream and a loop; a view that opens more is refused (429).
@@ -68,6 +71,8 @@ pub(crate) struct Cast {
     purpose: Purpose,
     /// When the screencast was last asked for, by any view.
     armed: Mutex<Instant>,
+    /// Pictures that arrived before this are passed over by every view ([`STILL_SETTLE`]).
+    settled: Mutex<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -254,6 +259,7 @@ impl Engine {
                 views: AtomicUsize::new(0),
                 purpose,
                 armed: Mutex::new(Instant::now()),
+                settled: Mutex::new(Instant::now()),
             });
             casts.insert(key, Arc::downgrade(&cast));
             cast
@@ -339,15 +345,13 @@ impl Engine {
         let mut last_picture = Instant::now();
         let mut want_still = true;
         let mut still_sent = false;
-        // Cast pictures that arrived before this are passed over (STILL_SETTLE).
-        let mut settled: Option<Instant> = None;
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
         // The cast picture of what the reader sees now, if known. After a still it is not: the page may
         // have changed around its capture.
         let mut seen: Option<Bytes> = None;
         // The picture that made the next still due.
-        let mut answer: Option<Bytes> = None;
+        let mut answer: Option<Arc<CastFrame>> = None;
         loop {
             if !self.view_live(token, remote, &r.id) {
                 return;
@@ -373,17 +377,18 @@ impl Engine {
                 seen = None;
                 let answer = answer.take();
                 let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
-                let args = json!({ "whole": whole });
-                let page = r.page();
-                if let Ok(frame) =
-                    self.setup.serializer.run(viewer_frame(&page, checking, passkey, &args)).await
-                    && self.view_live(token, remote, &r.id)
-                    && let Some(c) = self.still_chunk(r, token, remote, check, frame)
-                {
-                    permit.send(c);
-                    seen = answer;
+                let still = self.capture_still(r, view, check, whole).await;
+                if !self.view_live(token, remote, &r.id) {
+                    return;
                 }
-                settled = Some(Instant::now() + STILL_SETTLE);
+                // With no still to be had, the picture that asked for one is better than none.
+                let c = still.and_then(|f| self.still_chunk(r, token, remote, check, f)).or_else(|| {
+                    answer.as_ref().and_then(|f| self.cast_chunk(r, token, remote, check, f, size, zoom))
+                });
+                if let Some(c) = c {
+                    permit.send(c);
+                    seen = answer.map(|f| f.jpeg.clone());
+                }
                 told = Some(check);
                 continue;
             }
@@ -393,7 +398,7 @@ impl Engine {
                         return;
                     }
                     let shown = |f: &CastFrame| {
-                        shows_window(f, size) && settled.is_none_or(|t| Instant::from_std(f.at) >= t)
+                        shows_window(f, size) && Instant::from_std(f.at) >= *lock(&view.0.settled)
                     };
                     let Some(mut f) = frames.borrow_and_update().clone().filter(|f| shown(f)) else { continue };
                     // The cast was asked for again and the page holds still. Sent, its picture would replace
@@ -402,7 +407,7 @@ impl Engine {
                     last_picture = Instant::now();
                     if asked {
                         if seen.as_ref() != Some(&f.jpeg) {
-                            answer = Some(f.jpeg.clone());
+                            answer = Some(f);
                             want_still = true;
                         }
                         continue;
@@ -413,9 +418,7 @@ impl Engine {
                     if let Some(newer) = frames.borrow_and_update().clone().filter(|f| shown(f)) {
                         f = newer;
                     }
-                    let mut header = cast_header(&f, size, zoom);
-                    self.tell_view(r, token, remote, check, None, &mut header);
-                    if let Some(c) = chunk(&header, &f.jpeg) {
+                    if let Some(c) = self.cast_chunk(r, token, remote, check, &f, size, zoom) {
                         permit.send(c);
                     }
                     seen = Some(f.jpeg.clone());
@@ -432,6 +435,20 @@ impl Engine {
                 () = tx.closed() => return,
             }
         }
+    }
+
+    /// A sharp still of the page, as the polled frame gives it. The cast's pictures from its capture on are
+    /// passed over by every view of the tab until it has settled.
+    async fn capture_still(&self, r: &Rec, view: &View, check: ViewCheck, whole: bool) -> Option<Value> {
+        let args = json!({ "whole": whole });
+        let page = r.page();
+        let capture = async {
+            *lock(&view.0.settled) = Instant::now() + CAPTURE_HOLD;
+            let frame = viewer_frame(&page, check.checking, check.passkey, &args).await;
+            *lock(&view.0.settled) = Instant::now() + STILL_SETTLE;
+            frame
+        };
+        self.setup.serializer.run(capture).await.ok()
     }
 
     /// The window's CSS size, and the check's box when the view may zoom to it. The page reads take the
@@ -467,6 +484,23 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// A cast picture as a stream picture.
+    #[allow(clippy::too_many_arguments, reason = "the view's link and what it shows, one each")]
+    fn cast_chunk(
+        &self,
+        r: &Rec,
+        token: &str,
+        remote: bool,
+        check: ViewCheck,
+        f: &CastFrame,
+        size: Option<(f64, f64)>,
+        zoom: Option<BoundingBox>,
+    ) -> Option<Bytes> {
+        let mut header = cast_header(f, size, zoom);
+        self.tell_view(r, token, remote, check, None, &mut header);
+        chunk(&header, &f.jpeg)
     }
 
     /// A polled frame's answer as a stream picture: the image out of the JSON, `image` the part of the
