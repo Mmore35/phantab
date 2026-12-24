@@ -564,7 +564,12 @@ const ops: Record<string, (args: Args) => unknown> = {
     const size = (n: unknown) => Number.isInteger(n) && (n as number) >= 32 && (n as number) <= 4096;
     if (!Number.isInteger(quality) || quality! < 1 || quality! > 100 || !size(maxWidth) || !size(maxHeight)) throw Error('liveCast takes a quality of 1 to 100 and a maxWidth and maxHeight of 32 to 4096.');
     liveCasting.add(tabId);
-    try { await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', { format: 'jpeg', quality, maxWidth, maxHeight, everyNthFrame: 1 }); }
+    // Stopped first: started over a running one (the tiny one above, or a cast asked for again), Chrome 159 sends
+    // no picture until the page paints, so a page that holds still would never show.
+    try {
+      await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast');
+      await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', { format: 'jpeg', quality, maxWidth, maxHeight, everyNthFrame: 1 });
+    }
     catch (e) { liveCasting.delete(tabId); throw e; }
     return {};
   },

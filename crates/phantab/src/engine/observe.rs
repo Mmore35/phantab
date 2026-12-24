@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use super::cast::{View, chunk};
+use super::cast::{REARM_AFTER, View, chunk};
 use super::handoff_wake::website_origin;
 use super::record::Rec;
 use super::{Engine, EngineError, EngineResult};
@@ -36,6 +36,9 @@ pub(super) struct Subscription {
     id: String,
     expanded: bool,
 }
+
+/// The longest a preview of a page that holds still goes without asking for its picture again.
+const ASK_AT_LEAST_EVERY: Duration = Duration::from_secs(30);
 
 fn ended() -> EngineError {
     EngineError("Preview unavailable.".into())
@@ -191,11 +194,16 @@ impl Engine {
         let mut last = Instant::now();
         let mut pointer = None;
         let mut pending = false;
+        // The last picture sent, and when one last came or was asked for.
+        let mut shown: Option<Bytes> = None;
+        let mut asked = Instant::now();
+        let mut ask_after = REARM_AFTER;
         loop {
             let changed = tokio::select! {
                 () = tx.closed() => return,
                 result = frames.changed() => {
                     if result.is_err() { return; }
+                    asked = Instant::now();
                     true
                 }
                 _ = tick.tick() => false,
@@ -211,6 +219,17 @@ impl Engine {
                 return;
             }
             let Some(active) = self.active_page(r, &labels).filter(|a| a.id == sub.id) else { return };
+            // On a page that stopped changing, nothing else brings a picture Chrome did not send: without
+            // this, the preview stays empty or shows the page before its last change. Ever less often while
+            // the page holds still.
+            if asked.elapsed() >= ask_after {
+                asked = Instant::now();
+                ask_after = (ask_after * 2).min(ASK_AT_LEAST_EVERY);
+                tokio::select! {
+                    () = tx.closed() => return,
+                    () = self.ask_again(&view) => {}
+                }
+            }
             // If the socket falls behind, retry the newest frame on the next tick.
             // The page may stop painting immediately after a change.
             pending |= changed;
@@ -225,10 +244,18 @@ impl Engine {
             };
             let frame = if pending { frames.borrow_and_update().clone() } else { None };
             pending = false;
+            // Asked again, a still page answers with the picture the reader already has.
+            let jpeg = frame.map(|f| f.jpeg.clone()).filter(|jpeg| shown.as_ref() != Some(jpeg));
+            if jpeg.is_none() && pointer == active.pointer && last.elapsed() < Duration::from_secs(2) {
+                continue;
+            }
             pointer = active.pointer;
             let info = json!({"kind":"preview","id":sub.id,"pointer":pointer});
-            let jpeg = frame.as_ref().map_or(&[][..], |f| f.jpeg.as_ref());
-            let Some(packet) = chunk(&info, jpeg) else { return };
+            let Some(packet) = chunk(&info, jpeg.as_deref().unwrap_or_default()) else { return };
+            if jpeg.is_some() {
+                shown = jpeg;
+                ask_after = REARM_AFTER;
+            }
             room.send(packet);
             last = Instant::now();
         }

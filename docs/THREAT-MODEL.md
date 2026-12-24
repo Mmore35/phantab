@@ -2156,9 +2156,10 @@ they apply; these are its own.
   can include private data. The operator and the local machine remain trusted.
   - Per device, up to four small views or one expanded view share the SR-101 cast machinery. The
     bridge buffer keeps the latest picture, with one queued packet per preview. A slow
-    reader can lose frames. Cancellation drops its subscription. A preview cannot
-    dispatch input. Only a separate take request in the operation queue can run the
-    ordinary show action after rechecking the exact page.
+    reader can lose frames. After two seconds without a picture the cast is asked for again,
+    then ever less often, down to every 30 seconds. Cancellation drops its subscription.
+    A preview cannot dispatch input. Only a separate take request in the operation queue can
+    run the ordinary show action after rechecking the exact page.
   - L1 tests stale IDs, privacy transitions and conflicting subscriptions. L3 verifies
     pixels, cancellation and the scope of an explicit takeover with two Chrome tabs.
 

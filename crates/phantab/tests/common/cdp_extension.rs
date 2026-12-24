@@ -322,6 +322,11 @@ impl CdpExtension {
         }
     }
 
+    /// Loses the pictures of `tab`'s live cast until the next `liveCast`, as when Chrome sends none.
+    pub fn lose_cast(&self, tab: i64) {
+        assert!(lock(&self.state).live.remove(&tab), "tab {tab} has a live cast");
+    }
+
     pub fn last_created_tab(&self) -> i64 {
         lock(&self.state).last_created_tab.expect("a tab was created")
     }
@@ -777,6 +782,7 @@ impl Ext {
                 let sid = self.session(tab)?;
                 lock(&self.state).live.insert(tab);
                 let params = json!({ "format": "jpeg", "quality": quality, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1 });
+                let _ = self.cdp(Some(&sid), "Page.stopScreencast", json!({})).await;
                 let started = self.cdp(Some(&sid), "Page.startScreencast", params).await;
                 if started.is_err() {
                     lock(&self.state).live.remove(&tab);

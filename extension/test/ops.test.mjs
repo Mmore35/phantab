@@ -116,6 +116,8 @@ test('liveCast restarts the screencast at view size; its stop puts a hidden tab 
   const tiny = { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 };
   assert.deepEqual(fake.callsOf('debugger.sendCommand'), [
     [{ tabId: 5 }, 'Page.startScreencast', tiny],
+    // Over the running one, a page that holds still would send no picture.
+    [{ tabId: 5 }, 'Page.stopScreencast'],
     [{ tabId: 5 }, 'Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280, everyNthFrame: 1 }],
     [{ tabId: 5 }, 'Page.startScreencast', tiny],
   ]);
@@ -142,7 +144,7 @@ test('liveCast refuses sizes and qualities out of range, and a failed start leav
   delete fake.overrides['debugger.sendCommand'];
   await fake.op('liveCastStop', { tabId: 5 });
   // Only the failed start: the stop found no live cast to end.
-  assert.deepEqual(fake.callsOf('debugger.sendCommand').map(c => c[1]), ['Page.startScreencast']);
+  assert.deepEqual(fake.callsOf('debugger.sendCommand').map(c => c[1]), ['Page.stopScreencast']);
 });
 
 test('createWindow opens an unfocused window at the given place and records it as a hidden agent window', async () => {

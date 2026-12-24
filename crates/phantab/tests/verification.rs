@@ -2193,6 +2193,51 @@ async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_d
     lane.finish().await;
 }
 
+/// A page changes once and then holds still, and Chrome sends no picture of the change: the preview asks
+/// again and shows it. On a GitHub Mac Chrome did that in 1 of 352 runs of the test above (2026-12-23), and
+/// the preview showed the old page until the next change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let (_, a, ta) = lane.open("a", "/engine/basic").await;
+    let paint = async |color: &str| {
+        lane.ext
+            .eval(ta, &format!("document.body.innerHTML=''; document.body.style.background='{color}';true"))
+            .await;
+    };
+    paint("red").await;
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    // The preview's top corner, which channel of it is full.
+    let shows = async |view: &str, channel: u8| {
+        let expr = format!(
+            "(()=>{{const v=document.querySelector('{view} canvas:not([hidden])');if(!v)return false;\
+             const p=v.getContext('2d').getImageData(20,20,1,1).data;return p[{channel}]>200&&p[{}]<50}})()",
+            2 - channel
+        );
+        lane.until(Duration::from_secs(8), async || lane.ext.eval(tab, &expr).await == true).await
+    };
+    assert!(shows("#active", 0).await, "the tile shows the red page");
+    lane.ext.lose_cast(ta);
+    paint("blue").await;
+    assert!(shows("#active", 2).await, "the tile shows the page after its last change");
+    lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
+    assert!(shows("#watch", 2).await, "the enlarged view shows the blue page");
+    lane.ext.lose_cast(ta);
+    paint("red").await;
+    assert!(shows("#watch", 0).await, "the enlarged view shows the page after its last change");
+    // Asked again and again, a still page sends the reader no picture it has: the view says so.
+    let still = "document.querySelector('#watchState').textContent==='Still'";
+    assert!(
+        lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, still).await == true).await,
+        "the enlarged view says the page holds still"
+    );
+    lane.ok("close", json!({"pageId":a}), "a").await;
+    lane.finish().await;
+}
+
 async fn paired_previews(lane: &Lane, id: &str, phone: &str, desktop: &str) -> [common::Pictures; 2] {
     let port = lane.remote_port.unwrap();
     let origin = format!("https://{REMOTE_HOST}");

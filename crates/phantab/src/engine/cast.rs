@@ -37,8 +37,8 @@ const TILE_GAP: Duration = Duration::from_millis(167);
 /// pictures are CSS pixels, soft on a phone's screen once zoomed.
 const STILL_AFTER: Duration = Duration::from_millis(150);
 /// After this long with no picture, the cast is asked for again: a re-attach, or a new extension worker,
-/// ends a screencast without a word.
-const REARM_AFTER: Duration = Duration::from_secs(2);
+/// ends a screencast without a word, and Chrome sometimes sends no picture of a page's last change.
+pub(super) const REARM_AFTER: Duration = Duration::from_secs(2);
 /// How often the window's size, and a check's box for the zoom, are read again.
 const BOX_EVERY: Duration = Duration::from_millis(500);
 /// After a sharp still, the cast's pictures that came during its capture or this soon after it are
@@ -277,6 +277,11 @@ impl Engine {
         View::take(self.cast_for(profile, tab, purpose).await?)
     }
 
+    /// Asks again for the cast of `view`, whose pictures stopped ([`REARM_AFTER`]).
+    pub(super) async fn ask_again(&self, view: &View) {
+        let _ = self.arm(&view.0).await;
+    }
+
     /// Whether `token` still views the page `id` on its listener, the hand-off still live.
     fn view_live(&self, token: &str, remote: bool, id: &str) -> bool {
         self.viewer_page(token, remote).as_deref() == Some(id)
@@ -334,6 +339,8 @@ impl Engine {
         let mut settled: Option<Instant> = None;
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
+        // The last cast picture sent.
+        let mut sent: Option<Bytes> = None;
         loop {
             if !self.view_live(token, remote, &r.id) {
                 return;
@@ -389,7 +396,13 @@ impl Engine {
                         shows_window(f, size) && settled.is_none_or(|t| Instant::from_std(f.at) >= t)
                     };
                     let Some(mut f) = frames.borrow_and_update().clone().filter(|f| shown(f)) else { continue };
+                    // Asked again, a page that holds still sends the picture the reader has: it must not
+                    // replace a sharp still.
+                    let answer = armed > last_picture;
                     last_picture = Instant::now();
+                    if answer && sent.as_ref() == Some(&f.jpeg) && told == Some(check) {
+                        continue;
+                    }
                     still_sent = false;
                     let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                     // The newest by the time the reader had room.
@@ -401,6 +414,7 @@ impl Engine {
                     if let Some(c) = chunk(&header, &f.jpeg) {
                         permit.send(c);
                     }
+                    sent = Some(f.jpeg.clone());
                     told = Some(check);
                 }
                 () = tokio::time::sleep(STILL_AFTER) => {
