@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.22 (2026-12-23)
 
 ### Changed
 - A newer version of the Chrome Web Store extension works with this phantab: Chrome installs it by itself, and
