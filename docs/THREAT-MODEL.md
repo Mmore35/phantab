@@ -2066,8 +2066,10 @@ they apply; these are its own.
     no room), when the reader goes or makes no room for 10 s, or when the page goes. The last view of
     a tab ends its cast, and the extension puts a hidden tab back on its tiny keep-alive screencast
     or stops it; a detach ends the cast too. After two seconds without a picture the cast is
-    restarted; the picture a page that holds still then sends is not sent on, but one the reader may
-    not have seen brings a fresh still.
+    restarted and the page is asked to draw two frames (a constant function in phantab's isolated world,
+    which changes nothing in the page): without them Chrome can send the picture from before the last
+    change every time. The picture a page that holds still then sends is not sent on, but one the reader
+    may not have seen brings a fresh still. A Phantab Live preview asks the same way.
   - **What it costs.** A start is a viewer action (SR-8: 20 a second, then 429), at most 4 views
     stream one tab at once (the 5th gets 429), the service paces its acks to about 30 pictures a
     second, and a picture or header over 16 MiB is not sent. The page reads (the window's size and the

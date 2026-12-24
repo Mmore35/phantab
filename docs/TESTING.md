@@ -726,8 +726,9 @@ Test files, by the short names used above:
   light and a dark page, below the window, drawn late, as a link, and two of them; a `MemorySource`, never
   a vault. It reads the QR code with the real `phantab read-qr` child, then signs in with the code.
 - The Working now tests (SR-104) check two different Chrome pages by pixel colour,
-  a hidden page, lost answers, expansion, pointer and takeover, and that a preview whose picture never came asks
-  for it again (`dashboard_preview_asks_again_for_a_picture_that_never_came`). To compare the same local fixtures with
+  a hidden page, lost answers, expansion, pointer and takeover, and that a preview whose picture never came, or
+  whose old picture Chrome keeps sending, gets the page as it is
+  (`dashboard_preview_asks_again_for_a_picture_that_never_came`). To compare the same local fixtures with
   previews off and on, set PHANTAB_TEST_CHROME to Chrome's path and PHANTAB_WATCH_TRIAL
   to 1 and run `cargo test --locked -p phantab --test verification dashboard_watch_trial -- --nocapture`.
   The three pairs report 100 alternating key actions per sample and framed bytes during

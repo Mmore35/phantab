@@ -45,9 +45,6 @@ pub(super) struct Subscription {
 
 /// The longest a preview of a page that holds still goes without asking for its picture again.
 const ASK_AT_LEAST_EVERY: Duration = Duration::from_secs(30);
-/// How long the preview waits for the answer: it sends nothing meanwhile, and its reader gives up after
-/// 6.5 s without a word.
-const ASK_WAIT: Duration = Duration::from_secs(1);
 
 fn ended() -> EngineError {
     EngineError("Preview unavailable.".into())
@@ -255,7 +252,7 @@ impl Engine {
                 ask_after = (ask_after * 2).min(ASK_AT_LEAST_EVERY);
                 tokio::select! {
                     () = tx.closed() => return,
-                    _ = tokio::time::timeout(ASK_WAIT, self.ask_again(&view)) => {}
+                    () = self.ask_again(r, &view) => {}
                 }
                 // The page may have gone private meanwhile: nothing goes out before it is checked again.
                 continue;

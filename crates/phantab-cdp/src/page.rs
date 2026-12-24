@@ -2055,6 +2055,16 @@ impl Page {
         Ok((n(0), n(1)))
     }
 
+    /// Has the page draw its window again, changing nothing in it. Now and then Chrome's screencast keeps
+    /// sending the picture from before the page's last change, also when it is started again, until the
+    /// page draws a frame. Two, since the first may already be under way. Its answer waits for them 100 ms
+    /// at most; a page that is slower still draws them.
+    pub async fn draw_again(&self) -> Result<(), CdpError> {
+        const TWO_FRAMES: &str = "() => new Promise(done => { \
+             requestAnimationFrame(() => requestAnimationFrame(() => done())); setTimeout(done, 100); })";
+        self.evaluate(&self.main_frame()?, TWO_FRAMES, vec![]).await.map(drop)
+    }
+
     /// A JPEG of the `clip` rectangle, scaled by `scale`, base64-encoded. `clip` is in viewport
     /// coordinates, as [`Page::frame_element_box`] and mouse events are; CDP's clip is in document
     /// coordinates, so the scroll offset is added here (as puppeteer's element screenshot does). The live

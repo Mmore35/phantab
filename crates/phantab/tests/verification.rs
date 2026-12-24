@@ -2275,8 +2275,8 @@ async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
         if lane.until(Duration::from_secs(8), async || lane.ext.eval(tab, &expr).await == true).await {
             return;
         }
-        // Twice on a GitHub Mac the first picture never showed (2026-12-24, once in 854 runs), and nothing
-        // told whether Chrome, the service or the dashboard lost it.
+        // On a GitHub Mac the first picture stayed the grey one from before (2026-12-24, about once in 200
+        // runs). The canvas and the pictures' hashes told that Chrome kept sending it.
         let dashboard = lane.ext.eval(tab, "document.visibilityState+': '+document.body.innerText").await;
         let canvas = format!(
             "(()=>{{const v=document.querySelector('{view} canvas');if(!v)return 'none';\
@@ -2291,6 +2291,12 @@ async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
     lane.ext.lose_cast(ta);
     paint("blue").await;
     shows("#active", 2, "the tile shows the page after its last change").await;
+    lane.ext.stick_cast(ta);
+    paint("red").await;
+    shows("#active", 0, "the tile shows the page that Chrome kept sending an old picture of").await;
+    assert!(!lane.ext.cast_stuck(ta));
+    paint("blue").await;
+    shows("#active", 2, "the tile follows the page again").await;
     lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
     // It opens with the tile's blue picture. A new color can only come over its own stream.
     paint("red").await;

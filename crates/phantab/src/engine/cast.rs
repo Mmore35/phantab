@@ -39,6 +39,9 @@ const STILL_AFTER: Duration = Duration::from_millis(150);
 /// After this long with no picture, the cast is asked for again: a re-attach, or a new extension worker,
 /// ends a screencast without a word, and Chrome sometimes sends no picture of a page's last change.
 pub(super) const REARM_AFTER: Duration = Duration::from_secs(2);
+/// How long a view waits for that answer: it sends nothing meanwhile, and a preview's reader gives up
+/// after 6.5 s without a word.
+const ASK_WAIT: Duration = Duration::from_secs(1);
 /// How often the window's size, and a check's box for the zoom, are read again.
 const BOX_EVERY: Duration = Duration::from_millis(500);
 /// After a sharp still, the cast's pictures that came during its capture or this soon after it are
@@ -288,9 +291,16 @@ impl Engine {
         View::take(self.cast_for(profile, tab, purpose).await?)
     }
 
-    /// Asks again for the cast of `view`, whose pictures stopped ([`REARM_AFTER`]).
-    pub(super) async fn ask_again(&self, view: &View) {
-        let _ = self.arm(&view.0).await;
+    /// Asks again for the cast of `view`, whose pictures stopped ([`REARM_AFTER`]), and has its page `r`
+    /// draw itself: asked alone, Chrome can send the picture from before the last change every time
+    /// ([`phantab_cdp::Page::draw_again`]).
+    pub(super) async fn ask_again(&self, r: &Rec, view: &View) {
+        let page = r.page();
+        let _ = tokio::time::timeout(ASK_WAIT, async {
+            let _ = self.arm(&view.0).await;
+            let _ = page.draw_again().await;
+        })
+        .await;
     }
 
     /// Whether `token` still views the page `id` on its listener, the hand-off still live.
@@ -418,6 +428,10 @@ impl Engine {
                         }
                         continue;
                     }
+                    // Drawn again, a page that holds still can send the same picture a second time.
+                    if seen.as_ref() == Some(&f.jpeg) {
+                        continue;
+                    }
                     still_sent = false;
                     let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                     // The newest by the time the reader had room.
@@ -435,7 +449,7 @@ impl Engine {
                         want_still = true;
                     }
                     if last_picture.elapsed() >= REARM_AFTER && lock(&view.0.armed).elapsed() >= REARM_AFTER {
-                        let _ = self.arm(&view.0).await;
+                        self.ask_again(r, view).await;
                     }
                 }
                 () = tx.closed() => return,
