@@ -31,6 +31,13 @@ const casting = new Set<number>(); // hidden agent tabs kept rendering by keepRe
 const liveCasting = new Set<number>();
 // keepRendering's screencast: tiny, every 60th frame, each frame acked here and never forwarded.
 const KEEP_RENDERING = { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 } as const;
+// Starts the tab's screencast in place of any it has. Chrome 156 and later refuse a start over a running one
+// ("Screencast is already active"), and a started one sends a picture at once, though the page holds still.
+// Both go in one turn: with a wait between them another op's stop or start would land there.
+const startCast = (tabId: number, params: object) => Promise.all([
+  chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast'),
+  chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', params),
+]);
 // A service handing its pages to the next one (docs/ARCHITECTURE.md, Handover). Until `handoverUntil`
 // (Date.now() ms, at most HANDOVER_MAX after the `handover` op) a dropped link is not cleaned up: the tabs
 // it held stay attached and their hidden windows stay open, for the next service to adopt (`handedOver`).
@@ -552,7 +559,7 @@ const ops: Record<string, (args: Args) => unknown> = {
   async keepRendering({ tabId }) {
     ownTab(tabId);
     // A live view's screencast already keeps it rendering; its end puts this one back (liveCastStop).
-    if (!liveCasting.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', KEEP_RENDERING);
+    if (!liveCasting.has(tabId)) await startCast(tabId, KEEP_RENDERING);
     casting.add(tabId);
     return {};
   },
@@ -564,13 +571,13 @@ const ops: Record<string, (args: Args) => unknown> = {
     const size = (n: unknown) => Number.isInteger(n) && (n as number) >= 32 && (n as number) <= 4096;
     if (!Number.isInteger(quality) || quality! < 1 || quality! > 100 || !size(maxWidth) || !size(maxHeight)) throw Error('liveCast takes a quality of 1 to 100 and a maxWidth and maxHeight of 32 to 4096.');
     liveCasting.add(tabId);
-    // Stopped first: started over a running one (the tiny one above, or a cast asked for again), Chrome 159 sends
-    // no picture until the page paints, so a page that holds still would never show.
-    try {
-      await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast');
-      await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', { format: 'jpeg', quality, maxWidth, maxHeight, everyNthFrame: 1 });
+    try { await startCast(tabId, { format: 'jpeg', quality, maxWidth, maxHeight, everyNthFrame: 1 }); }
+    catch (e) {
+      liveCasting.delete(tabId);
+      // The stop ended the one that keeps a hidden tab rendering.
+      if (casting.has(tabId)) await startCast(tabId, KEEP_RENDERING).catch(() => {});
+      throw e;
     }
-    catch (e) { liveCasting.delete(tabId); throw e; }
     return {};
   },
   async liveCastAck({ tabId, frame }) {
@@ -583,7 +590,7 @@ const ops: Record<string, (args: Args) => unknown> = {
   async liveCastStop({ tabId }) {
     ownTab(tabId);
     if (!liveCasting.delete(tabId)) return {};
-    if (casting.has(tabId)) await chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', KEEP_RENDERING);
+    if (casting.has(tabId)) await startCast(tabId, KEEP_RENDERING);
     else await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast');
     return {};
   },

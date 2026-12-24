@@ -2061,7 +2061,9 @@ they apply; these are its own.
     token goes; checked every 150 ms, and again before each picture goes, even while the reader makes
     no room), when the reader goes or makes no room for 10 s, or when the page goes. The last view of
     a tab ends its cast, and the extension puts a hidden tab back on its tiny keep-alive screencast
-    or stops it; a detach ends the cast too.
+    or stops it; a detach ends the cast too. After two seconds without a picture the cast is
+    restarted; the picture a page that holds still then sends is not sent on, but one the reader may
+    not have seen brings a fresh still.
   - **What it costs.** A start is a viewer action (SR-8: 20 a second, then 429), at most 4 views
     stream one tab at once (the 5th gets 429), the service paces its acks to about 30 pictures a
     second, and a picture or header over 16 MiB is not sent. The page reads (the window's size and the
@@ -2157,7 +2159,8 @@ they apply; these are its own.
   - Per device, up to four small views or one expanded view share the SR-101 cast machinery. The
     bridge buffer keeps the latest picture, with one queued packet per preview. A slow
     reader can lose frames. After two seconds without a picture the cast is asked for again,
-    then ever less often, down to every 30 seconds. Cancellation drops its subscription.
+    then ever less often, down to every 30 seconds, until the page changes or the agent acts;
+    everything is rechecked before a picture goes out. Cancellation drops its subscription.
     A preview cannot dispatch input. Only a separate take request in the operation queue can
     run the ordinary show action after rechecking the exact page.
   - L1 tests stale IDs, privacy transitions and conflicting subscriptions. L3 verifies

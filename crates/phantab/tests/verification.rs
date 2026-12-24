@@ -1004,6 +1004,29 @@ async fn the_phone_view_streams_live_frames() {
         .filter(|p| p.at > pressed + Duration::from_millis(100) && p.header["kind"] == json!("still"))
         .count();
     assert!(stills <= 2, "{stills} stills while the held check stood still");
+    // Asked again every two seconds, a page that holds still sends its picture each time. The view that has
+    // it gets nothing more, and a new view keeps its sharp still, renewed once at most.
+    let second = open().unwrap_or_else(|r| panic!("{}", r.status));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let asks = || lane.ext.ops().iter().filter(|o| *o == "liveCast").count();
+    let (asked, before) = (asks(), [live.all().len(), second.all().len()]);
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let again = asks() - asked;
+    assert!(again >= 1, "the cast was not asked for again in 4.5 s");
+    for (view, before) in [&live, &second].into_iter().zip(before) {
+        let all = view.all();
+        assert_eq!(
+            all.len(),
+            before,
+            "a page that holds still, asked {again} times, sent {}",
+            all[before].header
+        );
+    }
+    assert!(
+        second.all().iter().all(|p| p.header["kind"] == json!("still")),
+        "a soft picture replaced the still"
+    );
+    drop(second);
 
     // While the page moves, pictures keep up with it (`keeps_up`) in most of five seconds, as a busy runner
     // can stall for part of one.
@@ -2194,8 +2217,8 @@ async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_d
 }
 
 /// A page changes once and then holds still, and Chrome sends no picture of the change: the preview asks
-/// again and shows it. On a GitHub Mac Chrome did that in 1 of 352 runs of the test above (2026-12-23), and
-/// the preview showed the old page until the next change.
+/// again and shows it. On a GitHub Mac Chrome did that in 1 of 352 runs of the live tiles test
+/// (2026-12-23), and the preview showed the old page until the next change.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };

@@ -39,6 +39,9 @@ pub(super) struct Subscription {
 
 /// The longest a preview of a page that holds still goes without asking for its picture again.
 const ASK_AT_LEAST_EVERY: Duration = Duration::from_secs(30);
+/// How long the preview waits for the answer: it sends nothing meanwhile, and its reader gives up after
+/// 6.5 s without a word.
+const ASK_WAIT: Duration = Duration::from_secs(1);
 
 fn ended() -> EngineError {
     EngineError("Preview unavailable.".into())
@@ -198,6 +201,7 @@ impl Engine {
         let mut shown: Option<Bytes> = None;
         let mut asked = Instant::now();
         let mut ask_after = REARM_AFTER;
+        let mut age = 0;
         loop {
             let changed = tokio::select! {
                 () = tx.closed() => return,
@@ -220,15 +224,21 @@ impl Engine {
             }
             let Some(active) = self.active_page(r, &labels).filter(|a| a.id == sub.id) else { return };
             // On a page that stopped changing, nothing else brings a picture Chrome did not send: without
-            // this, the preview stays empty or shows the page before its last change. Ever less often while
-            // the page holds still.
+            // this, the preview stays empty or shows the page before its last change. Ever less often until
+            // the page changes or the agent acts.
+            if active.age < age || active.pointer.is_some_and(|p| pointer != Some(p)) {
+                ask_after = REARM_AFTER;
+            }
+            age = active.age;
             if asked.elapsed() >= ask_after {
                 asked = Instant::now();
                 ask_after = (ask_after * 2).min(ASK_AT_LEAST_EVERY);
                 tokio::select! {
                     () = tx.closed() => return,
-                    () = self.ask_again(&view) => {}
+                    _ = tokio::time::timeout(ASK_WAIT, self.ask_again(&view)) => {}
                 }
+                // The page may have gone private meanwhile: nothing goes out before it is checked again.
+                continue;
             }
             // If the socket falls behind, retry the newest frame on the next tick.
             // The page may stop painting immediately after a change.

@@ -782,8 +782,10 @@ impl Ext {
                 let sid = self.session(tab)?;
                 lock(&self.state).live.insert(tab);
                 let params = json!({ "format": "jpeg", "quality": quality, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1 });
-                let _ = self.cdp(Some(&sid), "Page.stopScreencast", json!({})).await;
-                let started = self.cdp(Some(&sid), "Page.startScreencast", params).await;
+                let (_, started) = tokio::join!(
+                    self.cdp(Some(&sid), "Page.stopScreencast", json!({})),
+                    self.cdp(Some(&sid), "Page.startScreencast", params)
+                );
                 if started.is_err() {
                     lock(&self.state).live.remove(&tab);
                 }

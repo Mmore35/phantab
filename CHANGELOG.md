@@ -6,9 +6,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Fixed
-- Phantab Live asks Chrome again when a preview's picture does not come, and the extension restarts Chrome's
-  picture stream in full, so the preview of a page that holds still no longer stays empty or shows how the page
-  looked before its last change.
+- The live pictures (Phantab Live's previews, the phone view) start again on Chrome 156 and later, which refuses a
+  second picture stream on a tab: the extension now ends the one that keeps a hidden page painting first. This
+  part comes with the extension.
+- Phantab Live asks Chrome again when a preview's picture does not come, so the preview of a page that holds
+  still no longer stays empty or shows how the page looked before its last change.
 - Tests: the live view's picture rate is held against what the page painted, as GitHub's Macs paint the test
   page only about 25 times a second.
 

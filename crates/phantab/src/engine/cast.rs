@@ -66,6 +66,8 @@ pub(crate) struct Cast {
     acks: AbortHandle,
     views: AtomicUsize,
     purpose: Purpose,
+    /// When the screencast was last asked for, by any view.
+    armed: Mutex<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -251,6 +253,7 @@ impl Engine {
                 acks: acks.abort_handle(),
                 views: AtomicUsize::new(0),
                 purpose,
+                armed: Mutex::new(Instant::now()),
             });
             casts.insert(key, Arc::downgrade(&cast));
             cast
@@ -259,8 +262,10 @@ impl Engine {
         Ok(cast)
     }
 
-    /// Asks the extension for the tab's screencast at view size. Again, it restarts one Chrome ended.
+    /// Asks the extension for the tab's screencast at view size. Again, it restarts it, and a page that
+    /// holds still sends its picture once more.
     async fn arm(&self, cast: &Cast) -> Result<Value, crate::bridge::BridgeError> {
+        *lock(&cast.armed) = Instant::now();
         let side = if matches!(cast.purpose, Purpose::Tile(_)) { 384 } else { MAX_SIDE };
         let args = json!({ "tabId": cast.tab, "quality": QUALITY, "maxWidth": side, "maxHeight": side });
         self.bridge().op_in(&cast.profile, "liveCast", args).await
@@ -332,15 +337,17 @@ impl Engine {
         let mut size: Option<(f64, f64)> = None;
         let mut box_read: Option<Instant> = None;
         let mut last_picture = Instant::now();
-        let mut armed = Instant::now();
         let mut want_still = true;
         let mut still_sent = false;
         // Cast pictures that arrived before this are passed over (STILL_SETTLE).
         let mut settled: Option<Instant> = None;
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
-        // The last cast picture sent.
-        let mut sent: Option<Bytes> = None;
+        // The cast picture of what the reader sees now, if known. After a still it is not: the page may
+        // have changed around its capture.
+        let mut seen: Option<Bytes> = None;
+        // The picture that made the next still due.
+        let mut answer: Option<Bytes> = None;
         loop {
             if !self.view_live(token, remote, &r.id) {
                 return;
@@ -373,6 +380,8 @@ impl Engine {
             if want_still {
                 want_still = false;
                 still_sent = true;
+                seen = None;
+                let answer = answer.take();
                 let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                 let args = json!({ "whole": whole });
                 let page = r.page();
@@ -382,6 +391,7 @@ impl Engine {
                     && let Some(c) = self.still_chunk(r, token, remote, check, frame)
                 {
                     permit.send(c);
+                    seen = answer;
                 }
                 settled = Some(Instant::now() + STILL_SETTLE);
                 told = Some(check);
@@ -396,11 +406,15 @@ impl Engine {
                         shows_window(f, size) && settled.is_none_or(|t| Instant::from_std(f.at) >= t)
                     };
                     let Some(mut f) = frames.borrow_and_update().clone().filter(|f| shown(f)) else { continue };
-                    // Asked again, a page that holds still sends the picture the reader has: it must not
-                    // replace a sharp still.
-                    let answer = armed > last_picture;
+                    // The cast was asked for again and the page holds still. Sent, its picture would replace
+                    // a sharp still with a soft one: a fresh still shows any change the last one missed.
+                    let asked = *lock(&view.0.armed) > last_picture;
                     last_picture = Instant::now();
-                    if answer && sent.as_ref() == Some(&f.jpeg) && told == Some(check) {
+                    if asked {
+                        if seen.as_ref() != Some(&f.jpeg) {
+                            answer = Some(f.jpeg.clone());
+                            want_still = true;
+                        }
                         continue;
                     }
                     still_sent = false;
@@ -414,15 +428,14 @@ impl Engine {
                     if let Some(c) = chunk(&header, &f.jpeg) {
                         permit.send(c);
                     }
-                    sent = Some(f.jpeg.clone());
+                    seen = Some(f.jpeg.clone());
                     told = Some(check);
                 }
                 () = tokio::time::sleep(STILL_AFTER) => {
                     if zoom.is_some() && !still_sent && last_picture.elapsed() >= STILL_AFTER {
                         want_still = true;
                     }
-                    if last_picture.elapsed() >= REARM_AFTER && armed.elapsed() >= REARM_AFTER {
-                        armed = Instant::now();
+                    if last_picture.elapsed() >= REARM_AFTER && lock(&view.0.armed).elapsed() >= REARM_AFTER {
                         let _ = self.arm(&view.0).await;
                     }
                 }
