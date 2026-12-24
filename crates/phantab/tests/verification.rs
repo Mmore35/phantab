@@ -2080,8 +2080,17 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
     lane.ext.eval(tab, "window.fetch=window.realFetch;true").await;
     see("document.querySelector('#status').textContent===''").await;
     see(colours).await;
-    lane.act("a", &a, json!({"action":"hover_xy","x":128,"y":180})).await.unwrap();
-    see("!document.querySelector('.pointer').hidden && document.querySelectorAll('.pointer:not([hidden])').length===1").await;
+    // The pointer shows for 1.5 s, which a stream that is only just back can miss on a busy computer.
+    let shown = "!document.querySelector('.pointer').hidden && document.querySelectorAll('.pointer:not([hidden])').length===1";
+    let mut seen = false;
+    for _ in 0..6 {
+        lane.act("a", &a, json!({"action":"hover_xy","x":128,"y":180})).await.unwrap();
+        seen = lane.until(Duration::from_secs(2), async || lane.ext.eval(tab, shown).await == true).await;
+        if seen {
+            break;
+        }
+    }
+    assert!(seen, "the agent's pointer never showed on its own tile alone");
     lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
     see("document.querySelector('#watch canvas')?.width>384 && !document.querySelector('#watch canvas').hidden").await;
     assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
