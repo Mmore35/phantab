@@ -79,7 +79,15 @@ const LOOK_QUIET: &str = include_str!("../../../../extension/src/look-quiet.js")
 /// The extension's own in-page read for `lookFor` (a hand-off's wake, SR-94), run here as it is.
 const LOOK_FOR: &str = include_str!("../../../../extension/src/look-for.js");
 
+/// `State::next_tab` until the first tab is given out.
+const NO_TAB_YET: i64 = 100;
+
 impl State {
+    /// Whether the test never had a tab, closed ones included.
+    fn gave_no_tab(&self) -> bool {
+        self.next_tab == NO_TAB_YET
+    }
+
     /// Ends the tab's recordings and forgets its trace's stream (`background.ts`, `stopRecording`).
     fn stop_recording(&mut self, tab: i64) {
         self.recording.remove(&tab);
@@ -234,7 +242,8 @@ async fn launch_answering(options: &LaunchOptions) -> Browser {
 const FIRST_WINDOW_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// How long Chrome may take to open the test's first window. It has just opened one, in 1 s at most on
-/// the macOS runner, and a replacement took 1.3 s there: this leaves it most of the bridge's 15 s.
+/// the macOS runner, and the hung one's launch and first window took 1.3 s together: this leaves most of
+/// the bridge's 15 s for launching another.
 const TEST_WINDOW_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Opens, attaches to and closes a window, as a test's first `createWindow` and `attach` do, and waits
@@ -289,7 +298,7 @@ impl CdpExtension {
                 }
             }
         });
-        let state = Arc::new(Mutex::new(State { next_tab: 100, dev_tools, ..State::default() }));
+        let state = Arc::new(Mutex::new(State { next_tab: NO_TAB_YET, dev_tools, ..State::default() }));
         let ext = Ext { browser: Arc::clone(&browser), state: Arc::clone(&state), out: out.clone() };
         let reader = tokio::spawn(async move {
             let mut replies: HashMap<i64, mpsc::UnboundedSender<(Value, Answer)>> = HashMap::new();
@@ -543,14 +552,14 @@ impl Ext {
     /// and the tab opened there: nothing of the test's was in it. One that hangs later fails the test.
     async fn create(&self, url: &str, new_window: Option<&Value>) -> Result<Value, String> {
         let mut opening = Box::pin(self.open(url, new_window));
-        if !lock(&self.state).tabs.is_empty() || !self.browser.replaceable() {
+        if !lock(&self.state).gave_no_tab() || !self.browser.replaceable() {
             return opening.await;
         }
         if let Ok(opened) = tokio::time::timeout(TEST_WINDOW_TIMEOUT, &mut opening).await {
             return opened;
         }
         // Of two opens that hang at once, the first here launches the other Chrome and both use it.
-        if lock(&self.state).tabs.is_empty() {
+        if lock(&self.state).gave_no_tab() {
             self.browser.replace().await;
         }
         if self.browser.second.initialized() { self.open(url, new_window).await } else { opening.await }
