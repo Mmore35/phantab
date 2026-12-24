@@ -2227,18 +2227,17 @@ mod tests {
         let _serial = serial();
         let own = std::process::id();
         let (thread, a, _) = window_thread();
-        let (passed, pass_ended) = mpsc::channel();
-        *BETWEEN.lock().unwrap() = Some(Box::new(move || {
-            let _ = passed.send(());
-        }));
-        runtime().block_on(keep(a, own)).unwrap();
-        // `keep` is answered before its pass hides the kept windows: a show ahead of that hide is undone by
-        // it, and the wait below then finds the window hidden and does not fail.
-        pass_ended.recv_timeout(Duration::from_secs(10)).unwrap();
         let rehidden = REHIDDEN.load(Ordering::SeqCst);
         FAIL_WAIT_ONCE_SHOWN.store(a, Ordering::SeqCst);
-        // Wakes the keeper, whose wait then fails before it dispatches this show's event.
-        show(a);
+        // Shown from the keeper thread at the end of `keep`'s pass, after its hides, by a thread it joins: the
+        // keeper dispatches nothing from there to its next wait, which then fails before this show's event is
+        // dispatched. Shown from the test thread, the show could come while the keeper pumped for another
+        // window of this process (a test running beside this one): that pump hid the window at its event, the
+        // wait never failed, and the keeper never ended.
+        *BETWEEN.lock().unwrap() = Some(Box::new(move || {
+            std::thread::spawn(move || show(a)).join().unwrap();
+        }));
+        runtime().block_on(keep(a, own)).unwrap();
         wait_until("the keeper thread has ended", || keeper().thread == KeeperThread::Stopped);
         wait_until("the kept window is hidden", || !visible(a));
         assert_eq!(
