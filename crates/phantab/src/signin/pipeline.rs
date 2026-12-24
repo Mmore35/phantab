@@ -86,6 +86,8 @@ struct Scan {
     /// `r.detaches` when the read began: the link it read through.
     at: u64,
     unread: usize,
+    /// How many of `unread` are a check's own frames ([`captcha_frame`]).
+    unread_checks: usize,
     main_read: bool,
     captcha: bool,
     /// A frame with a card field sits where the chosen frame's sign-in types ([`card_frame_inside`]).
@@ -95,9 +97,16 @@ struct Scan {
 
 impl Scan {
     /// Every frame answered, and so did the question about a card frame. A scan that is not whole
-    /// says nothing either way: the call answers `not-ready`, never a refusal.
+    /// says nothing either way, unless it is [`Scan::walled`]: the call answers `not-ready`, never a refusal.
     fn whole(&self) -> bool {
         self.unread == 0 && self.card_frame.is_some()
+    }
+
+    /// A check shows on the page, and only checks' own frames did not answer. Whether it shows is asked of
+    /// the document that holds it, so the wall is known without them (Shopify's login behind hCaptcha,
+    /// 2026-12-23, answered `not-ready` on every call). Any other silent frame may hold the form.
+    fn walled(&self) -> bool {
+        self.captcha && self.unread == self.unread_checks && self.card_frame.is_some()
     }
 }
 
@@ -293,8 +302,11 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
         Some(c) => timeout(left, card_frame_inside(&page, &reports, c)).await.unwrap_or(None),
         None => Some(false),
     };
+    // The main frame's read comes first, so the others line up from the second on.
+    let silent_check = |(read, f): &(&Option<_>, &FrameInfo)| read.is_none() && captcha_frame(&f.url);
     Some(Scan {
         card_frame,
+        unread_checks: results.iter().skip(1).zip(&others).filter(silent_check).count(),
         unread: results.iter().filter(|x| x.is_none()).count(),
         main_read: results.first().is_some_and(|x| x.as_ref().is_some_and(Option::is_some)),
         reports,
@@ -1063,7 +1075,9 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         sleep(ms(1000)).await;
         s = timeout(ms(8000), scan(r)).await.ok().flatten();
     }
-    let Some(mut s) = s.filter(|s| s.main_read && s.whole()) else { return Ok(Outcome::of("not-ready")) };
+    let Some(mut s) = s.filter(|s| s.main_read && (s.whole() || s.walled())) else {
+        return Ok(Outcome::of("not-ready"));
+    };
     // A form drawn by script, or in a frame still loading, arrives after the page says it has loaded.
     let stop = start + ms(t.find_ms);
     while s.chosen.is_none()
@@ -1417,6 +1431,7 @@ mod tests {
             chosen: None,
             at: 0,
             unread: 0,
+            unread_checks: 0,
             main_read: true,
             captcha: false,
             card_frame,

@@ -43,6 +43,10 @@ const SETUP: &str = "https://example.test/settings/two-factor";
 const JOIN: &str = "https://example.test/join";
 /// A visible reCAPTCHA checkbox's frame (`web::captcha_frame`).
 const CHECK: &str = "https://www.google.com/recaptcha/api2/anchor?k=x";
+/// hCaptcha's two frames: the "I am human" box, and the picture puzzle it keeps hidden until it is needed.
+const HCAPTCHA_BOX: &str = "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=checkbox";
+const HCAPTCHA_PUZZLE: &str =
+    "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge";
 
 /// How a frame answers a read or an index blank.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,10 +85,30 @@ struct Doc {
     inputs: Vec<Input>,
     read: Mode,
     blank: Mode,
+    /// A child frame whose element has a size, so sign-in looks for a form in it, and whose document
+    /// never answers that look.
+    silent: bool,
+    /// The frame's element answers that it does not show, whatever [`Script::shows`] says.
+    hidden: bool,
 }
 
 fn doc(id: &'static str, ctx: i64, url: &'static str, inputs: Vec<Input>) -> Doc {
-    Doc { id, ctx, url, text: String::new(), inputs, read: Mode::Answer, blank: Mode::Answer }
+    Doc {
+        id,
+        ctx,
+        url,
+        text: String::new(),
+        inputs,
+        read: Mode::Answer,
+        blank: Mode::Answer,
+        silent: false,
+        hidden: false,
+    }
+}
+
+/// A child frame with a size whose document never answers.
+fn silent(id: &'static str, ctx: i64, url: &'static str) -> Doc {
+    Doc { silent: true, ..doc(id, ctx, url, vec![]) }
 }
 
 type OnSubmit = Box<dyn FnMut(&mut Vec<Doc>) + Send>;
@@ -198,10 +222,16 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
     let ctx = main_ctx(params);
     let args = params["arguments"].as_array().cloned().unwrap_or_default();
     let mut s = script.lock().unwrap();
-    // The visibility check on a frame's element, passed as the call's argument (the only call that asks
-    // `checkVisibility`).
-    if params["arguments"][0]["objectId"] == "owner" && js.contains("checkVisibility") {
-        return match s.shows {
+    // A frame's element, passed as the call's argument: the frame it holds.
+    let held = params["arguments"][0]["objectId"].as_str().and_then(|o| o.strip_prefix("owner-"));
+    let held = held.and_then(|c| s.docs.iter().find(|d| d.ctx.to_string() == c));
+    // The element's box (phantab_cdp's `JS_BOX`), which only a frame that is read for a form has here.
+    if held.is_some_and(|d| d.silent) && js.contains("getClientRects") {
+        return by_value(json!({"x": 0, "y": 0, "width": 300, "height": 80}));
+    }
+    // The visibility check on it (the only call that asks `checkVisibility`).
+    if let Some(held) = held.filter(|_| js.contains("checkVisibility")) {
+        return match if held.hidden { Shows::No } else { s.shows } {
             Shows::Yes => by_value(json!(true)),
             Shows::No => by_value(json!(false)),
             Shows::Hang => Reply::Hang,
@@ -211,6 +241,7 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
     }
     let Some(at) = s.docs.iter().position(|d| d.ctx == ctx) else { return by_value(Value::Null) };
     match js {
+        _ if js == FIND_SIGN_IN && s.docs[at].silent => Reply::Hang,
         _ if js == FIND_SIGN_IN => Reply::Now(json!({"result": {"type": "object", "objectId": "sign-in"}})),
         _ if js == FIND_SIGN_UP => Reply::Now(json!({"result": {"type": "object", "objectId": "sign-up"}})),
         // One value into every password field of the frame, as signup_fill.js writes it.
@@ -279,7 +310,8 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
             }
             by_value(Value::Null)
         }
-        // `blank`, a frame's box (none, so a child frame is not read for a form), anything else.
+        // `blank`, a frame's box (none unless it is `silent`, so a child frame is not read for a form),
+        // anything else.
         _ => by_value(Value::Null),
     }
 }
@@ -307,6 +339,12 @@ fn frame_tree(s: &Script) -> Value {
         .map(|d| json!({"frame": {"id": d.id, "parentId": main.id, "url": d.url}}))
         .collect();
     json!({"frameTree": {"frame": {"id": main.id, "url": main.url}, "childFrames": children}})
+}
+
+/// A frame's element, known by the number of the frame's main world.
+fn frame_owner(s: &Script, params: &Value) -> Value {
+    let ctx = s.docs.iter().find(|d| params["frameId"] == d.id).map(|d| d.ctx);
+    json!({"backendNodeId": ctx})
 }
 
 /// One agent page.
@@ -563,9 +601,10 @@ impl Lane {
                     }
                     "Page.getLayoutMetrics" => Reply::Now(layout()),
                     "Page.captureScreenshot" => Reply::Now(screenshot(&script, &params)),
-                    "DOM.getFrameOwner" => Reply::Now(json!({"backendNodeId": 7})),
+                    "DOM.getFrameOwner" => Reply::Now(frame_owner(&script.lock().unwrap(), &params)),
                     "DOM.resolveNode" => {
-                        Reply::Now(json!({"object": {"type": "object", "objectId": "owner"}}))
+                        let owner = format!("owner-{}", params["backendNodeId"]);
+                        Reply::Now(json!({"object": {"type": "object", "objectId": owner}}))
                     }
                     "Page.close" => {
                         let _ = events.send(TransportEvent::Closed("Page closed".into()));
@@ -1000,6 +1039,41 @@ async fn a_check_frame_that_does_not_say_it_is_hidden_keeps_the_wall() {
             assert_eq!(lane.requests(), 1);
         }
     }
+}
+
+/// A check that shows on the page is a wall also when its own frames do not answer, as hCaptcha's two on
+/// Shopify's login did not (2026-12-23): the call answered `not-ready` every time, so the agent called
+/// again and again instead of handing the page to the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shown_check_whose_frames_do_not_answer_is_a_wall() {
+    let puzzle = Doc { hidden: true, ..silent("P", 3, HCAPTCHA_PUZZLE) };
+    let docs = vec![doc("F", 1, LOGIN, sign_in_form()), silent("C", 2, HCAPTCHA_BOX), puzzle];
+    let lane = Lane::new(Script::new(docs, report(&["username"]))).await;
+
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "captcha"}));
+    assert_eq!(lane.requests(), 0, "a walled sign-in asks for nothing");
+    assert!(lane.typed_nothing());
+}
+
+/// The control: a silent frame that is no check may hold the form, so the call answers `not-ready`, with
+/// a shown check beside it or without; and so it does for a silent check that shows nothing, which is no
+/// wall.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn any_other_frame_that_does_not_answer_is_not_ready() {
+    let cases = [
+        vec![silent("W", 2, WIDGET)],
+        vec![silent("W", 2, WIDGET), silent("C", 3, HCAPTCHA_BOX)],
+        vec![Doc { hidden: true, ..silent("P", 2, HCAPTCHA_PUZZLE) }],
+    ];
+    // At once: each waits out two reads of a frame that never answers.
+    futures_util::future::join_all(cases.into_iter().enumerate().map(|(case, frames)| async move {
+        let docs = std::iter::once(doc("F", 1, LOGIN, sign_in_form())).chain(frames).collect();
+        let lane = Lane::new(Script::new(docs, report(&["username", "password"]))).await;
+        assert_eq!(lane.sign().await, json!({"status": "not-ready"}), "case {case}");
+        assert_eq!(lane.requests(), 0, "case {case}");
+        assert!(lane.typed_nothing(), "case {case}");
+    }))
+    .await;
 }
 
 // --- An agent's script and a password phantab fills share no page (THREAT-MODEL SR-90) ---
