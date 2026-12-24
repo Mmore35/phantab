@@ -25,6 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::hash::{Hash as _, Hasher as _};
 use std::net::TcpStream as StdTcpStream;
 use std::path::Path;
 use std::pin::Pin;
@@ -55,6 +56,7 @@ struct State {
     /// Every op the service sent, in order.
     ops: Vec<String>,
     /// Every op and CDP command, timed: `send <tabId> <method>`, `markShown <shown>`, else the op's name.
+    /// Also each live picture passed on, `picture <tabId> <hash>`: equal hashes are the same picture.
     timeline: Vec<(Instant, String)>,
     /// The agent's answer for a tab's next dialog (`answerNextDialog`): accept, and a prompt's text.
     next_answers: HashMap<i64, (bool, Option<String>)>,
@@ -643,6 +645,12 @@ impl Ext {
                             }
                             t.forwarded += 1;
                             t.devtools += usize::from(phantab_cdp::reads_devtools_event(&method));
+                            if method == phantab_cdp::CAST_FRAME {
+                                let mut sum = std::hash::DefaultHasher::new();
+                                params["data"].as_str().unwrap_or_default().hash(&mut sum);
+                                let entry = format!("picture {tab} {:016x}", sum.finish());
+                                st.timeline.push((Instant::now(), entry));
+                            }
                             // A finished trace ends its recording and leaves its stream (`background.ts`).
                             if method == "Tracing.tracingComplete" {
                                 if let Some(on) = st.recording.get_mut(&tab) {

@@ -2275,11 +2275,17 @@ async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
         if lane.until(Duration::from_secs(8), async || lane.ext.eval(tab, &expr).await == true).await {
             return;
         }
-        // Once on a GitHub Mac the first picture never came (2026-12-24, 1 run of 854), and nothing told
-        // whether Chrome, the service or the dashboard lost it.
+        // Twice on a GitHub Mac the first picture never showed (2026-12-24, once in 854 runs), and nothing
+        // told whether Chrome, the service or the dashboard lost it.
         let dashboard = lane.ext.eval(tab, "document.visibilityState+': '+document.body.innerText").await;
+        let canvas = format!(
+            "(()=>{{const v=document.querySelector('{view} canvas');if(!v)return 'none';\
+             const size=v.width+'x'+v.height+(v.hidden?' hidden':'');\
+             return v.width?size+' '+v.getContext('2d').getImageData(20,20,1,1).data.join():size}})()"
+        );
+        let canvas = lane.ext.eval(tab, &canvas).await;
         let page = lane.ext.eval(ta, "document.visibilityState+' '+document.body.style.background").await;
-        panic!("{what}; dashboard {dashboard}, page {page}, {:?}", lane.ext.timeline());
+        panic!("{what}; canvas {canvas}, dashboard {dashboard}, page {page}, {:?}", lane.ext.timeline());
     };
     shows("#active", 0, "the tile shows the red page").await;
     lane.ext.lose_cast(ta);
