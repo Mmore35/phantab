@@ -5,7 +5,243 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Changed
+- A newer version of the Chrome Web Store extension works with this phantab: Chrome installs it by itself, and
+  phantab checks Google's signature on it. A version that asks for more permissions still needs a phantab update.
+
+### Fixed
+- Running an install again after a switch between the two extensions that failed halfway stops the old browser
+  service, so the new extension connects.
+- `phantab update` no longer registers phantab again in a client it was uninstalled from.
+- Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
+  which could stall it on macOS.
+- Tests: the Windows test of a window kept hidden when the wait behind it fails no longer times out at random
+  when another test shows a window at the same moment [99].
+
+## 0.6.21 (2026-12-23)
+
 ### Added
+- Tests: the `store-test` workflow checks a Chrome Web Store installation on GitHub's Windows and Apple silicon machines.
+
+### Changed
+- A new installation gets the extension from the Chrome Web Store: Setup opens its page and you click Add to
+  Chrome, with no Developer mode. It works in one Chrome profile; for several, tick "I use several Chrome
+  profiles" in Setup or install with `--bridge-source unpacked`. Existing installations keep what they have.
+- Switching an installation between the two extensions stops the browser service, so the new one works at
+  once. With agent pages open the service keeps running, and the install says how to stop it.
+
+### Fixed
+- `phantab install` with a setting and no client file, such as `phantab install --bridge-source unpacked`,
+  keeps the clients already registered instead of stopping with an error.
+- `phantab chrome restart-quiet` no longer leaves Chrome closed when Chrome takes long to close, as one
+  with many tabs can: it waits the full 45 seconds even when Windows stops waiting earlier, and a Chrome
+  that closes within 2 minutes after that is opened again too.
+- With light or full guardrails, equivalent key presses now get the same confirmation check.
+
+## 0.6.20 (2026-12-22)
+
+### Added
+- With quiet debugging on, agent pages stay fast while other programs keep the computer busy: Phantab
+  also starts Chrome with `--disable-renderer-backgrounding`, so hidden pages no longer run at the lowest
+  priority. Your own background tabs are no longer held back either. It counts from Chrome's next start,
+  or `phantab chrome restart-quiet`.
+- `browser_act` can wait among its steps: `["wait"]` until the page stops changing, or
+  `["wait", text, seconds]` until a text shows. Acting, waiting and reading the page is one call. A wait
+  whose time runs out now also returns the page as it is.
+- `timing.log` in the runtime folder keeps how long each piece of work took, such as each step of a
+  `browser_act`: its name, milliseconds and whether it failed. It never holds a page's address or content,
+  and it stays on your computer.
+
+### Fixed
+- Chats of clients on MCP 2026-07-28, such as current Claude Code, follow each install by themselves
+  again, hear when the tools changed, and are named in `phantab update --health`. The fix counts from
+  the client's next start.
+- After Load unpacked, status no longer keeps saying that the Chrome profile does not list the bridge
+  until the first task: Phantab checks again by itself once Chrome has recorded it.
+
+## 0.6.19 (2026-12-21)
+
+### Added
+- Bookmark `/view` on paired browsers to see waiting requests and active previews together.
+  Pair from `phantab watch` over a private HTTPS route with trusted identity. Individual
+  check links still work without pairing. An optional redirect keeps old private HTTP
+  bookmarks working without serving previews over HTTP.
+
+### Fixed
+- When an agent stays on an older build and its switch stalls, `phantab update --health` now recommends restarting that agent.
+- When asked for another profile, Phantab now names the one the Chrome Web Store bridge serves and explains how to switch to the unpacked bridge.
+- Phantab no longer asks for a Chrome Web Store update when the bridge already runs the pinned Store version.
+- Phantab rechecks the Store bridge when Chrome records it after connecting, without a service restart.
+- Tests: the rejected widget test no longer takes screenshots during the reload, which could stall it on macOS.
+- Live view streams stay at about 30 pictures a second. After a still moment, a fast machine sent up to
+  38 a second.
+
+## 0.6.18 (2026-12-17)
+
+### Added
+- Work through isolated requests inside Phantab Live. Repeated checks for one waiting task
+  stay in the queue while Live is visible, with a Chrome fallback when Live stops refreshing [141].
+- Pass the same optional `initiative` to `browser_open` on retries to group human checks in
+  Phantab Live. Each waiting page stays accessible [140].
+- Watch active agents in Phantab Live’s **Working now** gallery. Preview up to four hidden
+  shared workspace tabs at once or open one full size. **Take control** pauses the agent
+  on the selected page while work continues on other pages [143].
+- Run `phantab watch` locally to see pending checks and handoffs, open their Chrome windows
+  and see which sites agents have used recently [138].
+- `browser_show` accepts an optional `handoffNote` explaining the owner's next step in the live viewer [136].
+- The live browser viewer shows the site and the next step, with zoom, pan, phone scrolling,
+  keyboard controls and in-place reconnection. Returning control waits for pending input [135].
+- A check the site rejects ("Couldn't verify your browser", "Try again") is set up again on the same
+  link: the view says so, and Phantab reloads the page 2 seconds later, up to 3 times. It never presses
+  the site's button. The fourth rejection ends the hand-off with the new state `rejected`; results
+  carry `resets`, and a check that is gone after a reload tells the agent to fill the form again. A
+  page a form brought is not reloaded, which would send the form again, nor one that you or the agent
+  reloaded before, which may be one; a page on its way elsewhere gets 15 seconds to arrive first.
+  Phantab empties the page just before the reload, so it asks no "Leave site?", which would wait at the
+  computer (THREAT-MODEL SR-102) [142].
+
+### Changed
+- On phones and desktops, the live viewer streams about 30 frames per second, up from about
+  three. Once a check stops moving, the viewer shows a sharp still. If streaming is unavailable,
+  the viewer requests each picture as soon as the last arrives (THREAT-MODEL SR-101) [139].
+
+### Fixed
+- Lane 4's second-profile case makes that profile's window the active one before loading its copy
+  of the bridge. On Windows the copy could land in the usual profile, and the case then failed waiting
+  for the second profile to connect, about once in 9 runs; its failure now says connect's last error [137].
+
+## 0.6.17 (2026-12-16)
+
+### Added
+- `phantab update --health` names each agent chat still on an older build by its agent app and pid
+  (`claude-code 2.1.348 (pid 1234)`), and says whether it switches to the installed build by itself or
+  needs its client restarted once (`pieces.mcp[].moves`: `switching`, `restart`, or `unknown` while an
+  older service runs). An agent's phantab process now sends its client app with its heartbeat, and the
+  service's reply names the service's build [131].
+- An agent chat moves to each new phantab build by itself, within about a minute of `phantab update`
+  or a rollback, keeping its pages, with no client restart. The installed `phantab mcp` stays running
+  as a small front that starts the MCP server proper as a back from the installed binary, warms a new
+  back up beside the old one when an install changes the build, and moves the chat at an instant with
+  no call in flight. A switch that fails keeps the chat on its build and says why in `phantab update
+  --health`. A chat opened before this release needs its agent restarted once [133].
+
+### Fixed
+- The Chrome lanes' test Chrome is replaced when it hangs at its first window, which a fresh headless
+  Chrome on the macOS runner did about once in 800 launches, failing a case with "did not answer attach
+  in 15 s" [132].
+- On macOS, an agent window hidden while a page asked "Leave site?" is minimized again when Chrome
+  restores it late to draw the dialog, so it is no longer left on the screen [130].
+
+## 0.6.16 (2026-12-16)
+
+### Added
+- `phantab update --min-age 48h` selects the highest stable upgrade old enough, even when newer
+  releases are still waiting. It reports a blocked installer once as new and remembers it until
+  a different build or an explicit `--retry-blocked` attempt. Plain `update` still follows latest
+  [124].
+- `browser_save_authenticator` saves a site's authenticator key in its Bitwarden login, read from the QR
+  code on the site's two-factor setup page and never answered to the agent. `browser_sign_in` then fills
+  that site's codes, where it used to stop at `wall` / `code-not-saved` because nothing in phantab could
+  put the key in the vault. An earlier key is replaced only when asked, and kept in the login [120].
+
+### Changed
+- A snapshot writes a link that opens an authenticator app as `otpauth:` alone. Before, its address gave
+  the agent the account's authenticator key [120].
+
+### Fixed
+- A click whose release Chrome answered before its press no longer leaves the mouse button recorded as
+  held, which made every later click fail with "'left' is already pressed." until the mouse was reset
+  [127].
+- The follow-click test moves its button with the pointer so a slow runner no longer mistakes movement
+  for a cover [126].
+- When the Windows install check finds that Windows blocks `phantab.exe` itself while it lets the test
+  program run, `install.ps1` now says so, and that `-SkipCheck` will not help. It names the Event Viewer
+  logs that record which rule it was, and says nothing was installed. Before, it guessed AppLocker or
+  WDAC and pointed at `-SkipCheck` [125].
+
+## 0.6.15 (2026-12-15)
+
+### Added
+- `phantab update --health` names every running piece under `pieces`, each with its own state: the
+  service, each Chrome profile's bridge, and each agent's phantab process with the build it runs. An
+  agent process on an older build is named in `reason` without failing the check. No running service
+  is now its own state, `notRunning` (still exit 0), instead of `current` [118].
+
+### Fixed
+- On a sign-in's code step, `browser_sign_in` says only that the form accepts a code, no longer that
+  the site e-mailed one: it cannot read mail, and a site may have sent a link instead [117].
+
+## 0.6.14 (2026-12-15)
+
+### Added
+- `browser_sign_in` signs in to a site that e-mails a code and keeps no password (Claude is one), when
+  the agent opts in with `passwordlessSite` and the address the owner authorized in `account`: with no
+  saved login for that address it types it on that site's own e-mail step and presses continue. That
+  site's code step after it answers `wall` / `emailed-code`; phantab never reads mail, types a
+  password or signs up [116].
+
+## 0.6.13 (2026-12-14)
+
+### Fixed
+- An update no longer waits for you to finish with a page an agent handed you. The page stays in your
+  hands across the restart, with no debugger attached, until you give it back. Services from 0.6.12 and
+  earlier still wait, so the step to this version happens once you give such a page back [114].
+
+## 0.6.12 (2026-12-14)
+
+### Added
+- An opt-in desktop preview pairs the Chrome Web Store draft with one verified Chrome profile.
+  Existing installations keep their unpacked bridge unless the owner switches sources [110].
+- `browser_sign_in` accepts `passkeyOnly: true` to choose a saved passkey directly on a mixed
+  login page. The call cannot fall back to a password [111].
+- Windows Setup reopens as a control center with diagnostics, updates and optional Bitwarden setup [106].
+- Native Apple silicon Setup packages the existing Mac installer with profile selection and a first task [106].
+- Store draft tooling checks the assigned extension ID against the dashboard public key and local host [106].
+
+### Fixed
+- A link mentioning passkeys on a dashboard after sign-in no longer reports `asked-again` [111].
+- Hidden Windows tabs and isolated headless pages start with the native passkey picker off,
+  including before the first sign-in and after the saved key is removed [111].
+- `browser_sign_in` presses an email step's own "Continue with email" button (and a password form's
+  "Sign in with password"): it read "with" as another way in, like "Continue with Google" beside it,
+  and stopped at `no-clear-submit` before the email was sent [109].
+- `browser_sign_in` now tells the agent how to hand the page back after a refusal, a human check or a code
+  the saved login cannot supply [108].
+- A passkey sign-in whose page was answered by its password manager while phantab asked again no longer
+  hands the page over as `asked-late`: the key stays armed and what the page shows next is the answer [107].
+- A client now waits up to 25 s for the browser service it starts, however its last run ended:
+  about as long as it ever waited, on Windows after a crash. It could wait as little as 5 s (on a
+  first start, after a clean stop, and on macOS after a crash), so a loaded machine could report
+  "Browser service failed to start" for a service still coming up. A service that cannot start is
+  now reported after 25 s, not as little as 5 s; for a call refused by a service handing over, after
+  up to about 55 s, not 35 s. Windows Setup's connection check waits 35 s for it, not 15 s, so it
+  reports a service that did not respond rather than one that was slow [105].
+
+## 0.6.11 (2026-12-13)
+
+### Added
+- Windows Setup checks the live bridge, Chrome profile and agent settings. Chrome extension options
+  show the local connection and three first tasks. Local builds prepare a download site and store draft [103].
+- Windows x64 users can run Phantab-Setup.exe to choose a profile, add the Chrome extension and try a first task [102].
+
+### Fixed
+- A saved passkey now answers a request the page made after it loaded (once a button was pressed or
+  a step sent) or on a page a form sent: the sign-in asks that request again where it is, past the
+  pop-up that was waiting, instead of handing the wall over as `asked-late`. The page is not loaded
+  again and no form is sent again. A request inside a frame is still the owner's [100].
+- A saved passkey's virtual key no longer takes a later sign-in's key down on the same tab: Chrome
+  keeps one `WebAuthn` environment per tab, and it is now turned off only with the tab's last key,
+  and a key's removal finishes even when the call that started it is cancelled [100].
+
+## 0.6.10 (2026-12-13)
+
+### Added
+- `mask` on `browser_screenshot`: up to 20 CSS selectors whose matches, in the page, its open shadow
+  roots and its website frames, are painted black before the picture is saved or answered, with the
+  matches of each counted. It hides only what the selectors match and finds no personal data. A
+  masked picture is a PNG, and it is refused with nothing saved, an existing file left as it was,
+  when a box cannot be placed for certain or the page moves while it is pictured. A service that
+  predates masks refuses the call rather than taking an unmasked picture [96].
 - A mint ghost icon for phantab bridge in Chrome's toolbar and on the extensions page [97].
 - The browser handoff page shows the same icon in its header and browser tab, and its title names phantab [97].
 
@@ -15,10 +251,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   refused WinRT classes, and the shell's sync-root lookup threw past a frame that cannot unwind. Two
   shortcut passes at once did this, as did the `phantab-window` tests in parallel. Apartments now take
   turns [98].
-- Tests: the `phantab-window` case of a keeper whose wait fails (`a_failed_wait_hides_the_kept_windows`)
-  showed its window from the test thread, so a test beside it that woke the keeper first had the keeper
-  hide that window at its event; the wait never failed and the case timed out. The keeper now shows it
-  itself, with nothing dispatched before its next wait [99].
 
 ## 0.6.9 (2026-12-12)
 

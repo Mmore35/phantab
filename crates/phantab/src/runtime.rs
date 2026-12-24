@@ -67,11 +67,19 @@ pub struct Config {
 }
 
 impl Config {
+    pub(crate) fn store_bridge(&self) -> bool {
+        self.other.get("storeBridge") == Some(&Value::Bool(true))
+    }
+
     /// `otherProfiles` as the service uses it: valid profile folders ([`paths::valid_profile_dir`]), once
     /// each, never the usual `profileDirectory`. The installer writes no other kind; a hand-edited entry
     /// that is one is ignored, so its copy of the bridge is refused like any unknown one.
     #[must_use]
     pub fn allowed_other_profiles(&self) -> Vec<String> {
+        // Store workers have no installer-written profile.json and always claim the usual profile.
+        if self.store_bridge() {
+            return Vec::new();
+        }
         let mut out: Vec<String> = Vec::new();
         for dir in self.other_profiles.iter().flatten() {
             if paths::valid_profile_dir(dir)
@@ -102,13 +110,22 @@ impl Config {
 pub struct RemoteViewer {
     /// `127.0.0.1:PORT` or `[::1]:PORT`.
     pub listen: String,
-    /// The address the owner's other device opens, such as `http://mypc:8490`. Its host is the only
-    /// `Host` the listener answers.
+    /// A separate redirect-only listener for a previous HTTP bookmark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_bookmark: Option<LegacyBookmark>,
+    /// The address the owner's other device opens.
     pub public_base_url: String,
     /// A header the route in front adds and the owner's device cannot forge, and the one value it must
     /// carry (Tailscale Serve's `Tailscale-User-Login`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_identity: Option<TrustedIdentity>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LegacyBookmark {
+    pub listen: String,
+    pub public_base_url: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -121,6 +138,7 @@ pub struct TrustedIdentity {
 #[derive(Debug, Clone)]
 pub struct RemoteListen {
     pub addr: std::net::SocketAddr,
+    pub legacy: Option<BookmarkListen>,
     /// `publicBaseUrl` without a trailing slash; links are `{base}/view#token`.
     pub base: String,
     /// The exact `Host` a request must carry.
@@ -129,6 +147,25 @@ pub struct RemoteListen {
     pub origin: String,
     /// `(lower-case header name, value)`.
     pub identity: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BookmarkListen {
+    pub addr: std::net::SocketAddr,
+    pub origin: String,
+}
+
+impl LegacyBookmark {
+    fn checked(&self) -> Option<BookmarkListen> {
+        let addr: std::net::SocketAddr = self.listen.parse().ok()?;
+        let origin = self.public_base_url.strip_suffix('/').unwrap_or(&self.public_base_url);
+        let url = url::Url::parse(origin).ok()?;
+        (addr.ip().is_loopback()
+            && addr.port() != 0
+            && url.scheme() == "http"
+            && url.origin().ascii_serialization() == origin)
+            .then(|| BookmarkListen { addr, origin: origin.to_owned() })
+    }
 }
 
 impl RemoteViewer {
@@ -156,10 +193,7 @@ impl RemoteViewer {
             && url.query().is_none()
             && url.fragment().is_none();
         let Some(name) = url.host_str().filter(|_| bare) else {
-            return Err(format!(
-                "remoteViewer.publicBaseUrl must be an http(s) address with no path, such as http://mypc:8490, not {:?}",
-                self.public_base_url
-            ));
+            return Err("remoteViewer.publicBaseUrl must be an http(s) address with no path, such as http://mypc:8490".into());
         };
         let host = url.port().map_or_else(|| name.to_owned(), |p| format!("{name}:{p}"));
         let identity = match &self.trusted_identity {
@@ -176,7 +210,22 @@ impl RemoteViewer {
                 Some((t.header.to_ascii_lowercase(), t.equals.clone()))
             }
         };
+        let legacy = if let Some(old) = &self.legacy_bookmark {
+            let source = old.checked().ok_or("Invalid remoteViewer.legacyBookmark address")?;
+            if identity.is_none()
+                || url.scheme() != "https"
+                || source.addr == addr
+                || source.origin.strip_prefix("http://") == Some(host.as_str())
+                || url.origin().ascii_serialization() != trimmed
+            {
+                return Err("legacyBookmark needs a separate HTTP origin and loopback port, an HTTPS publicBaseUrl and trustedIdentity.".into());
+            }
+            Some(source)
+        } else {
+            None
+        };
         Ok(RemoteListen {
+            legacy,
             addr,
             base: format!("{}://{host}", url.scheme()),
             host,
@@ -385,6 +434,24 @@ pub async fn prove(e: Endpoint, timeout: Duration) -> Option<Proven> {
     tokio::time::timeout(timeout, exchange).await.ok().flatten()
 }
 
+/// How long a client waits for a service it started to write its endpoint and prove it. A time, so a
+/// loaded machine gets the same wait whatever the endpoint file holds: about the longest the old wait
+/// ever gave, so no start waits much less than before. It was 50 rounds of a 100 ms sleep and a proof
+/// of at most 400 ms: about 5 s with no endpoint file (a first start, a start after a shutdown), and on
+/// Windows up to 25 s with a killed service's (each proof then ran its full 400 ms, as a refused
+/// connect there takes about 2 s; on macOS it fails at once, so that start too had about 5 s). A fresh
+/// start beside nine others on a busy 16-core Windows machine took 2.6 s, half the short wait: the
+/// likely cause of a "failed to start" seen once under load, though that failure was not reproduced
+/// (2026-12). A service that cannot start is reported only after it (and a proof or two), or for a
+/// call a handover refused after up to `HANDOVER_RETRY_FOR` and then it, about 56 s: that call can
+/// start the service again just before its retries run out. Windows Setup waits longer than this for
+/// its `doctor` (`scripts/windows-bundle/Setup.cs`).
+pub(crate) const START_WITHIN: Duration = Duration::from_secs(25);
+// A lost read sent again starts the service within the same `RPC_TIMEOUT`, which does not cut the start
+// short. Keep the start well inside it, a whole `START_WITHIN` spare: a read lost late that then waits
+// out a slow start can still find its time gone, and is reported as a timeout.
+const _: () = assert!(START_WITHIN.as_secs() * 2 < RPC_TIMEOUT.as_secs());
+
 /// A proven connection to the running service, starting the service first when allowed. An endpoint
 /// whose listener does not prove itself (SR-13) is stale: a fresh service is started, as for a dead one.
 ///
@@ -413,13 +480,11 @@ async fn ensure_service_at(endpoint_path: &Path, start: bool) -> anyhow::Result<
             .map_err(|e| anyhow!(node_fs_error(&e, "mkdir", &paths::runtime_dir())))?;
         read_config()?;
         spawn_service()?;
-        for _ in 0..50 {
+        let deadline = tokio::time::Instant::now() + START_WITHIN;
+        while found.is_none() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(next) = read_endpoint_at(endpoint_path)
-                && let Some(proven) = prove(next, Duration::from_millis(400)).await
-            {
-                found = Some(proven);
-                break;
+            if let Ok(next) = read_endpoint_at(endpoint_path) {
+                found = prove(next, Duration::from_millis(400)).await;
             }
         }
     }
@@ -743,18 +808,19 @@ pub enum StaleService {
     Kept { was: Option<String>, why: String },
 }
 
-/// Stops the service at `endpoint_path` when it runs another build than `ours`, so its next start runs
-/// the binary just installed. Nothing happens when no service answers or it already runs `ours`.
+/// Stops the service at `endpoint_path` when it runs another build than `ours`, or whatever it runs with
+/// `any`, so its next start runs the binary and the settings just installed. Nothing happens when no
+/// service answers or it already runs `ours`.
 ///
 /// Why an install does this: a running service keeps the build it started from, and the install swaps
 /// the file under it. The swap is not enough even when nothing was running: Chrome's native host starts
 /// the service again within about a second of it stopping, so a service stopped just before an install
 /// can start from the old file a moment before the swap, then run the old build for as long as it lives.
 /// A service from before `version` was in its status names none, and counts as another build.
-pub async fn stop_stale_service(endpoint_path: &Path, ours: &str) -> Option<StaleService> {
+pub async fn stop_stale_service(endpoint_path: &Path, ours: &str, any: bool) -> Option<StaleService> {
     let status = rpc_at(endpoint_path, "status", json!({}), "operator", false).await.ok()?;
     let was = status.get("version").and_then(Value::as_str).map(str::to_owned);
-    if was.as_deref() == Some(ours) {
+    if !any && was.as_deref() == Some(ours) {
         return None;
     }
     Some(match rpc_at(endpoint_path, "shutdown", json!({}), "operator", false).await {
@@ -905,23 +971,35 @@ mod tests {
         let fake = Fake::start(&"ef".repeat(32), Behaviour::Keeps).await;
         let path = fake.advertise(dir.path());
         // The fake's status names no version: a service from before the field.
-        assert_eq!(stop_stale_service(&path, "0.6.2").await, Some(StaleService::Stopped { was: None }));
+        assert_eq!(
+            stop_stale_service(&path, "0.6.2", false).await,
+            Some(StaleService::Stopped { was: None })
+        );
         fake.answers("status", json!({ "result": { "version": "0.6.2" } }));
         let before = fake.calls();
-        assert_eq!(stop_stale_service(&path, "0.6.2").await, None, "the same build is left running");
+        assert_eq!(stop_stale_service(&path, "0.6.2", false).await, None, "the same build is left running");
         assert_eq!(fake.calls(), before + 1, "a status only, no shutdown");
+        assert_eq!(
+            stop_stale_service(&path, "0.6.2", true).await,
+            Some(StaleService::Stopped { was: Some("0.6.2".to_owned()) }),
+            "unless the install changed what it must serve"
+        );
         fake.answers("status", json!({ "result": { "version": "0.5.0" } }));
         fake.answers("shutdown", json!({ "error": "Active pages remain." }));
         assert_eq!(
-            stop_stale_service(&path, "0.6.2").await,
+            stop_stale_service(&path, "0.6.2", false).await,
             Some(StaleService::Kept {
                 was: Some("0.5.0".to_owned()),
                 why: "Active pages remain.".to_owned()
             })
         );
         fake.stop().await;
-        assert_eq!(stop_stale_service(&path, "0.6.2").await, None, "no service answers");
-        assert_eq!(stop_stale_service(&dir.path().join("none.json"), "0.6.2").await, None, "no endpoint");
+        assert_eq!(stop_stale_service(&path, "0.6.2", false).await, None, "no service answers");
+        assert_eq!(
+            stop_stale_service(&dir.path().join("none.json"), "0.6.2", false).await,
+            None,
+            "no endpoint"
+        );
     }
 
     /// perf-idle-1, perf-ops-7: one connection, one hello, then every call on it.
@@ -1246,7 +1324,13 @@ mod tests {
     }
 
     fn remote(listen: &str, url: &str) -> Result<RemoteListen, String> {
-        RemoteViewer { listen: listen.into(), public_base_url: url.into(), trusted_identity: None }.checked()
+        RemoteViewer {
+            legacy_bookmark: None,
+            listen: listen.into(),
+            public_base_url: url.into(),
+            trusted_identity: None,
+        }
+        .checked()
     }
 
     /// SR-70: the remote view listens on loopback only, and answers one exact Host.
@@ -1277,6 +1361,7 @@ mod tests {
         }
         let with = |header: &str, equals: &str| {
             RemoteViewer {
+                legacy_bookmark: None,
                 listen: "127.0.0.1:8491".into(),
                 public_base_url: "http://mypc:8490".into(),
                 trusted_identity: Some(TrustedIdentity { header: header.into(), equals: equals.into() }),
@@ -1289,6 +1374,34 @@ mod tests {
         );
         assert!(with("not a header", "x").is_err());
         assert!(with("Tailscale-User-Login", "").is_err());
+    }
+
+    #[test]
+    fn legacy_bookmark_requires_two_private_listeners_and_authenticated_https() {
+        let config = serde_json::json!({
+            "listen":"127.0.0.1:8491", "publicBaseUrl":"https://live.test",
+            "trustedIdentity":{"header":"X-Owner","equals":"owner"},
+            "legacyBookmark":{"listen":"127.0.0.1:8492","publicBaseUrl":"http://old.test:8490"}
+        });
+        let valid = |value| serde_json::from_value::<RemoteViewer>(value).unwrap().checked().is_ok();
+        assert!(valid(config.clone()));
+        for (field, bad) in [
+            ("/trustedIdentity", None),
+            ("/publicBaseUrl", Some("http://live.test")),
+            ("/publicBaseUrl", Some("https://live.test/view")),
+            ("/publicBaseUrl", Some("https://user:pass@live.test")),
+            ("/publicBaseUrl", Some("https://live.test/?next=evil")),
+            ("/publicBaseUrl", Some("https://live.test/#token")),
+            ("/legacyBookmark/listen", Some("0.0.0.0:8492")),
+            ("/legacyBookmark/listen", Some("127.0.0.1:8491")),
+            ("/legacyBookmark/publicBaseUrl", Some("https://old.test")),
+            ("/legacyBookmark/publicBaseUrl", Some("http://old.test/view")),
+            ("/legacyBookmark/publicBaseUrl", Some("http://live.test")),
+        ] {
+            let mut changed = config.clone();
+            *changed.pointer_mut(field).unwrap() = serde_json::json!(bad);
+            assert!(!valid(changed), "{field} {bad:?}");
+        }
     }
 
     /// SR-76: only real profile folders other than the usual one, each once, in the owner's order.

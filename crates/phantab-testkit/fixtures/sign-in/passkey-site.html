@@ -5,9 +5,19 @@
 // against its public half: challenge, origin, rpId hash, presence and verification, counter 0, signature.
 const PUBLIC = { kty: 'EC', crv: 'P-256', x: 'wO-DI0iYnA-x39dAO4AKwLnOli8dPOlhh-1icYAV1Zk', y: 'm0fvkz18MjV2_2QfAaIShvdH0zwIT9iqDkj6xzsLwkc' };
 const ID = 'cGhhbnRhYi1maXh0dXJlLWlk', USER = 'dXNlci0x';
-// docs/TESTING.md § 4 rule 9: a stand-in for a password manager's override, which never answers and
-// never reaches the browser's own WebAuthn. Only phantab's direct mode, with its authenticator armed, does.
-navigator.credentials.get = () => new Promise(() => {});
+// docs/TESTING.md § 4 rule 8: a stand-in for a password manager's override, which never answers and
+// never reaches the browser's own WebAuthn itself. Only phantab, with its authenticator armed, does:
+// direct mode, or a re-ask that gives this stand-in up and calls the real one with the page's options.
+// `?answers=1`: once its pop-up is closed (its signal aborts), the stand-in answers with what the
+// browser's own `get` gives for the same options, as a password manager that falls back to the
+// browser's passkeys would: the page's request is answered before the re-ask's own last step.
+const answers = new URLSearchParams(location.search).get('answers') === '1';
+navigator.credentials.get = (o) => new Promise((ok, no) => {
+  if (!answers || !o || !o.signal) return;
+  o.signal.addEventListener('abort', () => {
+    CredentialsContainer.prototype.get.call(navigator.credentials, { publicKey: o.publicKey }).then(ok, no);
+  }, { once: true });
+});
 const b64u = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 // An ECDSA signature in DER as WebCrypto's r || s.
 function raw(der) {
@@ -43,7 +53,8 @@ async function signIn() {
     const key = await crypto.subtle.importKey('jwk', PUBLIC, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
     const signed = new Uint8Array([...auth, ...new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON))]);
     if (fits && await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw(r.signature), signed)) {
-      location.href = '/sign-in/landed';
+      const after = new URLSearchParams(location.search).get('after');
+      location.href = after === 'key' ? '/sign-in/securitykey' : after === 'feed' ? '/sign-in/landed?feed' : '/sign-in/landed';
     } else {
       said.textContent = 'That passkey did not sign you in';
     }

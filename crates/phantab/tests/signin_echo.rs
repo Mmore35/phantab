@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The engine's refusal (`engine::echo::SCREENSHOT_REFUSED`), as far as a test needs it.
-const REFUSED: &str = "Screenshot refused: a sign-in on this tab saw the site show the password or code back";
+const REFUSED: &str = "Screenshot refused: this tab showed a secret";
 
 /// The fixtures that show the value back: in the page after a POST, in the URL's query, in the DOM, in
 /// the hash as base64, and in the DOM past clobbered globals.

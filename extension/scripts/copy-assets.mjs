@@ -6,4 +6,4 @@ mkdirSync('dist/icons', { recursive: true });
 for (const file of new Set([...Object.values(icons), ...Object.values(action.default_icon)])) {
   copyFileSync(file, `dist/${file}`);
 }
-for (const file of ['manifest.json', 'reload.html']) copyFileSync(file, `dist/${file}`);
+for (const file of ['manifest.json', 'reload.html', 'guide.html', 'guide.css', 'guide.js']) copyFileSync(file, `dist/${file}`);

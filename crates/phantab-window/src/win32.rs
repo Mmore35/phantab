@@ -160,6 +160,11 @@ impl WindowControl for Win32 {
         let browser = browser.clone();
         off_workers("quit the browser", move || crate::quiet_win32::quit_browser(&browser)).await
     }
+
+    async fn browser_pids(&self, browser: &Browser) -> Result<Vec<u32>> {
+        let browser = browser.clone();
+        off_workers("find the browser", move || crate::quiet_win32::browser_pids(&browser)).await
+    }
 }
 
 /// Runs `call` on tokio's blocking pool. A show or hide of another thread's window waits until that thread

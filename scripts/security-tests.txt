@@ -14,6 +14,15 @@
 # Add a test here when it proves a hostile input is refused: a web origin, a forged peer, a changed
 # file, a page that lies. A renamed test must be renamed here too, or the lane fails.
 
+# Forged proxy headers, reused invites and another controller (SR-105).
+all lib engine::dashboard::devices::tests::dashboard_pairing_expires_is_single_use_and_survives_restart_until_revoked
+chrome verification dashboard_pairing_requires_independent_proof_and_binds_control_to_one_device
+
+# A stale dashboard selection must not follow an agent into private work (SR-104).
+all lib engine::tests::dashboard_watching_excludes_private_pages_and_stale_takeovers
+all lib engine::tests::dashboard_caps_live_tiles_and_revokes_them_on_a_new_session
+chrome verification dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_work
+
 # A web page, or another local program, calls the local service (SR-1 to SR-9, SR-70 to SR-72).
 all daemon service_rejects_untrusted_callers_and_starts_without_a_browser
 all daemon routes_headers_and_request_checks
@@ -48,6 +57,8 @@ all bridge a_peer_that_never_says_hello_is_dropped_at_5_s
 all bridge each_allowed_profile_has_its_own_link_and_only_that_link_answers_its_ops
 all bridge protocol_mismatch_and_a_second_live_profile_are_refused_and_a_restarted_worker_replaces_its_link
 all lib engine::tests::a_changed_extension_file_refuses_the_browser_at_once
+all lib store_signature::tests::only_googles_own_signature_over_this_id_and_version_counts
+all lib store::tests::a_newer_version_needs_googles_signature_and_the_reviewed_manifest
 
 # The extension itself: what it may be asked, and by whom (SR-18, SR-20, SR-34).
 all ext:manifest the manifest keeps the bridge permissions and is generic
@@ -183,3 +194,21 @@ all signin_fake_page a_sign_in_document_that_cannot_be_marked_gets_no_password_t
 all signin_fake_page a_fill_that_goes_again_after_a_detach_marks_the_document_first
 all signin_fake_page a_script_that_runs_while_the_login_is_created_gets_no_password_typed
 all signin_fake_page a_sign_up_document_that_cannot_be_marked_gets_no_password_typed
+
+# A site's authenticator key, and the page that shows it (SR-99).
+all signin_fake_page a_setup_page_s_qr_code_is_saved_and_never_answered
+all signin_fake_page a_page_with_no_one_setup_key_saves_nothing
+all signin_fake_page a_setup_key_read_on_a_page_that_moved_or_ran_a_script_is_not_saved
+all signin_fake_page a_vault_that_refuses_a_setup_key_leaves_it_hidden
+all signin_bitwarden another_saved_key_is_replaced_only_when_asked_and_is_kept
+all signin_bitwarden a_key_the_vault_does_not_show_back_is_not_called_saved
+all signin_bitwarden a_key_is_saved_under_a_sign_in_s_own_refusals
+
+# The client, a page's words through the agent, or a back turns an update's chat switch against the
+# chat: the front's own methods and ids, a forged page map, a back with no front (SR-100).
+all lib mcp_front::tests::the_fronts_own_methods_and_ids_never_cross_from_the_client
+all lib mcp::tests::adopt_takes_a_carried_map_once_and_only_one_that_names_its_own_pages
+all lib mcp::tests::a_back_switches_only_to_an_installed_build_the_service_runs
+all switch a_back_needs_a_front
+# SR-105: the old HTTP socket cannot serve Live, even with the HTTPS Host.
+all daemon legacy_bookmark_redirects_only_the_exact_private_get

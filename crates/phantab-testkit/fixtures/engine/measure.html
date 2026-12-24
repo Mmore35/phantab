@@ -12,7 +12,8 @@
 // timer it is a long task of its own (a task inside the first parse is not reported to the page).
 // `/cookie/set` answers with an httpOnly cookie and `/cookie/check` sends it back with an
 // `Authorization` header this script builds, so neither value is in the page's source.
-// `#state` says `shifted` once the banner is in.
+// Inserting the banner precedes layout and observer delivery. Stopping the trace in that gap
+// reads zero shifts, so signal readiness only after Chrome reports the shift.
 function work(n) { let x = 0; for (let i = 0; i < n; i++) x += i % 7; return x; }
 window.worked = work(4e7);
 setTimeout(() => { window.worked += work(1e8); }, 0);
@@ -26,8 +27,13 @@ addEventListener('load', () => setTimeout(() => {
   banner.id = 'banner';
   banner.style.height = '120px';
   banner.textContent = 'A banner, added after load';
+  const observer = new PerformanceObserver(list => {
+    if (!list.getEntries().some(entry => !entry.hadRecentInput && entry.value > 0)) return;
+    observer.disconnect();
+    document.getElementById('state').textContent = 'shifted';
+  });
+  observer.observe({ type: 'layout-shift' });
   document.body.prepend(banner);
-  document.getElementById('state').textContent = 'shifted';
 }, 300));
 </script>
 </body></html>

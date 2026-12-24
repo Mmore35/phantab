@@ -9,7 +9,8 @@ use phantab_cdp::{BoundingBox, Browser, CdpError, LaunchOptions, Page, PageOptio
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
-use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page, take_bound};
+use super::handoff_wake::website_origin;
+use super::read::{Abort, MAX_FROM, ReadOn, capture, on_abort, poll_until, read_page, settle, take_bound};
 use super::record::{Fields, Rec};
 use super::recover::Failed;
 use super::{Engine, PAGE_TEXT_LIMIT, cut};
@@ -67,7 +68,11 @@ const BEHIND_NOTE: &str = "The page's window opened behind the app the owner is 
 
 /// Spends one of `limit` a second from `times`, or refuses. "Too many …" is the wording the service
 /// maps to 429 (SR-8).
-fn spend(times: &mut std::collections::VecDeque<Instant>, limit: usize, what: &str) -> EngineResult<()> {
+pub(super) fn spend(
+    times: &mut std::collections::VecDeque<Instant>,
+    limit: usize,
+    what: &str,
+) -> EngineResult<()> {
     let now = Instant::now();
     while times.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(1)) {
         times.pop_front();
@@ -90,10 +95,49 @@ pub(crate) fn zoom_clip(b: BoundingBox, vw: f64, vh: f64) -> (BoundingBox, f64) 
     (clip, scale)
 }
 
+/// Kept on the viewer itself, so even a second handoff of the same page starts without a note.
+#[derive(Clone)]
+pub(crate) struct HandoffNote {
+    origin: String,
+    text: String,
+}
+
+impl HandoffNote {
+    pub(super) fn current<'a>(slot: &'a mut Option<Self>, url: &str) -> Option<&'a str> {
+        let note = slot.as_ref()?;
+        if website_origin(url).as_ref() != Some(&note.origin) {
+            *slot = None;
+        }
+        slot.as_ref().map(|n| n.text.as_str())
+    }
+
+    pub(super) fn from_args(args: &Value, page: &Page) -> EngineResult<Option<Self>> {
+        let Some(value) = arg(args, "handoffNote") else { return Ok(None) };
+        let invalid =
+            || EngineError("handoffNote: use one line of 1 to 160 plain text characters.".to_owned());
+        let text = value.as_str().ok_or_else(invalid)?;
+        if text.trim().is_empty()
+            || text.chars().count() > 160
+            || text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        {
+            return Err(invalid());
+        }
+        Ok(website_origin(&page.url()).map(|origin| Self { origin, text: text.trim().to_owned() }))
+    }
+}
+
+impl super::Viewer {
+    pub(super) fn note_for(&mut self, url: &str) -> Option<&str> {
+        HandoffNote::current(&mut self.note, url)
+    }
+}
+
 /// One live-view frame. During a check it is zoomed onto the check's frame (unless the owner asked for
 /// the whole page), so a phone shows it big enough to use. `clip` says what the image covers, in the
 /// page's viewport coordinates, so the viewer can turn a tap on the image into a page point.
-async fn viewer_frame(page: &Page, checking: bool, passkey: bool, args: &Value) -> EngineResult {
+pub(super) async fn viewer_frame(page: &Page, checking: bool, passkey: bool, args: &Value) -> EngineResult {
     let whole = args.get("whole").is_some_and(truthy);
     let target = if checking && !passkey && !whole { super::verify::challenge_box(page).await } else { None };
     let view = page.visual_viewport().await?;
@@ -248,6 +292,7 @@ impl Engine {
             ));
         }
         s.touched = Instant::now();
+        s.dashboard_activity = Some(s.touched);
         drop(s);
         Ok(r)
     }
@@ -312,7 +357,18 @@ impl Engine {
         Ok((url, mode))
     }
 
-    /// `open(owner, {url, mode, profile})`.
+    /// A missing or unusable display hint must never prevent an open.
+    pub(super) fn initiative(args: &Value) -> Option<String> {
+        args.get("initiative")
+            .and_then(Value::as_str)
+            .filter(|id| {
+                (1..=64).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+            .map(str::to_owned)
+    }
+
+    /// `open(owner, {url, mode, profile, initiative})`.
     pub(crate) async fn open(&self, owner: &str, args: &Value) -> EngineResult {
         let (url, mode) = Self::open_args(args)?;
         let target = self.open_target(args, &mode)?;
@@ -334,8 +390,12 @@ impl Engine {
             );
             // Nobody can see a headless page's dialog, so it would block the page until it closed. Its
             // passkey requests are counted, as an agent page's are.
-            let options =
-                PageOptions { answer_dialogs: true, watch_passkeys: true, ..PageOptions::default() };
+            let options = PageOptions {
+                answer_dialogs: true,
+                watch_passkeys: true,
+                quiet_passkeys: cfg!(windows),
+                ..PageOptions::default()
+            };
             let page = match b.new_page_with(options).await {
                 Ok(p) => p,
                 Err(e) => {
@@ -352,6 +412,7 @@ impl Engine {
                 }
             };
             let r = self.record(page, owner, Fields { mode, isolated: Some(b), ..Fields::default() })?;
+            r.lock().initiative = Self::initiative(args);
             if let Some(e) = timed_out {
                 return Err(Self::kept_after_timeout(&e, &r.id));
             }
@@ -403,6 +464,7 @@ impl Engine {
             )
         };
         let r = self.record(fields.0, owner, fields.1)?;
+        r.lock().initiative = Self::initiative(args);
         if let Some(e) = timed_out {
             return Err(Self::kept_after_timeout(&e, &r.id));
         }
@@ -642,7 +704,13 @@ impl Engine {
     /// `screenshot(owner, {pageId, path, overwrite, format, fullPage, selector, width, height})`. The
     /// refusals come before any argument is read, so every form of it is refused alike. With `path` the
     /// image is saved there (SR-88) and the answer is the file, not the image.
-    pub(crate) async fn screenshot(&self, owner: &str, args: &Value) -> EngineResult {
+    ///
+    /// `masked` is the `screenshot_masked` method, which takes a `mask` as well (SR-95): the elements its
+    /// selectors match are painted over before the picture is saved or answered, and the answer says how
+    /// many each matched (`masked`). The plain method refuses a `mask`, so a picture asked to be masked is
+    /// never taken without; a service that predates masks does not know the masked method, and refuses
+    /// it before it takes anything.
+    pub(crate) async fn screenshot(&self, owner: &str, args: &Value, masked: bool) -> EngineResult {
         let r = self.get(&Self::page_id(args), owner, false)?;
         // An image of a page that showed a password or code back cannot be redacted.
         if self.echo_marked(&r) {
@@ -651,8 +719,15 @@ impl Engine {
         // While a sign-up's new password is on the page, no picture of it (SR-82).
         let held: Arc<dyn SignInRecord> = Arc::clone(&r) as Arc<dyn SignInRecord>;
         crate::signin::before_screenshot(self, &held).await?;
-        let shot = super::files::Shot::of(args)?;
+        let shot = if masked { super::files::Shot::masked(args)? } else { super::files::Shot::of(args)? };
         let target = super::files::Target::of(args)?;
+        // A mask is measured in the page and the view held still for it: not of the owner's window.
+        if masked && r.lock().paused {
+            return Err(EngineError(
+                "mask: the owner holds this page (browser_show); a masked picture of it is taken after handback. Nothing was captured or saved."
+                    .to_owned(),
+            ));
+        }
         // The view of a page the owner holds is his window: no picture resizes it, scrolls it or stretches
         // it, so those are refused before Chrome is asked anything.
         if let Some(named) = shot.moves_view().filter(|_| r.lock().paused) {
@@ -661,7 +736,7 @@ impl Engine {
             )));
         }
         let mime = shot.mime();
-        let data = self
+        let (data, counts) = self
             .cdp(&r, None, |page, signal| {
                 let shot = shot.clone();
                 async move {
@@ -675,7 +750,13 @@ impl Engine {
                 }
             })
             .await?;
-        let Some(target) = target else { return Ok(json!({ "data": data, "mimeType": mime })) };
+        let Some(target) = target else {
+            let mut out = json!({ "data": data, "mimeType": mime });
+            if let Some(counts) = counts {
+                out["masked"] = json!(counts);
+            }
+            return Ok(out);
+        };
         let bytes = super::files::decode(&data)?;
         let size = super::files::image_size(&bytes);
         let mut out = target.write(bytes).await?;
@@ -684,10 +765,15 @@ impl Engine {
             out.insert("height".into(), json!(height));
         }
         out.insert("mimeType".into(), json!(mime));
+        if let Some(counts) = counts {
+            out.insert("masked".into(), json!(counts));
+        }
         Ok(Value::Object(out))
     }
 
-    /// `wait(owner, {pageId, selector, text, seconds})`.
+    /// `wait(owner, {pageId, selector, text, seconds})`. With `settled`, which only `browser_act`'s wait step
+    /// sends, it waits until the page stops changing ([`settle`]); one still changing after `seconds`
+    /// answers `settled: false`, not an error, since the steps after it can go on.
     pub(crate) async fn wait(&self, owner: &str, args: &Value) -> EngineResult {
         let id = Self::page_id(args);
         let r = self.get(&id, owner, false)?;
@@ -702,6 +788,20 @@ impl Engine {
         let selector = arg(args, "selector").filter(|v| truthy(v)).cloned();
         let text = arg(args, "text").filter(|v| truthy(v)).cloned();
         let seconds = arg(args, "seconds").and_then(Value::as_f64).filter(|s| *s > 0.0);
+        if arg(args, "settled").is_some_and(truthy) {
+            let within = wait_within(seconds);
+            let settled =
+                self.cdp(&r, None, |page, signal| async move { settle(&page, within, &signal).await }).await;
+            let settled = match settled {
+                Ok(settled) => settled,
+                Err(e) => return Err(self.explain(&r, e).await),
+            };
+            let mut out = Self::describe_reporting(&r);
+            if !settled {
+                out.insert("settled".into(), Value::Bool(false));
+            }
+            return Ok(Value::Object(self.looked(&r, out).await));
+        }
         if selector.is_none() && text.is_none() {
             let Some(seconds) = seconds else {
                 return Err(EngineError(
@@ -752,6 +852,8 @@ impl Engine {
         {
             return Err(self.explain(&r, e).await);
         }
+        let page = r.page();
+        let before = page.mouse_position().0;
         let acted = if let Some(token) = &follow {
             self.follow_click(&r, owner, args, token).await
         } else {
@@ -773,6 +875,15 @@ impl Engine {
         if let Err(e) = acted {
             return Err(self.explain(&r, e).await);
         }
+        let (after, x, y) = page.mouse_position();
+        if after != before
+            && let Some((w, h)) = page.viewport()
+            && w > 0
+            && h > 0
+        {
+            let mut s = r.lock();
+            s.agent_pointer = Some((Instant::now(), x / f64::from(w), y / f64::from(h), s.watch_epoch));
+        }
         Ok(Value::Object(self.looked(&r, Self::describe_reporting(&r)).await))
     }
 
@@ -787,17 +898,43 @@ impl Engine {
 
     /// `show(owner, {pageId})`.
     pub(crate) async fn show(&self, owner: &str, args: &Value) -> EngineResult {
+        self.show_for(owner, args, false).await
+    }
+
+    pub(super) async fn show_for(&self, owner: &str, args: &Value, paired_view: bool) -> EngineResult {
         let r = self.get(&Self::page_id(args), owner, false)?;
+        let note = HandoffNote::from_args(args, &r.page())?;
+        let shown = self.show_page(&r, args, paired_view).await?;
+        // A verification link can already be open when the agent explains the task.
+        // Keep the first explanation stable. A detached, ordinary tab gets no injected UI.
+        if let Some(note) = note {
+            // A shared window has no local viewer on which to keep its task.
+            {
+                let mut s = r.lock();
+                if s.paused && s.viewer_token.is_none() && s.task_note.is_none() {
+                    s.task_note = Some(note.clone());
+                }
+            }
+            for viewer in &mut self.st().viewers {
+                if viewer.page == r.id && viewer.note.is_none() {
+                    viewer.note = Some(note.clone());
+                }
+            }
+        }
+        Ok(shown)
+    }
+
+    async fn show_page(&self, r: &Arc<Rec>, args: &Value, paired_view: bool) -> EngineResult {
         // A watch is refused before anything is shown (`handoff_wake`); without `wakeOn`, nothing changes.
-        let wake = self.wake_on_refusal(&r, args)?;
+        let wake = self.wake_on_refusal(r, args)?;
         if arg(args, "verification").is_some_and(truthy) {
-            return self.show_check(&r).await;
+            return self.show_check(r).await;
         }
         let release = arg(args, "release").is_some_and(truthy);
         if release {
-            self.may_release(&r)?;
+            self.may_release(r)?;
             // The owner gets the tab as it is, without what the agent emulated on it (SR-91).
-            self.end_emulation(&r).await;
+            self.end_emulation(r).await;
         }
         // Paused already, so shown already, unless a hand-back's failed keep left its window hidden: that one
         // is shown again, as the owner asked. The record already holds its site, being paused. A live check
@@ -809,26 +946,27 @@ impl Engine {
             let s = r.lock();
             (s.paused, s.verification.as_ref().is_some_and(|v| v.current().live() && !v.shown))
         };
-        if again && !release && (grace || !self.reads_hidden(&r).await) {
-            let mut out = Self::handoff(&r, "already-shown", false);
-            if let (Value::Object(m), Some(v)) = (&mut out, self.verification_field(&r)) {
+        if again && !release && (grace || !self.reads_hidden(r).await) {
+            let mut out = Self::handoff(r, "already-shown", false);
+            if let (Value::Object(m), Some(v)) = (&mut out, self.verification_field(r)) {
                 m.insert("verification".into(), v);
             }
             return Ok(out);
         }
         // A page given away for good takes no hold on its site: it is about to hold none.
         if !again && !release {
-            self.lock_site(&r, None)?;
+            self.lock_site(r, None)?;
         }
         let (workspace, handback) = {
             let mut s = r.lock();
+            s.watch_epoch = s.watch_epoch.wrapping_add(1);
             s.paused = true;
             let handback = std::mem::take(&mut s.handback);
             (s.workspace, handback)
         };
-        match self.show_inner(&r, workspace).await {
+        match self.show_inner(r, workspace).await {
             Ok(shown) if release => {
-                let mut out = self.let_go(&r);
+                let mut out = self.let_go(r);
                 if let (Value::Object(m), Some(front)) =
                     (&mut out, shown.get("onScreen").and_then(Value::as_bool))
                 {
@@ -837,11 +975,19 @@ impl Engine {
                 Ok(out)
             }
             Ok(v) => {
-                // Once the owner has it, the debugger lets go of it until the hand-back (SR-69).
-                self.hand_to_owner(&r).await;
-                let mut out = Self::handoff_now(&r, v);
+                // Like a linked check, a paired viewer needs the debugger to
+                // stream and relay input (SR-69). No agent argument can set this.
+                if !paired_view {
+                    self.hand_to_owner(r).await;
+                }
+                if !again {
+                    let mut s = r.lock();
+                    s.next_call += 1;
+                    s.reveal = Some((s.next_call, Instant::now()));
+                }
+                let mut out = Self::handoff_now(r, v);
                 if let (Some(wake), Value::Object(_)) = (wake, &out) {
-                    let field = self.arm_wake(&r, wake).await;
+                    let field = self.arm_wake(r, wake).await;
                     if let Value::Object(m) = &mut out {
                         m.insert("handoffWake".into(), field);
                     }
@@ -859,7 +1005,7 @@ impl Engine {
                     }
                     s.window_id.clone()
                 };
-                if workspace && (!again || self.reads_hidden(&r).await) {
+                if workspace && (!again || self.reads_hidden(r).await) {
                     let _ = self
                         .bridge()
                         .op_in(&r.profile, "markShown", json!({ "windowId": window_id, "shown": false }))
@@ -965,15 +1111,7 @@ impl Engine {
             self.bridge().op_in(&r.profile, "focus", json!({ "tabId": tab })).await?;
             return Ok(Self::handoff(r, "actual-tab", false));
         }
-        let existing = r.lock().viewer_token.clone();
-        let token = if let Some(t) = existing {
-            t
-        } else {
-            let t = random_hex(24).map_err(|e| EngineError(e.to_string()))?;
-            r.lock().viewer_token = Some(t.clone());
-            self.st().viewers.push(super::Viewer { token: t.clone(), page: r.id.clone(), remote: false });
-            t
-        };
+        let token = self.local_viewer(r)?;
         let viewer_url = format!("http://127.0.0.1:{}/view#{token}", self.setup.port);
         // The token stays local and is never returned through MCP or command-line arguments.
         self.require_browser(&r.profile).await?;
@@ -987,6 +1125,30 @@ impl Engine {
             r.lock().viewer_tab = created.get("tabId").and_then(Value::as_i64);
         }
         Ok(Self::handoff(r, "interactive-live-view", true))
+    }
+
+    /// A queued isolated check needs a local viewer, but no foreground tab.
+    pub(super) fn local_viewer(&self, r: &Rec) -> EngineResult<String> {
+        let existing = r.lock().viewer_token.clone();
+        let token = if let Some(t) = existing {
+            t
+        } else {
+            let t = random_hex(24).map_err(|e| EngineError(e.to_string()))?;
+            let note = {
+                // The agent can provide its note before the window queue runs.
+                let mut s = r.lock();
+                s.viewer_token = Some(t.clone());
+                s.task_note.take()
+            };
+            self.st().viewers.push(super::Viewer {
+                token: t.clone(),
+                page: r.id.clone(),
+                remote: false,
+                note,
+            });
+            t
+        };
+        Ok(token)
     }
 
     /// `resume(owner, {pageId, ownerConfirmed})`.
@@ -1050,6 +1212,9 @@ impl Engine {
         let (token, tab, detached, handed, page, viewer_tab) = {
             let mut s = r.lock();
             s.paused = false;
+            s.reveal = None;
+            s.viewer_controller = None;
+            s.task_note = None;
             s.handback = false;
             let handed = std::mem::take(&mut s.handed);
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
@@ -1152,6 +1317,15 @@ impl Engine {
     /// The page whose hand-off `token` views, among the tokens of the listener it came in on (`remote`).
     /// Every key is compared, in constant time, with no early exit (SR-8).
     pub(crate) fn viewer_page(&self, token: &str, remote: bool) -> Option<String> {
+        // The stream probes this same lookup. A selected isolated page must
+        // reach the isolated-view fallback instead of looking like an expired link.
+        let local;
+        let token = if !remote && token.starts_with("panel-") {
+            local = self.panel_viewer(token)?;
+            local.as_str()
+        } else {
+            token
+        };
         let st = self.st();
         let mut found = None;
         for v in &st.viewers {
@@ -1160,6 +1334,32 @@ impl Engine {
             }
         }
         found
+    }
+
+    /// The agent's note for the view `token` while its page is on the note's site. Once the page is
+    /// handed back, or was not `same` (it moved during the capture), the note is gone for good.
+    pub(super) fn view_note(
+        &self,
+        r: &Rec,
+        token: &str,
+        remote: bool,
+        url: &str,
+        same: bool,
+    ) -> Option<String> {
+        let panel = self.panel_viewer(token);
+        let token = panel.as_deref().unwrap_or(token);
+        let returned = r.lock().handback;
+        let mut note = None;
+        for viewer in &mut self.st().viewers {
+            if same_secret(viewer.token.as_bytes(), token.as_bytes()) && viewer.remote == remote {
+                if returned || !same {
+                    viewer.note = None;
+                } else if let Some(text) = viewer.note_for(url) {
+                    note = Some(text.to_owned());
+                }
+            }
+        }
+        note
     }
 
     /// `viewer(token, action, args)`. The token is compared in constant time (SR-8), and only against
@@ -1174,14 +1374,24 @@ impl Engine {
         let ended = || EngineError("This handoff has ended.".to_owned());
         let id = self.viewer_page(token, remote);
         let r = id.and_then(|id| self.find(&id)).filter(|r| r.lock().paused).ok_or_else(ended)?;
+        let alias = token.starts_with("panel-");
+        if !alias && action != Some("frame") {
+            self.claim_viewer(&r, token, args)?;
+        }
         let page: Page = r.page();
-        let (checking, passkey) = {
-            let s = r.lock();
-            let live = s.verification.as_ref().filter(|v| v.current().live());
-            (live.is_some(), live.is_some_and(|v| v.kind == super::record::CheckKind::Passkey))
-        };
+        let check = super::cast::check_state(&r);
         match action {
-            Some("frame") => return viewer_frame(&page, checking, passkey, args).await,
+            Some("frame") => {
+                let mut frame = viewer_frame(&page, check.checking, check.passkey, args).await?;
+                super::cast::check_fields(&mut frame, check);
+                // A check can end during capture. Never borrow a note from its successor.
+                let url = page.url();
+                let same = frame["url"] == super::report_url(&url);
+                if let Some(text) = self.view_note(&r, token, remote, &url, same) {
+                    frame["handoffNote"] = json!(text);
+                }
+                return Ok(frame);
+            }
             Some("handback") => {
                 r.lock().handback = true;
                 return Ok(json!({ "ready": true }));
@@ -1215,6 +1425,7 @@ impl Engine {
                 match args.get("type").and_then(Value::as_str) {
                     Some("down") => {
                         page.mouse_down(x, y).await?;
+                        self.other_pointer(&r.id);
                         r.lock().pointer_held = Some((x, y));
                     }
                     Some("move") => {

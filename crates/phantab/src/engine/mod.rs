@@ -10,7 +10,9 @@
 //!
 //! Error texts are part of the interface agents read: change them only on purpose.
 
+mod cast;
 mod combobox;
+mod dashboard;
 mod devtools;
 mod echo;
 mod files;
@@ -19,7 +21,9 @@ mod guardrails;
 mod handoff_wake;
 mod handover;
 mod marks;
+mod mask;
 mod measure;
+mod observe;
 mod ops;
 mod profiles;
 mod quiet;
@@ -95,23 +99,39 @@ pub(crate) struct Check {
     reload: reload::Reload,
 }
 
-/// `staleBridge`'s first words: what Chrome runs, when the bridge code is not this service's version, or
+impl Check {
+    fn record(&mut self, check: ProfileCheck) -> ProfileCheck {
+        self.verified = check == ProfileCheck::Ok;
+        self.last_error = match &check {
+            ProfileCheck::Ok => None,
+            ProfileCheck::Failed { error, .. } => Some(error.clone()),
+        };
+        check
+    }
+}
+
+/// `staleBridge`'s first words: what Chrome runs, when the bridge code is not the expected version, or
 /// None when it is. Chrome can keep running an older worker under newer files, across its restarts too
 /// (Chrome 158 ran the worker of 0.6.2 under files of 0.6.5 and then 0.6.7, so passkeys were refused): the
 /// manifest's version is then newer than the code, and only the code's own (`code`, from bridge 0.6.8)
-/// tells. Status ends the line with what becomes of it ([`reload::Plan`]): phantab reloads the bridge.
-pub(crate) fn stale_bridge(manifest: Option<&str>, code: Option<&str>) -> Option<String> {
-    let ours = env!("CARGO_PKG_VERSION");
+/// tells. Status ends the line with what becomes of it ([`reload::Plan`]).
+fn stale_bridge(store: bool, manifest: Option<&str>, code: Option<&str>) -> Option<String> {
+    let (expected, source) = if store {
+        let Some(version) = crate::store::expected_version(manifest) else {
+            return Some("Phantab could not read the pinned Chrome Web Store version.".to_owned());
+        };
+        (version, "the expected Chrome Web Store version is")
+    } else {
+        (env!("CARGO_PKG_VERSION"), "this phantab is")
+    };
     match (code, manifest) {
-        (Some(code), _) if code == ours => None,
-        (Some(code), _) => {
-            Some(format!("Chrome runs phantab bridge code of {code}; this phantab is {ours}."))
-        }
-        (None, Some(manifest)) if manifest == ours => Some(format!(
-            "Chrome runs phantab bridge code older than its manifest ({manifest}), too old to name its version; this phantab is {ours}."
+        (Some(code), _) if code == expected => None,
+        (Some(code), _) => Some(format!("Chrome runs phantab bridge code of {code}; {source} {expected}.")),
+        (None, Some(manifest)) if manifest == expected => Some(format!(
+            "Chrome runs phantab bridge code older than its manifest ({manifest}), too old to name its version; {source} {expected}."
         )),
         (None, manifest) => Some(format!(
-            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); this phantab is {ours}.",
+            "Chrome runs phantab bridge code too old to name its version (its manifest says {}); {source} {expected}.",
             manifest.unwrap_or("no version")
         )),
     }
@@ -124,6 +144,7 @@ pub(crate) struct State {
     creating: HashMap<(Profile, TabId), Creating>,
     /// Site leases: (profile, origin) → the records holding it, in the order they took it.
     origins: Vec<((Profile, String), Vec<String>)>,
+    dashboard: dashboard::Access,
     /// Live view tokens.
     viewers: Vec<Viewer>,
     /// Wake tokens of verification hand-offs and of hand-offs' watches (`check_wait`), kept a while past
@@ -135,6 +156,12 @@ pub(crate) struct State {
     checks: HashMap<Profile, Check>,
     last_disconnect: Option<Value>,
     quiet: Option<Value>,
+    /// `restart_quiet` asks Chrome to close now, until it has started it again or given that up: no other
+    /// profile's start may come in between ([`Engine::restarting`]).
+    quitting: bool,
+    /// `restart_quiet` asked Chrome to close, it had not by the answer, and this starts it once it has. While
+    /// it runs, no page opens in it and the service does not stop ([`Engine::closing`]).
+    late_restart: Option<tokio::task::JoinHandle<()>>,
     /// A closed page's hidden window, kept for its client's next open (`window::Spare`).
     spare: Option<window::Spare>,
     /// What sign-ins saw sites show back, redacted from everything the agent receives ([`echo`]).
@@ -159,11 +186,21 @@ pub(crate) struct State {
 /// A live view token and the page it shows. A local token opens the viewer on this machine and never
 /// leaves the service; a remote one is the verification link the agent posts, accepted only by the
 /// remote listener (THREAT-MODEL SR-8). Neither listener takes the other's.
-#[derive(Debug)]
 pub(crate) struct Viewer {
     pub token: String,
     pub page: String,
     pub remote: bool,
+    pub note: Option<ops::HandoffNote>,
+}
+
+impl std::fmt::Debug for Viewer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Neither the bearer key nor the agent's task belongs in diagnostics.
+        f.debug_struct("Viewer")
+            .field("page", &self.page)
+            .field("remote", &self.remote)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A wake token: read-only, it tells `check_wait` its hand-off's state and page id and opens nothing. A
@@ -201,6 +238,8 @@ pub struct Engine {
     /// Relay pages by profile and tab: where the dispatcher sends each tab's CDP events. Tab IDs are a
     /// Chrome profile's own, so two profiles can both have tab 7.
     routes: Mutex<HashMap<(Profile, TabId), Route>>,
+    /// The live views' screencasts by tab (SR-101, [`cast`]).
+    casts: cast::Casts,
     /// True while a handover's pages are being taken back ([`handover`]): calls wait for it.
     restoring: tokio::sync::watch::Sender<bool>,
     /// Set once this service has handed its pages over: no call runs on them after.
@@ -324,6 +363,7 @@ impl Engine {
             options,
             state: Mutex::default(),
             routes: Mutex::default(),
+            casts: Mutex::default(),
             restoring: tokio::sync::watch::channel(false).0,
             handed: std::sync::atomic::AtomicBool::new(false),
             reloads: tokio::sync::watch::channel(0).0,
@@ -378,7 +418,8 @@ impl Engine {
     fn on_event(&self, event: BridgeEvent) {
         match event {
             BridgeEvent::Connect { profile, version, code, instance } => {
-                let stale = stale_bridge(version.as_deref(), code.as_deref());
+                let stale =
+                    stale_bridge(self.setup.config.store_bridge(), version.as_deref(), code.as_deref());
                 let (was, reloaded) = {
                     let mut st = self.st();
                     let check = Engine::check_mut(&mut st, &profile);
@@ -404,7 +445,7 @@ impl Engine {
                     _ => String::new(),
                 };
                 let version = version.as_deref().unwrap_or("of no stated version");
-                // The code's version only when it is not this service's (`staleBridge`).
+                // The code's version only when it differs from the expected one (`staleBridge`).
                 let code = match (&code, &stale) {
                     (_, None) => String::new(),
                     (Some(c), Some(_)) => format!(" (code {c})"),
@@ -419,7 +460,9 @@ impl Engine {
                     self.reloads.send_modify(|n| *n += 1);
                 }
                 self.on_link_restore(&profile);
-                self.verify(&profile);
+                if let ProfileCheck::Failed { final_: false, error } = self.verify(&profile) {
+                    self.retry_pending_check(profile.clone(), error);
+                }
                 if *profile == *USUAL {
                     self.apply_quiet();
                 }
@@ -629,7 +672,7 @@ impl Engine {
 
     fn verify(&self, profile: &Profile) -> ProfileCheck {
         let check = self.profile_check(profile)();
-        self.record_check(profile, check)
+        Self::check_mut(&mut self.st(), profile).record(check)
     }
 
     /// `require_browser`'s check, on tokio's blocking pool. It reads every file of the installed extension
@@ -639,24 +682,49 @@ impl Engine {
         let check = tokio::task::spawn_blocking(self.profile_check(profile)).await.unwrap_or_else(|e| {
             ProfileCheck::Failed { final_: true, error: format!("Chrome profile check failed: {e}") }
         });
-        self.record_check(profile, check)
+        Self::check_mut(&mut self.st(), profile).record(check)
     }
 
-    fn record_check(&self, profile: &Profile, check: ProfileCheck) -> ProfileCheck {
-        let mut st = self.st();
-        let c = Engine::check_mut(&mut st, profile);
-        c.verified = check == ProfileCheck::Ok;
-        c.last_error = match &check {
-            ProfileCheck::Ok => None,
-            ProfileCheck::Failed { error, .. } => Some(error.clone()),
-        };
-        check
+    /// Chrome writes a just-installed bridge's entry (Store or unpacked) after the hello. During setup
+    /// the only calls may be status reads, which do not run `require_browser`'s retry loop. Back off
+    /// while Chrome has yet to write the entry, keeping status itself independent of the file checks.
+    fn retry_pending_check(&self, profile: Profile, mut pending: String) {
+        let Some(link) = self.bridge().link_id_in(&profile) else { return };
+        let weak = self.me.clone();
+        tokio::spawn(async move {
+            let mut delay = std::time::Duration::from_secs(1);
+            loop {
+                tokio::time::sleep(delay).await;
+                let Some(engine) = weak.upgrade() else { return };
+                if engine.bridge().link_id_in(&profile) != Some(link) {
+                    return;
+                }
+                let Ok(check) = tokio::task::spawn_blocking(engine.profile_check(&profile)).await else {
+                    return;
+                };
+                // A new link or a browser call may have superseded this check while it read the files.
+                let mut st = engine.st();
+                let c = Self::check_mut(&mut st, &profile);
+                if engine.bridge().link_id_in(&profile) != Some(link)
+                    || c.last_error.as_ref() != Some(&pending)
+                {
+                    return;
+                }
+                // Still pending, perhaps for another reason: listed now, but without its folder.
+                let ProfileCheck::Failed { final_: false, error } = c.record(check) else { return };
+                pending = error;
+                delay = (delay * 2).min(std::time::Duration::from_secs(30));
+            }
+        });
     }
 
     /// The bridge connects by itself; a cold service gives Chrome a moment to relaunch the host. Another
     /// allowed profile that is closed is started ([`Engine::link_up`]).
     pub(crate) async fn require_browser(&self, profile: &Profile) -> EngineResult<()> {
         let result = async {
+            if self.closing() {
+                return Err(EngineError(quiet::RESTARTING.to_owned()));
+            }
             // A bridge being reloaded is waited for, not reported down (`reload`).
             self.wait_reload(profile).await?;
             self.link_up(profile).await?;
@@ -681,7 +749,10 @@ impl Engine {
             }
         }
         .await;
-        if let Err(e) = &result {
+        // `status` keeps the error, but not one that is over with the restart.
+        if let Err(e) = &result
+            && e.0 != quiet::RESTARTING
+        {
             Engine::check_mut(&mut self.st(), profile).last_error = Some(e.0.clone());
         }
         result
@@ -749,7 +820,7 @@ impl PageService for Engine {
     /// Every answer passes [`Engine::redacted`].
     async fn call(&self, method: EngineMethod, args: Value, client: &str) -> EngineResult {
         let result = self.call_raw(method, args, client).await;
-        self.redacted(result, method == EngineMethod::Screenshot)
+        self.redacted(result, matches!(method, EngineMethod::Screenshot | EngineMethod::ScreenshotMasked))
     }
 
     async fn ready(&self, method: EngineMethod, args: &Value) -> EngineResult<()> {
@@ -757,12 +828,49 @@ impl PageService for Engine {
         self.redacted(result.map(|()| Value::Null), false).map(|_| ())
     }
 
+    async fn open_dashboard(&self) -> EngineResult {
+        self.launch_dashboard().await
+    }
+
+    fn panel_owner(&self, token: &str, owner: Option<&str>) -> bool {
+        self.panel_owner(token, owner)
+    }
+
+    async fn dashboard(&self, key: &str, action: &str, request: &str) -> EngineResult {
+        self.dashboard_call(key, action, request).await
+    }
+
     async fn viewer(&self, token: &str, action: Option<&str>, args: Value, remote: bool) -> EngineResult {
+        if !remote && token.starts_with("panel-") {
+            let result = self.viewer_call(token, action, &args, false).await;
+            if result.is_ok() && action == Some("pointer") {
+                self.track_panel_press(token, &args);
+            }
+            return result;
+        }
         self.viewer_call(token, action, &args, remote).await
     }
 
     fn viewer_known(&self, token: &str, remote: bool) -> bool {
         self.viewer_page(token, remote).is_some()
+    }
+
+    async fn preview(
+        &self,
+        key: &str,
+        request: &str,
+        expanded: bool,
+    ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
+        self.observe(key, request, expanded).await
+    }
+
+    async fn viewer_stream(
+        &self,
+        token: &str,
+        args: Value,
+        remote: bool,
+    ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
+        self.viewer_stream(token, &args, remote).await
     }
 
     async fn check_wait(&self, watch: &str, handoff: bool) -> Value {
@@ -809,6 +917,10 @@ impl PageService for Engine {
         Engine::take_handover(self)
     }
 
+    fn stop_refusal(&self) -> Option<&'static str> {
+        self.closing().then_some(quiet::RESTARTING)
+    }
+
     fn remaining_pages(&self) -> Vec<(String, bool)> {
         // Cloned first, as `pages` does: a record is never locked while the state is.
         let records = self.st().records.clone();
@@ -850,10 +962,19 @@ impl Engine {
             EngineMethod::Show => self.show(client, &args).await,
             EngineMethod::Resume => self.resume(client, &args).await,
             EngineMethod::Close => self.close(client, &args).await,
-            EngineMethod::Screenshot => self.screenshot(client, &args).await,
+            EngineMethod::Screenshot => self.screenshot(client, &args, false).await,
+            EngineMethod::ScreenshotMasked => self.screenshot(client, &args, true).await,
             EngineMethod::Wait => self.wait(client, &args).await,
             EngineMethod::SignIn => crate::signin::sign_in(self, client, &args).await,
+            EngineMethod::SignInPasskey => {
+                let mut args = args;
+                let object =
+                    args.as_object_mut().ok_or_else(|| EngineError("Expected sign-in arguments.".into()))?;
+                object.insert("passkeyOnly".into(), Value::Bool(true));
+                crate::signin::sign_in(self, client, &args).await
+            }
             EngineMethod::SignUp => crate::signin::sign_up(self, client, &args).await,
+            EngineMethod::SaveAuthenticator => crate::signin::save_authenticator(self, client, &args).await,
             EngineMethod::Evaluate => self.evaluate(client, &args).await,
             EngineMethod::Console => self.console(client, &args).await,
             EngineMethod::Network => self.network(client, &args).await,

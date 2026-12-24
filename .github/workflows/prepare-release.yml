@@ -1,0 +1,118 @@
+name: Automatic releases
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '3-53/10 * * * *'
+  issue_comment:
+    types: [created]
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      apply:
+        type: boolean
+        description: Advance a release (requires activation)
+        default: false
+      expedite:
+        type: boolean
+        description: Owner only, waive the batching delay
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  attestations: read
+
+jobs:
+  # Check only the protected default branch. Never check out a triggering
+  # workflow's head, restore its cache, or download artifacts from it.
+  wake:
+    if: >-
+      github.repository == 'Mmore35/phantab' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+       (vars.RELEASE_ENABLED == 'true' &&
+        (github.event_name == 'schedule' ||
+         (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+          github.event.comment.user.id == 57111855) ||
+         (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.actor.id == 372438868))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      ready: ${{ steps.check.outputs.ready }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+        run: node scripts/reconcile-release.mjs --wake
+
+  reconcile:
+    needs: wake
+    if: >-
+      needs.wake.outputs.ready == 'true' && github.repository == 'Mmore35/phantab' &&
+      github.ref == 'refs/heads/main'
+    concurrency:
+      group: phantab-stable
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: phantab-publisher
+    env:
+      RELEASE_ENABLED: ${{ vars.RELEASE_ENABLED }}
+      RELEASE_BOT: ${{ vars.RELEASE_BOT }}
+      FIXER_ID: ${{ vars.RELEASE_FIXER_ID }}
+      EXPEDITE: ${{ inputs.expedite }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      - name: Dry run
+        if: vars.RELEASE_ENABLED != 'true' || (github.event_name == 'workflow_dispatch' && !inputs.apply)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/reconcile-release.mjs
+      - name: Mint a short-lived token for this repository only
+        if: vars.RELEASE_ENABLED == 'true' && (github.event_name != 'workflow_dispatch' || inputs.apply)
+        id: publisher
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          permission-actions: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-attestations: read
+      - name: Reconcile the next transition
+        id: transition
+        if: steps.publisher.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.publisher.outputs.token }}
+        run: node scripts/reconcile-release.mjs --apply
+      # A later push's timer may already have elapsed during the tag build.
+      # Re-read the new stable baseline once, without carrying over an expedite.
+      - name: Check for another batch after publication
+        if: steps.transition.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ steps.publisher.outputs.token }}
+          EXPEDITE: 'false'
+        run: node scripts/reconcile-release.mjs --apply

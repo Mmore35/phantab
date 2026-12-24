@@ -138,6 +138,9 @@ impl Cx {
     }
 }
 
+/// The address an opted-in call types (SR-97): not a saved value, so no leak form looks for it.
+const ADDRESS: &str = "owner@example.test";
+
 fn status(s: &str) -> Value {
     json!({"status": s})
 }
@@ -300,6 +303,126 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             assert_eq!(cx.sign(&r).await, status("next-step"));
             assert_eq!(cx.requests()[0]["want"], json!(["username"]));
             assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
+        "an email step whose submit reads \"Continue with email\" beside Google and Apple buttons is a sign-in",
+        async {
+            cx.fx.reset();
+            let r = cx.open("continue-with").await;
+            assert_eq!(cx.sign(&r).await, status("next-step"));
+            assert_eq!(cx.requests()[0]["want"], json!(["username"]));
+            assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+            cx.lane.close(&r).await;
+        }
+    );
+
+    // SR-97: an opted-in call types the authorized address on a site that e-mails a code, and no more.
+    case!(
+        "passwordlessSite types the address on an email step with no saved login, then stops at the code once",
+        async {
+            cx.fx.reset();
+            cx.control(&json!({"answer": {"status": "none"}}));
+            let r = cx.open("emailcode").await;
+            let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
+            assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("next-step"));
+            assert_eq!(cx.requests()[0]["want"], json!(["username"]));
+            assert_eq!(cx.posts().len(), 1);
+            assert_eq!(cx.posts()[0].path, "/post/tocode");
+            assert_eq!(cx.post_field(0, "email").as_deref(), Some(ADDRESS));
+            // The follow-up the `next` text asks for names the page alone: the page, not the call, knows
+            // the address was typed.
+            let follow_up = json!({});
+            assert_eq!(
+                cx.sign_on(&cx.lane, &r, follow_up.clone()).await,
+                status_reason("wall", "emailed-code")
+            );
+            // The key the address holds the page under is no vault's: a vault that honours a held key
+            // (Bitwarden) would refuse the code step, so none is asked.
+            assert_eq!(cx.requests().len(), 1, "a vault was asked on the code step");
+            assert_eq!(cx.posts().len(), 1, "the code step sent nothing");
+            // A second code step (an authenticator's) is the vault's: asked with no held key.
+            assert_eq!(cx.sign_on(&cx.lane, &r, follow_up).await, status("none"));
+            assert_eq!(cx.requests().len(), 2);
+            assert_eq!(cx.requests()[1]["want"], json!(["code"]));
+            assert_eq!(cx.requests()[1]["accountKey"], Value::Null, "the address's key went to a vault");
+            cx.lane.close(&r).await;
+        }
+    );
+
+    // Must not fire: no opt-in, an opt-in for another site, a form that asks for a password, or a code
+    // step the address was not typed before.
+    for (name, page, args) in [
+        ("without the opt-in", "emailcode", json!({"account": ADDRESS})),
+        ("for another site", "emailcode", json!({"account": ADDRESS, "passwordlessSite": "claude.ai"})),
+        ("on a password form", "one", json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"})),
+        (
+            "on a code step it did not reach",
+            "code",
+            json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"}),
+        ),
+    ] {
+        case!(format!("passwordlessSite types nothing {name}"), async {
+            cx.fx.reset();
+            cx.control(&json!({"answer": {"status": "none"}}));
+            let r = cx.open(page).await;
+            assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("none"));
+            assert_eq!(cx.posts().len(), 0);
+            assert!(r.input_values().await.iter().all(|v| v != ADDRESS), "the address was typed");
+            cx.lane.close(&r).await;
+        });
+    }
+
+    case!("passwordlessSite answers another site's code step as the vault does", async {
+        cx.fx.reset();
+        cx.control(&json!({"answer": {"status": "none"}}));
+        let r = cx.open("emailcode").await;
+        let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
+        assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("next-step"));
+        // The same tab, still held by the address, on a code step on the localhost twin: not the site's.
+        let elsewhere = cx.fx.server.twin_url("/sign-in/code");
+        r.eval_main(&format!("()=>{{location.href={elsewhere:?};return null}}")).await;
+        r.wait_loaded("/sign-in/code").await;
+        assert_eq!(cx.sign_on(&cx.lane, &r, json!({})).await, status("none"));
+        assert_eq!(cx.requests().len(), 2, "the vault was not asked");
+        assert_eq!(cx.requests()[1]["want"], json!(["code"]));
+        assert_eq!(cx.requests()[1]["accountKey"], Value::Null, "the address's key went to a vault");
+        cx.lane.close(&r).await;
+    });
+
+    case!("passwordlessSite: a vault key that reads as the address's is refused", async {
+        cx.fx.reset();
+        cx.control(&json!({"accountKey": "phantab.passwordless:127.0.0.1:00"}));
+        let r = cx.open("emailcode").await;
+        let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
+        assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("provider-failed"));
+        assert_eq!(cx.posts().len(), 0);
+        cx.lane.close(&r).await;
+    });
+
+    case!("passwordlessSite leaves a saved login first", async {
+        cx.fx.reset();
+        let r = cx.open("emailcode").await;
+        let args = json!({"account": ADDRESS, "passwordlessSite": "127.0.0.1"});
+        assert_eq!(cx.sign_on(&cx.lane, &r, args).await, status("next-step"));
+        assert_eq!(cx.post_field(0, "email").as_deref(), Some(USERNAME));
+        cx.lane.close(&r).await;
+    });
+
+    case!(
+        "passwordlessSite without an address, or naming a URL, is refused before a vault is asked or a value typed",
+        async {
+            cx.fx.reset();
+            let r = cx.open("emailcode").await;
+            for args in [
+                json!({"passwordlessSite": "127.0.0.1"}),
+                json!({"account": ADDRESS, "passwordlessSite": "https://127.0.0.1/"}),
+            ] {
+                assert!(cx.lane.sign("a", &r.id, &args).await.is_err(), "{args}");
+            }
+            assert!(cx.requests().is_empty() && cx.posts().is_empty());
             cx.lane.close(&r).await;
         }
     );
@@ -471,6 +594,7 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             }
             // No form, and beside "continue" a "continue with …": the plain one. It was a wall.
             for (go, with) in [
+                ("Continue", "Continue with email"),
                 ("Continuar", "Continuar con e-mail"),
                 ("Continuer", "Continuer avec un e-mail"),
                 ("Weiter", "Weiter mit E-Mail"),
@@ -722,6 +846,57 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 ),
                 "Sign in",
             ));
+            // "With" the field the form asks for is the form's own submit when nothing else goes on. Each was a wall.
+            for (fields, go) in [
+                (user.to_owned(), "Continue with email"),
+                (user.to_owned(), "Continue with your e-mail address"),
+                ("<input name=email autocomplete=username>".to_owned(), "Continue with email"),
+                ("<input name=login autocomplete=email>".to_owned(), "Continue with email"),
+                ("<input type=email name=login>".to_owned(), "Continue with email"),
+                (format!("{user}{pass}"), "Sign in with password"),
+            ] {
+                rows.push((
+                    format!(
+                        "<form action=/s>{fields}<button>{go}</button><button type=button>Continue with Google</button><button type=button>Continue with Apple</button></form>"
+                    ),
+                    go,
+                ));
+            }
+            // The same with no form around the buttons.
+            rows.push((
+                format!(
+                    "<div>{user}<button>Continue with email</button><button>Continue with Google</button><button>Continue with Apple</button></div>"
+                ),
+                "Continue with email",
+            ));
+            // Beside a plain button to go on, "with" the form's own field is another way in, as on main.
+            rows.push((
+                format!("<form action=/s>{user}<button>Continue with email</button><button>Continue</button></form>"),
+                "Continue",
+            ));
+            // "With" a field the form does not ask for, or anything else, is another way in: alone, no clear submit.
+            for (fields, button) in [
+                ("<input name=code autocomplete=one-time-code>", "Sign in with password"),
+                (user, "Sign in with password"),
+                ("<input type=tel name=phone autocomplete=username>", "Continue with email"),
+                // A code step beside the email field it was sent to, and a provider before "with email".
+                (
+                    "<input type=email name=email autocomplete=username><input name=code autocomplete=one-time-code>",
+                    "Continue with email",
+                ),
+                (user, "Continue to Microsoft with email"),
+                (user, "Continue with email link"),
+                (user, "Continue with phone"),
+            ] {
+                rows.push((
+                    format!("<form action=/s>{fields}<button>{button}</button></form>"),
+                    "no-clear-submit",
+                ));
+            }
+            rows.push((
+                format!("<form action=/s>{user}<button>Continue with Google</button><button type=button>Continue with Apple</button></form>"),
+                "no-clear-submit",
+            ));
             let forms: Vec<&str> = rows.iter().map(|(form, _)| form.as_str()).collect();
             let js = format!(
                 "()=>{{const find={FIND};return {}.map(h=>{{document.body.innerHTML=h;const o=find(),c=o.control;return o.report.refuse||o.report.wall||(o.report.pays?'pays ':'')+(c?c.innerText:'none');}});}}",
@@ -948,9 +1123,11 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     });
 
     case!("a passkey asked after the username step is a passkey wall, not next-step", async {
+        // Asked after the page loaded: the request would be asked again with a saved key, and the vault
+        // releases none here.
         cx.fx.reset();
         let r = cx.open_watched("passkey-ask").await;
-        assert_eq!(cx.sign(&r).await, passkey_wall("asked-late"));
+        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
         assert_eq!(cx.requests()[0]["want"], json!(["username"]));
         assert_eq!(cx.posts().len(), 0, "the page asked for the passkey instead of posting");
         cx.lane.close(&r).await;
@@ -995,6 +1172,64 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             let text = String::from_utf8_lossy(&std::fs::read(&entry).unwrap_or_default()).into_owned();
             assert!(find_leak(&text, &forms).is_none(), "{} holds the key", entry.display());
         }
+        cx.lane.close(&r).await;
+    });
+
+    case!("direct passkey on a mixed login form never requests or posts a password", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?after=feed")).await;
+        // Adding an empty test authenticator without enabling the domain first fails if Chrome
+        // has gone back to the OS picker. Check without ever opening a native prompt.
+        let quiet = async || {
+            let page = r.page();
+            let probe = page
+                .send(
+                    "WebAuthn.addVirtualAuthenticator",
+                    json!({"options":{"protocol":"ctap2","transport":"internal"}}),
+                )
+                .await
+                .unwrap();
+            page.send(
+                "WebAuthn.removeVirtualAuthenticator",
+                json!({"authenticatorId":probe["authenticatorId"]}),
+            )
+            .await
+            .unwrap();
+        };
+        quiet().await;
+        // A form and a separate passkey button below the fold, as on GitHub.
+        r.eval_main(r#"() => {
+            document.querySelector('button').insertAdjacentHTML('beforebegin',
+                '<form method="post" action="/post/wrong"><input name="user" autocomplete="username"><input name="pass" type="password"><button>Sign in</button></form><div style="height:1200px"></div>');
+            return true;
+        }"#).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]));
+        assert_eq!(r.eval_main("()=>document.body.innerText.includes('Support passkey-only')").await, true);
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0]["want"], json!(["passkey"]));
+        quiet().await;
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+    });
+
+    case!("direct passkey followed by an actual security key prompt still says asked-again", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?after=key")).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("asked-again"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/securitykey", null]));
+        cx.lane.close(&r).await;
+    });
+
+    case!("direct passkey without a button never falls back to the login form", async {
+        cx.fx.reset();
+        let r = cx.open_watched("one").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("no-control"));
+        assert_eq!(cx.requests().len(), 0);
+        assert!(cx.posts().is_empty());
         cx.lane.close(&r).await;
     });
 
@@ -1057,28 +1292,96 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    case!("a passkey request made as a page with a fragment loaded is asked again where it is", async {
+        // A GET of an address with a fragment may only move within the document, which asks nothing
+        // again: opened again, the sign-in would wait for a request that never comes. The request is
+        // asked again where it is instead, and the document that made it checks the answer.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?onload=1#step")).await;
+        let mark = "()=>{ const verify = crypto.subtle.verify.bind(crypto.subtle); \
+            crypto.subtle.verify = (...a) => { sessionStorage.setItem('kept', '1'); return verify(...a); }; \
+            return true; }";
+        r.eval_main(mark).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        assert_eq!(
+            r.eval_main("()=>sessionStorage.getItem('kept')").await,
+            json!("1"),
+            "the document that asked checked the answer itself"
+        );
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1);
+        assert_eq!((&asked[0]["want"], &asked[0]["urls"]), (&json!(["passkey"]), &json!([key_site])));
+        assert_eq!(cx.posts().len(), 0);
+        cx.lane.close(&r).await;
+    });
+
     // Opened again only where a GET shows the same page and the request is the page's own, made as it
-    // loaded: otherwise the reload would throw the page's state or request away.
+    // loaded. Any other request the main document waits on is asked again where it is, past the
+    // stand-in: a reload would throw the page's state away or send its form again.
     let post_to = "(to)=>{ const f = document.createElement('form'); f.method = 'post'; f.action = to; \
         document.body.append(f); f.submit(); return true; }";
     let submit = |to: &str| format!("()=>({post_to})({})", json!(to));
     case!(
-        "a passkey request the page made after it loaded is the owner's: no reload, nothing asked",
+        "a passkey request the page made after it loaded is asked again with the saved key, no reload",
         async {
             cx.fx.reset();
             cx.control(&saved(PASSKEY_USER, 0));
             let r = cx.lane.open_counted("a", &key_site).await;
             r.wait_loaded("/sign-in/passkey-site").await;
-            // The page's own button, pressed as the agent would: its request waits on the stand-in.
-            r.eval_main("()=>{ window.kept = 1; document.querySelector('button').click(); return true; }")
-                .await;
-            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("asked-late"));
-            assert_eq!(cx.requests().len(), 0);
+            // The page's own button, pressed as the agent would: its request waits on the stand-in. Only
+            // this document marks the session as it checks the answer; a document opened again would not.
+            let pressed = "()=>{ const verify = crypto.subtle.verify.bind(crypto.subtle); \
+            crypto.subtle.verify = (...a) => { sessionStorage.setItem('kept', '1'); return verify(...a); }; \
+            document.querySelector('button').click(); return true; }";
+            r.eval_main(pressed).await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
             assert_eq!(
-                r.eval_main("()=>window.kept ?? null").await,
-                json!(1),
-                "the page was not opened again"
+                r.eval_main(said).await,
+                json!(["/sign-in/landed", null]),
+                "the page took the assertion"
             );
+            assert_eq!(
+                r.eval_main("()=>sessionStorage.getItem('kept')").await,
+                json!("1"),
+                "the pressed document itself checked the answer: it was not opened again"
+            );
+            let asked = cx.requests();
+            assert_eq!(asked.len(), 1);
+            assert_eq!((&asked[0]["want"], &asked[0]["urls"]), (&json!(["passkey"]), &json!([key_site])));
+            assert_eq!(cx.posts().len(), 0);
+            cx.lane.close(&r).await;
+        }
+    );
+
+    case!(
+        "a passkey request its stand-in answers as the re-ask closes it signs in, not handed over",
+        async {
+            // The stand-in answers with the browser's own `get`, to the armed key, once the re-ask gives
+            // it up: the page's request is answered before the re-ask's last step, which then asks nothing.
+            // The page is signing in, so the answer is what it shows next, never `asked-late`.
+            cx.fx.reset();
+            cx.control(&saved(PASSKEY_USER, 0));
+            let r = cx.lane.open_counted("a", &format!("{key_site}?answers=1")).await;
+            r.wait_loaded("/sign-in/passkey-site").await;
+            let pressed = "()=>{ const verify = crypto.subtle.verify.bind(crypto.subtle); \
+            crypto.subtle.verify = (...a) => { sessionStorage.setItem('kept', '1'); return verify(...a); }; \
+            document.querySelector('button').click(); return true; }";
+            r.eval_main(pressed).await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+            assert_eq!(
+                r.eval_main(said).await,
+                json!(["/sign-in/landed", null]),
+                "the page took the assertion"
+            );
+            assert_eq!(
+                r.eval_main("()=>sessionStorage.getItem('kept')").await,
+                json!("1"),
+                "the pressed document took its stand-in's answer"
+            );
+            assert_eq!(cx.requests().len(), 1);
+            assert_eq!(cx.posts().len(), 0);
             cx.lane.close(&r).await;
         }
     );
@@ -1116,14 +1419,15 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         }
     );
 
-    case!("a passkey page a form's POST showed is not opened again, even when it asks as it loads", async {
+    case!("a passkey page a form's POST showed is asked again where it is, never opened again", async {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));
         let r = cx.lane.open_counted("a", &key_site).await;
         r.eval_main(&submit("/post/topasskey?onload=1")).await;
         r.wait_loaded("/post/topasskey").await;
-        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("asked-late"));
-        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "the page took the assertion");
+        assert_eq!(cx.requests().len(), 1);
         assert_eq!(cx.posts().len(), 1, "the form was sent once, and its page never loaded again");
         cx.lane.close(&r).await;
     });

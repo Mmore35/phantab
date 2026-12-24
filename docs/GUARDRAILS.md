@@ -31,7 +31,8 @@ that reads as one of these:
 - **a password or two-factor change**: change, reset, set or save a password; turn two-factor, 2-step,
   an authenticator, a passkey or a security key on or off, or add or remove one; a submit button in a
   form with a new-password field (not a sign-up form, nor one `browser_sign_up` filled: your request
-  for that account was your word for its submit);
+  for that account was your word for its submit). `browser_save_authenticator` changes nothing on the
+  site, so it needs no such word: the step that starts or ends the site's setup does;
 - **deleting an account or vault items**: delete, close or deactivate an account; delete items or delete
   permanently; on a password manager's own site, any delete, trash or remove.
 
@@ -194,8 +195,8 @@ On, what each one reaches:
   is read, so a password a form posts stays out. A response body is shown as the site sent it, which
   can hold a token the site puts in a page.
 
-After updating phantab, reload the extension at `chrome://extensions` so it relays the developer
-tools. The threat model's SR-90 and SR-91 have the details.
+After updating phantab, reload an unpacked extension at `chrome://extensions` so it relays the
+developer tools; Chrome updates the Store one by itself. The threat model's SR-90 and SR-91 have the details.
 
 ## Follow (`browser_act` `follow`)
 A followed click (`README.md`) is a `click_xy`, asked about as one, with one difference: the check reads

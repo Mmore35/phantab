@@ -182,6 +182,7 @@ fn quick_options() -> PageOptions {
         answer_dialogs: false,
         popups_as_tabs: false,
         watch_passkeys: false,
+        quiet_passkeys: false,
     }
 }
 
@@ -517,6 +518,63 @@ async fn passkey_asks_reads_the_main_world_and_takes_only_four_numbers() {
         assert_eq!(p["functionDeclaration"], PASSKEY_READ);
         assert_eq!(p["executionContextId"], 7, "the main world: {p}");
         assert_eq!(rig.mock.count("Page.createIsolatedWorld"), 0);
+    }
+}
+
+#[tokio::test]
+async fn passkey_reask_runs_in_the_main_world_and_asks_only_in_its_last_step() {
+    for (value, want) in [
+        (json!(1), Reasked::Asked),
+        (json!(0), Reasked::No),
+        (json!(2), Reasked::No),
+        (json!("1"), Reasked::No),
+        (json!(true), Reasked::No),
+        (Value::Null, Reasked::No),
+    ] {
+        let reply = value.clone();
+        let rig = Rig::new(handler(move |_, m, _| {
+            (m == "Runtime.callFunctionOn")
+                .then(|| Reply::Ok(json!({"result": {"type": "object", "value": reply.clone()}})))
+        }))
+        .await;
+        rig.context(None, "MAIN", 7);
+        rig.settle().await;
+        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN")).await, want, "{value}");
+        let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(p["functionDeclaration"], PASSKEY_REASK);
+        assert_eq!(p["executionContextId"], 7, "the main world: {p}");
+        // The page gives the request up first; only once it has is the last step, the asking, sent.
+        let last = if want == Reasked::Asked { "ask" } else { "abort" };
+        assert_eq!(p["arguments"][0]["value"], json!(last), "{value}: {p}");
+        let can = rig.page.passkey_can_reask(&FrameId::from("MAIN")).await.unwrap();
+        assert_eq!(can, value == json!(1), "{value}");
+        let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(p["arguments"][0]["value"], Value::Null, "a dry run: {p}");
+        assert_eq!(rig.mock.count("Page.createIsolatedWorld"), 0);
+    }
+    // The last step's answer lost: the page is asked whether it asked, which it answers only once that
+    // step has run; one that never says is waited out past the time the page refuses it after.
+    for (asked, want) in [(Some(1), Reasked::Asked), (Some(0), Reasked::No), (None, Reasked::Unsure)] {
+        let rig = Rig::new(handler(move |_, m, p| {
+            (m == "Runtime.callFunctionOn").then(|| match (p["arguments"][0]["value"].as_str(), asked) {
+                (Some("ask"), _) | (Some("asked"), None) => Reply::Err(CdpError::Other("lost".into())),
+                (Some("asked"), Some(n)) => Reply::Ok(json!({"result": {"type": "number", "value": n}})),
+                _ => Reply::Ok(json!({"result": {"type": "number", "value": 1}})),
+            })
+        }))
+        .await;
+        rig.context(None, "MAIN", 7);
+        rig.settle().await;
+        let started = tokio::time::Instant::now();
+        assert_eq!(rig.page.passkey_reask(&FrameId::from("MAIN")).await, want, "{asked:?}");
+        let p = rig.mock.last("Runtime.callFunctionOn").unwrap().1;
+        assert_eq!(p["arguments"][0]["value"], "asked", "{asked:?}: {p}");
+        if asked.is_none() {
+            assert!(
+                started.elapsed() >= REASK_WITHIN + std::time::Duration::from_secs(1),
+                "waited 1 s past the page's own limit"
+            );
+        }
     }
 }
 
@@ -870,6 +928,38 @@ async fn a_navigating_command_has_the_navigation_time() {
     assert_eq!(err, CdpError::NavigationTimeout(1000));
 }
 
+/// What a verification reset looks at before its reload (the engine's `reset_reload`): whether the main
+/// frame is on its way somewhere, which document it shows, and whether a dialog holds it.
+#[tokio::test]
+async fn a_page_tells_its_load_its_document_and_an_open_dialog() {
+    let rig = Rig::new(handler(|_, m, _| (m == "Page.reload").then(|| Reply::Ok(json!({}))))).await;
+    let main = json!({"frameId": "MAIN"});
+    assert!(!rig.page.loading() && !rig.page.dialog_open());
+    rig.event(None, "Page.frameStartedLoading", main.clone());
+    rig.settle().await;
+    assert!(rig.page.loading());
+    rig.event(None, "Page.lifecycleEvent", json!({"frameId": "MAIN", "loaderId": "L7", "name": "init"}));
+    rig.event(None, "Page.frameStoppedLoading", main);
+    rig.event(None, "Page.javascriptDialogOpening", json!({"type": "beforeunload", "message": ""}));
+    rig.settle().await;
+    assert!(!rig.page.loading() && rig.page.dialog_open());
+    assert_eq!(rig.page.document(), "L7");
+    rig.event(None, "Page.javascriptDialogClosed", json!({"result": true}));
+    rig.settle().await;
+    assert!(!rig.page.dialog_open());
+    let page = rig.page.clone();
+    let task = tokio::spawn(async move { page.reload_document("L7", Duration::from_secs(5)).await });
+    rig.settle().await;
+    assert_eq!(rig.mock.last("Page.reload").unwrap().1, json!({"loaderId": "L7"}));
+    rig.event(None, "Page.lifecycleEvent", json!({"frameId": "MAIN", "loaderId": "L8", "name": "init"}));
+    rig.event(
+        None,
+        "Page.lifecycleEvent",
+        json!({"frameId": "MAIN", "loaderId": "L8", "name": "DOMContentLoaded"}),
+    );
+    task.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn goto_same_document() {
     let rig =
@@ -927,6 +1017,7 @@ async fn network_idle_is_false_from_a_documents_init_until_chrome_says_it_and_tr
     );
     rig.settle().await;
     assert!(rig.page.network_idle());
+    assert_eq!(rig.page.document(), "L0");
 }
 
 #[tokio::test]
@@ -973,6 +1064,57 @@ async fn mouse_click_sends_move_press_release() {
     assert_eq!(events[2]["button"], "left");
     // The mouse is released again, so a second click works.
     rig.page.mouse_click(1.0, 1.0).await.unwrap();
+}
+
+// Chrome may answer a release before its press (they can go to different renderers): the button still
+// ends up released, so the next click is not refused with "'left' is already pressed.".
+#[tokio::test]
+async fn a_click_whose_release_answers_first_leaves_the_button_up() {
+    let rig = Rig::new(handler(|_, m, p| {
+        (m == "Input.dispatchMouseEvent" && p["type"] == "mousePressed")
+            .then(|| Reply::Later(Duration::from_millis(50), json!({})))
+    }))
+    .await;
+    rig.page.mouse_click(10.0, 20.0).await.unwrap();
+    rig.page.mouse_click(11.0, 21.0).await.unwrap();
+    rig.page.mouse_press_release().await.unwrap();
+    let (_, mv) = rig.mock.last("Input.dispatchMouseEvent").unwrap();
+    assert_eq!(mv["type"], "mouseReleased");
+    assert_eq!(mv["buttons"], 0);
+    assert_eq!(rig.page.inner.mouse.lock().pending_len(), 0);
+}
+
+// A mouse command dropped before its answer (its caller timed out) still settles, so the changes staged
+// after it land instead of piling up behind it.
+#[tokio::test]
+async fn a_mouse_command_dropped_before_its_answer_holds_nothing_back() {
+    let hang = AtomicBool::new(true);
+    let rig = Rig::new(handler(move |_, m, p| {
+        (m == "Input.dispatchMouseEvent" && p["type"] == "mouseMoved" && hang.swap(false, Ordering::SeqCst))
+            .then_some(Reply::Hang)
+    }))
+    .await;
+    assert!(timeout(Duration::from_millis(50), rig.page.mouse_move(3.0, 4.0)).await.is_err());
+    assert_eq!(rig.page.inner.mouse.lock().pending_len(), 0);
+    rig.page.mouse_click(5.0, 6.0).await.unwrap();
+    rig.page.mouse_move(7.0, 8.0).await.unwrap();
+    assert_eq!(rig.page.inner.mouse.lock().pending_len(), 0);
+}
+
+// A click refused because the button is held stages no release it would never send.
+#[tokio::test]
+async fn a_refused_click_leaves_no_release_behind() {
+    let rig = Rig::new(handler(|_, _, _| None)).await;
+    rig.page.mouse_down(1.0, 1.0).await.unwrap();
+    let err = rig.page.mouse_click(2.0, 2.0).await.unwrap_err();
+    assert_eq!(err.to_string(), "'left' is already pressed.");
+    assert!(rig.page.mouse_press_release().await.is_err());
+    rig.page.mouse_move(3.0, 3.0).await.unwrap();
+    assert_eq!(rig.page.inner.mouse.lock().pending_len(), 0);
+    // The button is still recorded as held, so its release goes out.
+    rig.page.mouse_up(3.0, 3.0).await.unwrap();
+    let (_, up) = rig.mock.last("Input.dispatchMouseEvent").unwrap();
+    assert_eq!(up["type"], "mouseReleased");
 }
 
 #[tokio::test]
@@ -2731,21 +2873,63 @@ fn passkey_steps(rig: &Rig) -> Vec<String> {
 
 /// A rig whose `WebAuthn` commands answer, but `refuse`, and whose direct-mode call answers `direct`.
 async fn passkey_rig(refuse: &'static str, direct: Value) -> Rig {
-    let rig = Rig::new(handler(move |_, m, p| match m {
-        _ if m == refuse => Some(Reply::Err(CdpError::Other("refused".into()))),
-        "WebAuthn.addVirtualAuthenticator" => Some(Reply::Ok(json!({"authenticatorId": "A1"}))),
-        "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
-            Some(Reply::Ok(json!({"identifier": "S9"})))
-        }
-        "Runtime.callFunctionOn" => {
-            Some(Reply::Ok(json!({"result": {"type": "boolean", "value": direct.clone()}})))
-        }
-        _ => None,
-    }))
+    key_rig_with_options(refuse, direct, quick_options()).await
+}
+
+async fn key_rig_with_options(refuse: &'static str, direct: Value, options: PageOptions) -> Rig {
+    let rig = Rig::with_options(
+        handler(move |_, m, p| match m {
+            _ if m == refuse => Some(Reply::Err(CdpError::Other("refused".into()))),
+            "WebAuthn.addVirtualAuthenticator" => Some(Reply::Ok(json!({"authenticatorId": "A1"}))),
+            "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
+                Some(Reply::Ok(json!({"identifier": "S9"})))
+            }
+            "Runtime.callFunctionOn" => {
+                Some(Reply::Ok(json!({"result": {"type": "boolean", "value": direct.clone()}})))
+            }
+            _ => None,
+        }),
+        options,
+    )
     .await;
     rig.context(None, "MAIN", 7);
     rig.settle().await;
     rig
+}
+
+#[tokio::test]
+async fn quiet_tabs_start_empty_and_stay_quiet_after_sign_in() {
+    for fail in ["", "WebAuthn.removeVirtualAuthenticator"] {
+        let opts = PageOptions { quiet_passkeys: true, ..quick_options() };
+        let rig = key_rig_with_options(fail, json!(true), opts).await;
+        assert_eq!(passkey_steps(&rig), ["WebAuthn.enable"]);
+        assert_eq!(rig.mock.last("WebAuthn.enable").unwrap().1, json!({"enableUI": false}));
+        let armed = rig.page.arm_passkey(&FrameId::from("MAIN"), &KEY).await.unwrap();
+        armed.remove().await;
+        let steps = passkey_steps(&rig);
+        assert!(steps.iter().any(|s| s == "WebAuthn.removeVirtualAuthenticator"));
+        if fail.is_empty() {
+            assert!(!steps.iter().any(|s| s == "WebAuthn.disable"));
+        } else {
+            assert_eq!(&steps[steps.len() - 2..], ["WebAuthn.disable", "WebAuthn.enable"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn quiet_tab_refuses_to_open_without_browser_support() {
+    let mock = Arc::new(Mock {
+        log: Mutex::new(Vec::new()),
+        events: Mutex::new(None),
+        handler: handler(|_, m, _| {
+            (m == "WebAuthn.enable").then(|| Reply::Err(CdpError::Other("unsupported".into())))
+        }),
+    });
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let opts = PageOptions { quiet_passkeys: true, ..quick_options() };
+    let opened = Page::attach(mock.clone(), None, rx, opts).await;
+    assert!(matches!(opened, Err(CdpError::Other(ref reason)) if reason == "unsupported"));
+    assert!(mock.last("Page.navigate").is_none());
 }
 
 const KEY: VirtualPasskey<'static> =
@@ -2785,6 +2969,85 @@ async fn arm_passkey_loads_one_credential_and_remove_takes_it_all_down() {
     );
     rig.settle().await;
     assert_eq!(passkey_steps(&rig).len(), 7, "removed once");
+}
+
+#[tokio::test]
+async fn a_key_taken_down_under_a_later_one_leaves_the_tabs_environment_up() {
+    // Chrome keeps one `WebAuthn` environment per tab: the first key's teardown takes only its own
+    // authenticator, and only the last key's turns direct mode and the environment off.
+    let rig = passkey_rig("", json!(true)).await;
+    let main = FrameId::from("MAIN");
+    let first = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    let second = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    assert_eq!(passkey_steps(&rig).len(), 8);
+    first.remove().await;
+    assert_eq!(passkey_steps(&rig)[8..], ["WebAuthn.removeVirtualAuthenticator"]);
+    second.remove().await;
+    assert_eq!(
+        passkey_steps(&rig)[9..],
+        ["direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+    // The count is back to none: a new key on the tab is the last one again.
+    let third = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    third.remove().await;
+    assert_eq!(passkey_steps(&rig).last().map(String::as_str), Some("WebAuthn.disable"));
+}
+
+#[tokio::test]
+async fn a_key_dropped_with_no_runtime_gives_its_place_in_the_count_back() {
+    // Dropped where no runtime can run its teardown (as at shutdown): nothing is sent for it, and a
+    // later key's teardown is still the tab's last.
+    let rig = passkey_rig("", json!(true)).await;
+    let main = FrameId::from("MAIN");
+    let first = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    let second = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    std::thread::spawn(move || drop(first)).join().unwrap();
+    rig.settle().await;
+    assert_eq!(passkey_steps(&rig).len(), 8, "no runtime, nothing sent");
+    second.remove().await;
+    assert_eq!(
+        passkey_steps(&rig)[8..],
+        ["direct false", "WebAuthn.removeVirtualAuthenticator", "WebAuthn.disable"]
+    );
+}
+
+#[tokio::test]
+async fn a_removal_whose_caller_is_cancelled_still_finishes() {
+    // The on-load script's removal answers late, so the caller is cancelled before the count drops.
+    let rig = Rig::new(handler(|_, m, p| match m {
+        "WebAuthn.addVirtualAuthenticator" => Some(Reply::Ok(json!({"authenticatorId": "A1"}))),
+        "Page.addScriptToEvaluateOnNewDocument" if is_on_load(&p["source"]) => {
+            Some(Reply::Ok(json!({"identifier": "S9"})))
+        }
+        "Page.removeScriptToEvaluateOnNewDocument" => {
+            Some(Reply::Later(Duration::from_millis(300), json!({})))
+        }
+        "Runtime.callFunctionOn" => Some(Reply::Ok(json!({"result": {"type": "boolean", "value": true}}))),
+        _ => None,
+    }))
+    .await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    let main = FrameId::from("MAIN");
+    let first = rig.page.arm_passkey_on_load(&main, &KEY).await.unwrap();
+    let second = rig.page.arm_passkey(&main, &KEY).await.unwrap();
+    let cancelled = tokio::time::timeout(Duration::from_millis(50), first.remove()).await;
+    assert!(cancelled.is_err(), "the removal was still waiting on the script");
+    // The first key's teardown still finishes and counts itself out (its authenticator only: the
+    // second key is still up), so the second key's teardown is the last.
+    let mock = rig.mock.clone();
+    wait_for(|| mock.count("WebAuthn.removeVirtualAuthenticator") == 1).await;
+    assert_eq!(rig.mock.count("WebAuthn.disable"), 0);
+    second.remove().await;
+    assert_eq!(
+        passkey_steps(&rig)[passkey_steps(&rig).len() - 4..],
+        [
+            "WebAuthn.removeVirtualAuthenticator",
+            "direct false",
+            "WebAuthn.removeVirtualAuthenticator",
+            "WebAuthn.disable"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -2895,4 +3158,13 @@ async fn a_failed_arm_takes_down_what_it_set_up() {
         passkey_steps(&rig),
         ["WebAuthn.enable", "WebAuthn.addVirtualAuthenticator", "direct false", "WebAuthn.disable"]
     );
+}
+
+#[tokio::test]
+async fn an_unattached_page_knows_its_url_and_sends_nothing() {
+    let page = Page::unattached("https://shop.example/admin", PageOptions::default());
+    assert_eq!(page.url(), "https://shop.example/admin");
+    assert!(page.closed().borrow().is_some());
+    let err = page.emulate_focus(true).await.unwrap_err();
+    assert!(matches!(err, CdpError::Closed(_)), "{err:?}");
 }

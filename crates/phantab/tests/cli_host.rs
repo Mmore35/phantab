@@ -104,6 +104,21 @@ fn cli_calls_start_the_service_and_need_a_client_for_page_work() {
     assert_eq!((code, err.trim()), (1, "Invalid method or client"));
 }
 
+/// A service slow to come up, as on a loaded machine, is waited for to the client's start budget
+/// (`runtime::START_WITHIN`). 7 s is past the old wait when no endpoint file is left, about 5 s, the
+/// likely cause of one "failed to start" in `mcp::a_service_restart_is_transparent_to_an_mcp_session`
+/// under load (2026-12).
+#[test]
+fn a_slow_service_start_is_waited_for() {
+    let rt = Runtime::new();
+    let (code, out, err) = run(&rt, &["doctor"], &[("PHANTAB_TEST_SERVE_DELAY_MS", "7000")]);
+    // A client that gave up leaves the service starting: the runtime's drop stops it only by its endpoint.
+    wait_until(Duration::from_secs(15), || rt.endpoint().is_some());
+    assert_eq!(code, 0, "{out}{err}");
+    let state: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(state["pid"], rt.endpoint().unwrap()["pid"]);
+}
+
 /// THREAT-MODEL SR-13, L3: a stale endpoint whose port another process now holds. The client asks
 /// that listener to prove the token, it cannot, and the client starts a fresh service instead. The
 /// listener never sees an `Authorization` header (nor the token anywhere).

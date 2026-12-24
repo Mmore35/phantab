@@ -15,6 +15,7 @@ name = "phantab"
 path = "src/main.rs"
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
 phantab-cdp = { path = "../phantab-cdp" }
 phantab-window = { path = "../phantab-window" }
 tokio = { version = "1", features = ["full"] }
@@ -34,6 +35,9 @@ async-trait = "0.1"
 rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io"] }
 getrandom = "0.3"
 sha2 = "0.11"
+# store (SR-19): Google's RSA signature over a Chrome Web Store package. Public-key checks only; no key is made
+# or held here. RustCrypto, the digest 0.11 line that sha2 0.11 is on.
+rsa = { version = "0.10", default-features = false, features = ["encoding", "pkcs1v15"] }
 base64 = "0.22"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 # install: parses Codex config.toml to check an edit changed nothing else (the edit itself is text).
@@ -64,6 +68,12 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 # extension_files (SR-74): a planted name is shown with each character that shows nothing or changes the
 # text around it escaped, picked by Unicode property. The 2.x idna_adapter already brings, with its compiled data (one copy of each in the lock).
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+# screenshot mask (THREAT-MODEL SR-95): decode Chrome's PNG, paint the masks, encode it again. A masked
+# picture is PNG only: the pure-Rust JPEG encoder is under the IJG licence, which deny.toml does not allow.
+png = "0.18"
+# qr.rs (THREAT-MODEL SR-99): reads the authenticator setup key a site draws as a QR code. Plain Rust, no
+# image crate (default features off); it runs only in the `read-qr` child, since it panics on some pictures.
+rqrr = { version = "0.11", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # extension_files (SR-74): O_NOFOLLOW and O_NONBLOCK, whose values differ between macOS and Linux.

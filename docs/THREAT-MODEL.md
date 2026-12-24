@@ -43,7 +43,7 @@ proves it. Lanes are the ones in `docs/ARCHITECTURE.md` § Test lanes:
 | B7 | Service ↔ sign-in provider | Request on stdin, sealed answer on stdout, public key in argv. | The service trusts only a sealed answer whose digest matches. The provider should trust only a parent that is the endpoint's service. |
 | B8 | Installer ↔ client configs, registry, Run key | Writes to `~/.claude.json`, Codex configs, HKCU NativeMessagingHosts, HKCU Run, macOS host manifest dir. | The installer trusts its arguments after validation. Everything it did not write stays untouched. |
 | B9 | Update path ↔ installed binary and extension | A new binary, a new extension folder, a protocol number. | A running service trusts its own code. A client trusts a service with its own protocol. |
-| B11 | Owner's other device ↔ their private route ↔ remote listener | `GET /view` and `POST /viewer` with a link's token, through the owner's route (for example Tailscale Serve), to a loopback port. | The listener trusts the identity header as the route's own: the route must set it and drop any the device sends (Tailscale Serve does). The token decides the rest. The route is the owner's (SR-70). |
+| B11 | Owner's other device ↔ their private route ↔ remote listener | `GET /view` and `POST /viewer` with a link's token, through the owner's route (for example Tailscale Serve), to a loopback port. | The listener trusts the identity header as the route's own: the route must set it and drop any the device sends (Tailscale Serve does). A link token or independent device pairing decides the rest (SR-105). The route is the owner's (SR-70). |
 | B10 | Service ↔ Bitwarden CLI (built-in source) | argv and a minimal environment with `BW_SESSION`; vault JSON, a TOTP code or a session key on stdout. | phantab trusts the configured `bw` program as the owner's choice, and nothing it prints beyond the JSON fields it needs. `bw` trusts its environment and data folder. |
 
 ## Adversaries
@@ -87,6 +87,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T97 | With `devTools` on, an injected agent saves the owner's cookies or authorization in a trace file (a request's headers, a response's `Set-Cookie`, Chrome's command line naming the profile folder), saves pictures of the page in it, or reads another Chrome stream than its own trace's. | SR-91; the URLs and page timings a trace holds are residual R23 | L1, L3 |
 | T98 | With `devTools` on, an injected agent leaves an emulation on the owner's page (a slowed CPU, an offline network, a false location or user agent), or a trace running after its page closes, so the owner's own browsing is changed or recorded. | SR-91 | L1, L3 |
 | T99 | With `devTools` on, an injected agent uses `browser_emulate`'s location to make a site read a position without the owner's permission. | SR-91 | L3 |
+| T103 | A screenshot asked to hide some elements (`mask`) shows them anyway: saved or answered before the mask is painted, by a service that predates masks and ignores the key, with a box placed wrong (a device scale, a scroll, a frame, a shadow root, an overflow or shadow past the box, a page that moved between measuring and capturing), or with an earlier file overwritten by a picture that was then refused; or the mask is used to read more of the page than its selectors' boxes. | SR-95; a value no selector matches and a page written to defeat the checks are residual R25 | L1, L3, L4 |
 | T88 | With `guardrails` `light` or `full` (phantab only), a page that wants an injected agent's payment, password change or delete to go through unasked shadows the DOM names the sensitive-set check reads (a form field named `querySelector` or `querySelectorAll`), so the check throws and an unreadable page lets the act through. | SR-77; an agent that sets `ownerConfirmed` unasked is residual R3 | L3 |
 | T104 | A page makes an agent's `select` in a searchable combobox choose something else or send the form: an open list the field does not name, an option named as another is, an option that is a link or submit button, a list or field swapped before the click, the focus moved so the typed label or a key lands in another field, or text elsewhere in the widget (a hint) that reads as the label though the click was ignored. | SR-96 | L1, L3 |
 
@@ -106,8 +107,13 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T21 | Responses cached, sniffed or framed. | SR-7 | L3 |
 | T22 | The viewer page is swapped on disk between requests. | SR-7 (embedded asset) | L1 |
 | T23 | A viewer-token holder floods actions on the isolated page. | SR-8 | L3 |
-| T24 | A second session claims another session's client id (X7). | SR-26; rest is residual R4 | L3 |
+| T24 | A second session claims another session's client id (X7). | SR-26, SR-98; rest is residual R4 | L1, L3 |
 | T25 | Stopping the service mid-takeover strands the owner. | SR-37 | L3 |
+| T109 | A page fakes a rejection, or shows "try again" for its own reasons, to make Phantab reload it in a loop or keep the owner's view open. | SR-102 (3 resets, 2 seconds apart, then the end; a reload with no check after it ends the check) | L1, L3 |
+| T111 | A stale preview exposes a private page or pauses a replacement page. Too many live tiles crowd out agent work. | SR-104, SR-103 | L1, L3 |
+| T110 | A holder of one handoff link or an unrelated site tries to discover other waiting tasks or select an old one after it was replaced. | SR-103 | L1, L3 |
+| T107 | An update's switch of an open chat is turned against it: the client, a page's words through the agent, or a back sends the front's own methods or ids so the front starts another program, moves the chat at a bad moment, or gives the new back pages the chat never had; or a back runs with no front. | SR-100; a same-user program that swaps the installed binary is residual R1 | L1, L3 |
+| T108 | The live view's moving picture (`stream`) shows or holds more than the polled frame did: another tab's or another view's pictures, pictures after the link died, a picture's bytes in a log; or streams, their pictures and their page reads hold the service's memory, the bridge's event queue or the page's slot, or keep a tab painting after its view went. | SR-101, SR-8 | L1, L3 |
 | T100 | A handover writes a secret down, or a local process plants or swaps `handover.json` so the next service adopts pages or clients it should not. | SR-92 | L1, L4 |
 
 ### B5: extension, native host and bridge
@@ -179,7 +185,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T84 | A `cargo test` build of phantab, with the `test-seams` overrides compiled in, is installed or released as the real one. | SR-73 | L1 (`tests/install.rs`, `scripts/check.sh`, `scripts/release.sh`) |
 | T85 | An npm package runs an install script on a build machine, or a compromised dev package (the TypeScript compiler, which writes the shipped JS) is never audited. | SR-56 | L1 (`scripts/check.sh`, `scripts/release.sh`) |
 | T89 | An action the release workflow runs is changed under its tag (`@v4` moved to other code), and the changed code builds or uploads the release. | SR-56 | L1 (`tests/install.rs`) |
-| T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, another repository named in its place, or a release built from a tag whose `release.yml` was changed. | SR-54: the latest published release of the configured repository only; GitHub's digest, the `.sha256`, the build attestation (the signer's identity matched exactly) and `SHA256SUMS.txt` checked before anything installs. A changed `release.yml` at a pushed tag still attests: R24 | L1 (`tests/update.rs`, `update::release::tests`) |
+| T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, another repository named in its place, or a release built from a tag whose `release.yml` was changed. | SR-54: only the configured repository's latest or highest age-eligible stable upgrade; GitHub's digest, the `.sha256`, the build attestation (the signer's identity matched exactly) and `SHA256SUMS.txt` checked before anything installs. A changed `release.yml` at a pushed tag still attests: R24 | L1 (`tests/update.rs`, `update::release::tests`) |
 
 ### Window control (part of A7)
 
@@ -203,6 +209,8 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T72 | The service's environment reaches `bw`, or `bw` floods, hangs, prompts or leaves children behind. | SR-65 | L3 |
 | T73 | A login for a sensitive site is filled without the owner's go-ahead. | SR-66 | L1, L3 |
 | T74 | A login fills another site's form: one saved for `http`, a pattern, a host on a shared suffix (`a.github.io` for `b.github.io`), an IP or `localhost` service, or a lookalike name; or the wrong one of several logins is picked. A subdomain of the saved site is the same site, as in Bitwarden (a deliberate choice, R6). | SR-67 | L1, L3 |
+| T105 | An agent's opt-in for a site that e-mails a code (`passwordlessSite`) types an address into another site's form, into a password or sign-up form, over a saved login, or reaches for the code itself. | SR-97 | L1, L4 |
+| T106 | Saving a site's authenticator key (`browser_save_authenticator`) shows the key to the agent or a log, saves another site's key or one a script drew, loses the key the login had, or lets a picture from a page break the service. | SR-99 | L1, L3, L4 |
 | T75 | Every candidate's password from `bw list items` stays in service memory. | SR-65; the rest is residual R17 | L1 |
 | T76 | `bw`'s text (an error, a prompt, an email) reaches the agent or a log. | SR-40, SR-65 | L3 |
 
@@ -245,7 +253,7 @@ Each maps to a numbered requirement.
   Medium no-read/write/execute-up label. macOS: `0700`, owned by the user. Set and checked at every
   service start. SR-10.
 - **Binary replacement on update.** Only `phantab update`, run by the owner or a scheduler of theirs,
-  downloads code: the latest published release, its build attestation checked. Its install writes
+  downloads code. It verifies the selected stable release and its build attestation. Its install writes
   beside, verifies, renames the running exe aside (Windows) and renames the new one in; the old service
   then hands its pages over, or keeps running until a later run. SR-54.
 
@@ -285,6 +293,12 @@ its anchored words and a test where it must not fire.
   are limited to 20 a second per page, and pointer moves apart from them to 30 a second; more get 429.
   A local hand-off's token works only on the local listener, a verification link's (SR-71) only on the
   remote one. *L3.*
+  The optional `handoffNote` is untrusted agent text. The service keeps it in memory on the
+  current viewer and sends it only in that viewer's frames. Observing a frame on another origin
+  discards the note. The viewer labels it separately from the site and sets only text content.
+  A link holder can read it. The caller must omit sensitive material, including from its own logs.
+  *L1: handoff_note_is_one_plain_line_bound_to_one_web_origin_and_one_viewer. L3: engine_chrome,
+  verification. Viewer script: extension/test/viewer.test.mjs.*
   phantab status: the 429 is tested at L1 against the engine's limit message; an L3 burst needs the viewer token, which by this rule no interface returns, so it waits on an engine test seam.
 - **SR-9** `/health` returns only `{service, version, protocol}`. No pid, path or token. *L3.*
 
@@ -353,8 +367,13 @@ its anchored words and a test where it must not fire.
   runtime dir. It holds record IDs, owners, profiles, tabs, windows and flags, the shared-tab marks
   (SR-90's script and fill marks, the echo marks) and client ages: no token, no page content, no
   credential. A handover is refused while a sign-in, sign-up or verification hand-off is on a page, an
-  owner holds a page, or a sign-in left a secret's echo while pages remain, since redacting it needs the
-  value. The next service reads the file once and deletes it; it takes only a file of its format under
+  owner holds a page the debugger is still attached to, a hand-off's wake watch runs, or a sign-in left
+  a secret's echo while pages remain, since redacting it needs the value. A page handed to its owner
+  with no debugger (SR-69) is marked held in the file, with the address it had at the hand-off (the
+  one the agent could already read, cut as every report of it is), which
+  then is format 2: the next service attaches nothing to it, never reads where the owner has gone since,
+  and keeps it with the owner, and a service from before takes nothing from that file. The
+  next service reads the file once and deletes it; it takes only a file of a format it reads under
   two minutes old and not from the future, and only record IDs that are phantab's UUIDs. Only the owner
   can write the runtime dir (SR-10), so a file there was written by someone who could already run
   phantab as the owner. *L1: a refused handover sends nothing to the extension and writes no
@@ -363,11 +382,14 @@ its anchored words and a test where it must not fire.
   clients' hidden pages keep their IDs across `phantab handover`, and the file is gone after it.*
 
 ### Native host and bridge
-- **SR-15** In native-host mode, argv[1] must equal exactly `chrome-extension://<phantab id>/` (the
-  test build also accepts the test ID). Otherwise the host writes one `refused` frame and exits,
+- **SR-15** In native-host mode, argv[1] must equal exactly `chrome-extension://<phantab id>/` for the
+  selected distribution. Store and unpacked installations each register one origin; a first install
+  picks the store's unless it asks for more profiles or its own extension folder, and a later one keeps
+  its own. Otherwise the host writes one `refused` frame and exits,
   before it reads `endpoint.json` or starts the service. *L1: argument check; L4: the real extension
   connects.*
-- **SR-16** The bridge upgrade needs `Upgrade: phantab-bridge`, path `/bridge`, exact Host, no
+- **SR-16** The bridge upgrade needs `Upgrade: phantab-bridge`, path `/bridge` for unpacked or
+  `/bridge-store` for store mode (the running service accepts just its own route), exact Host, no
   `Origin`, a valid bearer token (SR-4), and a service that is not stopping. Any miss gets
   `403` and a closed socket. *L3: each miss.*
 - **SR-17** Every framed reader (host stdin, host socket, service socket) checks the 4-byte length
@@ -378,7 +400,22 @@ its anchored words and a test where it must not fire.
   `web_accessible_resources`, and the worker registers no `onMessageExternal` or `onConnectExternal`
   listener. The only channel is `connectNative`. *L1: manifest and source check in `npm test`; L4.*
 - **SR-19** The profile check accepts the bridge only when the configured profile lists the phantab
-  ID, no other profile does, and that entry is an unpacked install whose `path`, canonicalised, equals
+  ID and no other profile does, subject to SR-76 for unpacked copies. In store mode the usual profile
+  alone may list the configured store ID. Every entry must be an internal store installation whose
+  relative path is exactly that ID and the pinned version or a newer one, with a numeric installation
+  suffix. The host checks the installed public key, manifest and package files of the pinned version
+  against the reviewed draft. A newer version must have the reviewed manifest but for its version, so it
+  cannot ask for more, and Google's own signature (`_metadata/verified_contents.json`, checked with the
+  key in `onboarding/webstore-signing-key.txt`) over this ID, this version and every file. So whoever can
+  upload to the listing decides what a newer version does, once Google has reviewed it. Chrome can
+  rewrite PNG icons and add its own verification metadata. Those files cannot substitute for the
+  executable files. A copied key, a directory alone or a worker claim cannot select a profile. An older
+  version, another manifest or a signature by another key fails closed pending a phantab that knows it.
+  *L1: the real signed 0.6.11 package as the newer version, each refusal (`store`, `store_signature`).*
+  A program with the owner's
+  privileges can still change local browser or service state (R1). Store checks use local fixtures; the
+  `store-test` workflow checks a real Google delivery (`docs/TESTING.md`).
+  In unpacked mode the entry must be an unpacked install whose `path`, canonicalised, equals
   the installed extension folder. A same-ID extension at another path is refused with a final error.
   Every check reads each Preferences file again; a parse is reused only for bytes whose SHA-256
   matches, never on modification time, size or file identity, which a writer can set back.
@@ -1005,11 +1042,90 @@ its anchored words and a test where it must not fire.
   `a_cpu_slowdown_lengthens_the_load_and_a_trace_ends_at_its_time_limit`,
   `developer_tools_are_off_unless_set`.*
 
+- **SR-95** Screenshot masks (README § Results can be files). `browser_screenshot` with `mask`, 1 to
+  20 CSS selectors of at most 1,000 characters, paints every element they match opaque black in the
+  picture's own pixels before it is saved or answered. The page is not changed. What it is, and what
+  it is not:
+  - It hides what the selectors match, nothing else. It finds no personal data and reads no text or
+    value looking for one: a copy of a value that no selector matches is pictured (residual R25). It
+    covers pixels only: the snapshot and the developer tools still read what it hides. It is not
+    access control.
+  - What it reads: in phantab's isolated world (SR-34), the boxes and computed style of the matches
+    and their descendants, the view's scale, scroll and size, and whether a Web Animation runs; in the
+    main frame and each website frame whose box the picture shows, nothing else. No answer or refusal
+    repeats a selector or a page's words: a selector that matches nothing or does not parse is named by
+    its index, and the answer counts the matches of each (`masked`). A page handed to the owner
+    refuses a mask before anything is read.
+  - A masked picture goes to the service as its own method, `screenshot_masked`, and the plain
+    `screenshot` refuses any `mask` key, null included. A service that predates masks does not know the
+    method, so it refuses before it takes or writes anything; the MCP server says so and never sends the
+    plain method instead. A version check alone would not do: a service started between the check and
+    the call would take the picture and ignore the mask.
+  - It always captures the view, never beyond it, so a box measured in the view is a box in the
+    picture: `fullPage` emulates a view as tall as the page at a device scale of 1 for that picture
+    alone (refused first past 32,768 pixels a side or 40 million pixels), and `selector` scrolls the
+    element into view and cuts it from the painted view (refused when it does not fit). The view is put
+    back afterwards, also on a refusal.
+  - A box is the union of the match's border box, each descendant's box and text range, and the scroll
+    overflow of each that shows its overflow, padded by 2 px plus the largest shadow and outline any of
+    them draws (their `::before`, `::after`, `::first-letter` and `::first-line` included, and the
+    `::first-letter` and `::first-line` of each element above the match, which draw its text), each
+    multiplied by how much the `zoom`, transforms and `scale` on it and above it draw it
+    larger (never by less than 1), then placed at the device scale and clipped to its frame. What it
+    cannot place for certain refuses: a `filter` or `-webkit-box-reflect` on, above or in a match or
+    above a frame; a `::before` or `::after` that is positioned, floated or transformed; a shadow or
+    outline drawn at a scale no style shows, so its reach cannot be known: under a 3D transform, in or
+    on an `<svg>` (whose viewBox scales what is in it, HTML in a `foreignObject` included; a text
+    shadow an SVG icon inherits but never draws does not count), or on a `::before` or `::after` with
+    a `zoom` of its own above 1; a list marker drawn outside its item
+    that is not a plain bullet or number (its own `::marker` text, a string or custom counter style, an
+    image), since that is drawn outside every box (a plain bullet or number there is pictured); a pinch
+    zoom; a frame in the
+    picture that is not a website (`about:blank`, `srcdoc`, `data:`, the browser's own), is moved or
+    turned by a transform, sits at a fraction or under a closed shadow root, or does not answer in 3 s;
+    more than 50 frames or 200,000 elements; a picture not the size of the view measured.
+  - It measures, captures, then measures again, with a watcher in between (DOM changes in the document
+    and its open shadow roots, scroll, resize, load, fonts, animations, and each match's box every
+    animation frame). Between the first measurement and the capture the page must draw 2 animation
+    frames, within 2 s, or the picture is refused: Chrome can hand back a frame drawn before the layout
+    it was measured in (seen in a tab just opened in a hidden window, an earlier surface tiled across
+    the view), which no measurement can tell. Only a page whose measurements agree and whose watcher
+    saw nothing is painted; a page that changes in 3 tries is refused. A page written to defeat this is
+    out of scope (R25).
+  - On any refusal nothing is saved or answered: the picture is painted before the file is written,
+    the file is written through SR-88 (an existing one is replaced only with `overwrite`, and is left
+    as it was when the mask refuses), and the decoded pixels are zeroed when dropped. A masked picture
+    is a PNG; JPEG is refused.
+  No CDP method was added. Agent pages are emulated at a device scale of 1 (`recover`), so a scale
+  other than 1 reaches only an owner's attached tab; the lane tests both. *L1: `engine::mask` tests
+  (selector bounds and index-only refusals, boxes painted at the device scale inside their frame, an
+  element cut at its place, a picture of another size or too large refused before it is decoded, two
+  measurements agreeing only when nothing moved);
+  `a_mask_goes_only_by_the_masked_method_and_is_refused_before_anything_is_taken` (`engine/tests.rs`);
+  `a_masked_screenshot_is_refused_by_a_service_that_predates_masks_and_never_taken_plain`
+  (`tests/mcp.rs`: inline, to a new file and over a kept one, with plain pictures still taken); L3:
+  `masks_hide_every_match_and_nothing_else_at_scale_1` and `_at_scale_1_5` (`engine/mask`: canaries in
+  repeated inputs, text shadow and outline with an SVG icon inside, a text shadow a zoom and a scale
+  draw three times as far, a `::first-letter` shadow, a span and a `::before` its paragraph's
+  `::first-line` shadows, overflow, `::after`, an open shadow root, a slot, a same-site and a cross-site frame, a fixed bar and below the fold, beside an unmasked SVG
+  chart with a shadowed label, at the view, scrolled, full page and
+  one element; every pixel of canary colour gone and the copy beside it kept; an unmasked copy left
+  showing; moving, replaced, restyled and sliding elements, a filter, a `srcdoc` frame, a positioned
+  `::after`, a turned frame, an outside list marker of its own, a shadow turned in 3D, a shadowed
+  canary in a `foreignObject` of an SVG drawn three times as large, a shadowed `::after` with a zoom
+  of its own and a page too large each refused inline, to a new file and over a kept
+  one, with nothing written, the kept file unchanged and the view put back); L4:
+  `masked_through_the_bridge` (`engine_real_extension.rs`: the canaries masked through the real
+  extension in its hidden window, the first picture right after the page opens, no canary pixel in
+  any).*
+
 ### Verification hand-off
 - **SR-68** Phantab never solves a verification check. During a check it only reads: the CDP frame
   tree, the challenge frame's box as its parent lays it out, whether that frame's element shows (read
-  on the element in the parent document), `VERIFY_STATE` in the main frame, and the page's visual
-  viewport in the main frame's isolated world when Chrome refuses its layout metrics. `VERIFY_STATE`
+  on the element in the parent document), `VERIFY_STATE` in the main frame and, once the
+  check is gone, the page's rejection words and history (SR-102), the page's visual
+  viewport in the main frame's isolated world when Chrome refuses its layout metrics, and, while a
+  live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world. `VERIFY_STATE`
   also names a site's own "I am human" box (`humanCheck`), which Phantab never ticks or continues. It
   sends no input, focus or script to a challenge frame, and no input to the page at all except the
   owner's, through the viewer or their own window. No solving service, no change to the browser's
@@ -1017,6 +1133,8 @@ its anchored words and a test where it must not fire.
   extension's `lookQuiet`: one script in the main frame's isolated world that reads the frame
   elements of that document and its shadow roots, never a frame's own document, and writes nothing. Agent writes to the page and its site are refused while the check is live. A check pops up
   at most once per page in 10 minutes and three times per site in an hour; past that nothing pops up.
+  A reset inside an open view is no pop-up. Its one script that is no read empties the page it is about to
+  reload, so that reload asks no "Leave site?" (SR-102).
   *L1: the rules and limits; L3: no `Input.*` reaches a page between its check and the check's end
   that the owner did not send.*
 - **SR-69** A check's end hands back only a hand-off Phantab started. A page the owner held before
@@ -1028,10 +1146,11 @@ its anchored words and a test where it must not fire.
   does every check. A page with a remote viewer, a passkey request or no ordinary tab (isolated) stays
   attached, and so does a check `lookQuiet` could not see (a challenge frame inside another frame, or
   past the 100 frames it reads), so its "no check" never hands the page back while the owner is still
-  on it. *L1; L3.*
+  on it. A handover keeps such a page with the owner (SR-92): the next service holds it paused and
+  handed with no debugger attached, and only the owner's hand-back attaches it. *L1; L3.*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
-  address); Phantab opens no network listener of its own. The listener serves `GET /view` and
-  `POST /viewer` only: everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no
+  address); Phantab opens no network listener of its own. The listener serves `GET /view`, the same-origin panel,
+  `POST /viewer` and the SR-105 allowlist. Everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no
   upgrade is served. It answers only the exact Host of `publicBaseUrl`, refuses any other Origin, and
   with `trustedIdentity` refuses a request whose header does not equal the owner's identity (constant
   time). A bad setting leaves it off. *L1: config checks; L3: each refusal.*
@@ -1047,8 +1166,8 @@ its anchored words and a test where it must not fire.
   forgotten. It is never written to disk or into `status`. *L1: the token is not the link's, opens no
   viewer on either listener, and an unknown one answers `gone`.*
 - **SR-94** A hand-off's watch (`browser_show {pageId, wakeOn: {confirm?, error?}}`, README § Connect
-  your agent). The agent declares up front at most 8 phrases of 3 to 100 characters, plain text (no
-  control or markup characters); a refusal never echoes one, and neither does any result, log or
+  your agent). The agent declares up front at most 8 phrases of 3 to 100 characters, plain text
+  (control characters are refused); a refusal never echoes one, and neither does any result, log or
   error. It is refused with `release` or `verification`, on an isolated page, off http(s), with a bridge
   older than 0.6.9, and on a page that is already the owner's or already watched: a watch is set once,
   as the hand-off starts, and a repeated `browser_show` neither rearms nor extends it.
@@ -1083,11 +1202,13 @@ its anchored words and a test where it must not fire.
 - **SR-75** Passkeys (README § When a site wants your passkey). Phantab never answers a passkey request with the owner's own
   authenticator: it counts them in an agent's page and hands the tab to the owner (or, under parity,
   answers with a passkey saved in the vault, SR-93). The counter (`PASSKEY_WATCH`) runs in the page's main
-  world, passes every call through unchanged (except in SR-93's direct mode) and keeps four integers
+  world, passes every call through unchanged (except in SR-93's direct mode and its relay of a `get`
+  request, which the page sees only once a sign-in asks that request again) and keeps four integers
   (asked, waiting, answered, and waiting since the page loaded), never what was asked or answered;
   only those four leave the page, checked as non-negative integers. A page can forge or
-  hide them: forging only shows its tab to the owner (as `browser_show` does), and hiding leaves the
-  sign-in as it was before. A passkey wall on a page that shows a control signing in another way
+  hide them: forging only shows its tab to the owner (as `browser_show` does) or keeps an armed key
+  for the rest of its own sign-in (SR-93), and hiding leaves the sign-in as it was before. A passkey
+  wall on a page that shows a control signing in another way
   (`otherWay`, signin_find.js) is not handed over: the answer adds `anotherWay: true` and a literal
   `next`, never the page's words (SR-39). A page can forge that control too; it only keeps its own tab
   from the owner, as a page that never asked for a passkey does. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits
@@ -1124,6 +1245,19 @@ its anchored words and a test where it must not fire.
     (SR-20) add, use and remove a key: none reads one back (`getCredential`, `getCredentials` stay off),
     so a relay client cannot pull a key out of Chrome. One that adds its own authenticator to an agent's
     tab gains what `Runtime` already gives it there: it can answer that page's passkey requests.
+  - *Direct choice.* `passkeyOnly: true` enters this same path after the form refusals
+    and before asking for any password, including on a mixed login form. A wall ends the
+    call without an alternative method or automatic hand-off. Both clients use the separate
+    `sign_in_passkey` service method so an older service cannot ignore the choice.
+  - *Windows picker.* For a hidden workspace or an isolated headless tab on Windows,
+    Phantab requires an empty `WebAuthn` environment with `enableUI: false` before navigation.
+    A successful removal leaves the empty environment in place. If a removal fails or an
+    authenticator id is lost, the last teardown resets the environment and requests quiet
+    mode again. Detach ends the environment. Visible and owner-attached tabs keep native
+    behavior. This covers Chrome's native picker while attached, not extensions' own UI,
+    new windows outside the session or a disconnected debugger. Hardware credentials
+    require an ordinary owner tab. L1 tests cover initial refusal and cleanup. L2 covers
+    mixed forms, a missing button, and no password request or POST.
   - *One tab's WebAuthn replaced.* From arm to removal every passkey request in that tab that reaches
     Chrome's own WebAuthn goes to the virtual authenticator (`enableUI: false`: no dialog), not to
     Windows Hello or the owner's key, and it holds one key, for one site. A frame of another site in the
@@ -1131,19 +1265,50 @@ its anchored words and a test where it must not fire.
     `navigator.credentials` calls to the browser's own methods past a password manager's override; a
     page that turns it on gains nothing, `CredentialsContainer.prototype.get.call` reaches the same.
     Only the main frame goes direct: an iframe's requests still reach the password manager where it
-    overrides them. The key comes down (direct mode off, `removeVirtualAuthenticator`,
-    `WebAuthn.disable`) as soon as the page's request settles, the page moves on or the observe window
-    ends, whatever the outcome, and from a spawned task when the call is dropped mid-way; a step that
-    fails takes down what was set up and hands the wall over. A request the page makes after that
-    reaches the owner's own authenticators, which answer only with the owner's action.
+    overrides them. The key comes down (`removeVirtualAuthenticator`; direct mode off and
+    `WebAuthn.disable` outside quiet mode once it is the tab's last key) as soon as the page's request settles, the
+    page moves on or the observe window ends, whatever the outcome, in a task of its own so a call
+    dropped mid-way still finishes it; a step that fails takes down what was set up and hands the wall
+    over. Outside quiet mode, a request after the last key is down reaches the owner's
+    authenticators, which answer only with the owner's action.
   - *A request already waiting.* Chrome does not move a request already made to a new authenticator,
-    so phantab cannot answer it in place. Only a request the main document made as it loaded (the
-    watch counts those apart, per frame) is opened again, and only where a GET shows the same page:
-    the current history entry was not a form's POST, or a redirect brought it (POST, then 302 or 303;
-    a 307 or 308 reads the same and is opened again with a GET too, which may show the step before).
-    A request made after load (the page's own button, a step it took), one a frame made, a page a
-    form's POST showed and a URL with a fragment are the owner's: a reload would throw the page's
-    state away or send nothing it could act on. To open it
+    so phantab makes it again. A request the main document made as it loaded (the watch counts those
+    apart, per frame) is opened again, where a GET shows the same page: the current history entry was
+    not a form's POST, or a redirect brought it (POST, then 302 or 303; a 307 or 308 reads the same and
+    is opened again with a GET too, which may show the step before). Any other request the main
+    document waits on (made after load, on a page a form's POST showed, or at a URL with a fragment) is
+    asked again in place (`reask`): the watch relays each `get` request with its own `publicKey`, the
+    call going on with a copy of the page's options whose signal also follows the watch's controller;
+    once the key is armed, the engine has the watch abort that call (a password manager's pop-up or
+    Chrome's dialog closes) and ask the browser's own `get` again with the page's own options and signal,
+    and the page's promise takes that answer. Only where exactly one relayed request waits, never a
+    `create`; a request a frame waits on, two at once, or one the watch passed through untouched stays
+    the owner's, and no key is armed for it. The engine checks that the watch could ask again (`reask()`,
+    a dry run that does nothing) before it asks the provider, so a request it can never ask again
+    never takes the key out of the vault. It then asks again in steps, each its own call while the key
+    is armed, all on the tab's queue: `abort` gives the first call up, `ready` says it settled, and
+    `ask` calls the browser's own `get`, inside that call and nowhere else. No timer or callback of the
+    watch calls it. The watch takes `ask` only within 4 s of `abort`, by `performance.now`, which a
+    clock change does not move; past that, or with no `ask` by then, the page gets the first call's
+    answer if it had one, else a `NotAllowedError` (never the watch's own abort). When `ask`'s answer is
+    lost, the engine asks the page `asked` until it answers, which the page does only after running
+    any `ask` sent before it, or until 1 s past those 4 s, counted from before `abort` came back: after
+    that the page can no longer ask. So once the steps return, nothing the page runs reaches the
+    browser's own `get` from the watch: a `browser_show` or `hand_to_owner` that detaches the engine
+    later finds nothing waiting to ask. When `ask` asked, when the engine cannot tell (its answers lost
+    until the page could no longer ask), or when the page's request was answered meanwhile with a
+    credential (the first call's) or the page left its document meanwhile, the key stays armed for the
+    rest of the sign-in, and what the page shows next is the answer: the page may be signing in. A page
+    the owner took or that ended meanwhile says so instead. Otherwise the key is taken down at once,
+    before the queue moves on. Chrome keeps one `WebAuthn`
+    environment per tab, so a teardown can turn direct mode or the environment off only when it is
+    the tab's last key; a key still up from a sign-in a cancelled call left behind never takes a later
+    one's down. One dropped where no teardown can run (no runtime left, as at shutdown) gives its place
+    in the tab's count back as it drops, unless shutdown cut off another key's teardown while it held
+    the count. While a request is relayed, a password manager's override sees a copy of the page's
+    options (its own, inherited and non-enumerable members kept) with a combined signal, not the
+    page's own object. The page can call `reask` itself: it only asks the browser's own
+    `get` again, which `CredentialsContainer.prototype.get.call` already does. To open it
     again the key is armed with a script on the tab's new documents that turns direct mode on in the
     top frame only (`passkey_direct_on_load`), which does nothing after 2 minutes, and the top page's
     own URL is loaded again with a GET, outside the tab's queue: a form's post is never sent again. The
@@ -1157,14 +1322,18 @@ its anchored words and a test where it must not fire.
     owner's vault unlock is the verification, possibly long before this sign-in. A site that requires
     verification gets that yes. This is why `light` and `full` leave passkeys to the owner.
   - The counts that say whether the request was answered are the page's main world's, so it can forge
-    them; that changes only what its own sign-in reports.
+    them; that changes only what its own sign-in reports, and whether a key stays armed for the rest
+    of it, which the page can already have by letting the re-ask ask.
   *L1: the protocol's shape, Bitwarden's read of `fido2Credentials`, the `rpId` rule, the allow-list's
-  `WebAuthn` commands; L2: on a real tab, an armed key answers past an override that never does, on the
+  `WebAuthn` commands; L2: on a real tab, a request waiting on an override that never answers is asked
+  again past it once a key is armed, an armed key answers past such an override, on the
   next document too, and once removed the environment and direct mode are off, the next document too;
   L3: a fixture site that checks the assertion against the fixture key signs in, a site it turns down
   and a counting key hand the wall over, a key for another site never loads, passkeys off asks
   nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's
-  303, while one made after load, one a frame made as it loaded, a page a POST showed and a reload that
+  303; one made after load (a pressed button), one on a page a POST showed and one made as a page whose
+  address has a fragment loaded sign in when asked again, and so does one a stand-in answers itself
+  as the re-ask closes it, the page not loaded again and the form not sent again; one a frame made as it loaded and a reload that
   lands elsewhere hand the wall over.*
 
 ### Sign-in and credentials
@@ -1346,6 +1515,34 @@ its anchored words and a test where it must not fire.
   the suffix list's private section, IP and `localhost` hosts, `http` pages; L3: base domain against
   host, `http`, pattern and never entries, ambiguity, the account pick by name and by username, held
   keys, a form that posts elsewhere.*
+- **SR-97** `passwordlessSite` (`signin/passwordless.rs`, T105) is the one way a sign-in types a value
+  the vault did not give: the e-mail address in `account`, on a site that signs in with an e-mailed
+  code and keeps no password, which the owner authorized and the agent names. The site must be a host
+  name with a registrable domain of its own (never a URL or a public suffix such as `co.uk`), or
+  `localhost` or an IPv4 address (any port, and names under `localhost`, on that machine); `account`
+  must be one address. It applies only after the vault answered `none` for want of a login (plain, or
+  `no-login`), only to a form that asks for the username alone (no password or code field), and only
+  when the top page, every frame above the form, the form's document and the place it sends to are
+  that host or a name under it. Every other rule of the call holds before and after it (HTTPS, SR-34's
+  traced action, sign-up, pay and card refusals, the guard file under its own account key,
+  `phantab.passwordless:`, the site, `:` and the first 32 hex digits of
+  `sha256('phantab-sign-in-passwordless:' + site + '\n' + address)` with the address in lower case,
+  the held account of SR-67, SR-90's script check). That key is issued by no vault, and its prefix,
+  which no vault's `name:` can be (names have no `.`), says so: while it holds the page it is sent to
+  no vault, in the form fill or the passkey path, whatever a later call's arguments; a vault is asked
+  with no held key and a login it gives is refused (`refused`, or the passkey wall's `other-account`);
+  and a vault key that reads as one is `provider-failed` (on the passkey path, the wall's
+  `vault-failed`). The first code-only step while it holds the page, on a form its site covers as
+  above, answers `wall` / `emailed-code` without asking a vault and marks the key answered, so a later
+  code step, one on another site, and one the address was not typed before, answers as the vault does.
+  phantab reads no mail and fills no code it was not given; the agent enters the code only where it
+  may read the owner's mail. *L1: the argument's checks, the host cover, the outcomes that fall
+  through and the key's marks in `signin/passwordless.rs`; L4: the real-Chrome lane types the address
+  on the fixture's e-mail step, answers `emailed-code` once on its code step to a call naming the page
+  alone with no vault asked, then asks the vault with no held key; answers another site's code step in
+  the same tab as the vault does; refuses a vault key that reads as the address's on the fill path
+  (the passkey path's `vault-failed` has no case of its own); and types nothing on another site, a
+  password form, a code step it did not reach or without the opt-in.*
 
 ### Sign-up
 `browser_sign_up` (T90). The sign-in's requirements (SR-38 to SR-47) hold for it where
@@ -1425,23 +1622,28 @@ they apply; these are its own.
 - **SR-48** The binary that the service, MCP server and native host run from sits in a folder that
   only the owner (and SYSTEM/administrators) can write, checked like SR-10 at install and at service
   start. The native host manifest `path` is that binary, absolute. *L1.*
-- **SR-49** Quiet debugging adds or removes only `--silent-debugger-extension-api`, and only where
+- **SR-49** Quiet debugging adds or removes only `--silent-debugger-extension-api` and
+  `--disable-renderer-backgrounding` (hidden pages keep normal priority; it grants nothing and opens
+  nothing), and only where
   the configured Chrome starts: HKCU Run values whose command starts with the quoted configured Chrome
   path, and on Windows this user's own `.lnk` shortcuts that target that path (on, only those on the
   configured user-data dir); on macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without
   that label. phantab never changes another account's Chrome: all users' shortcuts (the `ProgramData`
   Start menu, the Public Desktop) are only reported, as are `OneDrive` Desktop shortcuts, whose change
-  would sync to the owner's other PCs. Uninstall takes the flag off before any other write and forgets
+  would sync to the owner's other PCs. Uninstall takes the flags off before any other write and forgets
   the answer only once that succeeded.
   It is on only by the owner's answer at an install terminal (the question states the trade-off: every
-  debugger extension then attaches silently) or explicit `install --quiet-debugging on`; an install
+  debugger extension then attaches silently, and the owner's background tabs keep normal priority) or explicit `install --quiet-debugging on`; an install
   with neither changes nothing. `off`, and uninstall, take it away again. Restarting Chrome to pick the
-  flag up is the owner's: `phantab chrome restart-quiet` runs only at a terminal on a typed y (no
+  flags up is the owner's: `phantab chrome restart-quiet` runs only at a terminal on a typed y (no
   `--yes`, no MCP tool, no automatic restart), refuses while agent pages are open, and quits only the
   browser process on the configured user-data dir, by pid (the Restart Manager's shutdown on Windows,
   `SIGTERM` on macOS, after reading the pid's arguments again), never by image name and never forced.
-  The restart keeps the switches the browser ran with. *L1: round-trips on a scratch Run key, a scratch
-  shortcut folder (install's `--shortcut-dir` too) and a scratch LaunchAgents dir, other values,
+  The restart keeps the switches the browser ran with. A browser that closes only after the command's
+  answer is started again if it does so within 2 minutes, without the flags if they were turned off
+  meanwhile; nothing is asked to close a second time, and that wait changes no sign-in entry or shortcut. *L1: the late start,
+  and none for a browser that stays open or that the owner opened again; round-trips on a scratch Run
+  key, a scratch shortcut folder (install's `--shortcut-dir` too) and a scratch LaunchAgents dir, other values,
   shortcuts and plists untouched; shared and synced shortcuts reported and never written; the CLI
   refusals; L5: the quit of the lane's own Chrome only.*
 - **SR-50** Client configs are written atomically with the expected-bytes check, keep their original
@@ -1584,8 +1786,8 @@ they apply; these are its own.
   collision, before any write. The check stops reading once the files it read pass 64 MiB in all, like install, so it reads
   at most 64 MiB plus the one file of at most 8 MiB that crosses it, and names every recorded file
   past the cap. The profile check (SR-19: at
-  bridge connect and again before every agent call that needs the browser) refuses the bridge with a
-  final error, so with no retry, when a recorded file differs, is gone, has a second name or is no
+  bridge connect, in the background while Chrome has yet to record the bridge, and again before every
+  agent call that needs the browser) refuses the bridge with a final error, so with no retry, when a recorded file differs, is gone, has a second name or is no
   longer a regular file of at most 8 MiB, when a file or folder there is a placeholder or on another
   file system, when the folder holds anything else but those OS files (a file, a link, a FIFO, a
   name a record cannot hold, and on Windows a named NTFS stream on any file or folder there, the
@@ -1645,8 +1847,11 @@ they apply; these are its own.
 
 ### Update and supply chain
 - **SR-54** Only `phantab update` downloads code, and only when the owner, or a scheduler of theirs,
-  runs it; the service, the MCP server and the native host never do. It takes only the latest
-  published release (never a draft or a pre-release) of the configured repository (`updateRepository`
+  runs it; the service, the MCP server and the native host never do. It takes the latest
+  published release or, with `--min-age`, the highest stable upgrade old enough by GitHub's clock
+  since publication and both platform asset uploads. It rechecks the selected release ID, tag,
+  timestamps, asset IDs and digests after download. Blocked launches never trigger a search for
+  older builds. Both modes use only published releases (never drafts or pre-releases) of the configured repository (`updateRepository`
   in `config.json`, `owner/name`; the project's by default), and installs its platform bundle only when
   the zip matches both GitHub's digest of the asset and the `.sha256` beside it, `gh attestation verify`
   finds a build provenance attestation made by that repository's `release.yml` from the release's tag on
@@ -1703,7 +1908,7 @@ they apply; these are its own.
   `scripts/check.sh`).*
   phantab status: `scripts/release.sh` refuses to build while either audit fails or cargo-audit is not installed, and `scripts/check.sh` runs both (a missing cargo-audit is a skip there, reported INCOMPLETE, exit 2). The `ci` workflow runs both through `scripts/check.sh` on a Windows and a macOS runner at every push to a PR and to main; as for SR-55, there is no weekly scheduled re-check. Both pass (cargo-audit 0.22.2, the version the Windows jobs of `ci.yml` and `release.yml` install by a pinned digest: bump it there and here together), cargo-audit with one exception in `.cargo/audit.toml`: RUSTSEC-2026-0543 (chrono is unmaintained), for the reason SR-55 gives; review by 2027-02-17. `release.sh` also refuses build settings from outside the repo (`RUSTFLAGS`, `CARGO_PROFILE_RELEASE_*`, a `[build]` or `[profile]` in a cargo config) and records `rustc -vV` and the linker's version in its build-info.
 - **SR-57** The shipped extension holds only first-party compiled code, PNG icons, the manifest and
-  the reload page (`reload.html`, which loads only `reload.js`): no third-party runtime package.
+  the reload and first-task pages (`reload.html` and `guide.html`, with their local scripts and styles): no third-party runtime package.
   *L1: `dist/` file list, PNG dimensions and import check.*
 - **SR-58** `unsafe` appears only in `phantab-window`'s OS modules, each block with `// SAFETY:`;
   every other crate root has `#![forbid(unsafe_code)]`. *L1 (`scripts/check.sh`): a check that fails
@@ -1736,6 +1941,249 @@ they apply; these are its own.
   and `scripts/release.sh` refuses a binary holding the refusal's words, which only that feature
   compiles in. *L1 (`tests/install.rs`: a test build refuses, holds the words, and release.sh gates on
   them; `scripts/check.sh`; `scripts/release.sh`).*
+- **SR-98** The service's `status` lists the agent (MCP) processes it hears from (`service/pieces.rs`)
+  by build, pid, start, client app, front and last switch only, never by client id: a client id names
+  a session's pages (SR-26), and `status` answers every token holder, so the list must not hand one
+  agent another's id (T24). What a heartbeat sends is checked, and what fails is listed as null: a
+  version of 1 to 32 of `0-9 A-Z a-z . + -`, a pid that fits 32 bits, a client app name of 1 to 64 of
+  `0-9 A-Z a-z . + - _` and space (from MCP's `clientInfo`, in `initialize` or a request's `_meta`,
+  which the agent's client chooses), a front protocol from 1 to 1000, and a switch reason only from a
+  fixed list of codes, never a back's own words. The list keeps at most 64 processes and drops one
+  unheard for 75 s, and `browser_status` leaves it out of the agent's answer. *L1: `service/pieces.rs`
+  and `service/mod.rs`
+  tests, the status names no client id and odd fields are null; `mcp.rs` test, the agent's status has
+  no list; L3: `tests/update.rs`, health names a chat by client app and never by id.*
+- **SR-99** `browser_save_authenticator` (`signin/authenticator.rs`) keeps a site's authenticator key and
+  never answers it (T106).
+  - **Where the key comes from.** An `otpauth://totp` link in the page's own document, else a QR code in
+    phantab's own picture of the tab. A key written as plain text is not taken, nor is one the agent
+    passes: the tool has no argument for it. Two different keys are `several-keys`, never a choice. An
+    `https` page only (loopback in tests).
+  - **What the agent sees.** Fixed words. The key, in each form a page writes it, joins the tab's echo
+    digests (SR-45) before the vault is asked, so later answers are redacted and screenshots of the tab
+    refused whatever the save answers. A snapshot writes an `otpauth:` link as its scheme alone, before
+    the call too (`engine/read.rs`). The picture, the decoded links and the key are wiped after use.
+  - **Scripts.** A document an agent's script ran on is refused, and one a key was read from runs no
+    script after it (SR-90). Scripts, the page's address and its mark are checked again after the key is
+    read, so a page loaded anew at the same address meanwhile is marked too.
+  - **The decoder is contained.** The picture is decoded in a child of phantab (`read-qr`), fed on
+    stdin, with nothing of the service's environment, for at most 15 s and 64 million pixels; a crash or
+    a hang is "no code seen". It runs outside the engine's turn, so it holds up no other page, and one
+    picture is decoded at a time. A page over 16 million CSS pixels is pictured only as the window shows
+    it.
+  - **The save.** The login is the one a sign-in there would fill, with the same matching, ask-first,
+    reprompt and guard-file refusals (SR-66, SR-67). A vault that cannot save a key and that a sign-in
+    asks first ends the call, so the key is never put in a login a sign-in would not use. Another key
+    already there is `key-exists`; with `replace` it moves to a hidden field of the same login. The
+    login goes to `bw` on stdin, and `saved` is answered only after a read-back holds the key.
+  - **Left over.** Before the call phantab cannot tell the key from the rest of the page: one the site
+    prints as text is in an earlier snapshot, and its QR code in an earlier screenshot. A QR code or
+    link that another user put on the site's own page counts as the site's. A key the site never
+    accepted stays in the login, and later sign-ins fill codes the site refuses, until the owner removes
+    it or saves another. Wiping memory is best effort: the browser and the CLI hold copies of their own.
+    A frame's picture is part of the tab's picture, so an advertisement could show a QR code with a key
+    of its own: beside the site's it is `several-keys`; alone, the login gets a key the site does not
+    take, the site's setup does not finish, and an earlier key is still in the login. The tool cannot
+    tell whether the owner agreed to set two-factor up again: the step that starts it on the site is a
+    sensitive one (SR-77), and the tool's text says to ask. Password and code key in one vault is the
+    owner's choice, as in Bitwarden's own apps.
+  *L1: `signin/setup_key.rs`, `signin/authenticator.rs`, `qr.rs`, `engine/tests.rs`, `mcp.rs`. L3:
+  `signin_bitwarden.rs` (saved and read back, replaced only when asked and kept, refusals),
+  `signin_fake_page.rs` (the key is never answered, a page that moved or ran a script saves nothing).
+  L4: `authenticator_chrome.rs`.*
+
+- **SR-100** An installed `phantab mcp` is a front (`mcp_front.rs`) that switches its chat to each new
+  install by itself (ARCHITECTURE § Processes and threads), and a switch moves no more than the chat
+  already had (T107).
+  - **What the front starts.** Only the installed binary, `<runtime>/bin/phantab`, resolved once at the
+    front's start, as `mcp --back` with the front's own arguments, the chat's client id and the front's
+    protocol (`PHANTAB_MCP_FRONT`). No message names a path, and a back's stdio are pipes the front owns.
+    A back with no front, or of a protocol outside `MIN_FRONT_PROTOCOL` to `FRONT_PROTOCOL`, exits with
+    the reason. A build that is not the installed one (a dev or test build) serves in its own process,
+    as before.
+  - **What the front reads.** Each line's envelope (`jsonrpc`, `id`, `method`, whether it is an
+    answer), each client call whole to check it, a cancel's request id and how the client opened its
+    chat: the `initialize` exchange, or the protocol, app and capabilities in a call's `_meta`. It
+    answers `subscriptions/listen` itself, with nothing but whether tools can change; it passes every
+    other body on as it came and logs nothing of a page. Its own methods (`phantab/*`,
+    `notifications/phantab/*`) and its own request ids (which begin with a NUL) never cross from the
+    client to a back or from a back to the client: the client's are refused (`Method not found`,
+    `This request id is reserved.`), a cancel or answer of the client's that names one of the front's
+    ids is dropped, and only the current back may ask for a switch or call the client. It drops a
+    leading byte-order mark, as the back does, and refuses any line it cannot read as one JSON object
+    (`Parse error`, id null) without passing it on, so no line reads one way to the front and another
+    to the back. A client line must be one rmcp takes as a message (`"jsonrpc": "2.0"`, no call that is
+    an answer too), a call's id a string or an integer (rmcp reads 1.0 as 1), and the call one the
+    front's rmcp reads whole; any other is refused (`Invalid Request`) and not passed on, so each call
+    the back gets is one it answers by its id, and none stays in flight to hold a switch back.
+  - **When a back asks to switch.** Only when the installed build differs from its own, the running
+    service already is that build, and a switch to it has not failed in the last 10 minutes. The front
+    warms the new back up beside the old one: the same opening, `initialize` or `server/discover`
+    (protocol, server name and version checked) and every tool the old back had (`tool-missing`
+    otherwise), within 10 s. It moves the chat only when no call is in flight (a call the client
+    cancelled is not), holding the client's lines meanwhile, and gives up (`timeout`) if no such
+    instant comes within 5 minutes; a failed step keeps the old back and reports a reason from SR-98's
+    fixed list. An answer to a switch's call that comes after the switch has ended is dropped.
+  - **What moves.** `phantab/carry` gives the old back's map of short page ids to whole ones and the
+    last page shown; `phantab/adopt` takes it once, before any tool call, with at most 10000 ids, each
+    whole id of at most 200 bytes beginning with its short one, none shown two ways, and `last` one of
+    them. The map only names pages: the service still answers only the client id's own (SR-26), and the
+    new back runs under the same client id, so a forged map reaches no page the chat could not.
+  - **Faults.** A back that dies has each call in flight to it answered as an error whose outcome is
+    unknown, never as done; the front restarts it at most 3 times in 10 minutes, then exits, answering
+    each call that waited as not run. The client's lines wait until a restarted back has given, within
+    10 s, the protocol and server name the client was told; one that does not, or answers late, is
+    ended in turn, and one
+    that does gets the lines and tells the client to list the tools again. The front
+    ends with its client's stdin and gives its backs 5 s to end before they are killed.
+  - **Left over.** Whoever can write the installed binary chooses what the next back runs, as they
+    choose what the next chat runs (R1).
+  *L1: `mcp_front.rs` (routing, warm-up faults, reserved methods and ids, the flip waits for the call
+  in flight, a cancelled call and the idle deadline, byte-order marks and unreadable lines, late
+  answers, odd ids, restarts checked against the client's opening before any line reaches them, the
+  same for a client with no `initialize`), `mcp.rs` (switch gating, carry and adopt). L3:
+  `tests/switch.rs` (a chat follows each install and a rollback, with `initialize` and without, a
+  failed switch keeps the chat and says why, a back ends with its front, a back needs a front, a build
+  not installed serves alone).*
+
+- **SR-101** The live view's `stream` (`engine/cast.rs`) shows the hand-off's page as it changes,
+  and only that (T108).
+  - **What it shows.** One request on `/viewer`, with the view's token checked as every other
+    (SR-8), answered with each new picture of the hand-off's own tab: Chrome's screencast at view
+    size (the extension's `liveCast`, JPEG quality 60, 1280 px at most), and a sharp still of a
+    check's box once it holds still for 150 ms. The extension sends a cast tab's pictures whatever the
+    welcome's event list says (`phantab_cdp::CAST_FRAME`) and acks none itself; the bridge hands each
+    to that tab's own sink, newest wins, never to the events every page reads, so a picture takes no
+    place in their queue and a slow view holds one picture, not a backlog. A picture carries what the
+    polled frame carries: the address as `report_url` gives it, the check's state, and the agent's
+    note under SR-8's rules. A picture's bytes are never in a `Debug` or a log.
+  - **How long.** The stream ends when the link dies (the check ends, the hand-off returns, the
+    token goes; checked every 150 ms, and again before each picture goes, even while the reader makes
+    no room), when the reader goes or makes no room for 10 s, or when the page goes. The last view of
+    a tab ends its cast, and the extension puts a hidden tab back on its tiny keep-alive screencast
+    or stops it; a detach ends the cast too.
+  - **What it costs.** A start is a viewer action (SR-8: 20 a second, then 429), at most 4 views
+    stream one tab at once (the 5th gets 429), the service paces its acks to about 30 pictures a
+    second, and a picture or header over 16 MiB is not sent. The page reads (the window's size and the
+    check's box every 500 ms, the still) take the page's slot as the polled frame's do. During a check
+    the stream only reads (SR-68). An isolated page, or an extension from before `liveCast`, cannot
+    stream: the view polls `frame` instead, as before. A picture's size is in device independent
+    pixels, which Chrome's page zoom sets apart from the CSS pixels taps land in: the header sizes it
+    by the window instead.
+  *L1: `tests/bridge.rs` (`live_cast_frames_go_to_their_sink_and_not_the_broadcast`: a tab's
+  pictures reach its sink only, newest wins, none in the broadcast, no bytes in `Debug`, a stale end
+  leaves a newer cast), `engine/cast.rs` (the wire form, the check's crop), `extension/test`
+  (`liveCast` bounds, its stop restores the keep-alive, a detach ends it, the viewer's stream reader,
+  its crop and tap mapping, its fallbacks). L3: `verification.rs`
+  (`the_phone_view_streams_live_frames`; `a_stalled_phone_view_ends_with_its_link`: a reader that
+  stops reading still loses its view and the cast when the check ends, and reading again gets only
+  pictures from while the check was live).*
+
+- **SR-102** A check the site rejects is set up again on the same link, by a reload and never by a press
+  (`engine/verify.rs`, T109). While a wall or widget check is the owner's and its link is open (never a
+  passkey's), Phantab looks for a rejection once the check is gone: the main document, never a challenge
+  frame's, shows a retry control with one of a few phrases in it or in a short block around it
+  ("couldn't verify", "try again" and the like; `page_js/rejected.js`). A check whose frame is still up
+  is no rejection, whatever the page says, and neither is a page with a solved one: a provider's
+  response field that is filled, or a ticked "I am human" box. A page a form sent is never reset, since
+  a reload would send the form again, and neither is one whose history cannot be read. Chrome calls a
+  form's answer `reload` once someone reloaded it, and still sends the form with the next reload, so a page
+  that the owner or the agent reloaded is not reset either; one that this hand-off's own reset brought is.
+  A `#` link pressed on a form's answer adds an entry of its own for the same document, so the entries
+  before the current one count too, back to another address.
+  The hand-off then goes `resetting`, live, with its link and the owner's window as they were; 2
+  seconds later, unless the check came back by itself (the owner pressed the site's own retry) or the
+  page stops reading as a rejection, Phantab reloads the page, a navigation the agent may make itself,
+  and sends it no input (SR-68). A page on its way elsewhere, as after the owner's press on it, gets 15
+  seconds to arrive first, and the reload names the document it is for, so Chrome drops it if the page
+  has moved on; the new page is not emptied either. The reload asks no "Leave site?"
+  (`page_js/quiet_unload.js` empties that document right before it, which drops the page's handlers and
+  frames): the box would open on the computer, where Phantab answers none (SR-60), and hold the page.
+  Should one open all the same, the hand-off ends `cleared`, not reported as passed, and the window
+  stays up for someone there to answer it. It is no new pop-up and spends none of SR-68's pop-up
+  limits. A hand-off resets at most 3 times; the next rejection ends it `rejected`, 1.5 seconds after
+  the view is told, and the link dies (SR-71). A reloaded page that shows no check ends it `cleared`,
+  so a page that merely reads "try again" is reloaded once at most; the report never says the site took
+  the check, and says it may have rejected it when the page still reads as a rejection or the reload
+  has not arrived. It resets whether the owner is in the view or at the computer: an open link is
+  enough. `resets` counts the reloads. The hand-off's 15 minutes, Not now, Done and the close end it as
+  before, during a reload too. Agent writes stay refused throughout.
+  *L1: `engine/verify.rs` and `engine/tests.rs`
+  (`a_reset_keeps_the_check_live_and_its_report_counts_it`,
+  `a_page_that_only_reads_as_rejected_is_reloaded_once`,
+  `a_rejected_page_that_comes_back_is_not_reloaded`, `the_owners_answer_during_a_reset_ends_it`,
+  `a_rejection_a_form_brought_is_not_reloaded`, `only_phantabs_own_reload_is_reset_again`,
+  `a_fragment_does_not_hide_the_form_that_brought_the_page`,
+  `a_rejected_page_on_its_way_elsewhere_is_not_reloaded`,
+  `a_page_that_sets_off_at_the_last_look_is_left_to_arrive`,
+  `a_reload_chrome_refused_is_not_counted`, `a_page_that_moved_on_is_neither_emptied_nor_reloaded`,
+  `a_reset_held_by_a_dialog_ends_the_hand_off`). L3: `verification.rs`
+  (`a_rejection_is_a_phrase_beside_a_retry_control`;
+  `a_reset_asks_nothing_and_cancels_nothing_the_owner_started`;
+  `a_rejected_widget_is_set_up_again_on_the_same_link`: three rejections come back live on the same link
+  within 5 seconds each, the fourth ends `rejected`, with no input from Phantab).*
+- **SR-103** Local dashboard. Only the authenticated operator RPC opens the dashboard through
+  the usual profile's bridge. It returns no URL or key. The page under `/view/live` inherits
+  the viewer's Host, Origin, no-store, no-referrer and agent attachment exclusions. The local launch exchange
+  is unavailable remotely and through MCP. The page strips the launch
+  fragment and exchanges it once within 60 seconds. The new session lasts eight hours at most,
+  ends at service restart or the next exchange and lives in memory only. Both keys are 24 random
+  bytes and compared in constant time. Neither key authorizes viewer input or service RPCs.
+  The same-user process boundary remains R1.
+  - The list uses agent-owned records, cached origins and optional plain text agent notes.
+    Personal tabs, full URLs, client names, viewer keys and page content are excluded.
+    A selection rechecks the session, request serial and record generation in the window
+    queue. Shared windows and passkeys use Chrome. Only a pending isolated request with a
+    local viewer can open in the dashboard. The dashboard and ordinary viewer forbid
+    embedding. Only the dedicated panel allows a same-origin parent.
+  - The selected panel has a separate random 24-byte alias, delivered in a stripped fragment.
+    A local alias cannot list requests or use a remote listener. Only the active dashboard can renew its
+    20-second lease. Before body read and again inside the viewer queue the service checks
+    the alias, session lifetime and exact still-pending request. Closing, switching or
+    replacing the session revokes it. Closing a panel leaves the handoff pending.
+  - A second hidden check with the same owner, profile, origin and explicit initiative
+    may wait in the visible list. Its own watcher still handles expiry, outcome and the
+    normal reveal if the dashboard stops refreshing. No new agent input or shared answers.
+  - L1 exercises scope, expiry, repeated and concurrent requests, stale input, held pointers
+    and window fallback. L3 checks listener isolation, tab focus and inline handback in Chrome.
+
+- **SR-104** Working now. A local or paired dashboard session may watch a recently active,
+  agent-created hidden shared workspace tab with a live bridge. Ordinary viewer keys and
+  panel aliases cannot do this. Page IDs for this view are opaque and bound to the owner,
+  record, origin, generation, tab and watch epoch. Personal, paused, abandoned, detached,
+  signing-in, signing-up and pending verification pages are excluded. Each preview
+  rechecks eligibility and session on frame delivery and on a 250 ms timer. Page content
+  can include private data. The operator and the local machine remain trusted.
+  - Per device, up to four small views or one expanded view share the SR-101 cast machinery. The
+    bridge buffer keeps the latest picture, with one queued packet per preview. A slow
+    reader can lose frames. Cancellation drops its subscription. A preview cannot
+    dispatch input. Only a separate take request in the operation queue can run the
+    ordinary show action after rechecking the exact page.
+  - L1 tests stale IDs, privacy transitions and conflicting subscriptions. L3 verifies
+    pixels, cancellation and the scope of an explicit takeover with two Chrome tabs.
+
+- **SR-105** Paired Live. A local caller can forge proxy headers. Remote dashboard POSTs
+  require HTTPS at the proxy, exact Host, mandatory matching Origin, configured identity
+  and an independent device credential. Only a local dashboard can issue a 48-bit invite
+  (two minutes, five attempts, consumed once) or revoke all pairings. The server chooses
+  24 random bytes for a Secure, HttpOnly, SameSite=Strict, host-only cookie. Its verifier
+  binds the origin and identity. Only hashes and deadlines persist in the private runtime
+  directory. A dedicated hostname and a trusted TLS proxy are required. A stolen cookie
+  plus forged headers grants device access until expiry or revocation.
+  - The optional legacy HTTP socket has no Live routes. It checks the previous Host,
+    supplied Origin and proxy identity and issues a non-cacheable 302 for exact GET /view
+    only. Location uses the configured HTTPS origin alone. The browser inherits any
+    fragment locally. Use a trusted private transport for that first hop since a network
+    attacker able to rewrite HTTP could substitute a destination. L1 checks the config,
+    daemon tests isolate the sockets and the optional Chrome test follows the redirect.
+  - The remote allowlist under `/view/live/` is pair, resume, list, preview, expand,
+    take, select, focus and close. No launch exchange or arbitrary dispatch. A check link
+    grants only SR-71. A paired alias requires its owning cookie on every request.
+    A panel leases a request exclusively. Individual viewers claim a 20-second lease on input,
+    keyed by the link and a random in-memory browser identifier. Concurrent previews may share
+    one cast only for the same work generation. Revocation closes panels and stops previews.
+  - L1 covers invite expiry, reuse, persistence and revocation. L3 checks forged proxy
+    headers, cookies, cross-origin refusal, concurrent devices and late handback.
 
 ## Residual risks
 
@@ -1824,7 +2272,7 @@ These remain after every requirement holds. The README must say them in plain wo
 - **R11 Windows crash reporting.** If an administrator turned on WER LocalDumps, a crash dump of the
   service, or of `phantab bitwarden connect`, can hold a token or a credential (the master password
   during `connect`).
-- **R12 Machine load.** A busy machine stalls hidden pages and can turn calls into timeouts. Timeouts say an action may have landed; they cannot say whether it did.
+- **R12 Machine load.** A busy machine stalls hidden pages and can turn calls into timeouts, far less so in a Chrome started with quiet debugging's flags (SR-49). Timeouts say an action may have landed; they cannot say whether it did.
 - **R13 The isolated-headless Chrome's debugging port. Fixed 2026-11-05.** phantab's launch until then started that Chrome with `--remote-debugging-port=0`. That port
   has no authentication, so any local process, another user's included, that found it could drive the
   page and read what was typed into it during a live-view takeover (security review, 2026-11-04). Now
@@ -1936,9 +2384,24 @@ These remain after every requirement holds. The README must say them in plain wo
   changed, get a valid attestation from it, and publish the draft. With `phantab update` on a schedule,
   such a release reaches every install that follows the repository within a day, not at the next manual
   update. What narrows it is on GitHub, not in phantab: few people with push access, a ruleset that lets
-  only the owner create `v*` tags, and publishing a draft only after reading what built it (SR-54, T101).
-  The project's repository has such a ruleset since 2026-12-08: only its admins can create, move or
-  delete a `v*` tag. A stolen admin token still passes it, and a fork's own repository has none of it.
+  only admins and the dedicated publisher create `v*` tags, and reviewing changes to what builds
+  them (SR-54, T101). Only admins may move or delete them. The [automatic release procedure](AUTOMATIC-RELEASES.md)
+  restricts the key to the main environment, requires owner review for workflow and script changes,
+  verifies the version PR tree and both CI jobs, then checks the tagged run, exact signer and
+  source digest, asset hashes and draft before publication. Completion events and approval comments
+  pass through a read-only job first. It checks the source and returns only a fixed signal to the
+  publisher. Neither job checks out the triggering PR or executes its code or artifacts. Both use
+  the protected main revision and independently validate the event. A compromised maintainer or app key
+  remains a release authority. GitHub does not atomically bind asset verification to publication.
+  Keep writers few, pause on conflicts and revoke a compromised key immediately. See
+  `scripts/release-policy.test.mjs` for negative cases. Forks need their own controls.
+- **R25 What a screenshot mask leaves showing.** A mask hides the boxes of what its selectors match
+  (SR-95). The same value elsewhere on the page, in a closed shadow root, in a frame that is not in
+  the picture's area, or drawn by a page that changes what it draws between phantab's measurements
+  and Chrome's capture in a way the watcher does not see (a canvas, a page written to defeat it) can
+  be pictured, and so can a frame Chrome hands back from before the page drew its current layout
+  despite the frames SR-95 waits for (a Chrome bug). Choosing selectors that match every place a value shows is the caller's part; a page
+  built against the checks is outside what a mask promises.
 
 ## Out of scope
 

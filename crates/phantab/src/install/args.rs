@@ -6,7 +6,8 @@ pub(crate) const USAGE: &str = "\
 Usage: phantab install [flags]      register phantab in the selected MCP clients
        phantab uninstall [flags]    restore what install replaced (same as install --uninstall)
 
-Clients (at least one; only these files are changed):
+Clients (a first install and an uninstall name at least one; only these files are changed. A later
+install that names none keeps the ones it has):
   --codex-config <config.toml>      a Codex config; repeatable
   --claude-config <.claude.json>    a Claude Code config; repeatable
 Browser binding (first install needs all three; later installs keep them):
@@ -39,6 +40,10 @@ Other:
   --dev-tools                       writes \"devTools\": true to config.json, which turns the
                                     developer tools on (docs/GUARDRAILS.md). Later installs keep it,
                                     with or without the flag
+  --bridge-source store|unpacked    where Chrome gets the extension: the Chrome Web Store (the usual
+                                    profile only) or a folder you load by hand. A first install uses
+                                    store, or unpacked with --extension-dir, --add-profile or
+                                    --all-profiles on. A later install keeps what it has
   --extension-dir <dir>             the built extension (default: extension/ beside the binary, else in
                                     a debug build the source tree's extension/dist)
   --uninstall                       uninstall instead
@@ -67,6 +72,7 @@ pub(crate) struct Args {
     /// Tests only: a scratch folder instead of `~/Library/LaunchAgents` (`--launch-agents-dir`).
     pub launch_agents_dir: Option<PathBuf>,
     pub server_name: Option<String>,
+    pub store_bridge: Option<bool>,
     pub extension_dir: Option<PathBuf>,
     pub add_profiles: Vec<String>,
     pub remove_profiles: Vec<String>,
@@ -140,6 +146,13 @@ pub(crate) fn parse(words: &[String]) -> Result<Args, String> {
             "shortcut-dir" => args.shortcut_dirs.get_or_insert_with(Vec::new).push(value(name)?.into()),
             "launch-agents-dir" => args.launch_agents_dir = Some(value(name)?.into()),
             "server-name" => args.server_name = Some(value(name)?),
+            "bridge-source" => {
+                args.store_bridge = Some(match value(name)?.as_str() {
+                    "store" => true,
+                    "unpacked" => false,
+                    _ => return Err("--bridge-source needs store or unpacked".to_owned()),
+                });
+            }
             "extension-dir" => args.extension_dir = Some(value(name)?.into()),
             "add-profile" => args.add_profiles.push(value(name)?),
             "remove-profile" => args.remove_profiles.push(value(name)?),
@@ -204,6 +217,9 @@ mod tests {
 
     #[test]
     fn refuses_unknown_missing_and_bad_values() {
+        assert_eq!(parse(&strings(&["--bridge-source", "store"])).unwrap().store_bridge, Some(true));
+        assert_eq!(parse(&strings(&["--bridge-source=unpacked"])).unwrap().store_bridge, Some(false));
+        assert!(parse(&strings(&["--bridge-source=both"])).is_err());
         assert!(parse(&strings(&["--bogus"])).is_err());
         assert!(parse(&strings(&["positional"])).is_err());
         assert!(parse(&strings(&["--profile"])).is_err());

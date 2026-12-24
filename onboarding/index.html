@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phantab · Your agent in Chrome</title>
+<link rel="icon" href="icons/icon-48.png">
+<link rel="stylesheet" href="guide.css">
+<style>
+header a,footer a{color:inherit;text-underline-offset:5px}
+header a{font-weight:500;font-size:16px}
+main{margin:48px auto}
+h1{max-width:800px;font-size:clamp(42px,6.2vw,74px)}
+.hero{display:block;width:100%;border-radius:22px;margin:38px 0}
+h2{letter-spacing:-.03em;font-size:32px;margin:0 0 16px;line-height:1.2}
+h3{margin:0 0 6px}
+p{max-width:740px}
+.buttons{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 16px}
+a.button.secondary{background:white;border:1px solid #abc2b9}
+small{display:block;margin:10px 0;color:#375b52}
+a{color:#005e51}
+ol{padding-left:25px}
+li{padding:6px 0}
+details{border-top:1px solid #ccd9d0;padding:16px 0}
+summary{font-weight:600;cursor:pointer}
+code{overflow-wrap:anywhere;font-size:14px;background:#eef4ed;padding:2px 4px}
+output{display:block;margin:8px 0;font-weight:600}
+footer{display:flex;flex-wrap:wrap;gap:24px;margin-top:36px}
+</style>
+<header><strong><img src="icons/icon-48.png" width="44" height="44" alt="">phantab</strong><a href="guide.html">Try a first task ↗</a></header>
+<main>
+<h1>Your agent works in Chrome.<br>You keep browsing.</h1>
+<p>Ask Claude Code or Codex to read an article, compare products or look up an order. Phantab opens separate windows in the Chrome profile you choose, so your agent can use sites where you’re already signed in.</p>
+<div class="buttons">{{links}}</div>
+<small>{{version}} · Free and open source · Chrome 125 or newer · Unsigned downloads</small>
+<a href="#install">Check your download and get connected ↓</a>
+<img class="hero" src="banner.png" alt="The Phantab ghost works through a checklist while you play a record in another Chrome window.">
+<article id="install">
+<h2>Connect your browser</h2>
+<p>Agents can read and act on pages in the profile you connect. Choose a separate Chrome profile if you want to keep personal browsing apart. Only connect agents you trust.</p>
+{{instructions}}
+<h3>Finish in Chrome</h3>
+<ol>
+<li>Open the Chrome Web Store page from the installer in the chosen profile. Click <b>Add to Chrome</b>, then <b>Add extension</b>.</li>
+<li>If you use several Chrome profiles, choose that in the installer and follow its steps to load the extension by hand.</li>
+<li>Restart your configured agent and <a href="guide.html">try the first task</a>. Look for a Phantab tool call and the title “Example Domain”.</li>
+</ol>
+</article>
+<h2>Before you get started</h2>
+<details><summary>How do I stop an agent?</summary><p>Pin the Phantab ghost in Chrome. Its PT badge means an agent is active. Click the ghost to stop agent control. To disconnect the profile, disable the extension.</p></details>
+<details><summary>Why doesn’t my agent see Phantab?</summary><p>The installer configures Claude Code and adds Codex when its config file exists. Restart your agent, check its MCP settings and make sure the extension is enabled in the profile you chose. In versions with Extension options, open them to check the local connection.</p></details>
+<details><summary>What if my computer blocks the installer?</summary><p>These builds are unsigned. If your computer requires signed software, ask your administrator. Do not disable device protections.</p></details>
+<footer><a href="privacy.html">Privacy</a><a href="guide.html">First tasks</a><a href="https://github.com/Mmore35/phantab">Source and support</a></footer>
+</main>
+<script src="verify.js" defer></script>
+</html>

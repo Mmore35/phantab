@@ -114,7 +114,7 @@ fn finish(w: &Armed, state: WakeState) {
 }
 
 /// A URL's origin (`https://shop.example`), only for an http(s) page.
-fn website_origin(url: &str) -> Option<String> {
+pub(super) fn website_origin(url: &str) -> Option<String> {
     let u = url::Url::parse(url).ok()?;
     matches!(u.scheme(), "http" | "https").then(|| u.origin().ascii_serialization())
 }

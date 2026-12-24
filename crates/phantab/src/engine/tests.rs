@@ -1150,7 +1150,7 @@ async fn a_held_page_refuses_a_picture_that_moves_its_view() {
         (json!({ "width": 390, "height": 844 }), "width and height"),
     ] {
         args["pageId"] = json!(r.id);
-        let refused = err(e.screenshot("a", &args).await);
+        let refused = err(e.screenshot("a", &args, false).await);
         assert_eq!(
             refused,
             format!(
@@ -1158,9 +1158,66 @@ async fn a_held_page_refuses_a_picture_that_moves_its_view() {
             )
         );
     }
+    // SR-95: a masked picture of a held page is refused too, even of the plain view, and saves nothing.
+    for args in [
+        json!({ "pageId": r.id, "mask": ["#a"] }),
+        json!({ "pageId": r.id, "mask": ["#a"], "path": dir.path().join("m.png") }),
+    ] {
+        let refused = err(e.screenshot("a", &args, true).await);
+        assert!(
+            refused.starts_with("mask: the owner holds this page")
+                && refused.ends_with("Nothing was captured or saved."),
+            "{refused}"
+        );
+    }
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "nothing was written");
-    let plain = e.screenshot("a", &json!({ "pageId": r.id })).await;
+    let plain = e.screenshot("a", &json!({ "pageId": r.id }), false).await;
     assert!(plain.as_ref().err().is_none_or(|m| !m.0.contains("owner holds")), "{plain:?}");
+}
+
+/// SR-95: the plain method refuses a `mask` and the masked one needs one, so a picture asked to be masked
+/// is never taken without it; neither names the selectors given; a masked picture is a PNG.
+#[tokio::test]
+async fn a_mask_goes_only_by_the_masked_method_and_is_refused_before_anything_is_taken() {
+    let f = fixture_with(Recording::new(), None, None);
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, Fields::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let kept = dir.path().join("kept.png");
+    std::fs::write(&kept, b"before").unwrap();
+    let canary = "[value='CANARY-4417']";
+    for (args, masked, told) in [
+        (
+            json!({ "mask": [canary] }),
+            false,
+            "mask: a masked picture is taken by the screenshot_masked method",
+        ),
+        (
+            json!({ "mask": null, "path": kept, "overwrite": true }),
+            false,
+            "mask: a masked picture is taken by the screenshot_masked method",
+        ),
+        (json!({ "path": kept, "overwrite": true }), true, "mask: give 1 to 20 CSS selectors"),
+        (
+            json!({ "mask": [canary, ""], "path": kept, "overwrite": true }),
+            true,
+            "mask[1]: give a CSS selector",
+        ),
+        (json!({ "mask": [canary], "format": "jpeg" }), true, "mask: a masked picture is a PNG"),
+        (
+            json!({ "mask": [canary], "path": dir.path().join("a.JPG") }),
+            true,
+            "mask: a masked picture is a PNG",
+        ),
+    ] {
+        let mut args = args;
+        args["pageId"] = json!(r.id);
+        let refused = err(e.screenshot("a", &args, masked).await);
+        assert!(refused.starts_with(told), "{refused}");
+        assert!(!refused.contains("CANARY"), "{refused}");
+    }
+    assert_eq!(std::fs::read(&kept).unwrap(), b"before", "the file was left as it was");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nothing else was written");
 }
 
 /// Below `guardrails: full` the agent's own word is enough to take a page back from the owner or to
@@ -1804,13 +1861,46 @@ async fn a_failure_acts_on_a_reported_detach_and_wakes_on_one_that_comes_later()
 }
 
 #[tokio::test]
+async fn handoff_note_is_one_plain_line_bound_to_one_web_origin_and_one_viewer() {
+    use super::ops::HandoffNote;
+    let page = fake_page(FIXTURE).await;
+    let parse = |value: Value| HandoffNote::from_args(&json!({"handoffNote": value}), &page);
+    assert!(parse(Value::Null).unwrap().is_none());
+    for invalid in
+        [json!(false), json!("   "), json!("private\nline"), json!("private\u{202e}"), json!("x".repeat(161))]
+    {
+        let error = parse(invalid).err().unwrap();
+        assert!(error.0.starts_with("handoffNote:"));
+        assert!(!error.0.contains("private"));
+    }
+    assert!(parse(json!("é".repeat(160))).unwrap().is_some());
+    let mut viewer = super::Viewer {
+        token: "private-token".into(),
+        page: "page".into(),
+        remote: false,
+        note: parse(json!("  private-note  ")).unwrap(),
+    };
+    assert!(!format!("{viewer:?}").contains("private"));
+    assert_eq!(viewer.note_for("https://fixture.invalid:443/account"), Some("private-note"));
+    assert_eq!(viewer.note_for("https://fixture.invalid:8443/account"), None);
+    assert_eq!(viewer.note_for(FIXTURE), None);
+    let blank = fake_page("about:blank").await;
+    assert!(HandoffNote::from_args(&json!({"handoffNote": "test"}), &blank).unwrap().is_none());
+}
+
+#[tokio::test]
 async fn the_viewer_takes_at_most_twenty_actions_a_second_and_ends_with_the_handoff() {
     let f = fixture(Recording::new());
     let e = &f.engine;
     let r = rec(e, "a", FIXTURE, Fields::default()).await;
     r.lock().paused = true;
     r.lock().viewer_token = Some("t0k3n".into());
-    e.st().viewers.push(super::Viewer { token: "t0k3n".into(), page: r.id.clone(), remote: false });
+    e.st().viewers.push(super::Viewer {
+        token: "t0k3n".into(),
+        page: r.id.clone(),
+        remote: false,
+        note: None,
+    });
     let click = json!({ "x": 10, "y": 20 });
     // What the service asks before it reads a /viewer body (SR-8), per listener.
     assert!(PageService::viewer_known(&**e, "t0k3n", false));
@@ -1822,7 +1912,7 @@ async fn the_viewer_takes_at_most_twenty_actions_a_second_and_ends_with_the_hand
         !PageService::viewer_known(&**e, "wrong", false) && !PageService::viewer_known(&**e, "t0k3", false)
     );
     // A verification link's token is known only on the remote listener.
-    e.st().viewers.push(super::Viewer { token: "l1nk".into(), page: r.id.clone(), remote: true });
+    e.st().viewers.push(super::Viewer { token: "l1nk".into(), page: r.id.clone(), remote: true, note: None });
     assert!(PageService::viewer_known(&**e, "l1nk", true));
     assert!(
         !PageService::viewer_known(&**e, "l1nk", false),
@@ -1831,6 +1921,10 @@ async fn the_viewer_takes_at_most_twenty_actions_a_second_and_ends_with_the_hand
     assert_eq!(err(e.viewer_call("wrong", Some("click"), &click, false).await), "This handoff has ended.");
     // A local token is no use on the remote listener.
     assert_eq!(err(e.viewer_call("t0k3n", Some("click"), &click, true).await), "This handoff has ended.");
+    e.viewer_call("t0k3n", Some("click"), &click, false).await.unwrap();
+    assert!(e.viewer_call("l1nk", Some("click"), &click, true).await.is_err());
+    assert!(e.viewer_call("t0k3n", Some("click"), &json!({"controller":"second"}), false).await.is_err());
+    r.lock().viewer_actions.clear();
     // Pointer moves have their own, larger allowance, so a drag does not starve the clicks.
     let mv = json!({ "type": "move", "x": 10, "y": 20 });
     for _ in 0..super::ops::VIEWER_MOVES_PER_SECOND {
@@ -2490,6 +2584,7 @@ fn check_on(r: &Rec, origin: &str) {
         state: tokio::sync::watch::channel(super::record::CheckState::Checking).0,
         prior_paused: false,
         shown: false,
+        queued: false,
         on_screen: None,
         origin: origin.into(),
         link_token: None,
@@ -2497,7 +2592,480 @@ fn check_on(r: &Rec, origin: &str) {
         owner_done: false,
         declined: false,
         passkey: None,
+        resets: 0,
+        rejected: false,
+        still_rejected: false,
+        replacing: None,
+        reset_to: None,
     });
+}
+
+/// A reset keeps the hand-off live, with its link, and the owner's (SR-102): the view is told, the report
+/// counts it, and a widget that passes after one tells the agent the form is empty again.
+#[tokio::test]
+async fn a_reset_keeps_the_check_live_and_its_report_counts_it() {
+    use super::record::{CheckKind, CheckState};
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, Fields::default()).await;
+    check_on(&r, "https://fixture.invalid");
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.kind = CheckKind::Widget;
+        v.link_token = Some("link".into());
+        v.state.send_replace(CheckState::WithOwner);
+    }
+    assert!(!Engine::set_resetting(&r, 2, true), "another hand-off's reset");
+    assert!(Engine::set_resetting(&r, 1, true));
+    let view = super::cast::check_state(&r);
+    assert!(view.checking && view.resetting && !view.rejected, "{view:?}");
+    let report = e.verification_field(&r).unwrap();
+    assert_eq!(report["state"], "resetting");
+    assert!(report.get("resets").is_none(), "counted at the reload, not before: {report}");
+    assert!(r.lock().verification.as_ref().is_some_and(|v| v.link_token.as_deref() == Some("link")));
+    assert!(Engine::set_resetting(&r, 1, false));
+    assert_eq!(r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+    assert!(!super::cast::check_state(&r).resetting);
+    // Out of a reset only from one: a second call changes nothing.
+    assert!(Engine::set_resetting(&r, 1, false));
+    assert_eq!(r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.resets = 1;
+        v.state.send_replace(CheckState::Cleared);
+    }
+    let report = e.verification_field(&r).unwrap();
+    assert_eq!(report["state"], "cleared");
+    assert_eq!(report["resets"], 1);
+    assert_eq!(
+        report["next"],
+        "The check is gone since Phantab reloaded the page, and so is anything typed on it. Take a fresh snapshot and fill the form again before continuing."
+    );
+    assert!(!Engine::set_resetting(&r, 1, true), "an ended check is not reset");
+
+    // A page that still reads as a rejection after the reload is not called passed.
+    check_on(&r, "https://fixture.invalid");
+    {
+        let mut s = r.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.kind = CheckKind::Widget;
+        (v.resets, v.still_rejected) = (1, true);
+        v.state.send_replace(CheckState::Cleared);
+    }
+    let report = e.verification_field(&r).unwrap();
+    assert!(
+        report["next"].as_str().unwrap().starts_with("The check ended. The site may still have"),
+        "{report}"
+    );
+}
+
+/// What a reload of the fake page does.
+#[derive(Clone, Copy, PartialEq)]
+enum Reload {
+    /// It ends at once.
+    Loads,
+    /// It never ends.
+    Hangs,
+    /// It never ends: the page asks "Leave site?" first.
+    Asks,
+    /// Chrome refuses it: the page has just moved on to another, which is no rejection.
+    Refused,
+    /// It is never sent: the page moves on while it is looked at for the last time.
+    Leaves,
+    /// It is not sent yet: the page sets off elsewhere while it is looked at for the last time.
+    SetsOff,
+}
+
+/// What the fake page of a check shows, and how it takes a reload.
+struct CheckPage {
+    check: bool,
+    rejected: bool,
+    /// How Chrome says the page was reached: `form_submit` for a form's answer, `reload` for any page once
+    /// it was reloaded; empty, it does not say.
+    reached: &'static str,
+    /// The addresses, after the page's own, of the entries its `link`s added since.
+    pressed: Vec<&'static str>,
+    reload: Reload,
+    /// Its document is `L<n>`.
+    document: usize,
+    /// Phantab emptied the document, which then shows nothing.
+    emptied: bool,
+}
+
+impl CheckPage {
+    /// Its history, as Chrome answers it: the page, then what its links added.
+    fn history(&self) -> Value {
+        let mut entries = vec![json!({ "id": 1, "url": FIXTURE, "transitionType": self.reached })];
+        for (n, at) in self.pressed.iter().enumerate() {
+            let url = format!("{FIXTURE}{at}");
+            entries.push(json!({ "id": n + 2, "url": url, "transitionType": "link" }));
+        }
+        json!({ "currentIndex": self.pressed.len(), "entries": entries })
+    }
+
+    /// The next document commits.
+    fn commits(&mut self) -> (&'static str, Value) {
+        self.document += 1;
+        self.emptied = false;
+        (
+            "Page.lifecycleEvent",
+            json!({ "frameId": "F", "loaderId": format!("L{}", self.document), "name": "init" }),
+        )
+    }
+}
+
+/// A page whose widget check is with the owner on an open link, then rejected: the site's words, no check.
+struct RejectedCheck {
+    f: Fixture,
+    ext: Ext,
+    r: Arc<Rec>,
+    page: Arc<Mutex<CheckPage>>,
+}
+
+impl RejectedCheck {
+    async fn new(reached: &'static str, reload: Reload) -> Self {
+        let f = fixture_at(
+            Recording::new().with_arm_answer(Some(NativeHandle(7))),
+            Some("https://viewer.invalid".into()),
+        );
+        let ext = Ext::connect(f.engine.bridge()).await;
+        f.engine.require_browser(&usual()).await.unwrap();
+        let opened = f.engine.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+        let r = f.engine.find(opened["pageId"].as_str().unwrap()).unwrap();
+        let page = Arc::new(Mutex::new(CheckPage {
+            check: true,
+            rejected: false,
+            reached,
+            pressed: Vec::new(),
+            reload,
+            document: 1,
+            emptied: false,
+        }));
+        let (fake, out) = (Arc::clone(&page), ext.out.clone());
+        ext.set_handler(move |op, args| {
+            if op != "send" {
+                return None;
+            }
+            let mut p = fake.lock().unwrap();
+            let script = &args["params"]["functionDeclaration"];
+            let send = |(method, params): (&str, Value)| {
+                let _ = out.send(
+                    json!({ "event": "cdp", "tabId": args["tabId"], "method": method, "params": params }),
+                );
+            };
+            match args["method"].as_str()? {
+                "Page.getNavigationHistory" if p.reached.is_empty() => Some(Err("No history.".into())),
+                "Page.getNavigationHistory" => {
+                    // The look before this one's still read the page it left.
+                    p.rejected &= p.document == 1 || p.reload != Reload::Leaves;
+                    Some(Ok(p.history()))
+                }
+                "Page.reload" => {
+                    match p.reload {
+                        Reload::Loads | Reload::SetsOff => {
+                            p.reached = "reload";
+                            send(p.commits());
+                            let loader = format!("L{}", p.document);
+                            send((
+                                "Page.lifecycleEvent",
+                                json!({ "frameId": "F", "loaderId": loader, "name": "DOMContentLoaded" }),
+                            ));
+                        }
+                        Reload::Hangs | Reload::Leaves => {}
+                        Reload::Asks => {
+                            send((
+                                "Page.javascriptDialogOpening",
+                                json!({ "type": "beforeunload", "message": "" }),
+                            ));
+                        }
+                        Reload::Refused => {
+                            p.rejected = false;
+                            send(p.commits());
+                            return Some(Err(
+                                "Reload was discarded because the page already navigated".into()
+                            ));
+                        }
+                    }
+                    Some(Ok(json!({})))
+                }
+                _ if *script == "() => document" => {
+                    if p.reload == Reload::Leaves {
+                        send(p.commits());
+                    } else if p.reload == Reload::SetsOff {
+                        send(("Page.frameStartedLoading", json!({ "frameId": "F" })));
+                    }
+                    Some(Ok(json!({ "result": { "type": "object", "objectId": "judged" } })))
+                }
+                _ if *script == crate::page_js::QUIET_UNLOAD => {
+                    assert_eq!(args["params"]["arguments"][0]["objectId"], "judged");
+                    p.emptied = true;
+                    Some(Ok(json!({ "result": { "type": "boolean", "value": true } })))
+                }
+                _ if *script == crate::page_js::REJECTED => {
+                    let rejected = p.rejected && !p.emptied;
+                    Some(Ok(json!({ "result": { "type": "boolean", "value": rejected } })))
+                }
+                _ if *script == crate::page_js::VERIFY_STATE => {
+                    let human = if p.check && !p.emptied { json!("widget") } else { Value::Null };
+                    let state =
+                        json!({ "humanCheck": human, "usable": 2, "fields": { "total": 0, "empty": 0 } });
+                    Some(Ok(json!({ "result": { "type": "object", "value": state } })))
+                }
+                _ => None,
+            }
+        });
+        let shown = f.engine.show_check(&r).await.unwrap();
+        assert!(shown["verification"]["link"].is_string(), "{shown}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let this = Self { f, ext, r, page };
+        this.event("Page.lifecycleEvent", &json!({ "frameId": "F", "loaderId": "L1", "name": "init" }));
+        this.shows(false, true);
+        this
+    }
+
+    fn shows(&self, check: bool, rejected: bool) {
+        let mut p = self.page.lock().unwrap();
+        (p.check, p.rejected) = (check, rejected);
+    }
+
+    /// How often it was reloaded. Every reload names the document the page then shows.
+    fn reloads(&self) -> usize {
+        let calls = self.ext.calls();
+        let reloads = calls.iter().filter(|(op, a)| op == "send" && a["method"] == "Page.reload");
+        let named = |(n, (_, a)): (usize, &(String, Value))| {
+            assert_eq!(a["params"], json!({ "loaderId": format!("L{}", n + 1) }));
+        };
+        reloads.enumerate().map(named).count()
+    }
+
+    /// How often Phantab emptied its document.
+    fn emptied(&self) -> usize {
+        let script = |a: &Value| a["params"]["functionDeclaration"] == crate::page_js::QUIET_UNLOAD;
+        self.ext.calls().iter().filter(|(op, a)| op == "send" && script(a)).count()
+    }
+
+    fn event(&self, method: &str, params: &Value) {
+        let tab = self.r.lock().tab_id;
+        self.ext.send(json!({ "event": "cdp", "tabId": tab, "method": method, "params": params }));
+    }
+
+    /// Chrome says the main frame started or stopped loading.
+    fn loading(&self, on: bool) {
+        let method = if on { "Page.frameStartedLoading" } else { "Page.frameStoppedLoading" };
+        self.event(method, &json!({ "frameId": "F" }));
+    }
+
+    async fn reaches(&self, state: super::record::CheckState) {
+        let mut rx = self.r.lock().verification.as_ref().unwrap().state.subscribe();
+        tokio::time::timeout(Duration::from_secs(5), rx.wait_for(|s| *s == state)).await.unwrap().unwrap();
+    }
+
+    async fn ends(&self) -> Value {
+        self.f.engine.wait_check(&self.r, Duration::from_secs(30)).await["verification"].clone()
+    }
+}
+
+/// What the report says of a check that is gone with no sign the site took it.
+const MAY_BE_REJECTED: &str = "The check ended. The site may still have rejected it.";
+
+/// A page that reads as a rejection and shows no check after its reload is reloaded once and no more, and
+/// is not called passed (SR-102, T109).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_only_reads_as_rejected_is_reloaded_once() {
+    let c = RejectedCheck::new("link", Reload::Loads).await;
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"], &end["resets"]), (1, &json!("cleared"), &json!(1)), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+}
+
+/// A page that comes back within the 2 seconds, with a check or past it, is not reloaded, and no reset is
+/// counted (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejected_page_that_comes_back_is_not_reloaded() {
+    use super::record::CheckState;
+    let c = RejectedCheck::new("link", Reload::Loads).await;
+    c.reaches(CheckState::Resetting).await;
+    c.shows(true, true);
+    c.reaches(CheckState::WithOwner).await;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(c.r.lock().verification.as_ref().unwrap().current(), CheckState::WithOwner);
+    c.shows(false, false);
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+
+    let c = RejectedCheck::new("link", Reload::Loads).await;
+    c.reaches(CheckState::Resetting).await;
+    c.shows(false, false);
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// Done and Not now hold during a reset: before the reload there is none, a reload that hangs is not waited
+/// for, and Done on a page that still reads as a rejection is not called passed (SR-102).
+#[tokio::test(start_paused = true)]
+async fn the_owners_answer_during_a_reset_ends_it() {
+    use super::record::CheckState;
+    let c = RejectedCheck::new("link", Reload::Loads).await;
+    c.reaches(CheckState::Resetting).await;
+    c.f.engine.owner_done(&c.r).await.unwrap();
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+
+    for done in [true, false] {
+        let c = RejectedCheck::new("link", Reload::Hangs).await;
+        assert!(until_true(Duration::from_secs(5), || c.reloads() == 1).await);
+        let answered = tokio::time::Instant::now();
+        if done {
+            c.f.engine.owner_done(&c.r).await.unwrap();
+        } else {
+            super::Engine::owner_declined(&c.r);
+        }
+        let end = c.ends().await;
+        assert!(answered.elapsed() < Duration::from_secs(3), "{:?}", answered.elapsed());
+        assert_eq!(end["state"], if done { "cleared" } else { "declined" }, "{end}");
+        assert_eq!((c.reloads(), &end["resets"]), (1, &json!(1)), "{end}");
+        if done {
+            assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+        }
+    }
+}
+
+/// The answer to a form is never loaded again, which would send the form again. A page whose history cannot
+/// be read is taken for one, and so is one somebody reloaded: Chrome no longer says what brought it
+/// (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejection_a_form_brought_is_not_reloaded() {
+    for reached in ["form_submit", "reload", ""] {
+        let c = RejectedCheck::new(reached, Reload::Loads).await;
+        let end = c.ends().await;
+        assert_eq!((c.reloads(), &end["state"]), (0, &json!("cleared")), "{reached:?}: {end}");
+        assert!(end.get("resets").is_none(), "{end}");
+        assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+    }
+}
+
+/// A `#` link pressed on a form's answer adds a `link` entry for the same document, and a reload still sends
+/// the form. One pressed on a page a link brought changes nothing, and neither does a form's answer the
+/// owner has left for another address (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_fragment_does_not_hide_the_form_that_brought_the_page() {
+    for (reached, pressed, reloads) in [
+        ("form_submit", vec!["#"], 0),
+        ("form_submit", vec!["#a", "#b"], 0),
+        ("reload", vec!["#"], 0),
+        ("link", vec!["#"], 1),
+        ("form_submit", vec!["next"], 1),
+    ] {
+        let c = RejectedCheck::new(reached, Reload::Loads).await;
+        c.page.lock().unwrap().pressed.clone_from(&pressed);
+        let end = c.ends().await;
+        let got = (c.reloads(), &end["state"]);
+        assert_eq!(got, (reloads, &json!("cleared")), "{reached} {pressed:?}: {end}");
+    }
+}
+
+/// A page Phantab itself reloaded is reset again, 3 times in all, though Chrome calls it reloaded. One the
+/// owner reloaded after a reset is not: it may be a form's answer by then (SR-102).
+#[tokio::test(start_paused = true)]
+async fn only_phantabs_own_reload_is_reset_again() {
+    use super::record::CheckState;
+    for owners in [false, true] {
+        let c = RejectedCheck::new("link", Reload::Loads).await;
+        let resets = if owners { 1 } else { 3 };
+        for n in 1..=resets {
+            assert!(until_true(Duration::from_secs(5), || c.reloads() == n).await, "reset {n}");
+            c.shows(true, false);
+            c.reaches(CheckState::WithOwner).await;
+            if owners {
+                let (method, params) = c.page.lock().unwrap().commits();
+                c.event(method, &params);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            c.shows(false, true);
+        }
+        let end = c.ends().await;
+        let state = if owners { "cleared" } else { "rejected" };
+        assert_eq!((c.reloads(), &end["state"], &end["resets"]), (resets, &json!(state), &json!(resets)));
+        if owners {
+            assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+        }
+    }
+}
+
+/// A page on its way elsewhere, as after the owner's press on it, is not reloaded, which would cancel
+/// that. One that went nowhere after all is, and so is one that never stops loading, 15 seconds on (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_rejected_page_on_its_way_elsewhere_is_not_reloaded() {
+    use super::record::CheckState;
+    for (stops, arrives) in [(true, true), (true, false), (false, false)] {
+        let c = RejectedCheck::new("link", Reload::Loads).await;
+        c.reaches(CheckState::Resetting).await;
+        c.loading(true);
+        tokio::time::sleep(Duration::from_secs(if stops { 6 } else { 16 })).await;
+        assert_eq!(c.reloads(), 0);
+        assert_eq!(c.r.lock().verification.as_ref().unwrap().current(), CheckState::Resetting);
+        c.shows(false, !arrives);
+        if stops {
+            c.loading(false);
+        }
+        let end = c.ends().await;
+        assert_eq!((c.reloads(), &end["state"]), (usize::from(!arrives), &json!("cleared")), "{end}");
+    }
+}
+
+/// A page that moves on in the moment before its reload keeps its new document: Chrome refuses the reload,
+/// which is not counted (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_reload_chrome_refused_is_not_counted() {
+    let c = RejectedCheck::new("link", Reload::Refused).await;
+    let end = c.ends().await;
+    assert_eq!((c.reloads(), &end["state"]), (1, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// A page that moves on while it is looked at for the last time is neither emptied nor reloaded, though the
+/// look still read the rejection (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_moved_on_is_neither_emptied_nor_reloaded() {
+    let c = RejectedCheck::new("link", Reload::Leaves).await;
+    let end = c.ends().await;
+    assert_eq!((c.emptied(), c.reloads(), &end["state"]), (0, 0, &json!("cleared")), "{end}");
+    assert_eq!(c.page.lock().unwrap().document, 2);
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// A page that sets off elsewhere while it is looked at for the last time is given the time to arrive, as
+/// one that set off before (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_page_that_sets_off_at_the_last_look_is_left_to_arrive() {
+    let c = RejectedCheck::new("link", Reload::SetsOff).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!((c.emptied(), c.reloads()), (0, 0));
+    c.shows(false, false);
+    c.loading(false);
+    let end = c.ends().await;
+    assert_eq!((c.emptied(), c.reloads(), &end["state"]), (0, 0, &json!("cleared")), "{end}");
+    assert!(end.get("resets").is_none(), "{end}");
+}
+
+/// A "Leave site?" the reload raised all the same holds the page, and only someone at the computer can
+/// answer it (SR-60): the hand-off ends at once, not reported as passed, and its window stays up (SR-102).
+#[tokio::test(start_paused = true)]
+async fn a_reset_held_by_a_dialog_ends_the_hand_off() {
+    let c = RejectedCheck::new("link", Reload::Asks).await;
+    let began = tokio::time::Instant::now();
+    let end = c.ends().await;
+    assert!(began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
+    assert_eq!((c.reloads(), &end["state"]), (1, &json!("cleared")), "{end}");
+    assert!(end["next"].as_str().unwrap().starts_with(MAY_BE_REJECTED), "{end}");
+    let hidden = |(op, a): &(String, Value)| op == "markShown" && a["shown"] == false;
+    assert!(!c.ext.calls().iter().any(hidden), "{:?}", c.ext.calls());
 }
 
 /// A hostile page faking checks cannot keep popping the owner's window up: one pop-up per page in ten
@@ -2577,6 +3145,45 @@ async fn a_check_ends_by_expiry_or_not_now_and_leaves_an_owners_page_with_him() 
     super::Engine::owner_declined(&r);
     assert_eq!(ended(&r).await, CheckState::Declined);
     assert!(r.lock().paused, "the owner's page stays his");
+}
+
+/// A rejection page with just a Try again button and a successful page can look identical to
+/// `VERIFY_STATE`. The watcher can end the remote view but cannot confirm the site accepted the check.
+#[tokio::test]
+async fn a_disappearing_remote_widget_does_not_confirm_site_acceptance() {
+    let f = fixture_at(
+        Recording::new().with_arm_answer(Some(NativeHandle(7))),
+        Some("https://viewer.invalid".into()),
+    );
+    let e = &f.engine;
+    let ext = Ext::connect(e.bridge()).await;
+    e.require_browser(&usual()).await.unwrap();
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    let report = |state: Value| {
+        ext.set_handler(move |op, args| {
+            let script = (op == "send").then(|| &args["params"]["functionDeclaration"])?;
+            // No words of a rejection on the page: those would set the check up again (SR-102).
+            if *script == crate::page_js::REJECTED {
+                return Some(Ok(json!({ "result": { "type": "boolean", "value": false } })));
+            }
+            (*script == crate::page_js::VERIFY_STATE)
+                .then(|| Ok(json!({ "result": { "type": "object", "value": state } })))
+        });
+    };
+    report(json!({ "humanCheck": "widget", "usable": 2 }));
+    let shown = e.show_check(&r).await.unwrap();
+    let link = shown["verification"]["link"].as_str().unwrap().split_once('#').unwrap().1;
+    assert!(e.viewer_page(link, true).is_some());
+
+    report(json!({ "humanCheck": null, "usable": 1, "fields": { "total": 0, "empty": 0 } }));
+    let waited = e.wait_check(&r, Duration::from_secs(10)).await;
+    assert_eq!(waited["verification"]["state"], "cleared");
+    assert!(e.viewer_page(link, true).is_none());
+    assert_eq!(
+        waited["verification"]["next"],
+        "The check ended. The site may still have rejected it. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
+    );
 }
 
 /// A remote hand-off gives the agent a wake command. Its token answers the check's end as soon as it
@@ -3086,6 +3693,31 @@ async fn a_profile_the_service_does_not_allow_says_why() {
     assert_eq!(f.engine.target(&json!({ "profile": "Work" })).unwrap().profile.as_ref(), "Profile 2");
 }
 
+#[tokio::test]
+async fn store_bridge_explains_why_a_second_profile_needs_the_unpacked_bridge() {
+    let f = fixture_profiles_with(Recording::new(), None, None, &["Profile 2"], None, |_, config| {
+        config.other.insert("storeBridge".to_owned(), json!(true));
+    });
+    let e = &f.engine;
+    let args = json!({ "url": "https://fixture.invalid/x", "profile": "Profile 2" });
+    assert_eq!(
+        err(e.open("a", &args).await),
+        "The Chrome Web Store bridge works in one profile only: Person 1 (P). To use Work (Profile 2), the owner must switch to the unpacked bridge with phantab install --bridge-source unpacked, then restart only the phantab service once its pages are drained; never close Chrome."
+    );
+    assert_eq!(e.target(&json!({ "profile": "P" })).unwrap().profile, usual());
+    assert!(err(e.target(&json!({ "profile": "Nobody" }))).starts_with("Unknown Chrome profile Nobody."));
+
+    let excluded = fixture_profiles_with(Recording::new(), None, None, &["Profile 2"], None, |_, config| {
+        config.other_profiles = None;
+        config.other.insert("storeBridge".to_owned(), json!(true));
+        config.other.insert("excludeProfiles".to_owned(), json!(["Profile 2"]));
+    });
+    assert_eq!(
+        err(excluded.engine.target(&json!({ "profile": "Work" }))),
+        "The Chrome Web Store bridge works in one profile only: Person 1 (P). Work (Profile 2) is also left out of the profiles agents may use. The owner can switch to the unpacked bridge and allow it with phantab install --bridge-source unpacked --add-profile \"Profile 2\", then restart only the phantab service once its pages are drained; never close Chrome."
+    );
+}
+
 /// SR-76, guardrails `full`: phantab never starts a profile; it waits for the owner to open one, then
 /// says how.
 #[tokio::test(start_paused = true)]
@@ -3150,6 +3782,10 @@ async fn after_an_echo_every_answer_is_redacted_and_the_tab_refuses_screenshots_
             let shot = PageService::call(e.as_ref(), EngineMethod::Screenshot, form.clone(), "a").await;
             assert_eq!(err(shot), echo::SCREENSHOT_REFUSED, "{mode}: {form}");
         }
+        // A masked picture as well (SR-95): a mask does not make an echoed page safe to picture.
+        let masked = json!({ "pageId": r.id, "mask": ["#name"], "path": dir.path().join("masked.png") });
+        let shot = PageService::call(e.as_ref(), EngineMethod::ScreenshotMasked, masked, "a").await;
+        assert_eq!(err(shot), echo::SCREENSHOT_REFUSED, "{mode}: masked");
         assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "{mode}: nothing was written");
         // A snapshot saved to a file is redacted as its answer is.
         let saved = dir.path().join("snapshot.json");
@@ -3217,6 +3853,16 @@ async fn a_script_marks_its_tab_until_it_closes_and_a_fill_marks_its_document() 
         err(crate::signin::sign_up(e.as_ref(), "a", &sign_up).await),
         marks::scripted_refused("sign-up")
     );
+    // A key a script may have drawn is not the site's, so it is not saved.
+    assert_eq!(
+        err(crate::signin::save_authenticator(e.as_ref(), "a", &sign_in).await),
+        marks::scripted_refused("authenticator setup")
+    );
+    let elsewhere = json!({ "pageId": other.id });
+    assert_eq!(
+        crate::signin::save_authenticator(e.as_ref(), "a", &elsewhere).await.unwrap()["status"],
+        json!("no-provider")
+    );
     // Even with arguments sign-up would refuse: the page is the first thing it looks at.
     let bad = json!({ "pageId": r.id });
     assert_eq!(err(crate::signin::sign_up(e.as_ref(), "a", &bad).await), marks::scripted_refused("sign-up"));
@@ -3248,14 +3894,23 @@ async fn a_handover_is_refused_while_a_page_holds_what_the_next_service_cannot_c
     let (f, ext) = connected(Recording::new()).await;
     let e = &f.engine;
     let r = rec(e, "a", FIXTURE, hidden(11)).await;
+    // Paused with the debugger still attached (a passkey hand-off, a remote viewer): its session ends
+    // with this service.
     r.lock().paused = true;
     let refused = err(e.handover_out(vec![]).await);
     assert!(refused.contains("the owner holds a page"), "{refused}");
     r.lock().paused = false;
-    // A page handed to its owner with the debugger detached (SR-69) has its hand-back still to come.
+    // Handed but no longer paused: a hand-back part done.
     r.lock().handed = true;
     let refused = err(e.handover_out(vec![]).await);
     assert!(refused.contains("the owner holds a page"), "{refused}");
+    // Handed and paused, but a remote viewer streams it.
+    r.lock().paused = true;
+    r.lock().viewer_token = Some("v".into());
+    let refused = err(e.handover_out(vec![]).await);
+    assert!(refused.contains("the owner holds a page"), "{refused}");
+    r.lock().viewer_token = None;
+    r.lock().paused = false;
     r.lock().handed = false;
     r.lock().sign_in_blanking = true;
     let refused = err(e.handover_out(vec![]).await);
@@ -3284,6 +3939,7 @@ async fn a_handed_over_page_keeps_its_id_in_the_next_service() {
     let file = f.dir.path().join(handover::FILE);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains(&r.id) && !text.contains("token"), "{text}");
+    assert!(text.contains(r#""format":1"#) && !text.contains("held"), "nothing held reads as before: {text}");
     let late = PageService::call(f.engine.as_ref(), EngineMethod::Pages, json!({}), "a").await;
     assert_eq!(err(late), crate::engine_api::HANDING_OVER);
 
@@ -3313,6 +3969,147 @@ async fn a_handed_over_page_keeps_its_id_in_the_next_service() {
 fn the_extension_ships_the_crate_s_version() {
     let manifest: Value = serde_json::from_str(include_str!("../../../../extension/manifest.json")).unwrap();
     assert_eq!(manifest["version"], json!(env!("CARGO_PKG_VERSION")));
+}
+
+/// A page handed to its owner with no debugger (SR-69) crosses a handover as they have it: the next
+/// service checks its tab is there and holds it paused and handed, attaching nothing, until the hand-back
+/// attaches it again. The file says so in a layout a service from before does not read.
+#[tokio::test]
+async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
+    use phantab_window::WindowControl as _;
+    // Where the owner went since the hand-off: theirs, never the agent's to read.
+    const OWNERS: &str = "https://bank.example/callback?code=zq-owner-zq";
+    let (f, _ext) = connected(Recording::new().with_window("held", NativeHandle(7))).await;
+    let agent = rec(&f.engine, "a", FIXTURE, hidden(11)).await;
+    let held =
+        rec(&f.engine, "b", FIXTURE, Fields { tab_id: Some(5), native: Some(NativeHandle(7)), ..hidden(5) })
+            .await;
+    {
+        let mut s = held.lock();
+        s.paused = true;
+        s.handed = true;
+        s.handback = true;
+        s.shown_once = true;
+    }
+    // Its window reads hidden: the extension would close it with the agent windows.
+    let refused = err(f.engine.handover_out(vec![]).await);
+    assert!(refused.contains("hidden window"), "{refused}");
+    f.windows.show(NativeHandle(7), false).await.unwrap();
+    let out = f.engine.handover_out(vec![]).await.unwrap();
+    assert_eq!(out, json!({ "handedOver": 2 }));
+    let file = f.dir.path().join(handover::FILE);
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved["format"], json!(2));
+    let held_flags: Vec<Value> =
+        saved["records"].as_array().unwrap().iter().map(|r| r["held"].clone()).collect();
+    assert!(held_flags.contains(&json!({ "handback": true, "url": "https://fixture.invalid/" })), "{saved}");
+    assert!(held_flags.contains(&Value::Null), "{saved}");
+
+    // One writer per site here, so the held page's lease shows.
+    let next = fixture_exclusive(Recording::new().with_window("held", NativeHandle(7)));
+    std::fs::copy(&file, next.dir.path().join(handover::FILE)).unwrap();
+    next.engine.take_handover();
+    let ext2 = Ext::connect_handled(
+        next.engine.bridge(),
+        None,
+        "1.0.0",
+        Some(env!("CARGO_PKG_VERSION")),
+        "test",
+        Some(Box::new(|op, args| {
+            (op == "tab" && args["tabId"] == json!(5))
+                .then(|| Ok(json!({ "tabId": 5, "windowId": 3, "title": "Admin", "url": OWNERS })))
+        })),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), next.engine.restored()).await.expect("restored in time");
+    let back = next.engine.find(&held.id).expect("the same page ID");
+    {
+        let s = back.lock();
+        assert!(s.paused && s.handed && s.handback && s.shown_once, "still the owner's");
+        assert!(s.link.is_none() && s.detached.is_some(), "no debugger");
+        assert_eq!(
+            s.page.url(),
+            "https://fixture.invalid/",
+            "the address at the hand-off, not the tab's now"
+        );
+    }
+    let leased = next
+        .engine
+        .st()
+        .origins
+        .iter()
+        .any(|((_, site), ids)| site.contains("fixture.invalid") && ids.contains(&held.id));
+    assert!(leased, "it holds its site");
+    let attached = |tab: i64| ext2.calls().iter().any(|(op, a)| op == "attach" && a["tabId"] == json!(tab));
+    assert!(attached(11), "the agent's page is attached");
+    assert!(!attached(5), "the owner's page is not");
+    assert!(next.engine.find(&agent.id).is_some());
+    let pages = next.engine.pages("b");
+    assert_eq!(pages[0]["paused"], json!(true), "{pages:?}");
+    assert!(!format!("{pages:?}").contains("zq-owner"), "{pages:?}");
+    // Every read is refused, and none reaches the tab.
+    let before = ext2.calls().len();
+    let snap =
+        PageService::call(next.engine.as_ref(), EngineMethod::Snapshot, json!({ "pageId": held.id }), "b")
+            .await;
+    assert!(err(snap).contains("with the owner"));
+    assert!(ext2.calls()[before..].iter().all(|(_, a)| a["tabId"] != json!(5)), "{:?}", ext2.calls());
+
+    // The hand-back attaches it again, as the going service would have.
+    next.engine.hand_back(&back, false).await.unwrap();
+    assert!(attached(5), "re-attached at the hand-back");
+    let s = back.lock();
+    assert!(!s.paused && !s.handed && s.link.is_some() && s.detached.is_none(), "the agent's again");
+}
+
+/// A tab its owner closed while no service was linked is not taken back; the rest of the handover goes on,
+/// and a tab closed afterwards ends its carried record.
+#[tokio::test]
+async fn a_held_page_whose_tab_closed_in_the_gap_is_not_taken_back() {
+    let (f, _ext) = connected(Recording::new().with_strategy(HideStrategy::None)).await;
+    let shared = |tab| Fields { mode: "shared".into(), tab_id: Some(tab), ..Fields::default() };
+    let held = rec(&f.engine, "b", FIXTURE, shared(5)).await;
+    let kept = rec(&f.engine, "b", FIXTURE, shared(6)).await;
+    for r in [&held, &kept] {
+        let mut s = r.lock();
+        s.paused = true;
+        s.handed = true;
+    }
+    f.engine.handover_out(vec![]).await.unwrap();
+    let next = fixture(Recording::new());
+    std::fs::copy(f.dir.path().join(handover::FILE), next.dir.path().join(handover::FILE)).unwrap();
+    next.engine.take_handover();
+    let ext2 = Ext::connect_handled(
+        next.engine.bridge(),
+        None,
+        "1.0.0",
+        Some(env!("CARGO_PKG_VERSION")),
+        "test",
+        Some(Box::new(|op, args| {
+            (op == "tab" && args["tabId"] == json!(5)).then(|| Err("No tab with id: 5.".to_owned()))
+        })),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), next.engine.restored()).await.expect("restored in time");
+    assert!(next.engine.find(&held.id).is_none());
+    assert!(next.engine.find(&kept.id).is_some());
+    assert!(ext2.ops().iter().any(|op| op == "handoverDone"), "{:?}", ext2.ops());
+    assert!(!ext2.ops().iter().any(|op| op == "attach"), "{:?}", ext2.ops());
+    // A tab the owner closes later ends its carried record, as any.
+    ext2.send(json!({ "event": "removed", "tabId": 6 }));
+    assert!(until_true(Duration::from_secs(2), || next.engine.find(&kept.id).is_none()).await);
+}
+
+/// A hand-off's wake watch reads through this service's link and wakes its waiter: neither crosses, so
+/// the handover waits for it (SR-94).
+#[tokio::test]
+async fn a_handover_waits_for_a_hand_off_s_wake_watch() {
+    use super::handoff_wake::{Kind, WakeOn};
+    let (f, _ext, r) = handed_with_look_for(Arc::new(Mutex::new(vec![false]))).await;
+    let _ = f.engine.arm_wake(&r, WakeOn { phrases: vec![(Kind::Confirm, "zq-done-zq".into())] }).await;
+    let refused = err(f.engine.handover_out(vec![]).await);
+    assert!(refused.contains("wake watch"), "{refused}");
+    assert!(!f.dir.path().join(handover::FILE).exists());
 }
 
 /// A `handover.json` older than two minutes is a crash's leftover: the next service removes it and takes
@@ -3669,4 +4466,344 @@ async fn wake_on_is_refused_where_nothing_could_watch() {
     let got = err(f.engine.wake_on_refusal(&r, &json!({ "wakeOn": wake })));
     assert!(got.contains("phantab update"), "{got}");
     assert!(f.engine.wake_on_refusal(&r, &json!({})).unwrap().is_none(), "no wakeOn, no version asked");
+}
+
+async fn dashboard_session(e: &Engine, ext: &Ext) -> String {
+    assert_eq!(e.open_dashboard().await.unwrap(), json!({"opened":true}));
+    let (_, args) = ext.calls().into_iter().rev().find(|(op, _)| op == "createTab").unwrap();
+    let url = args["url"].as_str().unwrap();
+    let (_, key) = url.split_once("/view/live#").unwrap();
+    assert_eq!(key.len(), 48);
+    assert!(!e.viewer_known(key, false));
+    assert!(e.dashboard(key, "list", "").await.is_err());
+    let value = e.dashboard(key, "start", "").await.unwrap();
+    assert!(e.dashboard(key, "start", "").await.is_err());
+    let session = value["session"].as_str().unwrap();
+    assert_ne!(session, key);
+    assert!(!e.viewer_known(session, false) && !e.viewer_known(session, true));
+    assert!(e.dashboard(session, "click", "").await.is_err());
+    session.to_owned()
+}
+
+#[tokio::test]
+async fn dashboard_shows_each_wait_once_and_focus_cannot_retarget_a_replacement() {
+    use super::record::CheckState;
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let first = rec(e, "secret-client", "https://air.test/trip?id=hidden", hidden(41)).await;
+    let other = rec(e, "secret-client", "https://bank.test/pay#secret", hidden(42)).await;
+    let working = rec(e, "secret-client", "https://hotel.test/", hidden(43)).await;
+    let untouched = working.lock().touched;
+    let personal = rec(e, "personal", "https://private.test/", hidden(44)).await;
+    personal.lock().owned = false;
+    let idle = rec(e, "idle", "https://old.test/", hidden(45)).await;
+    idle.lock().dashboard_activity = Some(tokio::time::Instant::now() - Duration::from_secs(120));
+    for page in [&first, &other, &personal] {
+        check_on(page, "https://fixture.invalid");
+        page.lock().paused = true;
+    }
+    let before = ext.calls().len();
+    let grace = e.dashboard(&key, "list", "").await.unwrap();
+    assert_eq!(grace["waiting"], json!([]));
+    assert_eq!(grace["active"].as_array().unwrap().len(), 1);
+    assert_eq!(grace["active"][0]["site"], "https://hotel.test");
+    for page in [&first, &other, &personal] {
+        let mut s = page.lock();
+        let v = s.verification.as_mut().unwrap();
+        v.shown = true;
+        v.state.send_replace(CheckState::WithOwner);
+    }
+    e.begin(&first, super::record::CheckKind::Wall, true);
+    let list = e.dashboard(&key, "list", "").await.unwrap();
+    assert_eq!(list["waiting"].as_array().unwrap().len(), 2);
+    assert_eq!(list["waiting"][0]["agent"], list["waiting"][1]["agent"]);
+    assert_ne!(list["waiting"][0]["id"], list["waiting"][1]["id"]);
+    for private in ["secret", "hidden", "private.test", "old.test"] {
+        assert!(!list.to_string().contains(private));
+    }
+    assert_eq!(ext.calls().len(), before);
+    assert_eq!(working.lock().touched, untouched);
+    assert!(e.get(&working.id, "secret-client", true).is_ok());
+    let id = list["waiting"][0]["id"].as_str().unwrap();
+    assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "opened");
+    assert_eq!(ext.calls().last().unwrap(), &("focus".into(), json!({"tabId":41})));
+    assert!(first.lock().paused);
+    first.lock().verification.as_mut().unwrap().id += 1;
+    assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "ended");
+    assert_eq!(ext.calls().len(), before + 1);
+    let next = dashboard_session(e, &ext).await;
+    assert!(e.dashboard(&key, "list", "").await.is_err());
+    assert!(e.dashboard(&next, "list", "").await.is_ok());
+}
+
+#[tokio::test]
+async fn dashboard_handoff_is_the_same_on_repeat_and_gone_after_return() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let r = rec(
+        e,
+        "a",
+        "https://travel.test/private",
+        Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() },
+    )
+    .await;
+    let show = json!({"pageId": r.id,"handoffNote":"Confirm the dates"});
+    e.show("a", &show).await.unwrap();
+    let tasks = e.dashboard(&key, "list", "").await.unwrap();
+    let id = tasks["waiting"][0]["id"].as_str().unwrap();
+    assert_eq!(tasks["waiting"][0]["note"], "Confirm the dates");
+    e.show("a", &show).await.unwrap();
+    let again = e.dashboard(&key, "list", "").await.unwrap();
+    assert_eq!(again["waiting"].as_array().unwrap().len(), 1);
+    assert_eq!(again["waiting"][0]["id"], id);
+    e.hand_back(&r, false).await.unwrap();
+    assert_eq!(e.dashboard(&key, "list", "").await.unwrap()["waiting"], json!([]));
+    assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "ended");
+}
+
+#[tokio::test]
+async fn dashboard_groups_only_same_client_profile_origin_and_initiative_checks() {
+    use super::record::{CheckKind, CheckState};
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let add = async |owner: &str, profile: &str, site: &str, task: &str, tab, kind| {
+        let fields = Fields { profile: Arc::from(profile), ..hidden(tab) };
+        let r = rec(e, owner, site, fields).await;
+        check_on(&r, site);
+        {
+            let mut s = r.lock();
+            s.initiative = Engine::initiative(&json!({"initiative":task}));
+            s.paused = true;
+            let v = s.verification.as_mut().unwrap();
+            v.kind = kind;
+            v.shown = true;
+            v.state.send_replace(CheckState::WithOwner);
+        }
+        r
+    };
+    let site = "https://air.test";
+    let task = "private-flight_42";
+    let first = add("a", USUAL, site, task, 11, CheckKind::Wall).await;
+    let second = add("a", USUAL, site, task, 12, CheckKind::Widget).await;
+    add("a", USUAL, site, task, 13, CheckKind::Passkey).await;
+    add("a", USUAL, "https://bank.test", task, 14, CheckKind::Wall).await;
+    add("a", USUAL, site, "another", 15, CheckKind::Wall).await;
+    add("b", USUAL, site, task, 16, CheckKind::Wall).await;
+    add("a", "Work", site, task, 17, CheckKind::Wall).await;
+    add("a", USUAL, site, "", 18, CheckKind::Wall).await;
+    add("a", USUAL, site, "", 19, CheckKind::Wall).await;
+    let list = e.dashboard(&key, "list", "").await.unwrap();
+    assert!(!list.to_string().contains(task));
+    let waiting = list["waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 8);
+    let more = waiting[0]["more"].as_array().unwrap();
+    assert_eq!(more.len(), 1);
+    let old = waiting[0]["id"].as_str().unwrap();
+    let other = more[0]["id"].as_str().unwrap();
+    assert_ne!(old, other);
+    assert_eq!(e.dashboard(&key, "focus", other).await.unwrap()["state"], "opened");
+    assert_eq!(ext.calls().last().unwrap(), &("focus".into(), json!({"tabId":12})));
+    assert!(first.lock().paused && second.lock().paused);
+    e.drop_check(&first);
+    assert_eq!(e.dashboard(&key, "focus", old).await.unwrap()["state"], "ended");
+    let next = e.dashboard(&key, "list", "").await.unwrap();
+    assert_eq!(next["waiting"][0]["id"], other);
+    assert!(next["waiting"][0].get("more").is_none());
+    assert!(second.lock().paused);
+}
+
+#[test]
+fn an_unusable_initiative_is_just_an_ungrouped_page() {
+    assert_eq!(Engine::initiative(&json!({})), None);
+    for id in [json!(null), json!(3), json!(""), json!("a b"), json!("a".repeat(65)), json!("https://x.test")]
+    {
+        assert_eq!(Engine::initiative(&json!({"initiative":id})), None);
+    }
+    let valid = "A".repeat(64);
+    assert_eq!(Engine::initiative(&json!({"initiative":valid})), Some(valid));
+}
+
+#[tokio::test]
+async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let add = async |owner: &str| {
+        let r =
+            rec(e, owner, FIXTURE, Fields { mode: "isolated-headless".into(), ..Fields::default() }).await;
+        e.show(owner, &json!({"pageId":r.id})).await.unwrap();
+        r
+    };
+    let first = add("a").await;
+    let second = add("b").await;
+    let list = e.dashboard(&key, "list", "").await.unwrap();
+    let ids = &list["waiting"];
+    let select = async |n: usize| {
+        let chosen = e.dashboard(&key, "select", ids[n]["id"].as_str().unwrap()).await.unwrap();
+        assert_eq!(chosen["state"], "inline");
+        chosen["panel"].as_str().unwrap().to_owned()
+    };
+    let a = select(0).await;
+    assert!(e.viewer_known(&a, false) && !e.viewer_known(&a, true));
+    assert_eq!(e.viewer_page(&a, false).as_deref(), Some(first.id.as_str()));
+    assert_ne!(a, first.lock().viewer_token.as_deref().unwrap());
+    assert!(!e.dashboard(&key, "list", &a).await.unwrap().to_string().contains(&a));
+    assert!(e.dashboard(&a, "list", "").await.is_err());
+    let down = json!({"type":"down","x":10,"y":15});
+    e.viewer(&a, Some("pointer"), down, false).await.unwrap();
+    assert!(first.lock().pointer_held.is_some());
+    let b = select(1).await;
+    assert!(first.lock().pointer_held.is_none());
+    assert!(!e.viewer_known(&a, false));
+    assert!(e.viewer(&a, Some("handback"), json!({}), false).await.is_err());
+    e.dashboard(&key, "close", &a).await.unwrap();
+    assert!(e.viewer_known(&b, false));
+    assert!(!first.lock().handback && !second.lock().handback);
+    second.lock().generation += 1;
+    assert!(e.viewer(&b, Some("handback"), json!({}), false).await.is_err());
+    let old = e.dashboard(&key, "select", ids[1]["id"].as_str().unwrap()).await.unwrap();
+    assert_eq!(old["state"], "ended");
+    let c = select(0).await;
+    e.dashboard(&key, "close", &c).await.unwrap();
+    assert!(!e.viewer_known(&c, false));
+    let d = select(0).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(15)).await;
+    e.dashboard(&key, "list", &d).await.unwrap();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    assert!(e.viewer_known(&d, false));
+    tokio::time::advance(Duration::from_secs(11)).await;
+    e.dashboard(&key, "list", &d).await.unwrap();
+    assert!(!e.viewer_known(&d, false));
+    tokio::time::resume();
+    let d = select(0).await;
+    let _replacement = dashboard_session(e, &ext).await;
+    assert!(!e.viewer_known(&d, false));
+    assert!(first.lock().paused && second.lock().paused);
+}
+
+#[tokio::test]
+async fn dashboard_only_defers_another_window_for_the_same_waiting_initiative() {
+    use super::record::CheckKind;
+    let (f, ext) = connected(Recording::new().with_window("workspace", NativeHandle(1))).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let add = async |tab, task: &str, kind| {
+        let r = rec(e, "a", FIXTURE, hidden(tab)).await;
+        check_on(&r, "https://fixture.invalid");
+        {
+            let mut s = r.lock();
+            s.paused = true;
+            s.initiative = Some(task.into());
+            s.verification.as_mut().unwrap().kind = kind;
+        }
+        e.pop_up(&r, 1).await;
+        r
+    };
+    let reveals =
+        || window_ops(&ext).iter().filter(|(op, a)| op == "markShown" && a["shown"] == true).count();
+    let first = add(11, "flight", CheckKind::Widget).await;
+    assert_eq!(reveals(), 1);
+    e.dashboard(&key, "list", "").await.unwrap();
+    let retry = add(12, "flight", CheckKind::Widget).await;
+    assert_eq!(reveals(), 1);
+    assert!(retry.lock().verification.as_ref().unwrap().queued);
+    let list = e.dashboard(&key, "list", "").await.unwrap();
+    let id = list["waiting"][0]["more"][0]["id"].as_str().unwrap();
+    assert_eq!(e.dashboard(&key, "select", id).await.unwrap()["state"], "opened");
+    assert_eq!(reveals(), 2);
+    assert!(!retry.lock().verification.as_ref().unwrap().queued);
+    assert!(!e.reveal_queued(&retry, 1).await);
+    add(13, "bank", CheckKind::Widget).await;
+    add(14, "flight", CheckKind::Passkey).await;
+    assert_eq!(reveals(), 4);
+    let queued = add(16, "flight", CheckKind::Widget).await;
+    f.windows.fail_shows(true);
+    assert!(!e.reveal_queued(&queued, 1).await);
+    f.windows.fail_shows(false);
+    // A reset keeps the row the owner's, so choosing it, or Live closing, still shows the page (SR-102).
+    assert!(Engine::set_resetting(&queued, 1, true));
+    assert!(e.reveal_queued(&queued, 1).await);
+    assert_eq!(reveals(), 6);
+    let _new = dashboard_session(e, &ext).await;
+    add(15, "flight", CheckKind::Widget).await;
+    assert_eq!(reveals(), 7);
+    assert!(first.lock().paused && retry.lock().paused);
+}
+
+#[tokio::test]
+async fn dashboard_caps_live_tiles_and_revokes_them_on_a_new_session() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let session = dashboard_session(e, &ext).await;
+    let first = rec(e, "a", FIXTURE, hidden(51)).await;
+    for tab in 52..56 {
+        rec(e, "b", FIXTURE, hidden(tab)).await;
+    }
+    let list = e.dashboard(&session, "list", "").await.unwrap();
+    let ids: Vec<_> =
+        list["active"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(ids.len(), 5);
+    let mut streams = Vec::new();
+    for id in &ids[..4] {
+        streams.push(e.preview(&session, id, false).await.unwrap());
+    }
+    assert!(e.preview(&session, ids[4], false).await.is_err());
+    e.add_echo(&first, Arc::new(crate::signin::echo_for_test("example-private-value", None)));
+    assert!(tokio::time::timeout(Duration::from_secs(2), streams[0].recv()).await.unwrap().is_none());
+    assert!(e.preview(&session, ids[0], false).await.is_err());
+    assert_eq!(e.dashboard(&session, "take", ids[0]).await.unwrap()["state"], "ended");
+    let next = dashboard_session(e, &ext).await;
+    assert!(e.dashboard(&session, "take", ids[1]).await.is_err());
+    for stream in &mut streams[1..] {
+        assert!(tokio::time::timeout(Duration::from_secs(2), stream.recv()).await.unwrap().is_none());
+    }
+    assert!(e.preview(&session, ids[4], true).await.is_err());
+    assert!(e.preview(&next, ids[4], true).await.is_ok());
+}
+
+#[tokio::test]
+async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
+    let (f, ext) = connected(Recording::new().with_window("agent", NativeHandle(1))).await;
+    let e = &f.engine;
+    let session = dashboard_session(e, &ext).await;
+    let page = rec(e, "a", FIXTURE, hidden(12)).await;
+    let other = rec(e, "b", FIXTURE, hidden(13)).await;
+    let personal = rec(e, "a", FIXTURE, hidden(14)).await;
+    personal.lock().owned = false;
+    let secret = rec(e, "a", FIXTURE, hidden(15)).await;
+    secret.lock().sign_in = Some(crate::signin::Phase::Running);
+    let idle = rec(e, "a", FIXTURE, hidden(16)).await;
+    idle.lock().dashboard_activity = None;
+    let list = e.dashboard(&session, "list", "").await.unwrap();
+    let active = list["active"].as_array().unwrap();
+    assert_eq!(active.len(), 2);
+    let first = active[0]["id"].as_str().unwrap();
+    let second = active[1]["id"].as_str().unwrap();
+    assert_ne!(first, second);
+    assert!(!e.viewer_known(first, false) && !e.viewer_known(&session, false));
+    assert!(e.preview("wrong", first, false).await.is_err());
+    assert!(e.preview(&session, &personal.id, false).await.is_err());
+    let mut stream = e.preview(&session, first, false).await.unwrap();
+    assert!(e.preview(&session, first, false).await.is_err());
+    assert!(e.preview(&session, second, true).await.is_err());
+    assert!(ext.calls().iter().any(|(op, a)| op == "liveCast" && a["maxWidth"] == 384));
+    assert!(!page.lock().paused && !other.lock().paused);
+    page.lock().sign_in_blanking = true;
+    assert!(tokio::time::timeout(Duration::from_secs(2), stream.recv()).await.unwrap().is_none());
+    assert_eq!(e.dashboard(&session, "take", first).await.unwrap()["state"], "ended");
+    page.lock().sign_in_blanking = false;
+    page.lock().generation += 1;
+    assert_eq!(e.dashboard(&session, "take", first).await.unwrap()["state"], "ended");
+    let _preview = e.preview(&session, second, true).await.unwrap();
+    assert!(ext.calls().iter().any(|(op, a)| op == "liveCast" && a["maxWidth"] == 1280));
+    assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "opened");
+    assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "ended");
+    assert!(other.lock().paused);
+    assert!(e.get(&other.id, "b", true).is_err());
+    assert!(e.get(&page.id, "a", true).is_ok());
+    assert!(e.preview(&session, second, false).await.is_err());
 }

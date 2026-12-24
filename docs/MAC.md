@@ -29,9 +29,14 @@ not from looking. `trials/mac/observe.mjs` checks those points in one run on an 
   on screen until it is minimized again. Seen on the Mac with the window server (lane 4, 2026-11-05,
   Chrome 156.0.8078.80, screen locked):
   - A new tab lands in it (a popup, a link to a new tab): restored for about 1.5 s. The extension
-    watches the window for 2 s and minimizes it again.
+    watches the window for 2 s and minimizes it again. The watch ends only on a read of minimized: a
+    minimize Chrome dropped is asked for again, for at most 8 s past the end. On the `ci` runner
+    (2026-12-16) a hidden window never read minimized for 3 s in a row within 15 s after a "Leave
+    site?"; a restore landing after the 2 s, or a dropped minimize, is the likely cause (the log has no
+    window states).
   - A dialog (alert, confirm, a "Leave site?" on navigation): the extension answers it at once and
-    minimizes the window again the same way. It is still on screen for about 1.5 s.
+    minimizes the window again the same way, watching 2 s from the answer too: CDP stalls around a
+    minimize, so the answer and the restore can come late. It is still on screen for about 1.5 s.
   - A "Leave site?" when the agent closes the page: through `chrome.windows.remove` the window was
     restored and stayed on screen until Chrome had closed it, about 0.5 to 2 s. **Fixed (2026-11-05):**
     the extension closes each tab of a hidden agent window with CDP's `Target.closeTarget` through
@@ -191,16 +196,19 @@ The problem on macOS is **getting it onto Chrome's command line**:
 
 **Built (phantab-window `mac.rs`)**, on the owner's install answer or `--quiet-debugging on`:
 - `quiet` on writes `~/Library/LaunchAgents/dev.phantab.chrome.plist` (label `dev.phantab.chrome`,
-  `RunAtLoad`, `/usr/bin/open -a <the configured Chrome bundle> --args --silent-debugger-extension-api`,
+  `RunAtLoad`, `/usr/bin/open -a <the configured Chrome bundle> --args --silent-debugger-extension-api
+  --disable-renderer-backgrounding`,
   plus `--user-data-dir=` when it is not Chrome's default), through a `.partial` file renamed into
   place. Off removes it. A file at that path without our label is never changed or removed.
 - It does not load the agent into launchd now (that would open Chrome); it takes effect at the next
   login. Install tells the owner to turn Chrome's own "open at login" off.
-- `running` comes from `ps -o args=` on the browser process on the configured user-data dir.
+- `running` and `runningPriority` (one per flag) come from `ps -o args=` on the browser process on the
+  configured user-data dir.
 - `phantab chrome restart-quiet` reads that pid's arguments with `ps` again just before the signal
   and quits only if the pid still runs the same browser with the same arguments, then quits it with
   `SIGTERM` (Chrome's normal quit, which saves the session), waits for it to exit, and starts Chrome
-  again with the switches it was running with, the flag and `--restore-last-session`.
+  again with the switches it was running with, the flag and `--restore-last-session`. One that takes
+  longer than 45 s to exit is started again if it exits within 2 more minutes.
 - Install's question says that a yes also opens Chrome at each login (the LaunchAgent). A Chrome
   started from the Dock or Finder while already logged in lacks the flag; `status` says so.
 

@@ -96,6 +96,8 @@ const OTHER_REASONS: &[&str] = &[
     "page-ended",
     "blank-unconfirmed",
     "error",
+    // A code step on a site the call opted in for (SR-97). The email may contain only a link.
+    "emailed-code",
 ];
 
 /// A reason the label keeps (`REASONS`, or `unknown`), as a literal; `None` for any other text, which
@@ -152,6 +154,41 @@ const SIGN_UP_REASONS: &[&str] = &[
 pub(crate) fn sign_up_reason(text: &str) -> Option<&'static str> {
     SIGN_UP_REASONS.iter().copied().find(|r| *r == text)
 }
+
+/// Every status `browser_save_authenticator` may answer (phantab's own).
+pub(crate) const SAVE_KEY_STATUS: &[&str] = &[
+    "saved",
+    "key-exists",
+    "not-a-setup",
+    "not-ready",
+    "no-provider",
+    "no-provider-update",
+    "none",
+    "ambiguous",
+    "ask-first",
+    "locked",
+    "provider-failed",
+    "refused",
+    "busy",
+    "stopped",
+    "owner-has-page",
+    "failed",
+];
+
+/// The reasons its answer keeps.
+const SAVE_KEY_REASONS: &[&str] = &[
+    "no-key",
+    "several-keys",
+    "not-time-based",
+    "key-shape",
+    "not-https",
+    "page-moved",
+    "page-ended",
+    "debug-logging",
+    "blank-unconfirmed",
+    "guard-file",
+    "error",
+];
 
 /// One answer before it is labelled. Every field is a literal: nothing a page or provider wrote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,6 +282,27 @@ pub(crate) fn label_sign_up(v: &Outcome) -> Value {
     Value::Object(out)
 }
 
+/// `browser_save_authenticator`'s label, as [`label_sign_up`] makes a sign-up's. A stop keeps the guard
+/// file's own reason ([`reason`]).
+pub(crate) fn label_save_key(v: &Outcome) -> Value {
+    if !SAVE_KEY_STATUS.contains(&v.status) {
+        return label_save_key(&Outcome::FAILED);
+    }
+    let mut out = Map::new();
+    out.insert("status".into(), v.status.into());
+    let known =
+        |r: &'static str| SAVE_KEY_REASONS.contains(&r) || (v.status == "stopped" && reason(r).is_some());
+    if let Some(r) = v.reason.filter(|r| known(r)) {
+        out.insert("reason".into(), r.into());
+    }
+    if v.status == "ambiguous"
+        && let Some(n) = v.count
+    {
+        out.insert("count".into(), n.into());
+    }
+    Value::Object(out)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -325,9 +383,24 @@ mod tests {
             .chain(SIGN_UP_STATUS)
             .chain(WALL_REASONS)
             .chain(OTHER_REASONS)
-            .chain(SIGN_UP_REASONS);
+            .chain(SIGN_UP_REASONS)
+            .chain(SAVE_KEY_STATUS)
+            .chain(SAVE_KEY_REASONS);
         for word in words {
             assert!(section.contains(&format!("`{word}`")), "README.md, What a sign-in answers: no `{word}`");
+        }
+    }
+
+    #[test]
+    fn saving_a_setup_key_answers_only_literals() {
+        let own = Outcome::with("not-a-setup", "several-keys");
+        assert_eq!(label_save_key(&own), json!({"status": "not-a-setup", "reason": "several-keys"}));
+        assert_eq!(label_save_key(&Outcome::with("saved", "made-up")), json!({"status": "saved"}));
+        assert_eq!(label_save_key(&Outcome::of("filled")), json!({"status": "failed", "reason": "error"}));
+        let many = Outcome { count: Some(2), ..Outcome::of("ambiguous") };
+        assert_eq!(label_save_key(&many), json!({"status": "ambiguous", "count": 2}));
+        for s in SAVE_KEY_STATUS {
+            assert_eq!(label_save_key(&Outcome::of(s))["status"], json!(s));
         }
     }
 

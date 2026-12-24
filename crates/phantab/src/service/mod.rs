@@ -7,6 +7,10 @@
 //! through axum's routing and extractors.
 
 mod http;
+mod pieces;
+#[cfg(test)]
+pub(crate) use pieces::McpProcesses;
+pub(crate) use pieces::SWITCH_REASONS;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -121,9 +125,9 @@ async fn serve() -> anyhow::Result<()> {
         match config.remote_viewer.as_ref().map(crate::runtime::RemoteViewer::checked) {
             None => (RemoteState::Off, None),
             Some(Err(e)) => (RemoteState::Failed(e), None),
-            Some(Ok(r)) => match TcpListener::bind(r.addr).await {
-                Ok(l) => (RemoteState::Listening(r), Some(l)),
-                Err(e) => (RemoteState::Failed(format!("remoteViewer.listen {}: {e}", r.addr)), None),
+            Some(Ok(r)) => match bind_remote(&r).await {
+                Ok(listeners) => (RemoteState::Listening(r), Some(listeners)),
+                Err(e) => (RemoteState::Failed(e), None),
             },
         };
     if let RemoteState::Failed(e) = &remote {
@@ -137,6 +141,7 @@ async fn serve() -> anyhow::Result<()> {
     // (SR-90).
     let bridge =
         Arc::new(Bridge::with_profiles(config.allowed_other_profiles()).with_dev_tools(config.dev_tools()));
+    let bridge_route = crate::store::route(config.store_bridge());
     let serializer = Serializer::default();
     let engine = engine_api::build_engine(EngineSetup {
         config,
@@ -158,12 +163,16 @@ async fn serve() -> anyhow::Result<()> {
         .to_string();
     let endpoint_path = paths::endpoint_path();
     let svc = Arc::new(Service {
+        bridge_route,
         host: format!("127.0.0.1:{port}"),
         token,
         engine,
         bridge,
         serializer,
         clients: Mutex::default(),
+        mcp: Mutex::default(),
+        started: crate::util::unix_ms(),
+        started_at: Instant::now(),
         stopping: AtomicBool::new(false),
         handing_over: AtomicBool::new(false),
         source,
@@ -179,11 +188,21 @@ async fn serve() -> anyhow::Result<()> {
             clients.insert(client, now.checked_sub(age).unwrap_or(now));
         }
     }
+    // A test build (`test-seams`, which a release build cannot turn on) holds its endpoint back for
+    // `PHANTAB_TEST_SERVE_DELAY_MS`: a start as slow as one on a loaded machine, so a test can hold the
+    // client's wait for it (`runtime::START_WITHIN`) to account.
+    #[cfg(feature = "test-seams")]
+    if let Some(ms) = std::env::var("PHANTAB_TEST_SERVE_DELAY_MS").ok().and_then(|v| v.parse().ok()) {
+        tokio::time::sleep(Duration::from_millis(ms)).await;
+    }
     svc.write_endpoint(port)?;
     tokio::spawn(sweep(Arc::clone(&svc)));
     tokio::spawn(on_signals(Arc::clone(&svc)));
-    if let Some(l) = remote_listener {
-        tokio::spawn(serve_remote(Arc::clone(&svc), l));
+    if let Some((live, legacy)) = remote_listener {
+        tokio::spawn(serve_remote(Arc::clone(&svc), live, false));
+        if let Some(old) = legacy {
+            tokio::spawn(serve_remote(Arc::clone(&svc), old, true));
+        }
     }
     loop {
         let Ok((stream, _)) = listener.accept().await else {
@@ -217,9 +236,27 @@ where
         .await;
 }
 
+// Bind both before advertising either. A failed migration must be visible in status.
+async fn bind_remote(
+    route: &crate::runtime::RemoteListen,
+) -> Result<(TcpListener, Option<TcpListener>), String> {
+    let live = TcpListener::bind(route.addr)
+        .await
+        .map_err(|e| format!("remoteViewer.listen {}: {e}", route.addr))?;
+    let legacy = match &route.legacy {
+        Some(old) => Some(
+            TcpListener::bind(old.addr)
+                .await
+                .map_err(|e| format!("remoteViewer.legacyBookmark.listen {}: {e}", old.addr))?,
+        ),
+        None => None,
+    };
+    Ok((live, legacy))
+}
+
 /// The remote view's listener: the live view and nothing else (`http::handle_remote`). No upgrades, so
 /// the bridge cannot join here.
-async fn serve_remote(svc: Arc<Service>, listener: TcpListener) {
+async fn serve_remote(svc: Arc<Service>, listener: TcpListener, redirect_only: bool) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -229,7 +266,7 @@ async fn serve_remote(svc: Arc<Service>, listener: TcpListener) {
         tokio::spawn(async move {
             let handler = service_fn(move |req| {
                 let svc = Arc::clone(&svc);
-                async move { Ok::<_, Infallible>(http::handle_remote(svc, req).await) }
+                async move { Ok::<_, Infallible>(http::handle_remote(svc, req, redirect_only).await) }
             });
             let _ = http1::Builder::new()
                 .timer(TokioTimer::new())
@@ -276,6 +313,7 @@ impl ServiceLock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Method {
     Status,
+    Watch,
     Release,
     Disconnect,
     Heartbeat,
@@ -296,6 +334,7 @@ impl Method {
     fn from_name(name: &str) -> Option<Self> {
         Some(match name {
             "status" => Self::Status,
+            "watch" => Self::Watch,
             "release" => Self::Release,
             "disconnect" => Self::Disconnect,
             "heartbeat" => Self::Heartbeat,
@@ -314,7 +353,7 @@ impl Method {
     /// check's or a hand-off watch's state, for up to a minute. The engine's methods: [`EngineMethod::turn`].
     fn turn(self, args: &Value, client: &str) -> Option<Turn> {
         match self {
-            Self::Status | Self::Heartbeat | Self::CheckWait => None,
+            Self::Status | Self::Heartbeat | Self::CheckWait | Self::Watch => None,
             Self::Disconnect => Some(Turn::shared(client)),
             // A restart ends the browser every page runs in: nothing else may run meanwhile.
             Self::Release | Self::Shutdown | Self::Handover | Self::RestartQuiet => Some(Turn::Exclusive),
@@ -324,12 +363,21 @@ impl Method {
 }
 
 struct Service {
+    bridge_route: &'static str,
     host: String,
     token: String,
     engine: Arc<dyn PageService>,
     bridge: Arc<Bridge>,
     serializer: Serializer,
     clients: Mutex<HashMap<String, Instant>>,
+    /// The agent (MCP) processes heard from, by their heartbeats: `status`'s `mcp` (SR-98).
+    mcp: Mutex<pieces::McpProcesses>,
+    /// When this service started, in Unix ms: `status`'s `started`, so the health check knows whether
+    /// every agent process has had a heartbeat's time to check in.
+    started: u64,
+    /// The same start on the monotonic clock, which the settle is timed on: a clock set back or on
+    /// after the start neither stretches nor cuts it.
+    started_at: Instant,
     stopping: AtomicBool,
     /// From a `handover`'s start: calls are answered [`engine_api::HANDING_OVER`].
     handing_over: AtomicBool,
@@ -381,7 +429,16 @@ impl Service {
         m.insert("source".into(), json!(self.source));
         m.insert("pid".into(), json!(std::process::id()));
         // The build that runs, so a client of a newer build can tell the service predates it (`serviceStale`).
-        m.insert("version".into(), json!(env!("CARGO_PKG_VERSION")));
+        m.insert("version".into(), json!(crate::paths::build_version()));
+        m.insert("started".into(), json!(self.started));
+        // Each agent process's build, never its client id (SR-98).
+        {
+            let mut mcp = lock(&self.mcp);
+            m.insert("mcp".into(), mcp.listed(Instant::now()));
+            let age = self.started_at.elapsed();
+            let settling = mcp.settling(age, lock(&self.clients).keys().map(String::as_str));
+            m.insert("mcpSettling".into(), json!(settling));
+        }
         // Absent when it is not set up, so a status without it reads as before.
         match &self.remote {
             RemoteState::Off => {}
@@ -411,11 +468,30 @@ impl Service {
             let work = async move {
                 match method {
                     Method::Status => Ok(svc.status()),
-                    Method::Heartbeat => Ok(json!({ "ok": true })),
-                    Method::Disconnect => Ok(json!({ "retainedForResume": true })),
+                    Method::Watch if client == "operator" => svc.engine.open_dashboard().await,
+                    Method::Watch => Err(EngineError("Run phantab watch locally.".into())),
+                    // The reply names this service's build, so an agent process learns which build the
+                    // service runs with no call of its own (ARCHITECTURE § Pieces). A service before
+                    // 0.6.17 answers `{ok}` alone, which names no build.
+                    Method::Heartbeat => {
+                        lock(&svc.mcp).heard(&client, &args, Instant::now());
+                        Ok(json!({ "ok": true, "version": crate::paths::build_version() }))
+                    }
+                    Method::Disconnect => {
+                        lock(&svc.mcp).gone(&client, &args);
+                        Ok(json!({ "retainedForResume": true }))
+                    }
                     Method::Release => svc.engine.release(&client).await,
                     Method::Shutdown => svc.shutdown(),
                     Method::Handover => svc.handover().await,
+                    // Queued behind a handover or a shutdown, it would close Chrome and be gone before starting
+                    // it again.
+                    Method::RestartQuiet if svc.handing_over.load(Ordering::SeqCst) => {
+                        Err(engine_api::HANDING_OVER.into())
+                    }
+                    Method::RestartQuiet if svc.stopping.load(Ordering::SeqCst) => {
+                        Err("The service is stopping, so Chrome was not restarted. Run it again.".into())
+                    }
                     Method::RestartQuiet => svc.engine.restart_quiet().await,
                     Method::CheckWait => {
                         let watch = args.get("watch").and_then(Value::as_str).unwrap_or("");
@@ -441,6 +517,9 @@ impl Service {
         let remaining = self.engine.remaining_pages();
         if !remaining.is_empty() {
             return Err(pages_remain(&remaining).into());
+        }
+        if let Some(why) = self.engine.stop_refusal() {
+            return Err(why.into());
         }
         self.stopping.store(true, Ordering::SeqCst);
         let svc = Arc::clone(self);
@@ -689,10 +768,21 @@ mod tests {
         let on = |page: &str| Some(Turn::Page { client: "mcp:a".into(), page: page.into() });
         assert_eq!(Method::from_name("check_wait"), Some(Method::CheckWait));
         assert_eq!(Method::from_name("sign_up"), Some(Method::Engine(EngineMethod::SignUp)));
-        for m in ["status", "heartbeat", "wait", "sign_in", "sign_up", "check_wait"] {
+        let at_once = [
+            "status",
+            "heartbeat",
+            "wait",
+            "sign_in",
+            "sign_in_passkey",
+            "sign_up",
+            "save_authenticator",
+            "check_wait",
+            "watch",
+        ];
+        for m in at_once {
             assert_eq!(turn(m), None, "{m}");
         }
-        for m in ["snapshot", "screenshot", "act"] {
+        for m in ["snapshot", "screenshot", "screenshot_masked", "act"] {
             assert_eq!(turn(m), on("p1"), "{m}");
         }
         for m in ["pages", "connect", "tabs", "disconnect"] {
@@ -785,9 +875,9 @@ mod tests {
         assert_eq!(ConnTimer::new().extra + HEADER_READ_TIMEOUT, KEPT_IDLE);
     }
 
-    /// An engine with no pages; the routes below never need one.
-    #[derive(Debug)]
-    struct Idle;
+    /// An engine with no pages; the routes below never need one. Its field is its `stop_refusal`.
+    #[derive(Debug, Default)]
+    struct Idle(Option<&'static str>);
 
     #[async_trait::async_trait]
     impl PageService for Idle {
@@ -816,6 +906,31 @@ mod tests {
         fn remaining_pages(&self) -> Vec<(String, bool)> {
             Vec::new()
         }
+        fn stop_refusal(&self) -> Option<&'static str> {
+            self.0
+        }
+    }
+
+    /// `shutdown` leaves the service running while its engine has something to finish, with no page open;
+    /// and once it stops, a restart of Chrome that was queued behind it is not begun.
+    #[tokio::test]
+    async fn a_shutdown_waits_for_what_the_engine_must_finish() {
+        let mut busy = idle_service("t");
+        Arc::get_mut(&mut busy).unwrap().engine = Arc::new(Idle(Some("Chrome is closing")));
+        assert_eq!(busy.shutdown().unwrap_err().0, "Chrome is closing");
+        assert!(!busy.stopping.load(Ordering::SeqCst));
+
+        let stopping = idle_service("t");
+        stopping.stopping.store(true, Ordering::SeqCst);
+        let refused = stopping.dispatch(Method::RestartQuiet, json!({}), "operator".to_owned()).await;
+        assert!(refused.unwrap_err().0.contains("Chrome was not restarted"));
+        stopping.handing_over.store(true, Ordering::SeqCst);
+        let refused = stopping.dispatch(Method::RestartQuiet, json!({}), "operator".to_owned()).await;
+        assert_eq!(
+            refused.unwrap_err().0,
+            engine_api::HANDING_OVER,
+            "the caller sends it to the next service"
+        );
     }
 
     const HOST: &str = "127.0.0.1:1";
@@ -823,12 +938,16 @@ mod tests {
     /// A service with no pages that answers on `HOST` and takes `token`.
     fn idle_service(token: &str) -> Arc<Service> {
         Arc::new(Service {
+            bridge_route: "/bridge",
             host: HOST.to_owned(),
             token: token.to_owned(),
-            engine: Arc::new(Idle),
+            engine: Arc::new(Idle::default()),
             bridge: Arc::new(Bridge::new()),
             serializer: Serializer::default(),
             clients: Mutex::default(),
+            mcp: Mutex::default(),
+            started: 1_000,
+            started_at: Instant::now(),
             stopping: AtomicBool::new(false),
             handing_over: AtomicBool::new(false),
             source: String::new(),
@@ -970,5 +1089,56 @@ mod tests {
             (waited - http::BODY_TIMEOUT.as_secs_f64()).abs() < 1.0,
             "a stalled body was held {waited} s"
         );
+    }
+
+    /// SR-98: a heartbeat lists its agent process in `status`, by build, pid and start, never by its
+    /// client id; its `disconnect` takes it off, and the service names its own start.
+    #[tokio::test]
+    async fn status_lists_each_agent_process_by_its_build_and_never_its_client() {
+        let svc = idle_service("t");
+        let client = "session:0f1e2d3c-secret".to_owned();
+        let beat = json!({
+            "version": "0.6.15", "pid": 4242, "started": 1_700,
+            "client": { "name": "claude-code", "version": "2.1.348" }, "front": null, "switch": null,
+        });
+        let reply = svc.dispatch(Method::Heartbeat, beat, client.clone()).await.unwrap();
+        assert_eq!(
+            reply,
+            json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
+            "the reply names the build"
+        );
+        // One from before 0.6.15 sends nothing and is listed with no version.
+        svc.dispatch(Method::Heartbeat, json!({}), "session:older".into()).await.unwrap();
+        let status = svc.dispatch(Method::Status, json!({}), "cli:x".into()).await.unwrap();
+        assert_eq!(status["started"], 1_000);
+        let mcp = status["mcp"].as_array().unwrap();
+        assert_eq!(mcp.len(), 2, "{status}");
+        assert_eq!(
+            (&mcp[0]["version"], &mcp[0]["pid"], &mcp[0]["started"]),
+            (&json!("0.6.15"), &json!(4242), &json!(1_700))
+        );
+        assert_eq!(mcp[0]["client"], json!({ "name": "claude-code", "version": "2.1.348" }));
+        assert_eq!((&mcp[0]["front"], &mcp[1]["client"]), (&Value::Null, &Value::Null));
+        assert_eq!(mcp[1]["version"], Value::Null);
+        assert!(!status.to_string().contains("session:"), "{status}");
+
+        svc.dispatch(Method::Disconnect, json!({}), client).await.unwrap();
+        let status = svc.dispatch(Method::Status, json!({}), "cli:x".into()).await.unwrap();
+        assert_eq!(status["mcp"].as_array().unwrap().len(), 1, "{status}");
+    }
+
+    /// Just after the start, a client that called (or a handover's) but has not heartbeated keeps
+    /// `mcpSettling` on, until it beats; the CLI's calls never do.
+    #[tokio::test]
+    async fn status_settles_once_every_agent_client_has_beaten() {
+        let svc = idle_service("t");
+        let settling = |svc: &Arc<Service>| svc.status()["mcpSettling"].clone();
+        svc.touch("operator");
+        svc.touch("cli:task");
+        assert_eq!(settling(&svc), json!(false));
+        svc.touch("session:a");
+        assert_eq!(settling(&svc), json!(true));
+        svc.dispatch(Method::Heartbeat, json!({}), "session:a".into()).await.unwrap();
+        assert_eq!(settling(&svc), json!(false));
     }
 }

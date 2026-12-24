@@ -13,8 +13,10 @@
 //! - [`bitwarden`]: the built-in Bitwarden source (docs/BITWARDEN.md).
 //! - [`web`]: URL rules and the leak forms; [`page`]: the in-page functions, verbatim.
 //! - [`secret`]: zeroizing holders; [`label`]: the only answers that leave.
+//! - [`passwordless`]: the opt-in that types an authorized e-mail address on a site with no password.
 //! - [`options`]: time budgets and the test-only switches; the debug-logging check.
 
+mod authenticator;
 pub(crate) mod bitwarden;
 pub(crate) mod caps;
 mod chain;
@@ -24,11 +26,13 @@ mod label;
 mod options;
 mod page;
 pub(crate) mod passkey;
+mod passwordless;
 mod pipeline;
 pub(crate) mod provider;
 pub(crate) mod runner;
 mod seal;
 mod secret;
+mod setup_key;
 mod signup;
 pub(crate) mod source;
 mod web;
@@ -36,6 +40,9 @@ mod web;
 pub(crate) use pipeline::challenge_shows;
 pub(crate) use web::challenge_frame;
 
+pub use authenticator::save_authenticator;
+#[cfg(feature = "test-seams")]
+pub use authenticator::save_authenticator_with_source_for_test;
 pub use host::{Host, Phase, SignInRecord, check_call};
 pub(crate) use label::Outcome;
 pub use options::{Options, Times, debug_logging_on};
@@ -45,7 +52,6 @@ pub use provider::ask_for_test;
 pub(crate) use provider::program_is_absolute;
 #[cfg(any(test, feature = "test-seams"))]
 pub use seal::{request_digest, seal};
-#[cfg(test)]
 pub(crate) use secret::Secret;
 pub use secret::{Echo, Leftover, OnPage};
 pub(crate) use secret::{REDACTED, merge_spans};
@@ -66,5 +72,5 @@ pub use source::MemorySource;
 #[cfg(feature = "test-seams")]
 pub use source::{
     ProvidersCall, bitwarden_ask_for_test, bitwarden_create_for_test, providers_ask_for_test,
-    providers_create_for_test,
+    providers_create_for_test, providers_save_key_for_test,
 };

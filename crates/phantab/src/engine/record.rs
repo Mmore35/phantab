@@ -59,6 +59,12 @@ pub(crate) struct RecState {
     pub mode: String,
     pub paused: bool,
     pub touched: Instant,
+    pub dashboard_activity: Option<Instant>,
+    /// Revoke a preview even if a short sensitive operation ends between two frames.
+    pub watch_epoch: u64,
+    pub agent_pointer: Option<(Instant, f64, f64, u64)>,
+    /// Optional display grouping only. Never used for ownership, waits or site locking.
+    pub initiative: Option<String>,
     pub detaches: u64,
     pub tab_id: Option<TabId>,
     pub window_id: Option<Value>,
@@ -81,6 +87,9 @@ pub(crate) struct RecState {
     /// Calls in flight on the page (`r.calls`): sending `true` aborts one.
     pub calls: HashMap<u64, watch::Sender<bool>>,
     pub next_call: u64,
+    /// Identifies a successful ordinary reveal until handback, independently of check ids.
+    pub reveal: Option<(u64, Instant)>,
+    pub task_note: Option<super::ops::HandoffNote>,
     pub closed: bool,
     pub sign_in: Option<Phase>,
     /// What an unconfirmed sign-in left for the re-blank: digests, never a value.
@@ -90,6 +99,8 @@ pub(crate) struct RecState {
     pub sign_in_blanking: bool,
     /// While a sign-up's password sits in the page: digests, never a value.
     pub sign_up_on_page: Option<Arc<OnPage>>,
+    /// The individual viewer that most recently sent input, for this request.
+    pub viewer_controller: Option<(u64, Instant)>,
     /// Viewer actions in the last second (SR-8).
     pub viewer_actions: VecDeque<Instant>,
     /// Viewer pointer moves in the last second, counted apart: a drag sends many.
@@ -136,12 +147,16 @@ pub(crate) enum CheckState {
     Checking,
     /// Shown to the owner.
     WithOwner,
+    /// The site rejected the check: Phantab reloads the page for a fresh one, on the same link (SR-102).
+    Resetting,
     Cleared,
     /// The owner chose Not now.
     Declined,
     Expired,
     /// More checks than a real site shows; nothing popped up.
     Suspected,
+    /// The site rejected the check once more after [`MAX_RESETS`](super::verify::MAX_RESETS) resets.
+    Rejected,
 }
 
 impl CheckState {
@@ -149,15 +164,17 @@ impl CheckState {
         match self {
             Self::Checking => "checking",
             Self::WithOwner => "with-owner",
+            Self::Resetting => "resetting",
             Self::Cleared => "cleared",
             Self::Declined => "declined",
             Self::Expired => "expired",
             Self::Suspected => "suspected",
+            Self::Rejected => "rejected",
         }
     }
 
     pub fn live(self) -> bool {
-        matches!(self, Self::Checking | Self::WithOwner)
+        matches!(self, Self::Checking | Self::WithOwner | Self::Resetting)
     }
 }
 
@@ -174,8 +191,10 @@ pub(crate) struct Verification {
     pub state: watch::Sender<CheckState>,
     /// The owner already held the page, so its end leaves the page with him.
     pub prior_paused: bool,
-    /// The pop-up has happened: the end has a window to hide.
+    /// The check reached the owner through a window or the local queue.
     pub shown: bool,
+    /// An additional page in a waiting initiative, available in a visible dashboard.
+    pub queued: bool,
     /// Whether the pop-up's window ended up in front of the owner's others; `None` before it, or where the
     /// OS hook does not show windows.
     pub on_screen: Option<bool>,
@@ -192,6 +211,18 @@ pub(crate) struct Verification {
     pub declined: bool,
     /// For [`CheckKind::Passkey`]: where it started.
     pub passkey: Option<PasskeyFrom>,
+    /// How often the site rejected the check and Phantab reloaded the page for a fresh one (SR-102).
+    pub resets: u8,
+    /// The site rejected it once more than Phantab resets: the view says so before the link dies.
+    pub rejected: bool,
+    /// It ended after a reset with the page still reading as a rejection: not reported as passed.
+    pub still_rejected: bool,
+    /// The document the last reset's reload is to replace: while the page still shows it, the reload has
+    /// not arrived.
+    pub replacing: Option<String>,
+    /// The document the last reset's reload brought. Only this one may be reset again though Chrome calls
+    /// its history entry `reload`.
+    pub reset_to: Option<String>,
 }
 
 impl Verification {
@@ -258,6 +289,10 @@ impl Rec {
                 mode: f.mode,
                 paused: false,
                 touched: Instant::now(),
+                dashboard_activity: Some(Instant::now()),
+                watch_epoch: 0,
+                agent_pointer: None,
+                initiative: None,
                 detaches: 0,
                 tab_id: f.tab_id,
                 window_id: f.window_id,
@@ -274,12 +309,15 @@ impl Rec {
                 recoveries: Vec::new(),
                 calls: HashMap::new(),
                 next_call: 0,
+                reveal: None,
+                task_note: None,
                 closed: false,
                 sign_in: None,
                 sign_in_leftover: None,
                 sign_in_account: None,
                 sign_in_blanking: false,
                 sign_up_on_page: None,
+                viewer_controller: None,
                 viewer_actions: VecDeque::new(),
                 viewer_moves: VecDeque::new(),
                 pointer_held: None,

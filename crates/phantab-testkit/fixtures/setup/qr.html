@@ -1,0 +1,24 @@
+<!doctype html><title>Set up two-factor</title>
+<!-- A site's two-factor setup page (browser_save_authenticator). ?show= names the codes drawn (one, other, web); &dark draws light on dark; &below puts them under what the window shows; &late draws them after a second; &link adds the first one's link; &text writes its key out. The modules are src/qr.rs's links, checked there. -->
+<h1>Scan the code with your authenticator app</h1>
+<div id="codes"></div>
+<p id="more"></p>
+<form method="post" action="/post/ok"><label>Code from the app <input id="app_totp" name="app_otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label><button>Continue</button></form>
+<script>
+const CODES={one:[37,'fe7d633bfc101051906ea0030cbb75dd15e5dbabff57aec144603d07faaaaaafe0167d9100be5380ebe6868bfac29ecd79056730a65c385ead998f2f903add802bfcf8bad34f9261f291da3127146f283cc8488594988357f8314f6a282da027f958322fe62e5de719c069294ec7105a8d8a5e2cee29fa4e24e17a09b728621f661a6179aff8004e0c9443f9b6b3aa705a228110ba9a237fadd73ce8752ea393825b04850d041feb883e178'],other:[37,'febd03b3fc164230d06e9b0c5cbb752c41e5dba6e9e8aec1387c0107faaaaaafe016c00300b71d261a5f01b95f839dd2a788d95bdd93bc0a6051be2d8893bd5b424f9049beb505513a902ac14ce4bb06838358eda210035e3a171626d1e6dbdb4fc2aa3ee62089f29e9345302bd4be439b805f2122225223d0aa185f25680eef45722fe4f5f9004447dc73fb2e922a705b5f3b18ba579f8fc5d5debd742eb5c30fed04bad2860fed6abf758'],web:[25,'fe823fc107506eab2bb742c5dba722ec175107faaafe00c700a35292c816baeaa853afbd528e7b9b0a814d8fa9bf9a5235b8ea80f90051447fbdaa3040313ba19f8dd3525aeb3f770433f0fecea48']};
+const asked=new URLSearchParams(location.search),codes=document.getElementById('codes');
+const draw=()=>{for(const name of (asked.get('show')||'').split(',').filter(n=>n)){
+  const [size,hex]=CODES[name],canvas=document.createElement('canvas'),px=4,edge=16,ink=canvas.getContext('2d');
+  canvas.width=canvas.height=size*px+2*edge;
+  ink.fillStyle=asked.has('dark')?'#000':'#fff';ink.fillRect(0,0,canvas.width,canvas.height);
+  ink.fillStyle=asked.has('dark')?'#fff':'#000';
+  for(let i=0;i<size*size;i++)if(parseInt(hex[i>>2],16)>>(3-i%4)&1)ink.fillRect(edge+i%size*px,edge+Math.floor(i/size)*px,px,px);
+  codes.append(canvas);
+}};
+if(asked.has('dark')){document.body.style.background='#000';document.body.style.color='#fff';}
+if(asked.has('below'))codes.style.marginTop='3000px';
+const key='JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+if(asked.has('link')){const a=document.createElement('a');a.href='otpauth://totp/Example:ana?secret='+key+'&issuer=Example';a.textContent='Open in your app';document.getElementById('more').append(a);}
+if(asked.has('text'))document.getElementById('more').append('Or type this key: '+key);
+if(asked.has('late'))setTimeout(draw,1000);else draw();
+</script>

@@ -842,3 +842,44 @@ async fn devtools_commands_are_relayed_only_with_the_setting() {
         bridge.close();
     }
 }
+
+/// SR-101: a live-cast tab's frames go to its sink, newest first, never onto the event broadcast; another
+/// tab's are dropped; and the sink sees the cast end.
+#[tokio::test]
+async fn live_cast_frames_go_to_their_sink_and_not_the_broadcast() {
+    let bridge = Arc::new(Bridge::new());
+    let mut events = bridge.subscribe();
+    let mut ext = extension(&bridge, "one").await;
+    let (id, mut sink) = bridge.start_cast("", 7);
+    let frame = |ack: i64, data: &str| {
+        json!({ "event": "cdp", "tabId": 7, "method": "Page.screencastFrame",
+                "params": { "data": data, "sessionId": ack, "metadata": { "deviceWidth": 390, "deviceHeight": 844, "offsetTop": 0, "pageScaleFactor": 1, "scrollOffsetX": 0, "scrollOffsetY": 0 } } })
+    };
+    // "/9j/" is the start of a JPEG; base64 of FF D8 FF.
+    ext.send(&frame(1, "/9j/")).await;
+    ext.send(&frame(2, "/9j/AA==")).await;
+    // Tab 8 has no view: its frame is dropped.
+    ext.send(&json!({ "event": "cdp", "tabId": 8, "method": "Page.screencastFrame", "params": { "data": "/9j/", "sessionId": 3, "metadata": { "deviceWidth": 1, "deviceHeight": 1 } } })).await;
+    // The marker after them: every frame before it has been read.
+    ext.send(&json!({ "event": "cdp", "tabId": 7, "method": "Page.frameNavigated", "params": {} })).await;
+    let BridgeEvent::Cdp(first) = event(&mut events, |e| matches!(e, BridgeEvent::Cdp(_))).await else {
+        unreachable!()
+    };
+    assert_eq!(first.method, "Page.frameNavigated", "no frame on the broadcast");
+    // Newest wins: the view reads frame 2, and frame 1 was replaced unread.
+    sink.changed().await.unwrap();
+    let got = sink.borrow_and_update().clone().unwrap();
+    assert_eq!(
+        (got.ack, got.width, got.height, &got.jpeg[..]),
+        (2, 390.0, 844.0, &[0xFF, 0xD8, 0xFF, 0x00][..])
+    );
+    assert!(!format!("{got:?}").contains("255"), "no picture bytes in diagnostics: {got:?}");
+    // Only its own end ends it: an earlier cast's id does nothing.
+    bridge.end_cast("", 7, id.wrapping_sub(1));
+    assert!(!sink.has_changed().unwrap(), "still live");
+    bridge.end_cast("", 7, id);
+    assert!(sink.changed().await.is_err(), "the sink sees the end");
+    // After the end, the tab's frames are dropped again.
+    ext.send(&frame(4, "/9j/")).await;
+    bridge.close();
+}

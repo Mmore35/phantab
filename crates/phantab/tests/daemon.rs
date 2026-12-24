@@ -131,6 +131,68 @@ fn an_unknown_viewer_key_reads_no_body_and_a_stalled_body_times_out() {
     assert_eq!(try_rpc(port, &token, "status", &json!({}), "test").unwrap().status, 200);
 }
 
+#[test]
+fn legacy_bookmark_redirects_only_the_exact_private_get() {
+    let rt = Runtime::new();
+    let listeners = [0, 1].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [live, old] = listeners.each_ref().map(|l| l.local_addr().unwrap());
+    rt.write_config(&json!({
+        "profileDirectory":"test",
+        "remoteViewer":{
+            "listen":live.to_string(), "publicBaseUrl":"https://live.test:9443",
+            "trustedIdentity":{"header":"X-Owner","equals":"owner"},
+            "legacyBookmark":{"listen":old.to_string(),"publicBaseUrl":"http://old.test:8490"}
+        }
+    }));
+    drop(listeners);
+    let _service = rt.serve();
+    let host = ("Host", "old.test:8490");
+    let owner = ("X-Owner", "owner");
+    let secure = ("Host", "live.test:9443");
+    let get =
+        |method, path, headers: &[(&str, &str)]| request(old.port(), method, path, headers, b"").unwrap();
+    let reply = get(
+        "GET",
+        "/view",
+        &[host, owner, ("X-Forwarded-Host", "evil.test"), ("Forwarded", "host=evil.test")],
+    );
+    assert_eq!(reply.status, 302);
+    assert_eq!(reply.header("location").unwrap(), "https://live.test:9443/view");
+    assert_eq!(reply.header("cache-control").unwrap(), "no-store");
+    assert_eq!(reply.header("referrer-policy").unwrap(), "no-referrer");
+    assert!(reply.body.is_empty() && reply.header("set-cookie").is_none());
+    for headers in [
+        vec![host],
+        vec![host, ("X-Owner", "wrong")],
+        vec![host, owner, owner],
+        vec![secure, owner],
+        vec![host, owner, ("Origin", "https://evil.test")],
+        vec![host, owner, ("Origin", "http://old.test:8490"), ("Origin", "https://evil.test")],
+    ] {
+        let denied = get("GET", "/view", &headers);
+        assert_eq!(denied.status, 403);
+        assert!(denied.header("location").is_none());
+    }
+    for (method, path) in [
+        ("GET", "/view?next=https://evil.test"),
+        ("GET", "/view/"),
+        ("POST", "/view"),
+        ("GET", "/view/live/panel"),
+        ("POST", "/viewer"),
+        ("POST", "/view/live/list"),
+        ("POST", "/view/live/pair"),
+        ("POST", "/rpc"),
+    ] {
+        for authority in [host, secure] {
+            let denied = get(method, path, &[authority, owner]);
+            assert_eq!(denied.status, 404);
+            assert!(denied.header("location").is_none());
+        }
+    }
+    assert_eq!(request(live.port(), "GET", "/view", &[host, owner], b"").unwrap().status, 403);
+    assert_eq!(request(live.port(), "GET", "/view", &[secure, owner], b"").unwrap().status, 200);
+}
+
 /// SR-8, R14, L3: the remote view's listener answers a `/viewer` key that views no link before any body
 /// is read, as the local one does. It reaches the service only through the owner's route (Host and
 /// identity checked first), so the request carries both.
@@ -177,6 +239,39 @@ fn the_remote_listener_reads_no_body_for_an_unknown_viewer_key() {
     );
 }
 
+fn check_live_routes(port: u16, auth: &str) {
+    let view = request(port, "GET", "/view", &[], b"").unwrap();
+    assert_eq!(view.status, 200);
+    assert!(view.header("content-security-policy").unwrap().contains("frame-ancestors 'none'"));
+    assert!(String::from_utf8_lossy(&view.body).contains("Working now"));
+
+    let live = request(port, "GET", "/view/live", &[], b"").unwrap();
+    assert_eq!(live.status, 200);
+    let policy = live.header("content-security-policy").unwrap();
+    assert!(policy.contains("frame-ancestors 'none'") && policy.contains("frame-src 'self'"));
+    let panel = request(port, "GET", "/view/live/panel", &[], b"").unwrap();
+    assert_eq!(panel.status, 200);
+    assert!(panel.header("content-security-policy").unwrap().contains("frame-ancestors 'self'"));
+    assert_eq!(live.body, view.body);
+    assert!(String::from_utf8_lossy(&panel.body).contains("Return to agent"));
+    assert_eq!(live.header("cache-control").as_deref(), Some("no-store"));
+    for route in [
+        "/view/live/start",
+        "/view/live/list",
+        "/view/live/focus",
+        "/view/live/select",
+        "/view/live/close",
+        "/view/live/preview",
+        "/view/live/expand",
+        "/view/live/take",
+    ] {
+        for key in ["", auth, &format!("Bearer {}", "x".repeat(48))] {
+            let res = request(port, "POST", route, &[("Authorization", key)], b"").unwrap();
+            assert_eq!(res.status, 403, "{route}");
+        }
+    }
+}
+
 #[test]
 fn routes_headers_and_request_checks() {
     let rt = Runtime::new();
@@ -194,10 +289,7 @@ fn routes_headers_and_request_checks() {
     assert_eq!(health.header("x-content-type-options").as_deref(), Some("nosniff"));
     assert_eq!(health.header("referrer-policy").as_deref(), Some("no-referrer"));
 
-    let view = request(port, "GET", "/view", &[], b"").unwrap();
-    assert_eq!(view.status, 200);
-    assert!(view.header("content-security-policy").unwrap().contains("frame-ancestors 'none'"));
-    assert!(String::from_utf8_lossy(&view.body).contains("Return to agent"));
+    check_live_routes(port, &auth);
 
     // A page on another host name (DNS rebinding) is refused before anything else.
     assert_eq!(
@@ -224,7 +316,7 @@ fn routes_headers_and_request_checks() {
     let empty = json!({ "method": "status", "client": "" }).to_string();
     assert_eq!(call(empty.as_bytes()).json(), json!({ "error": "Invalid method or client" }));
     let longest = json!({ "method": "heartbeat", "client": "x".repeat(150) }).to_string();
-    assert_eq!(call(longest.as_bytes()).json(), json!({ "result": { "ok": true } }));
+    assert_eq!(call(longest.as_bytes()).json()["result"]["ok"], json!(true));
     assert_eq!(call(b"").json(), json!({ "error": "Unexpected end of JSON input" }));
     let big = vec![b' '; 65_537];
     let too_large = call(&big);
@@ -247,12 +339,24 @@ fn routes_headers_and_request_checks() {
             "protocol",
             "source",
             "pid",
-            "version"
+            "version",
+            "started",
+            "mcp",
+            "mcpSettling"
         ]
     );
     assert_eq!(status["pid"], json!(svc.endpoint.pid));
+    // SR-98: the heartbeat above, with no args as before 0.6.15, is one agent process of no version,
+    // listed without its client id.
+    let mcp = status["mcp"].as_array().unwrap();
+    assert_eq!((mcp.len(), &mcp[0]["version"]), (1, &Value::Null), "{status}");
+    assert!(!status.to_string().contains(&"x".repeat(150)), "{status}");
     assert_eq!(status["version"], json!(env!("CARGO_PKG_VERSION")));
-    assert_eq!(svc.rpc("heartbeat", &json!({}), "test"), json!({ "result": { "ok": true } }));
+    // The reply names the service's build, for a back to compare with the installed one.
+    assert_eq!(
+        svc.rpc("heartbeat", &json!({}), "test"),
+        json!({ "result": { "ok": true, "version": env!("CARGO_PKG_VERSION") } })
+    );
     assert_eq!(svc.rpc("disconnect", &json!({}), "test"), json!({ "result": { "retainedForResume": true } }));
     assert_eq!(svc.rpc("release", &json!({}), "test"), json!({ "result": { "released": true } }));
     assert_eq!(svc.rpc("pages", &json!({}), "test"), json!({ "result": [] }));
@@ -320,6 +424,116 @@ fn untrusted_hosts_near_miss_tokens_and_the_hello() {
     assert!(!String::from_utf8_lossy(&hello.body).contains(&token));
     assert_eq!(request(port, "GET", "/hello?nonce=ab", &[], b"").unwrap().status, 400);
     assert_eq!(request(port, "GET", "/hello", &[], b"").unwrap().status, 400);
+}
+
+#[test]
+fn store_status_compares_worker_code_with_the_pinned_package() {
+    let package: Value =
+        serde_json::from_str(include_str!("../../../onboarding/store-package.json")).unwrap();
+    let pinned = package["manifest"]["version"].as_str().unwrap();
+    let status_for = |manifest: &str, code: &str| {
+        let rt = Runtime::new();
+        rt.write_config(&json!({
+            "profileDirectory": "Default", "userDataDir": rt.user_data_dir(), "storeBridge": true
+        }));
+        let svc = rt.serve();
+        let auth = format!("Bearer {}", svc.endpoint.token);
+        let (http, stream) = upgrade(svc.endpoint.port, &[("Authorization", &auth)], "/bridge-store");
+        assert_eq!(http, 101);
+        let mut stream = stream.unwrap();
+        let hello = json!({ "version": manifest, "code": code, "protocol": 1, "instance": "store" });
+        stream.write_all(&common::frame(&json!({ "hello": hello }))).unwrap();
+        assert_eq!(common::read_frame(&mut stream).unwrap()["welcome"], true);
+        // The profile has no installed files. Its independent check runs after the engine reads the code.
+        let status = || svc.rpc("status", &json!({}), "test")["result"].clone();
+        assert!(wait_until(Duration::from_secs(5), || status()["lastError"].is_string()));
+        let checked = status();
+        assert_eq!(checked["connected"], true);
+        assert_eq!(checked["profileVerified"], false);
+        checked
+    };
+
+    let current = status_for(pinned, pinned);
+    assert_eq!(current.get("staleBridge"), None, "{}", current["bridgeUpdate"]);
+    assert_eq!(current["bridgeUpdate"], json!({ "state": "current", "code": pinned }));
+
+    // A current manifest alone cannot vouch for the worker Chrome kept running.
+    let stale = status_for(pinned, "0.6.10");
+    assert_eq!(stale["bridgeUpdate"]["state"], "storeUpdate");
+    assert_eq!(stale["bridgeUpdate"]["code"], "0.6.10");
+    assert_eq!(
+        stale["staleBridge"],
+        format!(
+            "Chrome runs phantab bridge code of 0.6.10; the expected Chrome Web Store version is {pinned}. Check for updates to the Phantab extension in the Chrome Web Store."
+        )
+    );
+
+    // Chrome updated the extension by itself: the worker must run that version's code.
+    assert_eq!(status_for("9.0.0", "9.0.0").get("staleBridge"), None);
+    let stale = status_for("9.0.0", pinned)["staleBridge"].as_str().unwrap().to_owned();
+    assert!(stale.contains("the expected Chrome Web Store version is 9.0.0"), "{stale}");
+}
+
+#[test]
+fn status_rechecks_a_store_bridge_recorded_after_the_hello() {
+    let rt = Runtime::new();
+    let profile = rt.user_data_dir().join("Default");
+    std::fs::create_dir(&profile).unwrap();
+    rt.write_config(&json!({
+        "profileDirectory": "Default", "userDataDir": rt.user_data_dir(), "storeBridge": true
+    }));
+    let svc = rt.serve();
+    let auth = format!("Bearer {}", svc.endpoint.token);
+    let (code, stream) = upgrade(svc.endpoint.port, &[("Authorization", &auth)], "/bridge-store");
+    assert_eq!(code, 101);
+    let _ext = fake_extension(stream.unwrap(), "one", |m| json!({ "id": m["id"], "result": {} }));
+    let status = || svc.rpc("status", &json!({}), "test")["result"].clone();
+    let pending =
+        "Chrome has not recorded the store bridge in this profile yet. Check again after installation.";
+    assert!(wait_until(Duration::from_secs(5), || status()["lastError"] == pending));
+
+    // Chrome writes Preferences after the worker connects. The fake has no reviewed package:
+    // the next check must reach the file check and must not trust the entry alone.
+    let id = include_str!("../../../extension/store-id.txt").trim();
+    let package: Value =
+        serde_json::from_str(include_str!("../../../onboarding/store-package.json")).unwrap();
+    let version = package["manifest"]["version"].as_str().unwrap();
+    let entry = json!({ "location": 1, "from_webstore": true, "path": format!("{id}\\{version}_0") });
+    let prefs = json!({ "extensions": { "settings": { (id): entry } } });
+    std::fs::write(profile.join("Secure Preferences"), prefs.to_string()).unwrap();
+    let _ = wait_until(Duration::from_secs(5), || status()["lastError"] != pending);
+    let checked = status();
+    assert_eq!(checked["connected"], true);
+    assert_eq!(checked["profileVerified"], false);
+    assert_eq!(
+        checked["lastError"],
+        "Chrome Web Store bridge: could not verify the profile and extension files. Check Chrome and reinstall the matching store version."
+    );
+}
+
+/// Load unpacked connects the bridge at once and Chrome lists it seconds later, first without its folder
+/// here: status alone, with no tool call, comes to say the profile is verified.
+#[test]
+fn status_rechecks_an_unpacked_bridge_recorded_after_the_hello() {
+    let rt = Runtime::new();
+    let svc = rt.serve();
+    let auth = format!("Bearer {}", svc.endpoint.token);
+    let (code, stream) = upgrade(svc.endpoint.port, &[("Authorization", &auth)], "/bridge");
+    assert_eq!(code, 101);
+    let _ext = fake_extension(stream.unwrap(), "one", |m| json!({ "id": m["id"], "result": {} }));
+    let status = || svc.rpc("status", &json!({}), "test")["result"].clone();
+    let says = |what: &str| status()["lastError"].as_str().is_some_and(|e| e.contains(what));
+    assert!(wait_until(Duration::from_secs(5), || says("does not list it")));
+
+    let id = phantab::bridge::EXTENSION_ID.as_str();
+    let prefs = json!({ "extensions": { "settings": { (id): { "location": 4 } } } });
+    std::fs::write(rt.user_data_dir().join("test").join("Secure Preferences"), prefs.to_string()).unwrap();
+    assert!(wait_until(Duration::from_secs(10), || says("without its folder")), "{}", status());
+
+    rt.install_extension_in_profile();
+    let verified = || status()["profileVerified"] == json!(true);
+    assert!(wait_until(Duration::from_secs(15), verified), "{}", status());
+    assert_eq!(status()["lastError"], Value::Null);
 }
 
 #[test]

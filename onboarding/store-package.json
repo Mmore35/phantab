@@ -1,0 +1,61 @@
+{
+  "manifest": {
+    "manifest_version": 3,
+    "name": "phantab bridge",
+    "options_page": "guide.html",
+    "version": "0.6.11",
+    "description": "Connect phantab on your computer to Chrome so your AI agent can work in the profile you choose.",
+    "homepage_url": "https://mmore35.github.io/phantab/",
+    "minimum_chrome_version": "125",
+    "permissions": [
+      "debugger",
+      "tabs",
+      "nativeMessaging",
+      "alarms",
+      "storage",
+      "scripting"
+    ],
+    "host_permissions": [
+      "<all_urls>"
+    ],
+    "icons": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    },
+    "action": {
+      "default_title": "phantab bridge: no agent working",
+      "default_icon": {
+        "16": "icons/icon-16.png",
+        "20": "icons/icon-20.png",
+        "24": "icons/icon-24.png",
+        "32": "icons/icon-32.png",
+        "40": "icons/icon-40.png",
+        "48": "icons/icon-48.png"
+      }
+    },
+    "background": {
+      "service_worker": "background.js",
+      "type": "module"
+    }
+  },
+  "files": {
+    "background.js": "6bde5cee379cffbd93c8a3d58a75c6c48d510c02e9c2b5e82d7a5f4c31b2b526",
+    "cdp-methods.js": "5b32d5473c0f1b424523d5b265ed52e26b472372d3cc3e01769173cbdeeb5e85",
+    "guide.css": "b7ccc9243d04094195f2123afa013b9b424982b3b00325b3de78a5c357279923",
+    "guide.html": "8c33ea6182325ebe72f731c3e5895fcc1516e5dd530199cec41c89d0616d56da",
+    "guide.js": "16bcd808d826be7d0b23d74cb911cddaacdf0cef540361cbb6d9b383a6241aeb",
+    "icons/icon-128.png": "bc499c495715834fc3db5ffaa0fd7c1e72f51a2bc7de28a8e611e31c3f64fa8f",
+    "icons/icon-16.png": "139784601648a533ebe2028d952d957095a605440f7e3c3c6903353dd694306e",
+    "icons/icon-20.png": "10f4967574716c4a7823f4900bae6bd35fdc378799daf9031a1185836b0645f9",
+    "icons/icon-24.png": "6a11c92713bee975fefe750ca7380e5076cfe86fb3636389e7898f38e535d7b3",
+    "icons/icon-32.png": "e43232ee491dd49244114c4c3af1c837051c1cf35e4d4959ac48a553d39097b1",
+    "icons/icon-40.png": "bdda74d2a17cb43336a429ab8e811ee0cb6e88c109a03004ce24fa6a3925a45e",
+    "icons/icon-48.png": "8e1287b65e1d64c61b96d8691beab85365fa2bf50d1cb2b3a2f7a69a73580bb3",
+    "look-for.js": "13f9b6682413c358afffba5130a662edb1ae17ed18ba09b067678238476115eb",
+    "look-quiet.js": "dc73ddf3b9d9b52001a552e6e1dd27d598a631a64c37460b692f797b5e862751",
+    "reload.html": "a8566eb0df2125c0cac1b1a35e3ceb5ea586805dcbedd882c44964be270c1a49",
+    "reload.js": "6cb236ca2e21b612e90c567c0d805456e22dff2afae1a6bc7948915c28d87250"
+  }
+}

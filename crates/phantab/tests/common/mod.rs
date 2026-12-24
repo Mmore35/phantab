@@ -66,7 +66,12 @@ impl Runtime {
     /// The binary with only this runtime in its environment. LOCALAPPDATA and HOME move too, so a
     /// fallback can never reach the owner's folders.
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(BIN);
+        self.command_of(Path::new(BIN), args)
+    }
+
+    /// [`Runtime::command`] for another copy of the binary, such as one placed as installed.
+    pub fn command_of(&self, program: &Path, args: &[&str]) -> Command {
+        let mut cmd = Command::new(program);
         cmd.args(args);
         for k in SCRUB {
             cmd.env_remove(k);
@@ -253,6 +258,141 @@ pub fn request(
     let mut raw = Vec::new();
     stream.read_to_end(&mut raw)?;
     Ok(parse(&raw))
+}
+
+/// One picture of a viewer `stream` (THREAT-MODEL SR-101): when it arrived, its header, its JPEG.
+#[derive(Clone, Debug)]
+pub struct Picture {
+    pub at: Instant,
+    pub header: Value,
+    pub jpeg: Vec<u8>,
+}
+
+/// A viewer `stream` read on its own thread until the service ends it; dropping this hangs up.
+pub struct Pictures {
+    seen: std::sync::Arc<std::sync::Mutex<(Vec<Picture>, Option<Instant>)>>,
+    socket: TcpStream,
+}
+
+impl Pictures {
+    /// Every picture so far.
+    pub fn all(&self) -> Vec<Picture> {
+        self.seen.lock().unwrap().0.clone()
+    }
+
+    /// When the service ended the stream, if it has.
+    pub fn ended(&self) -> Option<Instant> {
+        self.seen.lock().unwrap().1
+    }
+
+    /// Waits up to `within` for `n` pictures.
+    pub fn wait_for(&self, n: usize, within: Duration) -> Vec<Picture> {
+        let end = Instant::now() + within;
+        loop {
+            let all = self.all();
+            if all.len() >= n || Instant::now() >= end || self.ended().is_some() {
+                return all;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Pictures {
+    fn drop(&mut self) {
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// A request whose 200 answer is a picture stream, read as it comes (`Transfer-Encoding: chunked`, each
+/// picture a 4-byte length and its JSON header, then a 4-byte length and its JPEG). Any other answer
+/// comes back whole, as [`request`] gives it.
+pub fn stream(port: u16, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<Pictures, Reply> {
+    stream_from(port, path, headers, body, None)
+}
+
+/// [`stream`] by a reader that stalls: past the answer's head it reads nothing until the sender is
+/// used or dropped, so the service's pictures back up behind it.
+pub fn stalled_stream(
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Result<(Pictures, std::sync::mpsc::Sender<()>), Reply> {
+    let (go, wait) = std::sync::mpsc::channel();
+    stream_from(port, path, headers, body, Some(wait)).map(|p| (p, go))
+}
+
+fn stream_from(
+    port: u16,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+    stall: Option<std::sync::mpsc::Receiver<()>>,
+) -> Result<Pictures, Reply> {
+    use std::io::BufRead as _;
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut head = format!("POST {path} HTTP/1.1\r\n");
+    for (k, v) in headers {
+        let _ = write!(head, "{k}: {v}\r\n");
+    }
+    let _ = write!(head, "Content-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    socket.write_all(head.as_bytes()).unwrap();
+    socket.write_all(body).unwrap();
+    socket.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut reader = std::io::BufReader::new(socket.try_clone().unwrap());
+    let mut raw = Vec::new();
+    while !raw.ends_with(b"\r\n\r\n") {
+        if reader.read_until(b'\n', &mut raw).unwrap() == 0 {
+            break;
+        }
+    }
+    let reply = parse(&raw);
+    if reply.status != 200 || reply.header("content-type").as_deref() != Some("application/octet-stream") {
+        let mut rest = Vec::new();
+        let _ = reader.read_to_end(&mut rest);
+        raw.extend_from_slice(&rest);
+        return Err(parse(&raw));
+    }
+    assert_eq!(reply.header("transfer-encoding").as_deref(), Some("chunked"), "{}", reply.head);
+    socket.set_read_timeout(None).unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), None)));
+    let into = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        if let Some(stall) = stall {
+            let _ = stall.recv();
+        }
+        let mut buf: Vec<u8> = Vec::new();
+        let word = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let Ok(size) = usize::from_str_radix(line.trim(), 16) else { break };
+            if size == 0 {
+                break;
+            }
+            let mut piece = vec![0; size + 2];
+            if reader.read_exact(&mut piece).is_err() {
+                break;
+            }
+            buf.extend_from_slice(&piece[..size]);
+            while buf.len() >= 4 && buf.len() >= 8 + word(&buf) {
+                let head_len = word(&buf);
+                let jpeg_len = word(&buf[4 + head_len..]);
+                if buf.len() < 8 + head_len + jpeg_len {
+                    break;
+                }
+                let header = serde_json::from_slice(&buf[4..4 + head_len]).unwrap();
+                let jpeg = buf[8 + head_len..8 + head_len + jpeg_len].to_vec();
+                buf.drain(..8 + head_len + jpeg_len);
+                into.lock().unwrap().0.push(Picture { at: Instant::now(), header, jpeg });
+            }
+        }
+        into.lock().unwrap().1 = Some(Instant::now());
+    });
+    Ok(Pictures { seen, socket })
 }
 
 fn parse(raw: &[u8]) -> Reply {

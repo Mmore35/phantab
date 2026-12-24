@@ -420,11 +420,15 @@ impl Lane {
 
     /// [`Self::open`] as the engine opens an agent page: its passkey requests counted
     /// (`PageOptions::watch_passkeys`). A virtual authenticator answers its `WebAuthn` first, so a
-    /// request that reaches the browser's own never opens an OS dialog (docs/TESTING.md § 4 rule 9).
+    /// request that reaches the browser's own never opens an OS dialog (docs/TESTING.md § 4 rule 8).
     pub async fn open_watched(&self, owner: &str, url: &str) -> Arc<Rec> {
         let page = self
             .browser
-            .new_page_with(PageOptions { watch_passkeys: true, ..PageOptions::default() })
+            .new_page_with(PageOptions {
+                watch_passkeys: true,
+                quiet_passkeys: true,
+                ..PageOptions::default()
+            })
             .await
             .unwrap();
         page.send("WebAuthn.enable", json!({})).await.unwrap();
@@ -442,7 +446,11 @@ impl Lane {
     pub async fn open_counted(&self, owner: &str, url: &str) -> Arc<Rec> {
         let page = self
             .browser
-            .new_page_with(PageOptions { watch_passkeys: true, ..PageOptions::default() })
+            .new_page_with(PageOptions {
+                watch_passkeys: true,
+                quiet_passkeys: true,
+                ..PageOptions::default()
+            })
             .await
             .unwrap();
         page.goto(url, Duration::from_secs(30)).await.unwrap();

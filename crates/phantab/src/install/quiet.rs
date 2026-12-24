@@ -13,10 +13,11 @@ use super::{CONFIG, QUIET_MARKER, QUIET_OFF_MARKER};
 /// What install asks once, at a terminal, when the owner has not answered yet. Enter is yes. On macOS a yes
 /// also installs the `LaunchAgent` that opens Chrome at each login, so the question says so.
 pub(crate) const QUESTION: &str = if cfg!(target_os = "macos") { QUESTION_MAC } else { QUESTION_WINDOWS };
-const QUESTION_WINDOWS: &str = "Hide Chrome's debugging bar? Then every extension that uses Chrome's debugger attaches silently, not only phantab's bridge. [Y/n] ";
-const QUESTION_MAC: &str = "Hide Chrome's debugging bar? Then every extension that uses Chrome's debugger attaches silently, not only phantab's bridge, and Chrome opens at each login (phantab's LaunchAgent starts it with the flag). [Y/n] ";
-/// What to do about a shortcut phantab left with the flag.
-const TAKE_IT_OFF: &str = "to take the flag off, remove --silent-debugger-extension-api from its Target \
+const QUESTION_WINDOWS: &str = "Hide Chrome's debugging bar? Then every extension that uses Chrome's debugger attaches silently, not only phantab's bridge, and Chrome keeps hidden pages, your background tabs included, at normal priority, so agents stay fast on a busy computer. [Y/n] ";
+const QUESTION_MAC: &str = "Hide Chrome's debugging bar? Then every extension that uses Chrome's debugger attaches silently, not only phantab's bridge, Chrome keeps hidden pages, your background tabs included, at normal priority, so agents stay fast on a busy computer, and Chrome opens at each login (phantab's LaunchAgent starts it with the flags). [Y/n] ";
+/// What to do about a shortcut phantab left with the flags.
+const TAKE_IT_OFF: &str = "to take the flags off, remove --silent-debugger-extension-api and \
+                           --disable-renderer-backgrounding from its Target \
                            (right-click it > Properties > Shortcut)";
 
 /// Where the edits go. All `None` is the real places; tests name scratch ones (`--run-key`,
@@ -80,22 +81,28 @@ pub(crate) fn report(on: bool, state: &QuietState, out: &mut dyn Write) -> Resul
         report_windows(on, state, out)?;
     } else {
         let agent = if on {
-            "phantab's LaunchAgent starts Chrome with the flag at each login. Turn off Chrome's own open at login \
-             (System Settings > General > Login Items), or it may start first, without the flag"
+            "phantab's LaunchAgent starts Chrome with the flags at each login. Turn off Chrome's own open at login \
+             (System Settings > General > Login Items), or it may start first, without them"
         } else {
             "phantab's LaunchAgent is gone"
         };
         writeln!(out, "Quiet debugging {mode}: {agent}. Browser not restarted.")?;
     }
     match (on, state.running) {
+        (true, Some(true)) if state.running_priority == Some(false) => writeln!(
+            out,
+            "The Chrome running now hides the bar but started without the flag that keeps agent pages fast on a \
+             busy computer. Its next start picks that up; to have it now, run phantab chrome restart-quiet: \
+             Chrome closes, saving every window and tab, and reopens them with it."
+        )?,
         (true, Some(false)) => writeln!(
             out,
-            "The Chrome running now started without the flag, so the bar shows until it restarts. To restart it \
+            "The Chrome running now started without the flags, so the bar shows until it restarts. To restart it \
              now, run phantab chrome restart-quiet: Chrome closes, saving every window and tab, and reopens them \
-             with the flag."
+             with the flags."
         )?,
-        (true, Some(true)) => writeln!(out, "The Chrome running now already has the flag.")?,
-        (false, Some(true)) => writeln!(out, "The Chrome running now keeps the flag until it restarts.")?,
+        (true, Some(true)) => writeln!(out, "The Chrome running now already has the flags.")?,
+        (false, Some(true)) => writeln!(out, "The Chrome running now keeps the flags until it restarts.")?,
         (_, None) | (false, Some(false)) => {}
     }
     Ok(())
@@ -108,15 +115,15 @@ fn report_windows(on: bool, state: &QuietState, out: &mut dyn Write) -> Result<(
         let entry = if has_entry { "Chrome's sign-in entry and " } else { "" };
         writeln!(
             out,
-            "Quiet debugging on: {entry}{} start Chrome with the flag ({} changed now). Browser not restarted.",
+            "Quiet debugging on: {entry}{} start Chrome with the flags ({} changed now). Browser not restarted.",
             count(state.shortcuts),
             state.changed
         )?;
     } else {
-        let entry = if has_entry { "Chrome's sign-in entry no longer carries the flag, and " } else { "" };
+        let entry = if has_entry { "Chrome's sign-in entry no longer carries the flags, and " } else { "" };
         writeln!(
             out,
-            "Quiet debugging off: {entry}phantab took the flag off {}. Browser not restarted.",
+            "Quiet debugging off: {entry}phantab took the flags off {}. Browser not restarted.",
             count(state.changed)
         )?;
     }
@@ -134,7 +141,7 @@ fn report_windows(on: bool, state: &QuietState, out: &mut dyn Write) -> Result<(
             writeln!(
                 out,
                 "Could not change the shortcut {path} (read-only, or it needs administrator rights), so it still \
-                 carries the flag: {TAKE_IT_OFF}."
+                 carries the flags: {TAKE_IT_OFF}."
             )?;
         }
     }
@@ -155,7 +162,7 @@ fn report_windows(on: bool, state: &QuietState, out: &mut dyn Write) -> Result<(
             } else {
                 writeln!(
                     out,
-                    "Left the shortcut {path} alone, so it still carries the flag ({why}): {TAKE_IT_OFF}."
+                    "Left the shortcut {path} alone, so it still carries the flags ({why}): {TAKE_IT_OFF}."
                 )?;
             }
         }
@@ -242,6 +249,7 @@ mod tests {
         assert!(said.contains("Answer y or n."));
         for question in [QUESTION_WINDOWS, QUESTION_MAC] {
             assert!(question.contains("every extension that uses Chrome's debugger attaches silently"));
+            assert!(question.contains("your background tabs included, at normal priority"));
             assert!(question.starts_with("Hide Chrome's debugging bar?") && question.ends_with("[Y/n] "));
         }
         assert!(QUESTION_MAC.contains("Chrome opens at each login"), "a yes also opens Chrome at login");
@@ -267,7 +275,7 @@ mod tests {
         };
         let on = reported(true, &state);
         assert!(
-            on.contains("Chrome's sign-in entry and 3 shortcuts start Chrome with the flag (1 changed now)"),
+            on.contains("Chrome's sign-in entry and 3 shortcuts start Chrome with the flags (1 changed now)"),
             "{on}"
         );
         assert!(on.contains("Public/Desktop/Chrome.lnk alone: every account on this PC"), "{on}");
@@ -276,9 +284,30 @@ mod tests {
         assert!(on.contains("C:/ro.lnk (read-only"), "{on}");
         assert!(!on.contains(TAKE_IT_OFF), "{on}");
         let off = reported(false, &QuietState { run_value: None, ..state });
-        assert!(off.contains("Quiet debugging off: phantab took the flag off 1 shortcut."), "{off}");
+        assert!(off.contains("Quiet debugging off: phantab took the flags off 1 shortcut."), "{off}");
         assert!(off.contains("Chrome has no sign-in entry in the Run key yet"), "{off}");
         assert_eq!(off.matches(TAKE_IT_OFF).count(), 3, "each shortcut still flagged says what to do: {off}");
+    }
+
+    /// The running Chrome is told apart by both flags: one started before the second flag came hides the
+    /// bar, and only its next start keeps agent pages fast.
+    #[test]
+    fn the_report_says_what_the_running_chrome_lacks() {
+        let said = |on: bool, running: Option<bool>, running_priority: Option<bool>| {
+            let mut out = Vec::new();
+            report(on, &QuietState { running, running_priority, ..QuietState::default() }, &mut out).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let (slow, bar) = ("started without the flag that keeps agent pages fast", "so the bar shows until");
+        let without = said(true, Some(true), Some(false));
+        assert!(without.contains(slow) && without.contains("phantab chrome restart-quiet"), "{without}");
+        assert!(!without.contains("already has the flags"), "{without}");
+        let with = said(true, Some(true), Some(true));
+        assert!(with.contains("already has the flags") && !with.contains("restart-quiet"), "{with}");
+        let neither = said(true, Some(false), Some(false));
+        assert!(neither.contains(bar) && !neither.contains(slow), "{neither}");
+        assert!(!said(true, None, None).contains("The Chrome running now"));
+        assert!(said(false, Some(true), Some(false)).contains("keeps the flags until it restarts"));
     }
 
     #[test]

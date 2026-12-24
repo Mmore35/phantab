@@ -78,7 +78,7 @@ async fn check_wait(watch: &str, handoff: bool) -> i32 {
     let (label, kind, live_states): (&str, Value, &[&str]) = if handoff {
         ("handoff", json!("handoff"), &["watching"])
     } else {
-        ("verification", Value::Null, &["checking", "with-owner"])
+        ("verification", Value::Null, &["checking", "with-owner", "resetting"])
     };
     if watch.len() != 48 || !watch.bytes().all(|b| b.is_ascii_hexdigit()) {
         if handoff {
@@ -102,6 +102,12 @@ async fn check_wait(watch: &str, handoff: bool) -> i32 {
                 let live = live_states.contains(&state);
                 if !live || tokio::time::Instant::now() >= deadline {
                     break match v.get("pageId").and_then(Value::as_str) {
+                        Some(page) if !handoff && state == "cleared" => format!(
+                            "verification hand-off ended on page {page}. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
+                        ),
+                        Some(page) if !handoff && state == "rejected" => format!(
+                            "verification rejected on page {page}: the site rejected the check 4 times, and Phantab set it up again after each of the first 3 (resets: 3). Tell the owner in chat and ask before trying again."
+                        ),
                         Some(page) => format!("{label} {state} on page {page}"),
                         None => format!("{label} {state}"),
                     };
@@ -266,6 +272,27 @@ pub async fn run(args: &[String]) -> i32 {
     if method == "check-wait" || method == "handoff-wait" {
         return check_wait(args.get(1).map_or("", String::as_str), method == "handoff-wait").await;
     }
+    if method == "watch" {
+        if args.len() != 1 {
+            eprintln!("Run phantab watch without arguments.");
+            return 1;
+        }
+        return match rpc("watch", json!({}), "operator", true).await {
+            Ok(_) => {
+                println!("Phantab Live opened in Chrome.");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
+    }
+    page_command(method, json).await
+}
+
+#[allow(clippy::print_stdout)] // stdout is the result
+async fn page_command(method: &str, json: &str) -> i32 {
     let client = client_id();
     if client.is_none() && !CLIENTLESS.contains(&method) {
         eprintln!("Set PHANTAB_CLIENT to a unique stable task ID for CLI page operations.");
@@ -295,6 +322,15 @@ pub async fn run(args: &[String]) -> i32 {
         );
         return 1;
     }
+    // Keep the CLI's passkey-only request safe against a still-running older service too.
+    let method = match (method, args.get("passkeyOnly")) {
+        ("sign_in", Some(Value::Bool(true))) => "sign_in_passkey",
+        ("sign_in", Some(value)) if !value.is_boolean() => {
+            eprintln!("passkeyOnly must be a boolean.");
+            return 1;
+        }
+        _ => method,
+    };
     match rpc(method, args, &client, true).await {
         Ok(result) => {
             println!("{}", serde_json::to_string_pretty(&result).unwrap_or_default());

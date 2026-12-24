@@ -138,7 +138,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// | anything else | 404 `none`. |
 ///
 /// POST answers: `/post/ok` gives [`LANDED`]; `/post/userstep`
-/// gives `sign-in/passstep`; `/post/tocode` gives `sign-in/code`; `/post/tokey` (phantab's own)
+/// gives `sign-in/passstep`; `/post/tocode` gives `sign-in/code` (after `sign-in/emailcode` too); `/post/tokey` (phantab's own)
 /// gives `sign-in/securitykey`; `/post/topasskey` gives `sign-in/passkey-site`;
 /// `/post/tooffer` gives `sign-in/passkey-offer`; `/post/wrong` gives
 /// `sign-in/wrong`; `/post/echo` gives `You typed <pass>` (escaped);

@@ -1,7 +1,7 @@
 //! macOS: no OS window work (docs/MAC.md § Recommendation). Agent windows are created minimized by the
 //! extension and kept rendering by CDP focus emulation, so there is nothing to arm, find, hide or show here,
 //! and no title token. What is left is quiet debugging: phantab's `LaunchAgent` that starts Chrome with the
-//! flag at login (docs/MAC.md Q4), the running browser's flag, and the clean quit for a restart with it.
+//! flags at login (docs/MAC.md Q4), the running browser's flags, and the clean quit for a restart with them.
 //!
 //! Compiled on every OS (it uses only `ps`, `kill` and files, through tokio and std), so its logic is built
 //! and linted on Windows too; `platform()` picks it on macOS.
@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::matching::{
-    LAUNCH_AGENT_LABEL, app_bundle, browser_args_lines, is_browser_process, is_our_launch_agent,
-    launch_agent_plist, on_user_data_dir, ps_processes, ps_switches, running_state,
+    LAUNCH_AGENT_LABEL, PRIORITY_FLAG, QUIET_FLAG, app_bundle, browser_args_lines, is_browser_process,
+    is_our_launch_agent, launch_agent_plist, on_user_data_dir, ps_processes, ps_switches, running_state,
 };
 use crate::{
     ArmGuard, Browser, HideStrategy, NativeHandle, QUIT_WAIT, QuietRequest, QuietState, Quit, Result,
@@ -26,7 +26,7 @@ const KILL: &str = "/bin/kill";
 
 /// The macOS window control: strategy [`HideStrategy::ExtensionMinimize`]; window calls are
 /// [`WindowError::Unsupported`]; `quiet` writes or removes phantab's `LaunchAgent` and reports the running
-/// browser's flag; `quit_browser` asks that one browser to quit.
+/// browser's flags; `quit_browser` asks that one browser to quit.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MacWindowControl;
 
@@ -66,8 +66,13 @@ impl WindowControl for MacWindowControl {
             None => None,
         };
         let text = ps().await?;
-        let running = running_state(browsers(&text, browser).into_iter().map(|(_, args)| args));
-        Ok(QuietState { running, launch_agent, ..QuietState::default() })
+        let has = |flag| running_state(browsers(&text, browser).into_iter().map(|(_, args)| args), flag);
+        Ok(QuietState {
+            running: has(QUIET_FLAG),
+            running_priority: has(PRIORITY_FLAG),
+            launch_agent,
+            ..QuietState::default()
+        })
     }
 
     async fn quit_browser(&self, browser: &Browser) -> Result<Option<Quit>> {
@@ -95,17 +100,20 @@ impl WindowControl for MacWindowControl {
         if !kill(&["-TERM", &pid_arg]).await? {
             return Ok(None);
         }
-        let quit = Quit { pid, args: ps_switches(&args, &browser.chrome_path) };
+        let mut quit = Quit { pid, args: ps_switches(&args, &browser.chrome_path), still_running: false };
         while tokio::time::Instant::now() < deadline {
-            if !kill(&["-0", &pid_arg]).await? {
+            // It was asked, so a check that cannot run is not an error: the next one may.
+            if matches!(kill(&["-0", &pid_arg]).await, Ok(false)) {
                 return Ok(Some(quit));
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        Err(WindowError::Os {
-            context: "quit the browser",
-            message: format!("Chrome (pid {pid}) was asked to quit but still runs after {QUIT_WAIT:?}"),
-        })
+        quit.still_running = true;
+        Ok(Some(quit))
+    }
+
+    async fn browser_pids(&self, browser: &Browser) -> Result<Vec<u32>> {
+        Ok(browsers(&ps().await?, browser).into_iter().map(|(pid, _)| pid).collect())
     }
 }
 

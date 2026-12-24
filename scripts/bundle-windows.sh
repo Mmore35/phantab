@@ -106,9 +106,15 @@ node scripts/zip-deterministic.mjs "$work/zip" "$zip"
 printf '%s  %s\n' "$(sha256_of "$zip")" phantab-windows-x64-bundle.zip >"$zip.sha256"
 cat "$zip.sha256"
 
+# A standalone first-install app. The updater still consumes the original zip.
+setup="$out/Phantab-Setup.exe"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w scripts/windows-bundle/build-setup.ps1)" \
+  -Zip "$(cygpath -w "$zip")" || die "setup build failed"
+printf '%s  %s\n' "$(sha256_of "$setup")" Phantab-Setup.exe >"$setup.sha256"
+
 if [ "$test" = 1 ]; then
   echo "==> test-bundle.ps1: install from the zip alone into a throwaway user folder, then uninstall"
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w scripts/windows-bundle/test-bundle.ps1)" \
-    -Zip "$(cygpath -w "$zip")" || die "the bundle test failed (above); do not ship $zip"
+    -Zip "$(cygpath -w "$zip")" -Setup "$(cygpath -w "$setup")" || die "the bundle test failed (above); do not ship $zip"
 fi
 echo "bundle: $zip"

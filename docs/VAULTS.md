@@ -37,8 +37,12 @@ same.
 | `signInSaveTo` | Where a sign-up saves when nothing else picks (below). It must be a provider that declares `create`. |
 
 A saved passkey (THREAT-MODEL SR-93) comes only from the built-in Bitwarden source, which declares
-`passkey-release`. A command provider cannot declare it yet and is never asked for one: a passkey wall
-it holds the login for stays the owner's, as before.
+`passkey-release`. An authenticator key (SR-99) is saved only by that source too: with none configured,
+`browser_save_authenticator` answers `no-provider-update`. It answers the same when a vault that cannot
+save one is reached first in the order a sign-in asks them, since the site's login may be in that one; a
+call whose `vault` names the Bitwarden source saves there, and a sign-in that should use the key names it
+too. A command provider cannot declare either yet and is never asked for one: a passkey wall it holds
+the login for stays the owner's, as before.
 
 The legacy `signInProvider` still works. With no list it is the one provider, named `default`. A list
 that does not check (a duplicate name, an unknown key or `source`, two Bitwarden sources, caps without a

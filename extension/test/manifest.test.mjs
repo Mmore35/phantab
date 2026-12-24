@@ -90,12 +90,15 @@ test('Chrome gets the ghost at each declared size and the build ships only those
 });
 
 // THREAT-MODEL SR-57: the shipped folder is first-party compiled code, the icons, the manifest and the
-// reload page, nothing else.
+// reload and first-task pages, nothing else.
 test('the built scripts import only each other', () => {
   const files = readdirSync(new URL('../dist/', import.meta.url)).sort();
   assert.deepEqual(files, [
     'background.js',
     'cdp-methods.js',
+    'guide.css',
+    'guide.html',
+    'guide.js',
     'icons',
     'look-for.js',
     'look-quiet.js',

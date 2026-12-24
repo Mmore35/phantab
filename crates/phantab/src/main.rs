@@ -29,6 +29,9 @@ fn main() -> ExitCode {
             }
         };
     }
+    if mode == Mode::ReadQr {
+        return phantab::qr::run();
+    }
     run_async(mode, &args)
 }
 
@@ -57,7 +60,7 @@ fn use_test_keychain() {
     }
 }
 
-/// Every mode but install talks to the service, so it runs on tokio, on the runtime its mode gets.
+/// Every mode but these two talks to the service, so it runs on tokio, on the runtime its mode gets.
 fn run_async(mode: Mode, args: &[String]) -> ExitCode {
     let runtime = match mode.runtime() {
         Ok(r) => r,
@@ -74,7 +77,7 @@ fn run_async(mode: Mode, args: &[String]) -> ExitCode {
             Mode::Bitwarden => phantab::bitwarden::run(&args[1..]).await,
             Mode::Vaults => phantab::vaults::run(&args[1..]).await,
             Mode::Update => phantab::update::run(&args[1..]).await,
-            Mode::Install | Mode::Cli => phantab::cli::run(args).await,
+            Mode::Install | Mode::ReadQr | Mode::Cli => phantab::cli::run(args).await,
         }
     });
     exit(code)

@@ -22,11 +22,14 @@
 //!
 //! `phantab update --health` waits up to 30 s for the running service to be the installed build, then
 //! up to 150 s more for a bridge the service is reloading to run it in every connected Chrome profile,
-//! and prints `{"state":"current"|"pending"|"error","reason","bridges"}`: see [`health`].
+//! and prints `{"state":"current"|"notRunning"|"pending"|"error","reason","bridges","pieces"}`, every
+//! running piece (service, bridges, agent processes) with its own state: see [`health`].
 
-mod release;
+mod age;
+pub(crate) mod release;
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -63,27 +66,120 @@ const RECORD: &str = "registration-v2.json";
 
 const USAGE: &str = "\
 Usage: phantab update            install the latest published release, handing pages over
-       phantab update --health   check that the running service and bridges are the installed build
+       phantab update --min-age 48h [--retry-blocked]   highest stable upgrade old enough
+       phantab update --health   check that every running piece (service, bridges, agent processes)
+                                 is current
 
 Needs the GitHub CLI (gh), signed in. Prints one JSON object; see docs/INSTALL-WINDOWS.md § Updating.
 ";
 
+#[derive(Clone, Copy)]
+struct Options {
+    age: chrono::TimeDelta,
+    retry: bool,
+}
+
+fn parse_age(args: &[String]) -> Option<Options> {
+    let mut age = None;
+    let mut retry = false;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--min-age" if age.is_none() => {
+                let hours = it.next()?.strip_suffix('h')?;
+                if !hours.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                age = chrono::TimeDelta::try_hours(hours.parse().ok()?);
+                if age? <= chrono::TimeDelta::zero() {
+                    return None;
+                }
+            }
+            "--retry-blocked" if !retry => retry = true,
+            _ => return None,
+        }
+    }
+    Some(Options { age: age?, retry })
+}
+
+fn outcome(v: &Value) -> &'static str {
+    match v["state"].as_str() {
+        Some("updated") => "installed",
+        Some("current") => "up_to_date",
+        Some("pending")
+            if v["reason"]
+                .as_str()
+                .is_some_and(|s| s.contains("Handover refused:") && s.contains("Retry once it is over")) =>
+        {
+            "waiting_for_idle"
+        }
+        Some("pending") => "handover_deferred",
+        Some("skipped") if v.get("installed").is_some() => "quarantined",
+        Some("skipped") => "update_in_progress",
+        _ => "check_failed",
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("The operating system refused to run {0}. The policy is unknown. Check system logs.")]
+struct Denied(PathBuf);
+
+struct Block {
+    path: PathBuf,
+    entries: Map<String, Value>,
+    key: String,
+    digest: String,
+    remembered: bool,
+}
+
+impl Block {
+    fn read(updates: &Path, gh: &release::Gh, release: &release::Release, bundle: &str) -> Result<Self> {
+        let path = updates.join("blocked.json");
+        let entries = load_object(&path)?.unwrap_or_default();
+        let key = format!("{}/{}", gh.repo.to_ascii_lowercase(), bundle);
+        let digest = release.digests.get(bundle).context("No bundle digest")?.clone();
+        let remembered = entries.get(&key).is_some_and(|d| d == &digest);
+        Ok(Self { path, entries, key, digest, remembered })
+    }
+
+    fn save(&mut self, blocked: bool) -> Result<()> {
+        if blocked {
+            self.entries.insert(self.key.clone(), json!(self.digest));
+        } else {
+            self.entries.remove(&self.key);
+        }
+        write_json(&self.path, &Value::Object(std::mem::take(&mut self.entries)))
+    }
+
+    fn answer(&self) -> Value {
+        json!({"state":"error","code":"execution_blocked","firstOccurrence":!self.remembered,
+        "reason":format!("The operating system blocked {} in this bundle. The policy is unknown. Check system logs and use --retry-blocked after resolving it.",exe_name())})
+    }
+}
+
 /// Runs `phantab update` with the arguments after `update`. Returns the exit code.
 #[allow(clippy::print_stdout)] // stdout is the result
 pub async fn run(args: &[String]) -> i32 {
-    match args {
-        [] => {}
+    let options = match args {
+        [] => None,
         [flag] if flag == "--health" => return health().await,
         [flag] if flag == "--help" || flag == "-h" => {
             print!("{USAGE}");
             return 0;
         }
         _ => {
-            eprintln!("{USAGE}");
-            return 2;
+            if let Some(o) = parse_age(args) {
+                Some(o)
+            } else {
+                eprintln!("{USAGE}");
+                return 2;
+            }
         }
+    };
+    let mut answer = update(&paths::runtime_dir(), &Service, options).await;
+    if options.is_some() && answer.get("code").is_none() {
+        answer["code"] = json!(outcome(&answer));
     }
-    let answer = update(&paths::runtime_dir(), &Service).await;
     let code = i32::from(answer["state"] == "error");
     println!("{answer}");
     code
@@ -190,25 +286,29 @@ pub fn install_flags(runtime: &Path) -> Result<Vec<Vec<String>>> {
     })?;
     let mut by_name: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for (key, entry) in &record {
-        // A client entry is the one kind with both; the native host, the binary and any note have neither.
-        let Some(name) = entry.get("serverName").and_then(Value::as_str) else { continue };
-        if entry.get("installed").is_none() {
-            continue;
-        }
+        let Some((name, kind)) = crate::install::recorded_client(key, entry) else { continue };
         if !Path::new(key).is_file() {
             eprintln!("phantab update: {key} is gone, so it is left out of the reinstall.");
             continue;
         }
-        let codex = match entry.get("kind").and_then(Value::as_str) {
-            Some(kind) => kind == "codex",
-            None => Path::new(key).extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")),
-        };
+        // The record keeps an uninstalled client. One whose entry was edited stays in, and so does a file
+        // that cannot be read: install says why.
+        if matches!(crate::install::entry_now(Path::new(key), kind, name), Ok(None)) {
+            eprintln!(
+                "phantab update: phantab is not registered in {key}, so it is left out of the reinstall."
+            );
+            continue;
+        }
         let flags = by_name.entry(name).or_default();
-        flags.push(if codex { "--codex-config" } else { "--claude-config" }.to_owned());
+        flags.push(
+            if kind == crate::install::Kind::Codex { "--codex-config" } else { "--claude-config" }.to_owned(),
+        );
         flags.push(key.clone());
     }
     if by_name.is_empty() {
-        bail!("The install record names no client config that still exists; run phantab install with yours");
+        bail!(
+            "The install record names no client config that still has phantab; run phantab install with yours"
+        );
     }
     let runtime = runtime.to_string_lossy().into_owned();
     Ok(by_name
@@ -265,14 +365,34 @@ fn run_installs(program: &Path, installs: &[Vec<String>]) -> Result<()> {
     installs.iter().try_for_each(|flags| run_install(program, flags))
 }
 
+fn launch_error(program: &Path, e: std::io::Error) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::PermissionDenied
+        || (cfg!(windows) && matches!(e.raw_os_error(), Some(577 | 1260)))
+    {
+        anyhow::Error::new(e).context(Denied(program.to_owned()))
+    } else {
+        anyhow::Error::new(e).context(format!("Could not run {}", program.display()))
+    }
+}
+
 /// Runs `program install <flags>`, its output going to our stderr (the log), never our stdout.
 fn run_install(program: &Path, flags: &[String]) -> Result<()> {
+    #[cfg(feature = "test-seams")]
+    if let Ok(deny) = std::env::var("PHANTAB_TEST_DENY_UPDATE")
+        && (deny == "1" || flags.windows(2).any(|pair| pair[0] == "--server-name" && pair[1] == deny))
+        && program.components().any(|part| part.as_os_str() == "unpacked")
+    {
+        return Err(launch_error(program, std::io::ErrorKind::PermissionDenied.into()));
+    }
     let out = Command::new(program)
         .arg("install")
         .args(flags)
         .stdin(Stdio::null())
-        .output()
-        .with_context(|| format!("Could not run {}", program.display()))?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| launch_error(program, e))?
+        .wait_with_output()?;
     for stream in [&out.stdout, &out.stderr] {
         for line in String::from_utf8_lossy(stream).lines().filter(|l| !l.trim().is_empty()) {
             eprintln!("install: {line}");
@@ -422,7 +542,7 @@ fn recover(updates: &Path) -> Result<()> {
 }
 
 /// The whole run. Returns the JSON answer.
-pub(crate) async fn update(runtime: &Path, service: &impl Running) -> Value {
+async fn update(runtime: &Path, service: &impl Running, options: Option<Options>) -> Value {
     if !runtime.join("config.json").is_file() {
         return error(format!(
             "phantab is not installed in {}; run phantab install first",
@@ -447,15 +567,29 @@ pub(crate) async fn update(runtime: &Path, service: &impl Running) -> Value {
         Err(std::fs::TryLockError::Error(e)) => return error(format!("Could not take the update lock: {e}")),
     }
     if let Err(e) = recover(&updates) {
-        return error(format!("{e:#}"));
+        return recovery_error(&e, options);
     }
-    match checked_update(runtime, &updates, service).await {
+    match checked_update(runtime, &updates, service, options).await {
         Ok(answer) => answer,
+        Err(e) if updates.join(JOURNAL).exists() => recovery_error(&e, options),
         Err(e) => error(format!("{e:#}")),
     }
 }
 
-async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) -> Result<Value> {
+fn recovery_error(e: &anyhow::Error, options: Option<Options>) -> Value {
+    let mut v = error(format!("{e:#}"));
+    if options.is_some() {
+        v["code"] = json!("recovery_required");
+    }
+    v
+}
+
+async fn checked_update(
+    runtime: &Path,
+    updates: &Path,
+    service: &impl Running,
+    options: Option<Options>,
+) -> Result<Value> {
     let Some((bundle, folder)) = release::bundle() else {
         bail!("No release bundle is built for this platform; update by hand");
     };
@@ -469,25 +603,96 @@ async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) 
         anyhow!("phantab update needs the GitHub CLI: install GitHub CLI (gh), then run gh auth login")
     })?;
     let gh = release::Gh { program, repo };
-    let latest_release = gh.latest()?;
-    let tag = latest_release.tag.clone();
-    let latest =
-        version(&tag).with_context(|| format!("The latest release's tag {tag} is not vMAJOR.MINOR.PATCH"))?;
     let installed = installed_version(runtime)?;
     let ours =
         version(&installed).with_context(|| format!("The installed version {installed} is not a version"))?;
-
+    let selection = options.map(|o| age::select(&gh, bundle, ours, o.age)).transpose()?;
+    let candidate = selection.as_ref().and_then(|s| s.selected.as_ref());
+    let latest_release = match (&selection, candidate) {
+        (None, _) => gh.latest()?,
+        (_, Some(c)) => c.release(),
+        (Some(s), None) => return Ok(resume(service, &installed, s.latest.as_deref(), s.next).await),
+    };
+    let tag = latest_release.tag.clone();
+    let latest =
+        version(&tag).with_context(|| format!("The latest release's tag {tag} is not vMAJOR.MINOR.PATCH"))?;
     if ours >= latest {
-        // Nothing to download; a service still on an older build (an earlier handover deferred) moves now.
-        return Ok(match hand_over(service, &installed).await {
-            Handover::NoService | Handover::Current => {
-                json!({ "state": "current", "installed": installed, "latest": tag })
+        return Ok(resume(service, &installed, Some(&tag), None).await);
+    }
+    let newest = selection.as_ref().and_then(|s| s.latest.as_deref()).unwrap_or(&tag);
+    let mut answer = install_target(
+        runtime,
+        updates,
+        service,
+        &installed,
+        Target { gh: &gh, release: &latest_release, candidate, options, bundle, folder },
+    )
+    .await?;
+    if options.is_some() {
+        // A blocked or quarantined candidate may persist for weeks. Give the service a
+        // chance to finish a previous handover without hiding the candidate's outcome.
+        if answer["code"] == "execution_blocked" || answer["state"] == "skipped" {
+            let mut handover = resume(service, &installed, Some(newest), None).await;
+            if handover["state"] != "current" {
+                handover["code"] = json!(outcome(&handover));
+                answer["handover"] = handover;
             }
-            Handover::Done { from } => json!({ "state": "updated", "from": from, "to": installed }),
-            Handover::Refused { from, reason } => json!({
-                "state": "pending", "reason": reason, "installed": installed, "running": from, "latest": tag
-            }),
-        });
+        }
+        answer["latest"] = json!(newest);
+        answer["selected"] = json!(tag);
+    }
+    Ok(answer)
+}
+
+async fn resume(
+    service: &impl Running,
+    installed: &str,
+    latest: Option<&str>,
+    next: Option<chrono::DateTime<chrono::Utc>>,
+) -> Value {
+    match hand_over(service, installed).await {
+        Handover::NoService | Handover::Current => match next {
+            Some(at) => {
+                json!({
+                    "state":"skipped", "code":"waiting_for_age", "installed":installed,
+                    "latest":latest, "nextEligibleAt":at,
+                    "reason":format!("No upgrade is old enough until {at}")
+                })
+            }
+            None => json!({"state":"current","installed":installed,"latest":latest}),
+        },
+        Handover::Done { from } => json!({ "state": "updated", "from": from, "to": installed }),
+        Handover::Refused { from, reason } => json!({
+            "state": "pending", "reason": reason, "installed": installed, "running": from, "latest": latest
+        }),
+    }
+}
+
+struct Target<'a> {
+    gh: &'a release::Gh,
+    release: &'a release::Release,
+    candidate: Option<&'a age::Candidate>,
+    options: Option<Options>,
+    bundle: &'a str,
+    folder: &'a str,
+}
+
+async fn install_target(
+    runtime: &Path,
+    updates: &Path,
+    service: &impl Running,
+    installed: &str,
+    target: Target<'_>,
+) -> Result<Value> {
+    let Target { gh, release: latest_release, candidate, options, bundle, folder } = target;
+    let tag = latest_release.tag.clone();
+    let latest = version(&tag).context("Invalid target version")?;
+    let block = options.map(|_| Block::read(updates, gh, latest_release, bundle)).transpose()?;
+    if let (Some(b), Some(o)) = (&block, options)
+        && b.remembered
+        && !o.retry
+    {
+        return Ok(b.answer());
     }
     let failed = failures(updates).get(&tag).and_then(Value::as_u64).unwrap_or(0);
     if failed >= QUARANTINE_AFTER {
@@ -505,9 +710,20 @@ async fn checked_update(runtime: &Path, updates: &Path, service: &impl Running) 
     gh.download(&tag, &[bundle, &side], &dir)?;
 
     let to = format!("{}.{}.{}", latest.0, latest.1, latest.2);
-    let step = Step { runtime, updates, gh: &gh, latest: &latest_release, dir: &dir, bundle, folder };
-    match install_release(&step, &installed, &to) {
-        Ok(()) => clear_failures(updates, &tag),
+    let step = Step { runtime, updates, gh, latest: latest_release, candidate, dir: &dir, bundle, folder };
+    match install_release(&step, installed, &to) {
+        Ok(()) => {
+            clear_failures(updates, &tag);
+            if let Some(mut b) = block.filter(|b| b.remembered) {
+                b.save(false).context("Installed, but could not clear block record")?;
+            }
+        }
+        Err(f) if f.error.is::<Denied>() && block.is_some() && !updates.join(JOURNAL).exists() => {
+            let mut b = block.context("Missing block record")?;
+            b.save(true).context("Execution blocked. Could not save the block record")?;
+            let _ = fsops::remove_tree(&dir);
+            return Ok(b.answer());
+        }
         Err(Failed { error, counts }) => {
             if counts {
                 count_failure(updates, &tag);
@@ -532,6 +748,7 @@ struct Step<'a> {
     updates: &'a Path,
     gh: &'a release::Gh,
     latest: &'a release::Release,
+    candidate: Option<&'a age::Candidate>,
     /// The run's download folder.
     dir: &'a Path,
     bundle: &'a str,
@@ -573,19 +790,36 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
     // of it not executable; install.sh marks it so for a first install, and this does for an update.
     fsops::set_executable(&program).map_err(not_counted)?;
 
+    if let Some(c) = step.candidate {
+        c.recheck(step.gh).map_err(not_counted)?;
+    }
     let installs = install_flags(step.runtime).map_err(not_counted)?;
     keep_rollback(step.runtime, updates).map_err(not_counted)?;
     write_journal(updates, tag, installed, &installs, false).map_err(not_counted)?;
     // A release whose tag is not its build's version would install, then look older than its tag to
     // every later run and install again each time: it is a failed install.
-    let done = run_installs(&program, &installs).and_then(|()| match installed_version(step.runtime)? {
-        v if v == to => Ok(()),
-        v => bail!("{tag} installed version {v}, not {to}: its tag and its build disagree"),
-    });
+    // Only a refused first spawn proves that no installer touched the working copy.
+    // A refused second registration still needs the same rollback as any partial install.
+    let mut started = false;
+    let done = installs
+        .iter()
+        .try_for_each(|flags| {
+            run_install(&program, flags)?;
+            started = true;
+            Ok::<_, anyhow::Error>(())
+        })
+        .and_then(|()| match installed_version(step.runtime)? {
+            v if v == to => Ok(()),
+            v => bail!("{tag} installed version {v}, not {to}: its tag and its build disagree"),
+        });
     let Err(e) = done else {
         remove_journal(updates);
         return Ok(());
     };
+    if !started && e.is::<Denied>() && step.candidate.is_some() {
+        std::fs::remove_file(updates.join(JOURNAL)).map_err(|err| not_counted(err.into()))?;
+        return Err(not_counted(e));
+    }
     match roll_back(updates, &installs) {
         Ok(()) => {
             remove_journal(updates);
@@ -604,17 +838,26 @@ fn install_release(step: &Step, installed: &str, to: &str) -> Result<(), Failed>
     }
 }
 
-/// `phantab update --health`: prints one JSON object, `state` and `reason`, with each Chrome profile's
-/// `bridgeUpdate` under `bridges`, and says `reason` on stderr.
-/// - `current` (exit 0): the running service runs the installed build, and so does every bridge connected
-///   to it: a bridge it was reloading counts only once its new worker's handshake names this code. Or no
-///   service runs: its next start runs the installed build, as every start is from the installed file. A
-///   profile with no Chrome open is checked when it next connects (`deferred` names it); one `connecting`
-///   just after the service's start is asked about again until it connects or is closed.
+/// `phantab update --health`: prints one JSON object, `state` and `reason`, with every running piece
+/// under `pieces` (the service, each Chrome profile's bridge, each agent process: [`pieces`]) and each
+/// profile's `bridgeUpdate` under `bridges` as well, and says `reason` on stderr.
+/// - `current` (exit 0): the service runs the installed build and each connected bridge runs its expected
+///   version (for the Store, the pinned package or a newer one Google signed). A reload counts only after
+///   the new worker's handshake. A profile with no Chrome open is checked when it next connects (`deferred`
+///   names it); one `connecting` just after the service's start is asked about again until it connects or
+///   is closed.
+/// - `notRunning` (exit 0): no service runs. Its next start runs the installed build, as every start is
+///   from the installed file, but nothing running proves it: it is not `current`.
 /// - `pending` (exit 0): a bridge the service reloads by itself has not yet (an agent page is open in its
 ///   profile, or the reload is under way), or its Chrome closed before it did. Asking again later settles it.
 /// - `error` (exit 1): a service on another build after 30 s, or a bridge that will not run this code
 ///   without someone: a reload that failed, Developer mode off or unknown, old files.
+///
+/// An agent process on another build changes no state: it keeps working, and moves on by itself or when
+/// its client restarts it ([`moves`]). `reason` names them, by client app and pid where they said.
+/// Just after the service's start, the answer waits until every agent process the service already
+/// knows of (a handover's, or one that called it) has checked in (`mcpSettling`, at most a heartbeat).
+/// One that has not called a service started cold is listed from its first heartbeat, within 30 s.
 #[allow(clippy::print_stdout)] // stdout is the result
 async fn health() -> i32 {
     let runtime = paths::runtime_dir();
@@ -633,16 +876,21 @@ async fn healthy(
     bridge_wait: Duration,
     poll: Duration,
 ) -> Value {
-    let answer = |state: &str, reason: String, bridges: Option<&Value>| {
-        let mut a = json!({ "state": state, "reason": reason, "version": installed });
-        if let Some(b) = bridges {
-            a["bridges"] = b.clone();
+    let answer = |state: &str, reason: String, status: Option<&Value>| {
+        let mut reason = reason;
+        let pieces = pieces(status, installed);
+        if let Some(older) = older_agents(&pieces, installed) {
+            reason = format!("{reason} {older}");
+        }
+        let mut a = json!({ "state": state, "reason": reason, "version": installed, "pieces": pieces });
+        if let Some(s) = status {
+            a["bridges"] = bridge_updates(s);
         }
         a
     };
     let mut status = match service_status(service, installed, wait, poll).await {
         Ok(status) => status,
-        Err((state, reason)) => return answer(state, reason, None),
+        Err((state, reason, status)) => return answer(state, reason, status.as_ref()),
     };
     let deadline = tokio::time::Instant::now() + bridge_wait;
     // The profiles seen running other code: each counts only once a handshake names this code.
@@ -651,10 +899,12 @@ async fn healthy(
         let bridges = bridge_updates(&status);
         let (mut failed, mut waiting, mut gone, mut deferred) = (vec![], vec![], vec![], vec![]);
         let mut connecting = false;
+        let mut same_version = true;
         for (profile, update) in bridges.as_object().into_iter().flatten() {
             let said = bridge_said(&status, profile, update);
             match update.get("state").and_then(Value::as_str).unwrap_or("current") {
-                "current" => {}
+                // The Store bridge can be current on a different version from the service.
+                "current" => same_version &= update["code"] == installed,
                 "closed" if watched.contains(profile) => gone.push(said),
                 "closed" => deferred.push(profile.clone()),
                 // Its bridge may be on its way back after the service's start: asked again until it
@@ -671,82 +921,206 @@ async fn healthy(
             }
         }
         if !failed.is_empty() {
-            return answer("error", failed.join(" "), Some(&bridges));
+            return answer("error", failed.join(" "), Some(&status));
         }
-        if waiting.is_empty() && !(connecting && tokio::time::Instant::now() < deadline) {
+        // An agent process that called the service before its start may not have checked in yet.
+        let settling = status.get("mcpSettling").and_then(Value::as_bool).unwrap_or(false);
+        let early = tokio::time::Instant::now() < deadline;
+        if waiting.is_empty() && !((connecting || settling) && early) {
             if !gone.is_empty() {
                 let why = format!(
                     "{} Its Chrome closed before the bridge was reloaded; it is reloaded when it next connects.",
                     gone.join(" ")
                 );
-                return answer("pending", why, Some(&bridges));
+                return answer("pending", why, Some(&status));
             }
-            let said = format!("The browser service and every connected bridge run {installed}.");
+            let said = if same_version {
+                format!("The browser service and every connected bridge run {installed}.")
+            } else {
+                format!("The browser service runs {installed}. Every connected bridge is current.")
+            };
             if deferred.is_empty() {
-                return answer("current", said, Some(&bridges));
+                return answer("current", said, Some(&status));
             }
             let later = format!(
                 "{said} Chrome profile {} has no Chrome open: it is checked when it next connects.",
                 deferred.join(", ")
             );
-            let mut a = answer("current", later, Some(&bridges));
+            let mut a = answer("current", later, Some(&status));
             a["deferred"] = json!(deferred);
             return a;
         }
-        if tokio::time::Instant::now() >= deadline {
-            return answer("pending", waiting.join(" "), Some(&bridges));
+        if !early {
+            return answer("pending", waiting.join(" "), Some(&status));
         }
         tokio::time::sleep(poll).await;
         status = match service.call("status").await {
             Ok(s) => s,
             Err(e) => {
-                return answer(
-                    "error",
+                // The last status's pieces, but the service no longer answers for them.
+                let gone = |mut a: Value| {
+                    a["pieces"]["service"]["state"] = json!("notAnswering");
+                    a
+                };
+                let why = if waiting.is_empty() {
+                    format!("The browser service stopped answering just after its start ({e}).")
+                } else {
                     format!(
                         "The browser service stopped answering while a bridge reloaded ({e}). {}",
                         waiting.join(" ")
-                    ),
-                    Some(&bridges),
-                );
+                    )
+                };
+                return gone(answer("error", why, Some(&status)));
             }
         };
     }
 }
 
 /// The running service's status once it runs `installed`, within `wait`; else [`healthy`]'s state and
-/// reason: no service is `current`, another build an `error`.
+/// reason, with the last status: no service is `notRunning`, another build an `error`.
 async fn service_status(
     service: &impl Running,
     installed: &str,
     wait: Duration,
     poll: Duration,
-) -> std::result::Result<Value, (&'static str, String)> {
+) -> std::result::Result<Value, (&'static str, String, Option<Value>)> {
     let deadline = tokio::time::Instant::now() + wait;
     loop {
-        let running = match service.call("status").await {
+        let (running, last) = match service.call("status").await {
             Ok(status) => {
                 let v = status.get("version").and_then(Value::as_str).unwrap_or("an older build").to_owned();
                 if v == installed {
                     return Ok(status);
                 }
-                Some(v)
+                (Some(v), Some(status))
             }
-            Err(e) if service.answering().await => Some(format!("a build it cannot talk to ({e})")),
-            Err(_) => None,
+            // Running all the same: its piece is `stale`, of a version it cannot say, never `notRunning`.
+            Err(e) if service.answering().await => {
+                (Some(format!("a build it cannot talk to ({e})")), Some(json!({})))
+            }
+            Err(_) => (None, None),
         };
         if tokio::time::Instant::now() >= deadline {
             return Err(match running {
-                Some(v) => {
-                    ("error", format!("The browser service still runs {v}, not the installed {installed}."))
-                }
+                Some(v) => (
+                    "error",
+                    format!("The browser service still runs {v}, not the installed {installed}."),
+                    last,
+                ),
                 None => (
-                    "current",
+                    "notRunning",
                     format!("No browser service is running; its next start runs the installed {installed}."),
+                    None,
                 ),
             });
         }
         tokio::time::sleep(poll).await;
     }
+}
+
+/// Every running piece in a status, each with its own `state`:
+/// - `service`: `{state, version, pid, started}`, `current` on the installed build, `stale` on another
+///   (or one this build cannot talk to: no version), `notRunning` with no status, and `notAnswering`
+///   when it stopped answering during the check ([`healthy`] sets that one);
+/// - `bridges`: each Chrome profile's `bridgeUpdate` by its folder, as [`bridge_updates`];
+/// - `mcp`: each agent process the service has heard from, `{state, version, pid, started, client}`,
+///   `current` on the installed build, else `stale` (`version` null: a build before 0.6.15, which does
+///   not say). `client` is its client app `{name, version}`, or null. A `stale` one also has `moves`,
+///   as [`moves`] says.
+fn pieces(status: Option<&Value>, installed: &str) -> Value {
+    let Some(status) = status else {
+        return json!({ "service": { "state": "notRunning" }, "bridges": {}, "mcp": [] });
+    };
+    let on = |v: Option<&str>| if v == Some(installed) { "current" } else { "stale" };
+    let version = status.get("version").and_then(Value::as_str);
+    let mcp: Vec<Value> = status
+        .get("mcp")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|p| {
+            let v = p.get("version").and_then(Value::as_str);
+            let client = p.get("client").cloned().unwrap_or(Value::Null);
+            let mut row = json!({
+                "state": on(v), "version": v, "pid": p.get("pid"), "started": p.get("started"), "client": client,
+            });
+            if row["state"] == "stale" {
+                row["moves"] = json!(moves(p, installed));
+            }
+            row
+        })
+        .collect();
+    json!({
+        "service": {
+            "state": on(version),
+            "version": version,
+            "pid": status.get("pid"),
+            "started": status.get("started"),
+        },
+        "bridges": bridge_updates(status),
+        "mcp": mcp,
+    })
+}
+
+/// How an agent process of the service's `status` on another build than `installed` gets to it:
+/// - `switching`: its front speaks a protocol the installed back serves, and no switch to `installed`
+///   failed, so it switches by itself at its first idle moment once the service runs `installed`;
+/// - `restart`: it says it has no front (a build before 0.6.17), its front is one the installed back no
+///   longer serves, or its switch to `installed` failed: its client must restart it once;
+/// - `unknown`: the service does not list `front` at all (a service before 0.6.17, as during a rollback
+///   or a handover held back). A missing field is never read as needing a restart.
+fn moves(p: &Value, installed: &str) -> &'static str {
+    let Some(front) = p.get("front") else {
+        return "unknown";
+    };
+    let switch = &p["switch"];
+    let failed = switch["to"].as_str() == Some(installed) && switch["failed"].as_bool() == Some(true);
+    if paths::front_protocol_ok(&front["protocol"]) && !failed { "switching" } else { "restart" }
+}
+
+/// The sentence `reason` gains when agent processes run another build than `installed`, if any do: how
+/// many, on which builds, then which switch by themselves and which need their client restarted.
+fn older_agents(pieces: &Value, installed: &str) -> Option<String> {
+    let stale: Vec<&Value> = pieces["mcp"].as_array()?.iter().filter(|p| p["state"] == "stale").collect();
+    if stale.is_empty() {
+        return None;
+    }
+    let mut builds: Vec<&str> =
+        stale.iter().map(|p| p["version"].as_str().unwrap_or("a build before 0.6.15")).collect();
+    builds.sort_unstable();
+    builds.dedup();
+    let count = match stale.len() {
+        1 => "1 agent connection runs".to_owned(),
+        n => format!("{n} agent connections run"),
+    };
+    let mut said = format!("{count} {}, not the installed {installed}.", builds.join(", "));
+    for (mark, heading) in [
+        ("switching", "Switches to it by itself"),
+        ("restart", "Needs its client restarted once"),
+        ("unknown", "Switches by itself or needs its client restarted (the running service does not say)"),
+    ] {
+        let named: Vec<String> =
+            stale.iter().filter(|p| p["moves"] == mark).map(|p| agent_named(p)).collect();
+        if !named.is_empty() {
+            let _ = write!(said, " {heading}: {}.", named.join(", "));
+        }
+    }
+    Some(said)
+}
+
+/// An agent process as [`older_agents`] names it: its client app and that app's version where it said
+/// them, else "an agent", then its pid where it said one.
+fn agent_named(p: &Value) -> String {
+    let app = &p["client"];
+    let mut named = match (app["name"].as_str(), app["version"].as_str()) {
+        (Some(name), Some(version)) => format!("{name} {version}"),
+        (Some(name), None) => name.to_owned(),
+        _ => "an agent".to_owned(),
+    };
+    if let Some(pid) = p["pid"].as_u64() {
+        let _ = write!(named, " (pid {pid})");
+    }
+    named
 }
 
 /// Each profile's `bridgeUpdate` in a status, by its folder: the usual profile's under `profile` (its
@@ -789,6 +1163,29 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_launch_denials_are_distinct_from_missing_files() {
+        let launch = |code| launch_error(Path::new("phantab.exe"), std::io::Error::from_raw_os_error(code));
+        for code in [5, 577, 1260] {
+            assert!(launch(code).is::<Denied>(), "Windows error {code}");
+        }
+        assert!(!launch(2).is::<Denied>());
+    }
+
+    #[test]
+    fn age_wait_still_completes_or_defers_handover() {
+        let mut fake = Fake::running("0.6.3");
+        let next = Some(chrono::DateTime::UNIX_EPOCH);
+        let run = |service: &Fake| block(resume(service, "0.7.0", Some("v0.8.0"), next));
+        assert_eq!(outcome(&run(&fake)), "installed");
+        fake.handover =
+            Err("Handover refused: a sign-in is running. Retry once it is over, or close the page.".into());
+        assert_eq!(outcome(&run(&fake)), "waiting_for_idle");
+        fake.handover = Err("Handover refused: writing state failed".into());
+        assert_eq!(outcome(&run(&fake)), "handover_deferred");
+    }
 
     /// A stand-in service: answers by method, and records the calls.
     struct Fake {
@@ -851,20 +1248,192 @@ mod tests {
         json!({ "state": update, "reason": format!("why {update}") })
     }
 
+    /// No service is its own state, never `current`: nothing running proves the installed build. Exit 0
+    /// all the same, as its next start runs it.
     #[test]
-    fn health_passes_with_no_service_and_fails_on_another_build() {
+    fn health_says_no_service_runs_and_fails_on_another_build() {
         let none = Fake { status: None, answering: false, ..Fake::running("") };
         let answer = health_of(&none);
-        assert_eq!(answer["state"], "current");
+        assert_eq!(answer["state"], "notRunning");
         assert!(answer["reason"].as_str().unwrap().starts_with("No browser service is running"));
-        let other = Fake::running("0.6.8");
         assert_eq!(
-            health_of(&other),
+            answer["pieces"],
+            json!({ "service": { "state": "notRunning" }, "bridges": {}, "mcp": [] })
+        );
+        assert!(answer.get("bridges").is_none(), "{answer}");
+        let other = Fake::running("0.6.8");
+        let answer = health_of(&other);
+        assert_eq!(answer["state"], "error");
+        assert_eq!(answer["reason"], "The browser service still runs 0.6.8, not the installed 0.7.0.");
+        assert_eq!(
+            answer["pieces"]["service"],
+            json!({ "state": "stale", "version": "0.6.8", "pid": null, "started": null })
+        );
+        // Up, but on a protocol this build cannot talk to: running, so `stale`, never `notRunning`.
+        let unreachable = Fake { status: None, answering: true, ..Fake::running("") };
+        let answer = health_of(&unreachable);
+        assert_eq!(answer["state"], "error", "{answer}");
+        assert_eq!(answer["pieces"]["service"]["state"], "stale", "{answer}");
+        assert_eq!(answer["pieces"]["service"]["version"], Value::Null, "{answer}");
+    }
+
+    /// Every running piece with its own state: the service, each profile's bridge, each agent process.
+    /// One on another build changes no state; the reason names it.
+    #[test]
+    fn health_lists_every_piece_and_names_agent_processes_on_another_build() {
+        let running = json!({
+            "version": "0.7.0", "pid": 7, "started": 1_000, "profile": "P",
+            "bridgeUpdate": { "state": "current", "code": "0.7.0" },
+            "mcp": [
+                { "version": "0.7.0", "pid": 11, "started": 900, "lastSeenMs": 3, "client": null, "front": null, "switch": null },
+                { "version": "0.6.9", "pid": 12, "started": 800, "lastSeenMs": 4, "client": null, "front": null, "switch": null },
+                { "version": null, "pid": null, "started": null, "lastSeenMs": 5, "client": null, "front": null, "switch": null },
+            ],
+        });
+        let fake = Fake { status: Some(running), ..Fake::running("") };
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current", "{answer}");
+        assert_eq!(
+            answer["pieces"],
             json!({
-                "state": "error", "version": "0.7.0",
-                "reason": "The browser service still runs 0.6.8, not the installed 0.7.0.",
+                "service": { "state": "current", "version": "0.7.0", "pid": 7, "started": 1_000 },
+                "bridges": { "P": { "state": "current", "code": "0.7.0" } },
+                "mcp": [
+                    { "state": "current", "version": "0.7.0", "pid": 11, "started": 900, "client": null },
+                    { "state": "stale", "version": "0.6.9", "pid": 12, "started": 800, "client": null, "moves": "restart" },
+                    { "state": "stale", "version": null, "pid": null, "started": null, "client": null, "moves": "restart" },
+                ],
             })
         );
+        assert_eq!(
+            answer["reason"],
+            "The browser service and every connected bridge run 0.7.0. 2 agent connections run 0.6.9, a build \
+             before 0.6.15, not the installed 0.7.0. Needs its client restarted once: an agent (pid 12), an agent."
+        );
+        let one = json!({ "version": "0.7.0", "mcp": [{ "version": "0.6.9", "front": null }] });
+        let fake = Fake { status: Some(one), ..Fake::running("") };
+        let reason = health_of(&fake)["reason"].as_str().unwrap().to_owned();
+        assert!(
+            reason.ends_with("1 agent connection runs 0.6.9, not the installed 0.7.0. Needs its client restarted once: an agent."),
+            "{reason}"
+        );
+    }
+
+    /// Each agent process on another build is marked by how it gets to the installed one, and named by
+    /// its client app: one whose front the installed back serves switches by itself; one with no front,
+    /// a front too old, or a failed switch to this build needs a restart; one a service before 0.6.17
+    /// lists (no `front` at all) is unknown, never read as needing a restart. None changes the state.
+    #[test]
+    fn health_says_which_agent_processes_switch_by_themselves() {
+        let front = json!({ "protocol": paths::FRONT_PROTOCOL, "version": "0.6.17" });
+        let too_old = json!({ "protocol": paths::MIN_FRONT_PROTOCOL - 1, "version": "0.6.17" });
+        let claude = json!({ "name": "claude-code", "version": "2.1.348" });
+        let running = json!({
+            "version": "0.7.0", "profile": "P",
+            "bridgeUpdate": { "state": "current", "code": "0.7.0" },
+            "mcp": [
+                { "version": "0.7.0", "pid": 10, "client": claude, "front": front, "switch": null },
+                { "version": "0.6.17", "pid": 11, "client": claude, "front": front, "switch": null },
+                // A switch to an earlier install failed; this build is still tried.
+                { "version": "0.6.17", "pid": 12, "client": { "name": "codex", "version": null }, "front": front,
+                  "switch": { "to": "0.6.18", "failed": true, "reason": "init" } },
+                { "version": "0.6.17", "pid": 13, "client": claude, "front": front,
+                  "switch": { "to": "0.7.0", "failed": true, "reason": "tool-missing" } },
+                { "version": "0.6.17", "pid": 14, "client": null, "front": too_old, "switch": null },
+                { "version": "0.6.16", "pid": 15, "client": { "name": "codex", "version": "0.9" }, "front": null, "switch": null },
+                { "version": null, "pid": 16 },
+            ],
+        });
+        let fake = Fake { status: Some(running), ..Fake::running("") };
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current", "{answer}");
+        let marks: Vec<Value> =
+            answer["pieces"]["mcp"].as_array().unwrap().iter().map(|p| p["moves"].clone()).collect();
+        // The current process has no mark. The last stands for one listed by an older service.
+        let want = [
+            Value::Null,
+            json!("switching"),
+            json!("switching"),
+            json!("restart"),
+            json!("restart"),
+            json!("restart"),
+            json!("unknown"),
+        ];
+        assert_eq!(marks, want, "{answer}");
+        assert_eq!(answer["pieces"]["mcp"][1]["client"], claude);
+        assert_eq!(
+            answer["reason"],
+            "The browser service and every connected bridge run 0.7.0. 6 agent connections run 0.6.16, 0.6.17, \
+             a build before 0.6.15, not the installed 0.7.0. Switches to it by itself: claude-code 2.1.348 (pid 11), \
+             codex (pid 12). Needs its client restarted once: claude-code 2.1.348 (pid 13), an agent (pid 14), \
+             codex 0.9 (pid 15). Switches by itself or needs its client restarted (the running service does not \
+             say): an agent (pid 16)."
+        );
+    }
+
+    /// An old back can keep asking a compatible front to switch without ever hearing that it failed.
+    #[test]
+    fn health_stops_promising_a_switch_that_never_finishes() {
+        let installed = paths::build_version();
+        let beat = json!({
+            "version": "0.6.17", "pid": 9, "started": 5, "client": null,
+            "front": { "protocol": paths::FRONT_PROTOCOL, "version": "0.6.17" },
+            "switch": { "to": installed, "failed": false, "reason": null },
+        });
+        let mut processes = crate::service::McpProcesses::default();
+        let mut now = std::time::Instant::now();
+        let health = |rows: Value| {
+            let status = json!({
+                "version": installed, "profile": "P", "mcp": rows,
+                "bridgeUpdate": { "state": "current", "code": installed },
+            });
+            let fake = Fake { status: Some(status), ..Fake::running("") };
+            let ms = Duration::from_millis;
+            block(healthy(&fake, installed, ms(20), ms(200), ms(1)))
+        };
+        // Even a very old chat gets the full wait for an idle moment.
+        for i in 0..=60 {
+            processes.heard("session:a", &beat, now);
+            if i == 10 {
+                assert_eq!(health(processes.listed(now))["pieces"]["mcp"][0]["moves"], "switching");
+            }
+            now += crate::mcp::HEARTBEAT_EVERY;
+        }
+        let rows = processes.listed(now);
+        let answer = health(rows.clone());
+        assert_eq!(answer["pieces"]["mcp"][0]["moves"], "restart", "{answer}");
+        assert_eq!(answer["state"], "current");
+        assert_eq!(
+            answer["reason"],
+            format!(
+                "The browser service and every connected bridge run {installed}. 1 agent connection runs \
+                 0.6.17, not the installed {installed}. Needs its client restarted once: an agent (pid 9)."
+            )
+        );
+        assert_eq!(rows[0]["switch"], json!({ "to": installed, "failed": true, "reason": "timeout" }));
+    }
+
+    /// Just after the service's start, the answer waits until every agent process has checked in.
+    #[test]
+    fn health_waits_for_every_agent_process_to_check_in_after_a_start() {
+        let fake = Fake::running("0.7.0");
+        let settling = json!({ "version": "0.7.0", "mcpSettling": true, "mcp": [] });
+        let heard =
+            json!({ "version": "0.7.0", "mcpSettling": false, "mcp": [{ "version": "0.7.0", "pid": 9 }] });
+        fake.first.lock().unwrap().extend([settling.clone(), settling, heard]);
+        let answer = health_of(&fake);
+        assert_eq!(fake.calls.lock().unwrap().len(), 3, "it asked again until none was unheard");
+        assert_eq!(answer["pieces"]["mcp"][0]["pid"], 9, "{answer}");
+        // Bounded by the bridge wait: a client that never beats does not hold it.
+        let fake =
+            Fake { status: Some(json!({ "version": "0.7.0", "mcpSettling": true })), ..Fake::running("") };
+        assert_eq!(health_of(&fake)["state"], "current");
+        // A service that stops answering meanwhile is an error, and its piece says so.
+        let fake = Fake { status: None, answering: false, ..Fake::running("") };
+        fake.first.lock().unwrap().push_back(json!({ "version": "0.7.0", "mcpSettling": true }));
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "error", "{answer}");
+        assert_eq!(answer["pieces"]["service"]["state"], "notAnswering", "{answer}");
     }
 
     #[test]
@@ -876,6 +1445,16 @@ mod tests {
         let current = json!({ "state": "current", "code": "0.7.0" });
         let fake = Fake { status: Some(with_bridge(&current)), ..Fake::running("") };
         assert_eq!(health_of(&fake)["bridges"], json!({ "P": current }));
+    }
+
+    #[test]
+    fn health_accepts_a_current_store_bridge_on_its_own_version() {
+        let current = json!({ "state": "current", "code": "0.6.11" });
+        let fake = Fake { status: Some(with_bridge(&current)), ..Fake::running("") };
+        let answer = health_of(&fake);
+        assert_eq!(answer["state"], "current");
+        assert_eq!(answer["bridges"]["P"], current);
+        assert_eq!(answer["reason"], "The browser service runs 0.7.0. Every connected bridge is current.");
     }
 
     /// A bridge being reloaded is waited for through the link's drop, which says nothing of its code, and
@@ -999,13 +1578,15 @@ mod tests {
     }
 
     #[test]
-    fn the_install_flags_are_the_recorded_clients_still_there() {
+    fn the_install_flags_are_the_recorded_clients_still_registered() {
         let tmp = tempfile::tempdir().unwrap();
         let (claude, codex, gone) =
             (tmp.path().join("claude.json"), tmp.path().join("config.toml"), tmp.path().join("gone.json"));
-        std::fs::write(&claude, "{}").unwrap();
-        std::fs::write(&codex, "").unwrap();
-        let entry = json!({ "original": null, "installed": {}, "serverName": "phantab" });
+        let removed = tmp.path().join("removed.json");
+        std::fs::write(&claude, r#"{ "mcpServers": { "phantab": { "command": "edited" } } }"#).unwrap();
+        std::fs::write(&codex, "[mcp_servers.phantab]\ncommand = \"p\"\n").unwrap();
+        std::fs::write(&removed, "{}").unwrap();
+        let entry = json!({ "original": null, "installed": { "command": "p" }, "serverName": "phantab" });
         record(
             tmp.path(),
             &json!({
@@ -1015,6 +1596,7 @@ mod tests {
                 (claude.to_string_lossy()): entry,
                 (codex.to_string_lossy()): entry,
                 (gone.to_string_lossy()): entry,
+                (removed.to_string_lossy()): entry,
             }),
         );
         let installs = install_flags(tmp.path()).unwrap();

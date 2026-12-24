@@ -74,9 +74,15 @@ pub enum EngineMethod {
     Resume,
     Close,
     Screenshot,
+    /// `screenshot` with `mask` (THREAT-MODEL SR-95), a method of its own on the wire: a service that
+    /// predates masks does not know it and refuses the call before anything is captured, where its
+    /// `screenshot` would drop the unknown `mask` and save or answer the picture unmasked.
+    ScreenshotMasked,
     Wait,
     SignIn,
+    SignInPasskey,
     SignUp,
+    SaveAuthenticator,
     /// Developer tools (THREAT-MODEL SR-90, SR-91), refused unless `devTools` is on.
     Evaluate,
     Console,
@@ -86,7 +92,7 @@ pub enum EngineMethod {
 }
 
 impl EngineMethod {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 23] = [
         Self::Pages,
         Self::Connect,
         Self::Open,
@@ -99,9 +105,12 @@ impl EngineMethod {
         Self::Resume,
         Self::Close,
         Self::Screenshot,
+        Self::ScreenshotMasked,
         Self::Wait,
         Self::SignIn,
+        Self::SignInPasskey,
         Self::SignUp,
+        Self::SaveAuthenticator,
         Self::Evaluate,
         Self::Console,
         Self::Network,
@@ -125,9 +134,12 @@ impl EngineMethod {
             Self::Resume => "resume",
             Self::Close => "close",
             Self::Screenshot => "screenshot",
+            Self::ScreenshotMasked => "screenshot_masked",
             Self::Wait => "wait",
             Self::SignIn => "sign_in",
+            Self::SignInPasskey => "sign_in_passkey",
             Self::SignUp => "sign_up",
+            Self::SaveAuthenticator => "save_authenticator",
             Self::Evaluate => "evaluate",
             Self::Console => "console",
             Self::Network => "network",
@@ -146,6 +158,7 @@ impl EngineMethod {
     ///
     /// - `wait` and `sign_in` run at once; `sign_in` queues its fill and click,
     ///   exclusive, through [`Serializer::run`]. `sign_up` runs as `sign_in` does: its fill is queued.
+    ///   `save_authenticator` does too: its reads and pictures of the page are queued.
     /// - `snapshot`, `screenshot` and `act` touch one page: its CDP session, its keyboard and mouse
     ///   state, its emulation, its site lease (an atomic check-and-take under the engine's state lock).
     ///   They wait for an exclusive call, that page's earlier calls and the client's earlier calls.
@@ -159,9 +172,10 @@ impl EngineMethod {
     #[must_use]
     pub fn turn(self, args: &Value, client: &str) -> Option<Turn> {
         match self {
-            Self::Wait | Self::SignIn | Self::SignUp => None,
+            Self::Wait | Self::SignIn | Self::SignInPasskey | Self::SignUp | Self::SaveAuthenticator => None,
             Self::Snapshot
             | Self::Screenshot
+            | Self::ScreenshotMasked
             | Self::Act
             | Self::FollowClick
             | Self::Evaluate
@@ -465,12 +479,46 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     async fn ready(&self, _method: EngineMethod, _args: &Value) -> EngineResult<()> {
         Ok(())
     }
+    /// Open the local dashboard in Chrome. No link or key is returned to the caller.
+    async fn open_dashboard(&self) -> EngineResult {
+        Err(EngineError("Phantab Live is unavailable.".into()))
+    }
+    /// The HTTP adapter checks a panel against its listener and paired device.
+    fn panel_owner(&self, _token: &str, _owner: Option<&str>) -> bool {
+        false
+    }
+    /// A launch key can be exchanged once. A session can list requests and
+    /// select a pending handoff or focus an existing owner window. Only the selected
+    /// isolated panel receives a short-lived viewer alias. Neither dashboard key is one.
+    async fn dashboard(&self, _key: &str, _action: &str, _request: &str) -> EngineResult {
+        Err(EngineError("Phantab Live is unavailable.".into()))
+    }
     /// A live-view call. `remote` says which listener it came in on; each takes only its own tokens.
     async fn viewer(&self, token: &str, action: Option<&str>, args: Value, remote: bool) -> EngineResult;
     /// Whether `token` is a live hand-off's viewer key on the listener `remote` names, compared in
     /// constant time (SR-8). The service asks before it reads a `/viewer` body, so an unknown caller gets
     /// no body read; [`Self::viewer`] still decides the call.
     fn viewer_known(&self, token: &str, remote: bool) -> bool;
+    /// `stream` (THREAT-MODEL SR-101): the hand-off's page as it changes, one length-prefixed picture per
+    /// item, until the view's link dies. The same tokens as [`Self::viewer`]. An error when the page
+    /// cannot stream; the viewer then polls `frame`.
+    async fn viewer_stream(
+        &self,
+        _token: &str,
+        _args: Value,
+        _remote: bool,
+    ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
+        Err(EngineError("This view cannot stream; poll frame instead.".to_owned()))
+    }
+    /// A read-only local feed. Its key never authorizes viewer actions.
+    async fn preview(
+        &self,
+        _key: &str,
+        _request: &str,
+        _expanded: bool,
+    ) -> EngineResult<tokio::sync::mpsc::Receiver<bytes::Bytes>> {
+        Err(EngineError("Preview unavailable.".into()))
+    }
     /// `check_wait {watch, kind}`: until the verification hand-off with this wake token ends, or with
     /// `handoff` the hand-off watch with it, or a minute. Answers `{kind, state, pageId}`, or
     /// `{state: "gone"}` for a token it does not know. Clientless and unqueued; the token reads its
@@ -500,6 +548,10 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     /// Where [`spawn_call`] notes a call that ran out of time (`phantab.log`); none for an engine
     /// without one.
     fn event_log(&self) -> Option<&crate::event_log::EventLog> {
+        None
+    }
+    /// Why `shutdown` has to wait although no page is open.
+    fn stop_refusal(&self) -> Option<&'static str> {
         None
     }
     fn active_pages(&self) -> usize;
@@ -594,8 +646,10 @@ impl StubEngine {
     fn profile_check(&self) -> impl FnOnce() -> ProfileCheck + Send + 'static {
         let dir = self.setup.config.user_data_dir.clone();
         let profile = self.setup.config.profile_directory.clone().unwrap_or_default();
+        let store = self.setup.config.store_bridge();
         let recorded = self.setup.config.extension_files_recorded == Some(true);
         move || match &dir {
+            Some(dir) if store => crate::store::check(dir, &profile),
             Some(dir) => bridge::profile_check(dir, &profile, &bridge::EXTENSION_ID, recorded)
                 .unwrap_or_else(|e| ProfileCheck::Failed {
                     final_: true,

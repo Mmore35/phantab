@@ -12,6 +12,8 @@
 //!   `...ExtraInfo` one, and a developer-tools one (SR-90) only with `devTools` declared, from a tab's own
 //!   target, for a tab whose console (`Log.enable`) or network (`Network.enable`) the service started
 //!   recording. [`CdpExtension::traffic`] counts what Chrome sent and what crossed.
+//! - `liveCast` starts the tab's screencast at the size asked, its pictures forwarded whatever the welcome
+//!   says and acked only by the service's `liveCastAck`; `liveCastStop` stops it, as does a detach.
 //! - `keepRendering` is a no-op (headless always renders); `markShown`, `windowState` and
 //!   `clearForeignFrames` keep the extension's agent-window bookkeeping and refusals.
 //! - A dialog in a hidden agent window is answered here, as the extension's `answerHiddenDialog` does:
@@ -46,6 +48,7 @@ struct State {
     agent_windows: HashMap<i64, bool>,
     /// Every `createTab` URL, in order (the viewer's URL carries its token).
     created_tabs: Vec<String>,
+    last_created_tab: Option<i64>,
     /// The tab of every `createWindow`, in order.
     window_tabs: Vec<i64>,
     /// Every op the service sent, in order.
@@ -62,6 +65,9 @@ struct State {
     streams: HashMap<i64, String>,
     /// tabId → what Chrome sent this extension, and what it forwarded.
     traffic: HashMap<i64, Traffic>,
+    /// Tabs the live view casts (`liveCast`): their screencast's pictures are forwarded, and acked by
+    /// the service.
+    live: HashSet<i64>,
     /// Tabs detached to hand them to the owner (`detach` with `handed`): only these answer `lookQuiet`
     /// and `lookFor`.
     handed: HashSet<i64>,
@@ -101,6 +107,9 @@ fn recording_of(method: &str) -> &'static str {
 
 /// Whether the extension forwards `method` from `tab` (`background.ts`, `chrome.debugger.onEvent`).
 fn forwards(s: &State, tab: i64, method: &str, child: bool) -> bool {
+    if method == phantab_cdp::CAST_FRAME {
+        return !child && s.live.contains(&tab);
+    }
     if method.ends_with("ExtraInfo") {
         return false;
     }
@@ -133,13 +142,63 @@ impl Drop for CdpExtension {
 
 /// A headless Chrome on a temporary profile (removed by `Browser::close`).
 pub async fn launch_chrome(executable: &Path) -> Arc<Browser> {
-    let options = LaunchOptions {
-        executable: executable.to_path_buf(),
-        headless: true,
-        user_data_dir: None,
-        args: vec!["--no-first-run".to_owned()],
-    };
-    Arc::new(Browser::launch(options).await.expect("headless Chrome starts"))
+    launch_chrome_with(executable, &[]).await
+}
+
+/// [`launch_chrome`], with `more` switches, such as a screen's device scale.
+///
+/// A fresh headless Chrome on a macOS runner now and then hangs for good around its first window: its
+/// browser main thread waits on one of Chrome's own locks that nothing releases (a spindump of one,
+/// docs/TESTING.md § Traps), so the test's first `attach` went unanswered ("did not answer attach in
+/// 15 s"), about one launch in 800. So each Chrome first opens, attaches to and closes a window of its
+/// own; one that does not answer in [`FIRST_WINDOW_TIMEOUT`], or answers with an error, is killed and
+/// another launched. So is one that aborts as it starts, as one did there too. Any other failure to
+/// launch fails the test.
+pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser> {
+    let mut args = vec!["--no-first-run".to_owned()];
+    args.extend(more.iter().map(|&a| a.to_owned()));
+    let options =
+        LaunchOptions { executable: executable.to_path_buf(), headless: true, user_data_dir: None, args };
+    for launch in 1..=3 {
+        let browser = match Browser::launch(options.clone()).await {
+            Err(CdpError::Launch(e)) if e.contains("(SIGABRT)") => {
+                eprintln!("test Chrome {launch} aborted as it started ({e}); launching another");
+                continue;
+            }
+            launched => launched.expect("headless Chrome starts"),
+        };
+        match tokio::time::timeout(FIRST_WINDOW_TIMEOUT, first_window(&browser)).await {
+            Ok(Ok(())) => return Arc::new(browser),
+            // Dropping it kills the process: `Browser::close` would wait on the hung Chrome.
+            Ok(Err(e)) => eprintln!("test Chrome {launch} failed its first window ({e}); launching another"),
+            Err(_) => eprintln!("test Chrome {launch} hung at its first window; launching another"),
+        }
+    }
+    panic!("three test Chromes in a row failed to start or failed their first window");
+}
+
+/// How long a fresh Chrome may take to open, attach to and close its first window. On the macOS runner
+/// a first open took 0.2 to 1 s over 1800 launches (PR 129), and a fresh Chrome's first page takes
+/// seconds on a busy Windows machine (`cost.rs`): this leaves room for that and stays under the
+/// bridge's 15 s, which a hung Chrome would otherwise reach in the test.
+const FIRST_WINDOW_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// Opens, attaches to and closes a window, as a test's first `createWindow` and `attach` do, and waits
+/// until Chrome no longer lists it, so no test sees it.
+async fn first_window(browser: &Browser) -> Result<(), CdpError> {
+    let conn = browser.connection();
+    let created =
+        conn.send(None, "Target.createTarget", json!({ "url": "about:blank", "newWindow": true })).await?;
+    let target = created["targetId"].clone();
+    conn.send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await?;
+    conn.send(None, "Target.closeTarget", json!({ "targetId": target })).await?;
+    loop {
+        let all = conn.send(None, "Target.getTargets", json!({})).await?;
+        if !all["targetInfos"].as_array().is_some_and(|a| a.iter().any(|t| t["targetId"] == target)) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 fn lock(s: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
@@ -263,6 +322,10 @@ impl CdpExtension {
         }
     }
 
+    pub fn last_created_tab(&self) -> i64 {
+        lock(&self.state).last_created_tab.expect("a tab was created")
+    }
+
     pub fn created_tabs(&self) -> Vec<String> {
         lock(&self.state).created_tabs.clone()
     }
@@ -307,6 +370,14 @@ impl CdpExtension {
         let ext =
             Ext { browser: Arc::clone(&self.browser), state: Arc::clone(&self.state), out: self.out.clone() };
         ext.create(url, None).await.unwrap()["tabId"].as_i64().unwrap()
+    }
+
+    /// The owner returning to a background tab. Live clears its rows while hidden.
+    pub async fn activate_tab(&self, tab: i64) {
+        let ext =
+            Ext { browser: Arc::clone(&self.browser), state: Arc::clone(&self.state), out: self.out.clone() };
+        let target = ext.target(tab).unwrap();
+        ext.cdp(None, "Target.activateTarget", json!({ "targetId": target })).await.unwrap();
     }
 
     /// The owner closing a tab by hand.
@@ -365,6 +436,15 @@ struct Ext {
 impl Ext {
     async fn cdp(&self, session: Option<&SessionId>, method: &str, params: Value) -> Result<Value, String> {
         self.browser.connection().send(session, method, params).await.map_err(|e| relay_error(&e))
+    }
+
+    /// The tab's debugger session, while attached.
+    fn session(&self, tab: i64) -> Result<SessionId, String> {
+        lock(&self.state)
+            .attached
+            .get(&tab)
+            .map(|(s, _)| s.clone())
+            .ok_or_else(|| format!("Tab {tab} is not attached."))
     }
 
     fn target(&self, tab: i64) -> Result<String, String> {
@@ -440,8 +520,12 @@ impl Ext {
                 + &tab.to_string()
                 + ".");
         }
-        let a =
-            self.cdp(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await?;
+        // Separate time in Chrome from time waiting for the bridge to deliver the reply.
+        lock(&self.state).timeline.push((Instant::now(), format!("attach {tab} sent to Chrome")));
+        let answer =
+            self.cdp(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await;
+        lock(&self.state).timeline.push((Instant::now(), format!("attach {tab} answered by Chrome")));
+        let a = answer?;
         let root = SessionId::new(a["sessionId"].as_str().ok_or("attach answered without a sessionId")?);
         let mut events = self.browser.connection().take_events(&root);
         let me = self.clone();
@@ -587,6 +671,7 @@ impl Ext {
         lock(&self.state).attached.remove(&tab);
         lock(&self.state).stop_recording(tab);
         lock(&self.state).next_answers.remove(&tab);
+        lock(&self.state).live.remove(&tab);
         tokio::time::sleep(Duration::from_millis(200)).await;
         let open = self.target_info(tab).await.is_ok();
         let _ = self.out.send(json!({ "event": "detach", "tabId": tab, "reason": "target_closed", "tabOpen": open, "foreign": null }));
@@ -677,6 +762,48 @@ impl Ext {
         read
     }
 
+    /// The live view's screencast (`liveCast`, `liveCastAck`, `liveCastStop`), as the extension runs it.
+    async fn live_cast(&self, tab: i64, op: &str, a: &Value) -> Result<Value, String> {
+        match op {
+            "liveCast" => {
+                let size = |k: &str| a[k].as_i64().filter(|n| (32..=4096).contains(n));
+                let quality = a["quality"].as_i64().filter(|q| (1..=100).contains(q));
+                let (Some(quality), Some(w), Some(h)) = (quality, size("maxWidth"), size("maxHeight")) else {
+                    return Err(
+                        "liveCast takes a quality of 1 to 100 and a maxWidth and maxHeight of 32 to 4096."
+                            .to_owned(),
+                    );
+                };
+                let sid = self.session(tab)?;
+                lock(&self.state).live.insert(tab);
+                let params = json!({ "format": "jpeg", "quality": quality, "maxWidth": w, "maxHeight": h, "everyNthFrame": 1 });
+                let started = self.cdp(Some(&sid), "Page.startScreencast", params).await;
+                if started.is_err() {
+                    lock(&self.state).live.remove(&tab);
+                }
+                started.map(|_| json!({}))
+            }
+            "liveCastAck" => {
+                let frame = a["frame"].as_i64().ok_or("liveCastAck takes the picture's frame.")?;
+                if !lock(&self.state).live.contains(&tab) {
+                    return Ok(json!({}));
+                }
+                let sid = self.session(tab)?;
+                self.cdp(Some(&sid), "Page.screencastFrameAck", json!({ "sessionId": frame }))
+                    .await
+                    .map(|_| json!({}))
+            }
+            "liveCastStop" => {
+                if !lock(&self.state).live.remove(&tab) {
+                    return Ok(json!({}));
+                }
+                let sid = self.session(tab)?;
+                self.cdp(Some(&sid), "Page.stopScreencast", json!({})).await.map(|_| json!({}))
+            }
+            _ => Err(format!("Unknown bridge operation: {op}")),
+        }
+    }
+
     async fn run(&self, op: &str, a: &Value) -> Result<Value, String> {
         let tab = a["tabId"].as_i64().unwrap_or(-1);
         match op {
@@ -689,6 +816,7 @@ impl Ext {
                 // An extension's own detach fires no onDetach.
                 let entry = lock(&self.state).attached.remove(&tab);
                 lock(&self.state).stop_recording(tab);
+                lock(&self.state).live.remove(&tab);
                 if a["handed"] == true {
                     lock(&self.state).handed.insert(tab);
                 }
@@ -715,7 +843,9 @@ impl Ext {
             "createTab" => {
                 let url = a["url"].as_str().unwrap_or("about:blank").to_owned();
                 lock(&self.state).created_tabs.push(url.clone());
-                self.create(&url, None).await
+                let tab = self.create(&url, None).await?;
+                lock(&self.state).last_created_tab = tab["tabId"].as_i64();
+                Ok(tab)
             }
             "tabs" => {
                 let all = self.cdp(None, "Target.getTargets", json!({})).await?;
@@ -760,6 +890,7 @@ impl Ext {
             }
             "lookQuiet" => self.look_quiet(tab).await,
             "lookFor" => self.look_for(tab, a).await,
+            "liveCast" | "liveCastAck" | "liveCastStop" => self.live_cast(tab, op, a).await,
             other => Err(format!("Unknown bridge operation: {other}")),
         }
     }

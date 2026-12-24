@@ -96,6 +96,7 @@ impl Reload {
 /// What becomes of a stale bridge, as status tells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Plan {
+    StoreUpdate,
     /// phantab reloads it once the profile holds nothing.
     Reload,
     /// phantab is reloading it, since this time.
@@ -120,6 +121,7 @@ impl Plan {
     /// Its name in `bridgeUpdate.state`.
     pub(crate) fn state(&self) -> &'static str {
         match self {
+            Plan::StoreUpdate => "storeUpdate",
             Plan::Reload => "due",
             Plan::Reloading(_) => "reloading",
             Plan::OldFiles(_) => "oldFiles",
@@ -134,6 +136,7 @@ impl Plan {
     /// The words `staleBridge` ends with, and `bridgeUpdate.reason`.
     pub(crate) fn advice(&self) -> String {
         match self {
+            Plan::StoreUpdate => "Check for updates to the Phantab extension in the Chrome Web Store.".to_owned(),
             Plan::Reload => RELOADS.to_owned(),
             Plan::Reloading(at) => format!(
                 "phantab began reloading the bridge at {at}; it connects again by itself in a moment."
@@ -226,6 +229,9 @@ impl Engine {
         if let Reload::Reloading { at, .. } = reload {
             return Plan::Reloading(at.clone());
         }
+        if self.setup.config.store_bridge() {
+            return Plan::StoreUpdate;
+        }
         let dir = self.extension_dir(profile);
         if !files_current(&dir) {
             return Plan::OldFiles(dir);
@@ -270,7 +276,7 @@ impl Engine {
             (Reload::Reloading { .. }, _, _) | (_, true, Some(_)) => self.reload_plan(profile, reload),
             (Reload::Failed { failure, at, .. }, false, _) => Plan::Failed(failure.clone(), at.clone()),
             (_, true, None) => {
-                return json!({ "state": "current", "code": env!("CARGO_PKG_VERSION") });
+                return json!({ "state": "current", "code": code });
             }
             (Reload::Idle, false, _) if self.started.elapsed() < CONNECTING => {
                 let reason = "phantab started moments ago, and a bridge connects within seconds of a start.";

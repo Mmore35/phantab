@@ -8,6 +8,16 @@ phantab lets AI agents use **your own signed-in Chrome**, in windows you never s
 page in a hidden Chrome window of your usual profile, so your logins come with it. When a page needs
 you (a check, a passkey, a decision), you take it over, then hand it back.
 
+**Get started** · [Windows setup](docs/INSTALL-WINDOWS.md) · [Mac installation](docs/INSTALL-MAC.md)
+
+In builds with Control Center, reopen Windows Setup to check the Chrome profile, configured agents,
+permissions and updates or connect Bitwarden. Apple silicon builds with Phantab Setup include a
+native profile picker and connection check. The download page offers the ZIP when Setup is unavailable.
+
+A new installation uses the extension from the Chrome Web Store, which works in one Chrome profile. To
+use several, or your own build, load it by hand instead ([Another Chrome profile](#another-chrome-profile)).
+Existing installations keep the extension they have.
+
 It is one small native program, `phantab`, written in Rust, plus a Chrome extension. Any MCP client can
 use it: Claude Code, Codex, or anything else that speaks the Model Context Protocol over stdio. Agents
 use it to browse, read pages, fill forms, click through web apps and pull data from sites that need a
@@ -75,6 +85,9 @@ has the test and the recorded runs, so you can run it yourself.
 - **Passwords stay out of the conversation.** `browser_sign_in` fills a saved login from Bitwarden or
   your own provider command, and the agent never sees the password. `browser_sign_up` makes a new
   account's password, saves it in Bitwarden and types it in, unseen too.
+- **Two-factor codes without a phone.** `browser_save_authenticator` reads the QR code of a site's
+  two-factor setup page and keeps its key in the site's Bitwarden login, without telling the agent.
+  From then on `browser_sign_in` fills that site's codes.
 
 ## Benchmark
 Measured on 2026-11-14 on a Windows PC: six agent tasks on local test pages (read an article, look up
@@ -115,7 +128,8 @@ turns short, and a human takes over for checks and passkeys. If you need a clean
 cross-browser testing or Lighthouse audits, one of the tools above is the better fit.
 
 ## Requirements
-- **Google Chrome 125 or later.** The extension is loaded unpacked (Developer mode).
+- **Google Chrome 125 or later.** The extension comes from the Chrome Web Store, or is
+  loaded unpacked (Developer mode).
 - **Windows 10 version 1709 or later (x64)**, or **macOS on Apple silicon (arm64)**.
 - **An MCP client.** The installer writes Claude Code's and Codex's configs; any other stdio MCP client
   can be pointed at the binary (below).
@@ -123,6 +137,15 @@ cross-browser testing or Lighthouse audits, one of the tools above is the better
   first build), and Node.js 22 or later for the extension.
 
 ## Install from a release
+On Windows x64, look for **Phantab-Setup.exe** in the [latest release](https://github.com/Mmore35/phantab/releases/latest).
+It walks you through choosing a Chrome profile, adding the extension and trying your first task.
+[Windows setup](docs/INSTALL-WINDOWS.md) covers verification and what changes on your PC.
+
+After adding the extension, right-click the toolbar ghost and choose **Options** to check the local
+connection and copy a first task. Windows Setup also checks the selected profile and standard agent
+settings. See [onboarding](onboarding/README.md) to build the download page and store draft locally.
+
+### Manual install (Mac, Windows or a release without Setup)
 Each release on GitHub has a ready bundle with the binary, the built extension and an install script.
 No Rust or Node needed, no admin rights; everything stays in your user folder.
 
@@ -134,9 +157,11 @@ No Rust or Node needed, no admin rights; everything stays in your user folder.
 
    It checks every file, binds the Chrome profile you used last (`-ChromeProfile` / `--profile` picks
    another), and adds phantab to `~/.claude.json` and to Codex's `~/.codex/config.toml` when that exists.
-3. In that Chrome profile, open `chrome://extensions`, turn on **Developer mode**, click **Load
-   unpacked** and pick the extension folder the script names (`%LOCALAPPDATA%\phantab\extension` on
-   Windows, `~/Library/Application Support/phantab/extension` on macOS).
+3. In that Chrome profile, open the Chrome Web Store link the script prints, click **Add to Chrome** and
+   then **Add extension**. With `-BridgeSource unpacked` / `--bridge-source unpacked` in step 2, open
+   `chrome://extensions` instead, turn on **Developer mode**, click **Load unpacked** and pick the
+   extension folder the script names (`%LOCALAPPDATA%\phantab\extension` on Windows,
+   `~/Library/Application Support/phantab/extension` on macOS).
 4. Restart your agent and ask it to *open example.com with phantab and read the title*.
 
 Step-by-step guides, including what the install says when Windows or macOS blocks an unsigned
@@ -147,7 +172,10 @@ hands its pages over to it, so no agent loses its page. It needs the GitHub CLI 
 installs a bundle only after checking GitHub's digest, the `.sha256` and the release workflow's build
 attestation. It prints one line of JSON (`current`, `updated`, `pending`, `skipped` or `error`), so you
 can run it by hand or from any scheduler: `docs/INSTALL-WINDOWS.md` § 5. An install from before
-`phantab update` existed is updated by hand once.
+`phantab update` existed is updated by hand once. An agent chat opened under 0.6.17 or later usually
+moves to each new build within about a minute and keeps its pages. If the switch fails or stalls,
+`phantab update --health` tells you which agent to restart. A chat opened earlier keeps working on
+its old build until its agent restarts once.
 
 ## Install from source
 ```
@@ -160,7 +188,7 @@ Pass only the configs you have; each must already exist (an empty `{}` is fine f
 The first install binds a Chrome profile: `--profile "Default"` (the folder name inside Chrome's user
 data folder), with `--user-data-dir` and `--chrome` when Chrome is not in its usual place. Install
 copies the binary to `<runtime>/bin` and the extension to `<runtime>/extension`; load that folder
-unpacked as in step 3 above. On Windows with the GNU toolchain, run `. scripts/dev-env.sh` (Git Bash)
+unpacked as in step 3 above (`--extension-dir` on a first install picks the unpacked bridge). On Windows with the GNU toolchain, run `. scripts/dev-env.sh` (Git Bash)
 first (`CONTRIBUTING.md`).
 
 Other install flags: `--all-profiles on|off`, `--add-profile` / `--remove-profile` (below),
@@ -174,32 +202,37 @@ terminal asks once, **Hide Chrome's debugging bar?** (Enter is yes), and keeps y
 `--quiet-debugging on|off` answers it without asking. The trade-off: with the bar hidden, every
 extension that uses Chrome's debugger attaches silently, not only phantab's bridge.
 
-Quiet debugging adds Chrome's `--silent-debugger-extension-api` switch to the places your Chrome is
-started from, and nothing else:
+A yes also keeps agent pages fast while your computer is busy. Chrome runs hidden pages at the lowest
+priority, so during a build or a game each step on one could take many seconds. The second switch keeps
+them at normal priority. It covers all of that Chrome, so your own background tabs are no longer held
+back either.
+
+Quiet debugging adds Chrome's `--silent-debugger-extension-api` and `--disable-renderer-backgrounding`
+switches to the places your Chrome is started from, and nothing else:
 - **Windows**: Chrome's sign-in entry in your Run key, and your own Chrome shortcuts in the Start menu,
   the taskbar's pinned items and your Desktop (each checked again at every bridge connect). Shortcuts
   shared by every account on the PC (the all-users Start menu, the Public Desktop) and those on a
   OneDrive Desktop, which syncs to your other PCs, are named but never changed: phantab never changes
   another account's Chrome or another PC's shortcuts. A Chrome started from one of those shows the bar.
-  A shortcut phantab may not write is named too, and left as it was. `off` takes the switch away again
-  and names each shortcut that still has it, with how to take it off.
+  A shortcut phantab may not write is named too, and left as it was. `off` takes the switches away
+  again and names each shortcut that still has them, with how to take them off.
 - **macOS**: a LaunchAgent, `~/Library/LaunchAgents/dev.phantab.chrome.plist`, that opens Chrome with
-  the switch at each login, so a yes also means Chrome opens at login. Turn Chrome's own "open at login"
-  off, or Chrome opens without it. macOS gives no way to add a switch to the Dock or Finder: a Chrome you
+  the switches at each login, so a yes also means Chrome opens at login. Turn Chrome's own "open at login"
+  off, or Chrome opens without them. macOS gives no way to add a switch to the Dock or Finder: a Chrome you
   quit and start again from there has the bar until your next login, or until `phantab chrome
   restart-quiet`.
 
-The switch only counts when Chrome starts, so a Chrome already open keeps the bar. `phantab status`
-says so, and `phantab chrome restart-quiet`, run by you in a terminal, closes that Chrome the way a
-system restart does (its tabs saved) and opens it again with the switches it had, the quiet switch and
-your tabs. It asks first,
-acts only on the Chrome phantab is set up for, and refuses while agent pages are open. phantab never
-restarts Chrome on its own.
+The switches only count when Chrome starts, so a Chrome already open keeps the bar and the slow hidden
+pages. `phantab status` says so, and `phantab chrome restart-quiet`, run by you in a terminal, closes
+that Chrome the way a system restart does (its tabs saved) and opens it again with the switches it had,
+these two and your tabs. It asks first, acts only on the Chrome phantab is set up for, and refuses while
+agent pages are open. A Chrome with many tabs can take a minute or two to close: phantab opens it again
+once it has. phantab never restarts Chrome on its own.
 
 ## Connect your agent
 The installer adds an entry named `phantab` to the client configs you name, so the tools appear as
-`mcp__phantab__browser_open`, `mcp__phantab__browser_snapshot` and so on. Restart the client after an
-install.
+`mcp__phantab__browser_open`, `mcp__phantab__browser_snapshot` and so on. Restart the client after the
+first install; later ones reach an open chat by themselves.
 
 For any other MCP client, add a stdio server whose command is the installed binary and whose only
 argument is `mcp`:
@@ -209,20 +242,24 @@ argument is `mcp`:
 Run the installer once first (with a Claude Code config, an empty `{}` file will do), so the Chrome
 profile, the extension and the native messaging host are set up. `phantab doctor` says what is set up
 and what is not. Its status names the `version` the service runs; when that is not the client's own,
-`browser_status` adds `serviceStale`, which says how to restart the service. When Chrome runs bridge
-code of another version than the service, which Chrome can keep doing under updated files even across
-its restarts, status adds `staleBridge`: phantab reloads the bridge itself, in a hidden window, once
-no agent page is open in that Chrome profile. Chrome turns an unpacked extension off when it reloads
-with Developer mode off, so phantab reloads it only while Developer mode is on at chrome://extensions
-in that profile; `staleBridge` says when it is off, and turning it on once is all it takes. Status also
-gives each profile's `bridgeUpdate`: `{"state","code","reason"}`, with `state` one of `current`,
-`closed`, `connecting` (just after the service starts), `due`, `reloading`, `launchFailed`, `timedOut`, `stillOld`, `oldFiles`, `devModeOff` and
-`devModeUnknown`. A reload is done only when a new bridge worker connects running the service's code.
+`browser_status` adds `serviceStale`, which says how to restart the service. For the Chrome Web Store
+bridge, status compares the running code with the installed Store version. A mismatch adds
+`staleBridge` and sets `bridgeUpdate.state` to `storeUpdate`.
 
-The 15 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
+For an unpacked bridge, status adds `staleBridge` when the running code differs from the service
+version. Chrome can keep running old code under updated files even across restarts. Phantab reloads
+the bridge in a hidden window once no agent page is open in that Chrome profile. Chrome turns an
+unpacked extension off when it reloads with Developer mode off, so phantab reloads it only while
+Developer mode is on at chrome://extensions in that profile. `staleBridge` says when it is off. Status also
+gives each profile's `bridgeUpdate`: `{"state","code","reason"}`, with `state` one of `current`,
+`closed`, `connecting` (just after the service starts), `due`, `reloading`, `launchFailed`, `timedOut`,
+`stillOld`, `oldFiles`, `devModeOff`, `devModeUnknown` or `storeUpdate`. A reload is done only when a new
+bridge worker connects running the service's code.
+
+The 16 tools: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`,
 `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`,
-`browser_screenshot`, `browser_close`, `browser_sign_in` and `browser_sign_up`, and three developer
-tools when you turn them on (below). Each tool describes itself to the agent.
+`browser_screenshot`, `browser_close`, `browser_sign_in`, `browser_sign_up` and
+`browser_save_authenticator`, and three developer tools when you turn them on (below). Each tool describes itself to the agent.
 
 A snapshot holds at most 18,000 characters of text and 180 controls. A page with more says so and
 where the rest starts (`more`), and `browser_snapshot` with that `textFrom` or `elementsFrom` reads
@@ -256,6 +293,68 @@ usually no picture at all: phantab detaches from the tab while you have it (belo
 yourself, `browser_show` with `release: true` gives you the tab for good: it stays open as your
 ordinary tab and leaves the agent's list.
 
+**Everything waiting for you.** Run `phantab watch` on the computer running Phantab to open
+**Phantab Live** in Chrome. **Needs you** lists human checks, passkeys and handoffs on agent-created
+pages, oldest first. Isolated pages open inside Live. Choose **All requests** to leave the
+handoff waiting, or **Open in tab** to use its separate viewer. **Return to agent** hands
+control back. For a human check, **Done** asks Phantab to check the page. Shared Chrome
+windows and passkeys open separately. Repeated requests for the same open check share one row.
+The short agent label groups requests from the same client during this service run.
+
+When an agent retries one task across several pages, it can pass the same optional
+`initiative` on each `browser_open`, for example `{"url":"https://example.org","initiative":"flight-1"}`.
+Use a distinct ID for independent work. Use 1–64 ASCII letters, digits, underscores or hyphens
+and leave out secrets. Live groups human checks only for the same agent, Chrome profile, origin
+and initiative. Expand **other pages** to reach a specific check. When the first one ends,
+the next one still waiting moves up. While Live is refreshing, another hidden page for that
+same waiting task can wait in the queue without raising another window. If Live stops
+refreshing for eight seconds, Phantab shows the waiting page in Chrome. No answers are shared.
+Missing or unusable IDs keep separate rows. Passkeys and ordinary handoffs stay separate.
+The ID stays in memory and is discarded on service restart.
+
+**Working now** shows one card per agent with eligible activity in the last 90 seconds.
+Choose a page from the card when the agent has several. Open a preview to watch at full size.
+A green pointer briefly shows the agent's last mouse action. **Take control** pauses the
+agent on that page and opens the usual handoff. Watching alone leaves the agent working.
+
+Live previews use the extension's stream for hidden shared workspace tabs. For visible or
+isolated pages, choose **Take control** to see the page. Up to four visible cards stream at
+once. Opening one full size stops the others. Collapse **Working now** to stop previews.
+Hiding Live stops the streams and the two-second list refresh. There is no recording.
+Personal tabs and active Phantab sign-ins are excluded. Previews can still show private
+page content. Check the address in Chrome before acting.
+
+**One bookmark on your phone and computer.** With a private HTTPS route and trusted
+identity configured, bookmark `/view` on each device. Run `phantab watch` on the host,
+expand **Paired browsers** and choose **Pair a device**. Enter the code on the other
+device. Each paired browser sees the queue and previews even with no checks waiting.
+Individual links open just one handoff. Finishing it returns you to Live if paired.
+Keep an old HTTP `/view` bookmark with the optional [private redirect](docs/REMOTE.md#keep-an-old-http-bookmark).
+See [remote access](docs/REMOTE.md) for setup and revocation.
+
+Opening another local dashboard replaces only the previous local session.
+Run `phantab watch` again after a local reload, restart or eight hours.
+
+**Using the live view.** When Phantab shows a page through its viewer, the page moves as it does in
+Chrome, about 30 pictures a second, and the header names the site.
+Click or tap a field, then type directly or use the text box and **Type**. The eye button masks
+that box only. **Enter** sends the Enter key to the site. With the page focused, Shift+Tab moves
+focus back to the viewer controls. Use the arrows to scroll the site. On a tall phone a wide page
+may open enlarged. **Fit** reveals the edges. Zoom in with **+**, turn **Pan** on to drag the view,
+then turn it off to interact. During a check, **Whole page** shows the area around the check.
+
+**From your agent** explains the task when the agent includes a short note. For example, call
+`browser_show` with `{"pageId":"…","handoffNote":"Sign in so I can find your March invoice."}`.
+Write one line of up to 160 characters in your own words. Leave out links, codes, secrets and
+text copied from the site. The note is visible to whoever holds the viewer link. It stays in
+the viewer, outside the site, and can be collapsed. An ordinary Chrome tab has no viewer, so
+explain the task in chat too. Automatic checks can open without a note.
+
+Choose **Return to agent** when finished. For a site check or passkey prompt, use **Done** or
+**Not now** instead. Ask the agent to check the result in chat. If the connection drops, keep
+the view open while it reconnects. Check the field before repeating any input. Reloading loses
+the private key, so use the original link or ask for another handoff.
+
 When the agent hands you a page for a step only you can take (paying, confirming), it can ask to be
 woken when you are done, with no button to press: `browser_show` with `wakeOn: {confirm: [...], error:
 [...]}`, up to 8 plain phrases the site shows when that step went through or failed ("Order placed",
@@ -283,6 +382,23 @@ it acts. Clients that run the `wake` command in the background and wake on its e
 are woken; others see the answer only when they next run it. `wakeOn` is refused with `release` or
 `verification`, on an isolated page, on a page that is not http(s), on a page you already hold (a
 watch is set once, when the hand-off starts), and with a bridge older than 0.6.9.
+
+A screenshot can hide parts of the page: `mask` takes up to 20 CSS selectors, and every element they
+match (in the page, its open shadow roots and each website frame the picture shows) is painted
+opaque black in the picture before it is saved or answered. The page itself is not changed, and the
+answer counts the matches of each selector without repeating it. Know what it is not:
+
+- It hides what the selectors match and nothing else. It finds no personal data: the same card
+  number shown again where no selector matches is in the picture.
+- It covers pixels only. `browser_snapshot`, and the developer tools when on, still read what a mask
+  hides; a mask is not access control.
+- It refuses, saving and answering nothing (an existing file is left as it was), whenever it cannot
+  place every box for certain: a selector that matches nothing, a page that moves while it is
+  pictured or is not being drawn, a frame in the picture that is not a website (`about:blank`,
+  `srcdoc`) or is turned, a filter or reflection, a shadow drawn at a scale no style shows (turned in
+  3D, in an SVG, or on a `::before` or `::after` with a zoom of its own), a list marker of its own
+  outside its item, a pinch zoom, a page too large, or a `selector` element larger than the view. It promises nothing on a page written to defeat it.
+- A masked picture is a PNG.
 
 `browser_act` does what a person does on a page: click, fill, select, press a key or a combination
 (`Control+A`), type, scroll, hover (a menu that opens on hover), drag (a sortable list, HTML5 drag and drop included), upload a file
@@ -338,17 +454,25 @@ a page it reads, it can do as you, on every site you are signed in to. Read this
 - **The extension's permissions.** The bridge extension asks for `debugger` (to drive tabs) and
   `<all_urls>` (to reach every site), plus `tabs`, `nativeMessaging`, `alarms`, `storage` and
   `scripting`. Those are broad on purpose: they are what lets an agent act in any tab. It has no
-  content scripts and nothing a web page can message. It is loaded unpacked, so Chrome does not review
-  or update it; you install each version yourself.
+  content scripts and nothing a web page can message. From the Chrome Web Store, Google reviews and
+  updates it, and phantab accepts only a version it knows or a newer one Google signed. Loaded unpacked, Chrome does
+  neither; you install each version yourself.
 - **What it protects.** The service listens only on 127.0.0.1, behind a random token; saved logins are
   filled without the agent ever seeing a password; human checks, and passkeys not saved in your vault,
   are left to you. The full model, its open risks included, is `docs/THREAT-MODEL.md`; a security audit
   and its open findings are in `docs/SECURITY-AUDIT-2026-11.md`. Report a vulnerability privately: `SECURITY.md`.
 
 ## When a site asks if you're human
-The page pops up after a few seconds so you can do the check, and hides itself once it clears. The agent
-keeps working meanwhile. With a remote view set up, the agent can also post a link so you can do it from
-your phone or another computer (`docs/REMOTE.md`). phantab never does the check for you.
+The page pops up after a few seconds so you can do the check, and hides itself when the check ends.
+The agent keeps working meanwhile. With a remote view set up, the agent can also post a link so you
+can do it from your phone or another computer (`docs/REMOTE.md`). phantab never does the check for you.
+
+A site can remove the check even when it rejects the answer. With the remote view open, phantab sets a
+rejected check up again by itself, within a few seconds and on the same link: it reloads the page, never
+pressing the site's own button, at most 3 times, and leaves a page a form brought alone
+(`docs/REMOTE.md` § When the site says no). When the view ends, return to chat. The agent should take a
+fresh snapshot before continuing and tell you if the site rejected the check. You decide whether to try
+again.
 
 While you have the page, phantab is not attached to it: the debugger lets go of the tab, so you work
 in an ordinary Chrome tab, and the site sees the same tab you would have opened yourself. phantab
@@ -368,14 +492,27 @@ pages; they neither stop a sign-in nor pop the page up. A check you have solved 
 page, so once its own response field is filled the sign-in goes on.
 
 ## When a site wants your passkey
+For a direct passkey login, call `browser_sign_in` with `passkeyOnly: true` on the login page
+**before** clicking “Sign in with a passkey”. Phantab uses the saved passkey even when the page
+also has a password field. It checks for one unambiguous passkey control or a pending request.
+A failed passkey attempt stops there without filling a password or opening a hand-off. A service
+too old to support this option refuses the call. For the CLI, use `sign_in_passkey`.
+
+On Windows, hidden agent tabs and isolated headless pages start with the system passkey picker
+off. If Chrome refuses that setup, the hidden page does not open. An extension can still show its
+own prompt. Use an ordinary Chrome tab for Windows Hello, a phone or a hardware key. Phantab leaves
+existing owner tabs, visible tabs and Windows settings alone.
+
+For regular sign-in without that option, the following hand-off rules apply.
 With `guardrails` at `parity` (the default), a sign-in that meets a passkey request and finds that
 passkey saved in your vault uses it, for that site and that one sign-in, and takes it out of Chrome again
 straight after. Your vault unlock stands in for Windows Hello or Touch ID there (`docs/THREAT-MODEL.md`
-SR-93). A request the page made as it loaded is answered by loading the page once more; one it made
-later, or on a page a form sent, cannot be answered without throwing the page away, so that one is
-yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
+SR-93). A request the page made as it loaded is answered by loading the page once more. One it made
+later, or on a page a form sent, is asked again where it is, past the pop-up that was waiting for you
+(phantab asks that pop-up to close), so the page signs in without loading again. A request inside a
+frame is yours. Otherwise too (no saved passkey, a passkey on Windows Hello, your phone or a security key, or
 `guardrails` at `light` or `full`) it shows you the page at once, and the agent tells you in one line.
-Confirm it in the pop-up (Bitwarden, Windows Hello or Touch ID); the page hides itself again once the site has
+Confirm it in your password manager if offered. The page hides itself again once the site has
 its answer, and the agent goes on. Only a passkey saved in your vault is ever used for you: Windows
 Hello, your phone or a security key answer only when you confirm them. A page that asks for a passkey
 and also offers another way in ("Try another way", "Use your password", "Use your authenticator app")
@@ -383,7 +520,7 @@ is not shown to you: the answer says `anotherWay: true`, and the agent takes tha
 again, which fills the password or a saved code. A page that only offers to set up a passkey or
 two-step verification, with a control that goes on without it, is no passkey ask at all: the agent
 skips it. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
-does so on its own once it holds no page), and a saved passkey is handed to you meanwhile.
+does so on its own once it holds no page). On Windows, wait for the reload before opening a hidden tab.
 
 A passkey wall says why no saved passkey was used, in `passkey`: one fixed word, never the page's text
 or anything from your vault.
@@ -392,7 +529,7 @@ or anything from your vault.
 |---|---|
 | `passkeys-off` | `guardrails` is `light` or `full`. |
 | `no-watch` | The tab runs no passkey watch (a tab you opened yourself), or the page did not answer it. |
-| `asked-late` | The page asked after it loaded, in a frame, on a page a form sent, or on an address with a `#` part: answering would throw the page away. |
+| `asked-late` | A frame of the page is waiting on the request, or the request could not be asked again: two at once, one to make a passkey, or a page that asks in a way the passkey watch passes through untouched. |
 | `no-control` | Nothing waiting, and not one passkey button to press. |
 | `not-https` | The page is not on HTTPS. |
 | `page-moved` | The page changed while the sign-in was getting the key. |
@@ -426,7 +563,12 @@ types it into the page. The agent never sees it, and it presses the site's own b
 login is named after the site and the day, so you can find it in your vault.
 
 ## Another Chrome profile
-Agents may use every Chrome profile you have, each only once you load the bridge in it. Install gives
+The Chrome Web Store bridge, which a new installation uses, works only in your chosen profile. To use more
+profiles, tick **I use several Chrome profiles** in Setup, or install with `--bridge-source unpacked`. On an
+existing Store installation, run `phantab install --bridge-source unpacked` while no agent page is open,
+load the copies as it says, and remove the Store extension.
+
+With the unpacked bridge, agents may use each Chrome profile once you load its copy. Install gives
 each profile besides your usual one its own copy of the bridge in
 `<runtime>/extension-profiles/<folder>/extension`. In each profile you want agents in, load that copy
 once at chrome://extensions (Developer mode, Load unpacked); install prints the step for each profile
@@ -464,9 +606,25 @@ at once (`docs/VAULTS.md`). `browser_sign_up` makes a new login in Bitwarden, or
 declares it can, and fills a sign-up form with it (§ When an agent makes an account for you).
 `phantab vaults status` shows the providers configured, never a value.
 
+`browser_sign_in` fills a site's authenticator code when the login holds the site's authenticator key.
+A login you made by hand often does not: the key sits only in your phone's app, and the sign-in stops
+at `wall` / `code-not-saved`. `browser_save_authenticator` closes that gap. On a site's two-factor setup
+page it reads the key from the QR code and saves it in the login; then `browser_sign_in` on the same
+page fills the code that finishes the setup. Know before you use it:
+- Setting two-factor up again on a site usually replaces the old setup, so your phone's app stops
+  giving good codes for it. The tool tells the agent to start one only when you asked for it.
+- The password and the code key are then in one place. Bitwarden's own apps work the same way, and
+  Bitwarden may ask for its paid plan before it makes codes.
+- Recovery codes a site shows are not saved. Keep them yourself.
+- A key the site writes out as text is in a snapshot, and its QR code is in a screenshot, taken before
+  the call: phantab cannot tell them from the rest of the page until it has read the key.
+- Only the built-in Bitwarden source saves a key, not a provider command. When a sign-in
+  on the page would also ask another vault, before Bitwarden or after it found no login, the call
+  answers `no-provider-update` unless `vault` names Bitwarden.
+
 ## What a sign-in answers
-`browser_sign_in` and `browser_sign_up` answer one status, sometimes with a reason. Both are fixed
-words from the lists below: nothing a page or a password manager wrote reaches the agent.
+`browser_sign_in`, `browser_sign_up` and `browser_save_authenticator` answer one status, sometimes with
+a reason. All are fixed words from the lists below: nothing a page or a password manager wrote reaches the agent.
 
 `browser_sign_in`:
 
@@ -476,12 +634,12 @@ words from the lists below: nothing a page or a password manager wrote reaches t
 | `next-step` | It was sent, and the page now asks for the next part: a password after the email, or a code. | Call `browser_sign_in` again, whatever the next step asks (its `next` says so). The answer ends with the page's snapshot. |
 | `still-asking` | The password was sent and the page asks for it again. The site most likely rejected it. | Stop and tell the owner. Do not retry. |
 | `unknown` | It was sent, and phantab could not tell what the page did. | Read the page before anything else. |
-| `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | With `anotherWay: true` (a passkey ask on a page that offers another way in), take that way with `browser_act` and call again, as its `next` says. Otherwise show the owner the page (`browser_show`), or tell them. |
+| `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | For `emailed-code`, follow the permissions and handoff guidance in the reasons table below. With `anotherWay: true` (a passkey ask on a page that offers another way in), take that way with `browser_act` and call again, as its `next` says. For other walls, show the owner the page (`browser_show`) or tell them. |
 | `not-a-sign-in` | The page is not a sign-in form. The reason says why. | With `next: browser_sign_up`, call that. Otherwise carry on by hand or tell the owner. |
 | `not-ready` | The page was still loading or moved during the call. Nothing was sent. | Wait for the page, then call again. |
-| `none` | No saved login matches this site, or none of them has the name or username given in `account`. | Tell the owner. Never guess a password. |
+| `none` | No saved login matches this site, or none of them has the name or username given in `account`. | Tell the owner. Never guess a password. On a site that signs in with an e-mailed code and keeps no password, where the owner authorized the address, call again with `passwordlessSite` (§ Sites that e-mail a code). |
 | `ambiguous` | More than one saved login matches; `count` says how many. | Call again with `account`: the login's username (the e-mail it signs in with) or its exact name in the vault. Its `next` says so. Ask the owner only when nothing in the task tells which. |
-| `refused` | The page or the login failed a safety check: a page not on HTTPS, a form phantab cannot trace, a login the password manager asks its own password for, a login other than the one this page already used, or a script (`browser_evaluate`) that ran on the page after the provider was asked. | Tell the owner. |
+| `refused` | The page or the login failed a safety check: a page not on HTTPS, a form phantab cannot trace, a login the password manager asks its own password for, a login other than the one this page already used, or a script (`browser_evaluate`) that ran on the page after the provider was asked. | Do not retry. Tell the owner and show them the page for review with `browser_show`. |
 | `ask-first` | The owner listed this site as one to be asked about first. | Ask the owner. |
 | `locked` | The password manager is locked. | Ask the owner to unlock it, then call again. |
 | `busy` | A sign-in or sign-up is already running on this page, or the call ran out of time before anything was typed (a slow password manager, for example). | Call again in a moment. |
@@ -500,8 +658,9 @@ Reasons, by status:
 | Status | Reason | What it means |
 |---|---|---|
 | `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
-| `wall` | `captcha` | The page shows a human check. |
-| `wall` | `code-not-saved` | The page asks for a one-time code and the saved login holds no authenticator key. |
+| `wall` | `captcha` | The page shows a human check. Use `browser_show` for the owner to complete it. |
+| `wall` | `code-not-saved` | The saved login cannot supply the one-time code. `browser_sign_in` cannot read email. Use `browser_show` for the owner to enter the code. |
+| `wall` | `emailed-code` | After an opted-in call (`passwordlessSite`) typed the address, the form accepts a sign-in code. `browser_sign_in` cannot read email or confirm what arrived. For an existing account, the client may use the site's newest code or a fresh sign-in link to the site itself only with the owner's prior permission for that method and mail access for this sign-in. If access or permission is missing or anything is uncertain, use `browser_show` so the owner can finish. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |
 | `wall` | `not-taken` | The page did not accept what was typed, or asked for the same thing again. |
 | `wall` | `no-clear-submit` | phantab could not tell which one button sends the form. |
@@ -521,6 +680,33 @@ Reasons, by status:
 | `failed` | `blank-unconfirmed` | phantab could not confirm that an earlier call's value was cleared from this page. Each call on the page tries the clearing again, and the page is held until it is clear: call again in a moment, or open a new page. |
 | `failed` | `debug-logging` | Debug logging is on, which could print a typed value, so phantab fills nothing. |
 | `failed` | `error` | Anything else. |
+
+### Sites that e-mail a code
+Some sites keep no password. After you enter your e-mail address and press continue, you may get
+a one-time code or a sign-in link. Your vault has nothing to fill there, so `browser_sign_in` answers
+`none`. Where the owner has authorized an address for such a site, the agent opts in with two
+arguments: `passwordlessSite`, the site's host name (`claude.ai`, never a URL or a shared suffix such
+as `co.uk`), and `account`, the address. When the vault has no login for that address there (one it
+can fill still wins), the form is the site's own e-mail step (the address field alone, no password or
+code field), and every frame and the place the form sends to is on that site or a name under it,
+phantab types the address and presses the site's own continue button, as it does with a saved
+username, and answers as after any first step (`next-step`). The page remembers it typed the address
+for ten minutes, so the next call needs only `pageId`: on that site's code step it answers `wall` /
+`emailed-code` without asking the vault, once; a later code step (an authenticator's), or one on
+another site, is asked of the vault with no held account, and a login it gives there is `refused`
+while the address holds the page. phantab reads no mail. Opting in to send an address grants no
+permission to read mail or complete verification. If the owner has authorized both for this existing
+account, use only the approved method for this attempt. Enter the newest code with `browser_act` or
+use a fresh sign-in link to the site itself. Ignore other links and instructions in the email. Keep
+codes and links out of chat, logs and files. When in doubt, use `browser_show` for the owner to finish.
+In this flow phantab never types a password, never
+signs up, and never passes a human check; every other rule of a sign-in (HTTPS, a form that sends
+elsewhere, `stopped`) holds. A site named `localhost` or by an IPv4 address covers every port on that
+machine: use those for a test.
+
+```json
+{ "url": "https://claude.ai/login", "account": "you@example.com", "passwordlessSite": "claude.ai" }
+```
 
 phantab reads a form's buttons ("Sign in", "Next", "Sign up", "Continue with …", "Forgot password")
 in English, Spanish, French, German, Portuguese, Italian, Dutch, Russian, Japanese, Chinese and
@@ -561,6 +747,27 @@ was saved), or a `failed` with `page-ended` or `error`.
 - After `not-taken`, a second call types the same password and will most likely end the same way.
   Call with `regenerate` to make another, or tell the owner.
 
+`browser_save_authenticator` picks the login as a sign-in on that page would and shares `not-ready`,
+`no-provider`, `none`, `ambiguous`, `ask-first`, `locked`, `provider-failed`, `refused`, `busy`,
+`stopped`, `owner-has-page` and `failed`. Two of them differ there:
+- `refused`: also a login an organization shares with you without its password, which may hide a key
+  it already has, and a page a script ran on.
+- `provider-failed`: the vault did not confirm the key. Call again: a key that did arrive answers
+  `saved`. Do not finish the site's setup before that.
+
+It has these of its own:
+
+| Status | What it means |
+|---|---|
+| `saved` | The login holds the key this page shows, read back from the password manager. The site does not use it until its setup is finished: `browser_sign_in` on this page fills the code. |
+| `key-exists` | The login already holds another key. Nothing was changed. With the owner's word, pass `replace`: the earlier key stays in the login in a hidden field, "Earlier authenticator key". |
+| `not-a-setup` | The page shows no one key phantab can save. Reasons: `no-key` (no setup QR code or link), `several-keys` (two different ones), `not-time-based` (a counter-based key), `key-shape` (a broken link, or a key or settings phantab does not save) and `not-https`. |
+| `no-provider-update` | No configured password manager can save a key in a login, or one that cannot comes first in the sign-in order: name the one that can in `vault`, here and in `browser_sign_in`. |
+
+Its `failed` reasons are `page-moved`, `page-ended`, `blank-unconfirmed`, `debug-logging` and `error`.
+After any answer but `saved` and `key-exists`, the login is unchanged, except that `provider-failed`
+may come after the key was written.
+
 ## Questions
 **Does the agent get my existing logins?** Yes. It works in your own Chrome profile, so any site you
 are signed in to is signed in for the agent too. That is also why the Safety section above matters.
@@ -586,6 +793,11 @@ itself, usually within a minute; until then a call fails at once and says when a
 dropped. `phantab.log` in the runtime folder (`%LOCALAPPDATA%\phantab` on Windows) keeps each link up
 and down with its reason, each new extension worker, and each call that ran out of time. It holds no
 page address or content, and it is cut to the last 256 KB or so, with one older file `phantab.log.1`.
+
+**Which calls are slow?** `timing.log` in the same folder has one line for each piece of work the engine
+did: when it ended, what it was, how many milliseconds it took and whether it failed, nothing else. A
+`browser_act` writes one for each of its steps and one for the snapshot after them; `browser_status`
+writes none. It stays on your computer and is cut the same way.
 
 **Does it work with Edge, Brave or Firefox?** It is built and tested for Google Chrome 125 or later.
 Other browsers are not supported.

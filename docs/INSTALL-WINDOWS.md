@@ -5,6 +5,41 @@ Everything below runs as you: no admin, nothing outside your user folder and HKC
 `docs/SECURITY-AUDIT-2026-11.md` says what a security audit found, what stays open, and which
 settings it recommends.
 
+## Guided setup for Windows x64
+
+Open Chrome once and have Claude Code or Codex ready. Download **Phantab-Setup.exe** from the
+[latest release](https://github.com/Mmore35/phantab/releases/latest). If it is missing, use the ZIP
+instructions below. Setup is unsigned. Check the download against the release page as in section 1,
+using the filename Phantab-Setup.exe. If your organization blocks it, ask your administrator.
+
+1. Open Setup and choose your usual Chrome profile. Agents can act as you on signed-in sites.
+   Setup registers the native host for your Windows user, configures Claude Code and adds Codex
+   if its config already exists. The embedded installer checks the files before installing them.
+   Tick **I use several Chrome profiles** only if agents should work in more than one: you then load
+   the extension by hand in each.
+2. Click **Open the Chrome Web Store**, then **Add to Chrome** and **Add extension** in that profile. With
+   several profiles, Setup shows the folder to load at `chrome://extensions` instead. Choose **Check connection** to run the local
+   `doctor` check. Setup reports a disconnected, stale or unverified bridge and checks the standard
+   Claude Code and Codex entries. Custom entries may work even if Setup cannot recognize them.
+   If installation verification fails, use the verified ZIP in section 3 to reinstall, then choose **Check again**.
+3. Restart your agent, send the sample request and check for both a Phantab tool call and the
+   title **Example Domain**. Click **It worked** for example tasks. Setup cannot see your chat.
+
+Keep Setup to reopen Control Center (0.6.11 opens the Chrome step directly). **Refresh** checks the
+bound Chrome profile, service version, active page count and standard agent registrations. Registrations
+do not prove a client is running. Guardrails and developer tools show saved settings. **Update Phantab**
+runs the verified updater after confirmation and needs a signed-in GitHub CLI. See section 5 for details
+and section 3 for removal. Reopening Setup preserves the existing Chrome binding.
+
+### Optional Bitwarden setup
+
+On a standard Claude Code installation without providers, download the official standalone
+[Bitwarden CLI](https://bitwarden.com/help/cli/). In **Password managers**, choose **bw.exe** and
+confirm its path. This refreshes Claude Code registration. Choose **Connect Bitwarden**, check the
+path again and complete sign-in yourself in the separate console. Keep credentials out of agent chats.
+Restart the service when idle and check the status again. Trusted agents can request matching logins.
+For custom configurations, changed executables or additional providers, follow the [provider guide](VAULTS.md).
+
 ## 1. Get the zip
 You need `phantab-windows-x64-bundle.zip` (about 7 MB) and its hash. Both are on each release's page
 on GitHub (`Mmore35/phantab` → Releases): the page lists a `sha256:` value beside each file. Write
@@ -26,8 +61,9 @@ Then right-click → **Extract All**, anywhere in your user folder (Downloads is
 `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -CheckOnly`, run in the extracted
 `phantab-windows-x64` folder, checks every file's hash and that Windows lets an unsigned program run
 from there and from `%LOCALAPPDATA%` the way Chrome starts phantab, installs nothing, and on a refusal
-says what blocked the run and prints the SHA-256 hashes of `phantab.exe` and `unsigned-check.exe`
-(`-SkipCheck` on the install skips the test program).
+says what blocked the run and prints the SHA-256 hashes an allow rule needs (`-SkipCheck` on the install
+skips the test program; it cannot help when Windows refuses `phantab.exe` itself, and the check then
+says so).
 
 ## 3. Install: three steps
 1. Open PowerShell in the extracted `phantab-windows-x64` folder (type `powershell` in Explorer's
@@ -35,9 +71,16 @@ says what blocked the run and prints the SHA-256 hashes of `phantab.exe` and `un
    your Chrome profiles and binds the one you used last (on a re-run, the one it is already bound to).
    If that's the wrong one, add `-ChromeProfile "Profile 1"`. Add `-DevTools` to turn on the developer
    tools (§ 4).
-2. In that Chrome profile: `chrome://extensions` → **Developer mode** on → **Load unpacked** → pick
-   `%LOCALAPPDATA%\phantab\extension` (paste it into the folder box).
+2. In that Chrome profile: open the Chrome Web Store link the script prints → **Add to Chrome** →
+   **Add extension**.
 3. Quit and reopen Claude Code. Ask it to *open example.com with phantab and read the title*.
+
+The Store extension works in that one profile. For several profiles, add `-BridgeSource unpacked` in step 1,
+and in step 2 use `chrome://extensions` → **Developer mode** on → **Load unpacked** → pick
+`%LOCALAPPDATA%\phantab\extension` (paste it into the folder box). An install that is already there keeps
+its extension unless you add `-BridgeSource`; do that while no agent page is open, then remove the other
+extension. If you removed phantab earlier and install it anew, first
+remove an old unpacked copy at `chrome://extensions`: phantab accepts one of the two, not both.
 
 **No-script install**, when PowerShell refuses scripts (`running scripts is disabled` or `is not
 digitally signed`). This path skips the script's check of every file, so the zip's hash in step 1 is
@@ -51,7 +94,8 @@ the only check: do not skip it. Run in the folder (the `Set-Content` line only i
 Add `--dev-tools` to that line for the developer tools.
 
 **Update:** `phantab update` does it for you, pages kept (§ 5). By hand: quit Claude Code, unzip the new
-bundle, run step 1 again (it keeps your profile), then click the extension's reload button. A phantab
+bundle, run step 1 again (it keeps your profile), then click the reload button of an unpacked extension
+(Chrome updates the Store one itself). A phantab
 service still running the old build is stopped, so it starts again as the new one; if it still has pages,
 the install says so: run `phantab shutdown` once they are drained. Until then the agent's
 `browser_status` shows `serviceStale`. To see which build runs: `phantab --version` names the installed
@@ -80,7 +124,7 @@ Code closes, so after a change restart only the phantab service, once its pages 
 close Chrome), then quit and reopen Claude Code. Install says so when it turns the setting on.
 
 **Check it:** the agent's tool list has the five developer tools after the others. After an update,
-reload the extension at `chrome://extensions`, or it does not relay the developer tools.
+reload an unpacked extension at `chrome://extensions`, or it does not relay the developer tools.
 
 **Chrome DevTools MCP beside it.** Phantab leaves out some of what Chrome DevTools MCP has: insight
 analysis of a trace, Lighthouse audits, a screencast and logpoints (`docs/COMING-FROM-DEVTOOLS-MCP.md`
@@ -105,7 +149,7 @@ trust whoever can push a tag there: `docs/THREAT-MODEL.md` R24). It then checks
 every file against `SHA256SUMS.txt`, and installs with the bundle's own `phantab install` and the same
 settings as your last install (the profile, the client configs, `-DevTools`). The running phantab
 service then hands its pages over to the new build (`docs/ARCHITECTURE.md` § Handover): each agent keeps
-its page, its tabs and its hidden windows. The extension picks up its new files by itself once it holds
+its page, its tabs and its hidden windows. An unpacked extension picks up its new files by itself once it holds
 no page; until then, or if it does not, click its reload button at `chrome://extensions`.
 
 It prints one line of JSON, `state` first:
@@ -122,14 +166,36 @@ A failed install puts your previous version back at once, with the same settings
 partway (a crash, a power cut), the next run puts it back first. Only one update runs at a time.
 `phantab update --health` waits up to 30 s for the running service to be the installed build, then up
 to 150 s more for every connected bridge while the service reloads it, and prints one JSON object:
-`state`, `reason`, and each Chrome profile's `bridgeUpdate` under `bridges`. A reloaded bridge counts
-only once its new worker connects and names the installed build.
+`state`, `reason`, each Chrome profile's `bridgeUpdate` under `bridges`, and every running piece under
+`pieces`, each with its own `state`. A reloaded bridge counts only once its new worker connects and
+names the installed build.
+
+- `pieces.service`: `{state, version, pid, started}`, `current` on the installed build, `stale` on
+  another (with no version when it cannot be talked to), `notRunning` when none runs, `notAnswering`
+  when it stopped answering during the check.
+- `pieces.bridges`: each Chrome profile's `bridgeUpdate`, as under `bridges`.
+- `pieces.mcp`: each agent's phantab process (one per open agent chat) that has checked in with the
+  service in the last 75 s: `{state, version, pid, started, client}`, `current` or `stale`, with
+  `client` the agent app and its version when the process said them (since 0.6.17). A process from
+  before 0.6.15 says no version and is `stale`. A stale one keeps working and changes no `state`; its
+  `moves` says how it gets to the new build: `switching` (it switches by itself), `restart` (restart
+  that chat's agent once), or `unknown` (the running service is too old to say). A chat opened under
+  0.6.17 or later usually switches within about a minute and then counts as `current`. A failed
+  switch leaves the chat working on its old build with `moves` set to `restart`. The service's
+  `status` gives the reason under `mcp[].switch`. A back that hears of a failure retries ten minutes
+  later. If it keeps reporting the same pending switch for about six minutes without a result, the
+  service reports `timeout` and health also recommends a restart. `reason` counts the connections
+  and names each by agent app and pid. Just after
+  the service starts, the check waits up to 35 s for the processes it already knows of to check in
+  (an agent chat closed in the ten minutes before an update is among them, so the check can take the
+  full 35 s then).
 
 | `state` | Meaning | Exit |
 |---|---|---|
-| `current` | The service and every connected bridge run the installed build, or no service runs (its next start is the new build). A profile with no Chrome open is checked when it next connects (`deferred`); one whose bridge has not connected in the 30 s after the service started is waited for first. | 0 |
+| `current` | The service and connected unpacked bridges run the installed build. A connected Chrome Web Store bridge runs the Store version phantab knows or a newer one, which can differ from the service version. The check allows 30 s after the service starts for bridges to connect. A profile with no Chrome open is checked when it next connects (`deferred`). | 0 |
+| `notRunning` | No service runs. Its next start is the installed build, but nothing running proves it yet. | 0 |
 | `pending` | A reload the service makes by itself has not happened yet: an agent page is open in that profile, the reload is under way, or its Chrome closed first. Run it again later. | 0 |
-| `error` | A service of another build, or a bridge that will not run the installed build without someone: the reload page did not open, the bridge did not reload or came back on old code, Developer mode is off or cannot be read, or its files are of another version. `reason` names the profile and says what to do. | 1 |
+| `error` | The service runs another build or a bridge needs help to run its expected version. The Store worker may run older code than its installed version. For an unpacked bridge, the reload page did not open, the bridge did not reload or came back on old code, Developer mode is off or cannot be read, or its files are of another version. `reason` names the profile and says what to do. | 1 |
 
 - **What counts toward the three failures.** The release's checks and its install: a file that is not
   what GitHub, the `.sha256` or `SHA256SUMS.txt` say, a zip holding more than its folder, or an install
@@ -149,6 +215,47 @@ It follows `Mmore35/phantab`. A fork can name its own in `%LOCALAPPDATA%\phantab
 `"updateRepository": "owner/name"`, spelled in the same upper and lower case as on GitHub; that
 repository's releases must come from its own copy of `.github/workflows/release.yml`. Otherwise the
 attestation check refuses every release.
+
+**Waiting for a release to age.** A daily job can run this PowerShell script as the installed user
+with a signed-in `gh`. The scheduler decides where to send warnings. Read stdout even on exit 1.
+
+```powershell
+$line = & "$env:LOCALAPPDATA\phantab\bin\phantab.exe" update --min-age 48h
+$status = $LASTEXITCODE
+$result = $line | ConvertFrom-Json
+if ($result.code -eq 'execution_blocked' -and $result.firstOccurrence) {
+    Write-Warning $result.reason
+}
+$line
+exit $status
+```
+
+Use a positive whole number of hours. At exactly 48 hours a release qualifies. With a six-hour-old
+latest and a 50-hour-old previous version, the previous version wins if it is an upgrade. Phantab
+uses GitHub's clock and the latest of publication, platform zip upload and checksum upload. Replacing
+either file restarts the wait. This delays security fixes too. Omit the option to follow GitHub's
+latest release immediately. Run `--health` separately.
+
+The age-filtered command adds a stable `code`. On selection, `latest` is the highest stable tag and
+`selected` the chosen upgrade. It never tries an older version after a failure.
+
+| Code | State and exit | What to do |
+|---|---|---|
+| `up_to_date`, `installed` | current or updated, 0 | No further install needed. |
+| `waiting_for_age` | skipped, 0 | Check again at or after `nextEligibleAt` (UTC). |
+| `waiting_for_idle`, `handover_deferred` | pending, 0 | A browser activity or another handover issue remains. Retry later, even when no newer release qualifies. |
+| `update_in_progress`, `quarantined` | skipped, 0 | Another run holds the lock or the release failed three times. |
+| `execution_blocked` | error, 1 | Alert only on `firstOccurrence: true`. The existing install is kept or restored. |
+| `recovery_required`, `check_failed` | error, 1 | Read `reason`. Resolve a failed rollback before updating again. |
+
+When the OS refuses to launch the verified installer, age-filtered runs remember its zip digest
+per repository and platform in `updates/blocked.json`. They report the same block without downloading
+or launching it again. This does not count toward the three failures. A different digest gets a
+fresh attempt. After resolving the restriction, run `phantab update --min-age 48h --retry-blocked`.
+This retries once with all age and verification checks intact. The updater cannot detect policy
+changes automatically. It never bypasses OS policy. A blocked or quarantined build still lets
+the service finish a previous handover to the installed version. When that handover completes or
+is deferred, its result appears under `handover` alongside the original block or quarantine.
 
 **On a schedule.** It does nothing while you are up to date, so any scheduler can run it, for instance
 Task Scheduler, once a day, set up from PowerShell:

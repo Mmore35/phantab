@@ -1,8 +1,9 @@
 //! One saved passkey in a CDP virtual authenticator, for the one sign-in that loads it (THREAT-MODEL
 //! SR-93). [`Page::arm_passkey`] turns on the tab's `WebAuthn` environment, adds one authenticator
 //! that holds one credential, and turns on the frame's direct mode ([`PASSKEY_DIRECT`]); the
-//! [`VirtualKey`] it answers takes all of it down again: awaited by [`VirtualKey::remove`] or, dropped
-//! without it (a call cancelled mid-way), from a spawned task. [`Page::arm_passkey_on_load`] also
+//! [`VirtualKey`] it answers takes it down again (direct mode and the environment only once it is the
+//! tab's last key): awaited by [`VirtualKey::remove`] or, dropped without it (a call cancelled
+//! mid-way), from a spawned task. [`Page::arm_passkey_on_load`] also
 //! starts the tab's next top documents in direct mode ([`passkey_direct_on_load`]), for a page that
 //! asks on load: the request already waiting cannot move to the key, so the caller opens the page
 //! again. Nothing here keeps or logs the key.
@@ -111,6 +112,34 @@ pub struct VirtualKey {
     on_load: Option<String>,
     /// Whether anything may still be up: cleared once a teardown has started.
     live: bool,
+    /// Its place in the tab's count of armed keys (`Inner::passkeys`), once it has one.
+    counted: Option<Counted>,
+}
+
+/// A key's place in its tab's count of armed keys (`Inner::passkeys`). The teardown gives it back under
+/// the count's lock, and a teardown waits for that lock, so only shutdown cuts one off before it. One
+/// that never runs (no runtime left to run it) or is cut off before that step gives the place back as
+/// it drops, when the lock is free. With the lock held (another key's teardown cut off by shutdown too)
+/// the place is lost, when nothing can arm a key again anyway.
+struct Counted(Option<Page>);
+
+impl Counted {
+    /// Gives the place back under the count's lock; the number of keys left.
+    fn give_back(mut self, keys: &mut usize) -> usize {
+        self.0 = None;
+        *keys = keys.saturating_sub(1);
+        *keys
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        if let Some(page) = self.0.take()
+            && let Ok(mut keys) = page.inner.passkeys.try_lock()
+        {
+            *keys = keys.saturating_sub(1);
+        }
+    }
 }
 
 impl fmt::Debug for VirtualKey {
@@ -122,19 +151,53 @@ impl fmt::Debug for VirtualKey {
 /// The on-load script and direct mode off first, so a request the page makes from here goes where it
 /// would have gone anyway, then the authenticator and its key, then the environment. Each step runs
 /// whatever the last answered. Chrome drops all of it with the debugging session too.
-async fn teardown(page: Page, frame: FrameId, authenticator: Option<String>, on_load: Option<String>) {
+///
+/// Chrome keeps one `WebAuthn` environment for the tab, and `WebAuthn.disable` takes it down with every
+/// authenticator in it. So while another key is up on the tab (a later sign-in's, armed before this
+/// one's teardown ran), only this key's own on-load script and authenticator go: its direct mode and
+/// the environment are that key's. The tab's count is held from the decision to the last step, and a
+/// new key counts itself before it turns the environment on, so a new key is never turned off.
+async fn teardown(
+    page: Page,
+    frame: FrameId,
+    authenticator: Option<String>,
+    on_load: Option<String>,
+    counted: Option<Counted>,
+) {
     if let Some(id) = on_load {
         let _ = page.send("Page.removeScriptToEvaluateOnNewDocument", json!({"identifier": id})).await;
     }
-    let _ = page.evaluate_main(&frame, PASSKEY_DIRECT, vec![Arg::Value(json!(false))]).await;
-    if let Some(id) = authenticator {
-        let _ = page.send("WebAuthn.removeVirtualAuthenticator", json!({"authenticatorId": id})).await;
+    let Some(counted) = counted else { return };
+    let mut keys = page.inner.passkeys.lock().await;
+    let last = counted.give_back(&mut keys) == 0;
+    if last {
+        let _ = page.evaluate_main(&frame, PASSKEY_DIRECT, vec![Arg::Value(json!(false))]).await;
     }
-    let _ = page.send("WebAuthn.disable", json!({})).await;
+    let removed = match authenticator {
+        Some(id) => {
+            page.send("WebAuthn.removeVirtualAuthenticator", json!({"authenticatorId": id})).await.is_ok()
+        }
+        None => false,
+    };
+    // A quiet tab normally retains only its empty environment. A lost id or failed
+    // removal still requires the full reset, even if another key finishes last.
+    let reset = &page.inner.reset_passkeys;
+    if !removed {
+        reset.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    if last && (!page.options().quiet_passkeys || reset.swap(false, std::sync::atomic::Ordering::Relaxed)) {
+        let _ = page.send("WebAuthn.disable", json!({})).await;
+        if page.options().quiet_passkeys {
+            let _ = page.send("WebAuthn.enable", json!({"enableUI": false})).await;
+        }
+    }
+    drop(keys);
 }
 
 impl VirtualKey {
     async fn arm(&mut self, key: &VirtualPasskey<'_>, on_load: bool) -> Result<(), ArmError> {
+        *self.page.inner.passkeys.lock().await += 1;
+        self.counted = Some(Counted(Some(self.page.clone())));
         at(ArmStep::Environment, self.page.send("WebAuthn.enable", json!({"enableUI": false})).await)?;
         let reply = at(
             ArmStep::Authenticator,
@@ -199,10 +262,25 @@ impl VirtualKey {
         Ok(())
     }
 
-    /// Takes down everything [`Page::arm_passkey`] set up, and waits for it.
+    /// Takes down everything [`Page::arm_passkey`] set up, and waits for it. The teardown runs as a
+    /// task of its own, so a caller cancelled while it waits (its future dropped) stops only the wait:
+    /// the key still comes down and the tab's count still drops, and a later key's teardown can still
+    /// be the last.
     pub async fn remove(mut self) {
         self.live = false;
-        teardown(self.page.clone(), self.frame.clone(), self.authenticator.take(), self.on_load.take()).await;
+        let tearing = tokio::spawn(teardown(
+            self.page.clone(),
+            self.frame.clone(),
+            self.authenticator.take(),
+            self.on_load.take(),
+            self.counted.take(),
+        ));
+        if let Err(e) = tearing.await {
+            // A panic in the teardown still reaches the caller, as it did when it ran inline.
+            if e.is_panic() {
+                std::panic::resume_unwind(e.into_panic());
+            }
+        }
     }
 }
 
@@ -217,8 +295,11 @@ impl Drop for VirtualKey {
                 self.frame.clone(),
                 self.authenticator.take(),
                 self.on_load.take(),
+                self.counted.take(),
             ));
         }
+        // With no runtime nothing more can be sent, and Chrome drops the rest with the session; `counted`
+        // still gives the key's place back as it drops.
     }
 }
 
@@ -266,6 +347,7 @@ impl Page {
             authenticator: None,
             on_load: None,
             live: true,
+            counted: None,
         };
         match armed.arm(key, on_load).await {
             Ok(()) => Ok(armed),

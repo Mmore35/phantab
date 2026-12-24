@@ -30,6 +30,7 @@ agent ──stdio MCP──> phantab mcp ──HTTP /rpc──> phantab serve (t
 | Engine (pages, ownership, locks, handoff, recover) | `crates/phantab/src/engine/` |
 | Sign-in | `crates/phantab/src/signin/` |
 | Built-in Bitwarden source, `phantab bitwarden` | `crates/phantab/src/signin/bitwarden/`, `crates/phantab/src/bitwarden.rs`, `docs/BITWARDEN.md` |
+| QR reader, a child process (`phantab read-qr`) | `crates/phantab/src/qr.rs` |
 | In-page scripts (readFrame, findSignIn, …) | `crates/phantab/src/page_js/*.js`, `include_str!`'d into the binary |
 | Native host | `crates/phantab/src/host.rs` |
 | CLI | `crates/phantab/src/cli.rs` |
@@ -63,32 +64,69 @@ which runs on the blocking pool; the one at each bridge connect stays inline. Wi
 hung Chrome never pumps, so it holds a pool thread (the pool grows) and not one of `serve`'s two
 workers. `install` runs without a runtime.
 
+`phantab mcp` run from the installed binary is a **front** (`mcp_front.rs`), so an open agent chat
+follows each install without its client restarting (THREAT-MODEL SR-100). It owns the client's stdio for
+the chat's life and starts a **back**, `<runtime>/bin/phantab mcp --back` (`mcp.rs`, the MCP server
+proper), passing each JSON-RPC line through after reading its envelope (and a client call whole, to
+refuse one the back would not answer by its id). Each heartbeat the back compares its build
+(`paths::build_version`) with the install record's: when they differ and the service already runs the
+installed one, it sends `notifications/phantab/switch`. The front starts a new back from the same path,
+opens it as the client opened its chat, and checks that the new back speaks the same protocol, has the
+same server name, is the build asked for and lists every tool the old one did. A client of an older
+protocol opens with `initialize` and `initialized`, which the front replays. One of protocol 2026-07-28
+has no handshake: each request says in its `_meta` which protocol, app and capabilities it has, so the
+front asks `server/discover` and puts the client's `_meta` on each of its own calls. A discover opens
+nothing, so a back started after a crash gets a `tools/list` too before the client's lines. The front also
+answers such a client's `subscriptions/listen` itself, since that stream outlives every back. At the
+first instant with no call in flight, within 5 minutes, it holds the client's lines, moves the chat's
+short page ids across (`phantab/carry`, then `phantab/adopt`), retires the old back, sends
+`notifications/tools/list_changed` when the tools differ, and lets the held lines go. A step that fails
+keeps the old back and tells it why (`notifications/phantab/switch_failed`), which `phantab update
+--health` shows. The front is never replaced while its chat lives, so it stays small: `FRONT_PROTOCOL`
+(`paths.rs`) is what fronts and backs of different builds agree on. A build that is not the installed
+one (a dev build, a test binary) serves in its own process with no front.
+
 ### Handover
 A running service can pass its pages to the next start, so a restart (an update's, say) costs no agent
 its page: `phantab handover` asks the running service for it, waits for that process to exit and starts
 the next one. The service refuses, and keeps running, while anything lives only in its memory that the
-next one could not carry on: an owner holding a page (shown, or handed to them with the debugger
-detached), a sign-in or sign-up on a page, a verification hand-off, an isolated page, a trace, a page
-being opened, a call in flight, or a secret a site showed back while pages remain (redaction needs the
-value, which is never written down). Otherwise it:
+next one could not carry on: an owner holding a page the debugger is still attached to (a passkey
+hand-off, a remote viewer), a hand-off's wake watch, a sign-in or sign-up on a page, a verification
+hand-off, an isolated page, a trace, a page being opened, a call in flight, or a secret a site showed
+back while pages remain (redaction needs the value, which is never written down). A page handed to its
+owner with the debugger detached (SR-69) does not hold it back: it crosses as they have it, as long as
+its window is shown. Otherwise it:
 1. closes its spare window;
 2. sends `handover {ms}` to each linked profile's extension: for up to 60 s, that link's drop does not
    clean up, and its tabs stay attached and their hidden windows open (`chrome.storage.local` keeps the
    deadline, so a worker that restarts meanwhile waits too);
-3. writes `<runtime>/handover.json` (SR-92): each record's ID, owner, profile, tab, window and flags, the
-   shared-tab marks, and how long ago each client was last seen;
+3. writes `<runtime>/handover.json` (SR-92): each record's ID, owner, profile, tab, window and flags (and a
+   held page's address at its hand-off), the shared-tab marks, and how long ago each client was last seen;
 4. answers every later call with "handing over … Retry" and exits without closing its pages.
 
 The next service reads and deletes the file at start when it is under two minutes old, seeds its client
 table from it, and on each profile's link adopts that profile's pages: the extension gives a handed-over
 tab a fresh debugger session (the old one has the old service's domains enabled and scripts registered),
-and the service rebuilds each record with its old ID, keeps a hidden window rendering and re-hides it. It then sends `handoverDone`, and the extension cleans up
+and the service rebuilds each record with its old ID, keeps a hidden window rendering and re-hides it.
+A page its owner holds is not attached: the service asks the extension for its tab (one closed in the
+gap is not taken back) and keeps the record paused and handed, with no debugger, its address the one it
+had at the hand-off (never the tab's now) and its site lease, until the owner's hand-back attaches it,
+as the old service would have. A file with such a record is format 2, which a
+service from before does not read: it takes nothing, and the owner's tab stays theirs. It then sends
+`handoverDone`, and the extension cleans up
 whatever was not taken back, as after any dropped link. A call that arrives meanwhile waits for that, up
 to 60 s. A client that gets "handing over" retries for up to 30 s, so an agent sees nothing but a slower
 call.
 
-The extension and the service are one version (a test holds the manifest to the crate, and another holds
-`CODE_VERSION` in `background.ts` to the manifest). Chrome can keep running an older worker under newer
+A first install uses the Store bridge, unless it asks for more profiles or its own extension folder; a later
+one keeps what `config.json`'s `storeBridge` says, and unset means unpacked. The Store bridge has its own
+version in `onboarding/store-package.json`. Chrome updates it by itself: a newer version is accepted when
+Google signed it and its manifest is the reviewed one but for the version (`store.rs`,
+`store_signature.rs`). The engine compares the worker's `code` with the pin, or with the newer version its
+manifest names, and reports `staleBridge` and `storeUpdate` for a mismatch or missing code.
+
+The unpacked extension and the service share a version. Tests hold the manifest to the crate and
+`CODE_VERSION` in `background.ts` to the manifest. Chrome can keep running an older worker under newer
 files, across its restarts too (Chrome 158 ran the worker of 0.6.2 under the files of 0.6.8), and
 getManifest() then names a newer version than the code. The hello names both (`version`, the
 manifest's, and `code`, from 0.6.8); a link whose code is not the service's version, or names none, puts
@@ -112,7 +150,14 @@ starts under one. The reload state outlives the link's drop: a handshake from th
 new worker on old code, or none within 60 s are each a failure of their own, and status says them as
 `bridgeUpdate` per profile, which `phantab update --health` reads. For `CONNECTING` (30 s) after the
 service starts, a profile with no link is `connecting`, not `closed`: a bridge connects within seconds
-of a start, and health run just after a handover must wait for it. A bridge from before handovers
+of a start, and health run just after a handover must wait for it. Each MCP process sends its build,
+pid, start, client app (MCP's `clientInfo`), front and last switch (`front`, `switch`; null
+until a process has a front, `FRONT_PROTOCOL` in `paths.rs`) with its 30 s heartbeat, and the reply names
+the service's build (a service before 0.6.17 answers `{ok}` alone). Status lists those heard in the
+last 75 s under `mcp`, never by client id, and `mcpSettling` while the service is younger than a
+heartbeat and a client it knows of (a handover's, or one that called) has not beaten yet. Health reads
+both, and marks each process on another build `switching`, `restart` or, when the service lists no
+`front` at all, `unknown`; `browser_status` drops them. A bridge from before handovers
 (no `handover` op) cannot pass its agent pages on, so the handover is refused until they close, and the
 next service reloads that bridge itself. The welcome names no version since 0.6.9, so no bridge reloads itself
 (0.6.3 to 0.6.8 did when it named another version, and turned themselves off with Developer mode off).
@@ -124,6 +169,7 @@ next service reloads that bridge itself. The welcome names no version since 0.6.
 |---|---|
 | Runtime dir | env `PHANTAB_RUNTIME`; else Windows `%LOCALAPPDATA%\phantab`, macOS `~/Library/Application Support/phantab` |
 | Event log | `phantab.log` in the runtime dir: link up (extension version and worker) and down (reason), calls that timed out or ran past the client's 90 s; at 256 KiB it becomes `phantab.log.1` (`event_log.rs`) |
+| Call times | `timing.log` beside it, cut the same way: one line per engine call with its method, milliseconds (its wait in the queue included) and `ok` or `failed`, nothing of the page or the client |
 | Native host name | `dev.phantab.bridge` |
 | Bridge HTTP upgrade | `Upgrade: phantab-bridge` on `/bridge` |
 | Health | `{service:'phantab',version:<crate version>,protocol:1}` |
@@ -133,7 +179,7 @@ next service reloads that bridge itself. The welcome names no version since 0.6.
 | Client id env | `PHANTAB_CLIENT` |
 | Seal HKDF info | `phantab-sign-in-seal-1`, the wire contract with sign-in providers |
 | MCP server key in client configs | default `phantab` (`install --server-name` picks another); tools are then `mcp__phantab__browser_*` |
-| MCP tools | 15: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`, `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`, `browser_screenshot`, `browser_close`, `browser_sign_in`, `browser_sign_up` |
+| MCP tools | 16: `browser_status`, `browser_connect`, `browser_open`, `browser_pages`, `browser_tabs`, `browser_attach`, `browser_snapshot`, `browser_act`, `browser_wait`, `browser_show`, `browser_resume`, `browser_screenshot`, `browser_close`, `browser_sign_in`, `browser_sign_up`, `browser_save_authenticator` |
 | Provider env allow-list | includes `PHANTAB_RUNTIME` |
 
 ### Keeping results small
@@ -151,7 +197,10 @@ Every byte a tool returns costs the agent tokens, so the MCP surface is built to
   above it, and `…` marks each run left out. A line past 1,000 characters is cut around the match. A
   find is not kept as the last snapshot, so the next diff is against what the agent last saw whole.
 - `browser_act` takes `then` (more actions, in order) and `snapshot` (the page after them), so a run of
-  steps and its check is one call. `browser_open` takes `snapshot` (the new page, read at once).
+  steps and its check is one call. A wait among its `steps` is the service's own `wait`: `["wait"]` until
+  the page stops changing (`page_js/settled.js`, `engine::read::settle`), or `["wait", text, seconds]`.
+  It is not a write, so it takes no turn on the page. A wait whose time runs out returns the page's
+  snapshot with the failure. `browser_open` takes `snapshot` (the new page, read at once).
 - Results show page ids by their first 8 characters and leave out page fields unchanged since the last
   result for that page.
 - `browser_wait` and `browser_show` take `verification` (README § When a site asks if you're human);
@@ -208,8 +257,8 @@ transport.
   context, detached frame, inspected target navigated) instead of matching message text. Display
   strings keep puppeteer's wording where the engine shows them: "… timed out", "Navigation timeout of
   30000 ms exceeded". The engine follows a command's "… timed out." with why it most often happens (a
-  hidden window's renderer runs at idle priority) and what to do. An attach's set-up commands and each
-  document's `Page.createIsolatedWorld` get `attach_timeout` (25 s on relay pages), not the 15 s
+  hidden window's renderer runs at idle priority unless quiet debugging's second flag is on) and what to
+  do. An attach's set-up commands and each document's `Page.createIsolatedWorld` get `attach_timeout` (25 s on relay pages), not the 15 s
   `protocol_timeout`, because that renderer answers them itself.
 - `Browser::launch(LaunchOptions{executable, headless, user_data_dir, args})` uses
   `--remote-debugging-pipe`, so no port is open (THREAT-MODEL R13). On Windows Chrome inherits two pipe
@@ -249,20 +298,26 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
     unwatched is hidden first. A release waits for a keeper hide of that window under way. The thread
     ends when none is kept. The engine hides the window whatever its keep answers; a hand-back that fails
     with its window hidden marks it hidden, and `show` shows such a window again.
-  - `quiet` adds or removes `--silent-debugger-extension-api`, and only that, on the HKCU Run values
+  - `quiet` adds or removes `--silent-debugger-extension-api` and `--disable-renderer-backgrounding`
+    (`START_FLAGS`), and only those, on the HKCU Run values
     and this user's own `.lnk` shortcuts (the user Start menu, Quick Launch with its `User Pinned`
     folders, the user's Desktop) that start the configured Chrome; on, it changes only those on the
     configured user-data dir. All users' shortcuts (the `ProgramData` Start menu, the Public Desktop) and
     those on a `OneDrive` Desktop are read but never written: `sharedShortcuts` and `syncedShortcuts` list
     the ones not in the asked mode. A shortcut it cannot write is reported (`unwritable`), and tried
     again at each bridge connect while quiet is on. It then reads the running browser's command line:
-    `running` is whether the browser on that user-data dir has the flag.
+    `running` is whether the browser on that user-data dir has the first flag, `runningPriority` the
+    second. The second keeps the renderers of hidden windows at normal priority: Chrome otherwise runs
+    them at idle priority, and each navigation can start a new one, so setting a process's priority once
+    does not last. With 2 cores kept busy (2026-12, a throwaway Chrome, two runs), a page's median answer
+    took 7,338 and 622 ms at idle priority, 7 and 48 ms with the flag; with nothing else running, 4 to 6 ms
+    either way.
   - `quit_browser` is the Restart Manager's shutdown of that one browser process, registered by pid and
     start time: Chrome is asked to end as at a system restart, saves its session and exits itself.
     Nothing is forced. It returns the pid and the arguments the browser was running with. The shutdown
     and the wait for the exit share one deadline (`QUIT_WAIT`).
 - **macOS** (`mac.rs`, compiled everywhere, so its logic is tested on any OS): `quiet` writes or
-  removes the `dev.phantab.chrome` LaunchAgent (`RunAtLoad`, `open -a <Chrome> --args <flag>`), never a
+  removes the `dev.phantab.chrome` LaunchAgent (`RunAtLoad`, `open -a <Chrome> --args <flags>`), never a
   plist without that label, and reads the running browser's arguments with `ps`. `quit_browser` is a
   `SIGTERM` to that one pid, then a wait for it to exit (`docs/MAC.md` Q4).
 - **Noop**: for headless test lanes.
@@ -272,15 +327,22 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
   asks at a terminal (default yes) unless `--quiet-debugging on|off` gives it; with neither, nothing
   changes and install says how to turn it on.
 - While on, the engine applies `quiet` again at every bridge connect, so a new Chrome shortcut or an
-  updated Run entry gets the flag, and keeps the answer for `status` (`quietDebugging`, with a plain
-  `note` while the running Chrome lacks the flag).
+  updated Run entry gets the flags, and keeps the answer for `status` (`quietDebugging`, with a plain
+  `note` while the running Chrome lacks either flag).
 - `restart_quiet` (CLI `phantab chrome restart-quiet`, at a terminal on a typed y only; no MCP tool
   reaches it) needs quiet on, `chromeExecutable`, and no agent pages. When the browser on the configured
-  user-data dir runs without the flag, it calls `quit_browser`, starts that Chrome again with the
+  user-data dir runs without either flag, it calls `quit_browser`, starts that Chrome again with the
   switches it was running with (`--proxy-server` and the like are kept; positional URLs and the sign-in
   entry's `--no-startup-window` are not), `--user-data-dir` when none was named and it is not Chrome's
-  default, the flag and `--restore-last-session`, and waits for a new bridge link (not the one from
+  default, both flags and `--restore-last-session`, and waits for a new bridge link (not the one from
   before the quit). The quit, the start and the wait fit one budget inside the CLI's 90 s call timeout.
+  A Chrome asked to close that still runs after the quit's 45 s gets an answer that says so, and the
+  engine watches that process for 2 more minutes and starts Chrome the same way if it closes, so a slow
+  close does not leave Chrome closed. Until then no page opens in it, and a handover and `shutdown` are refused.
+  From the ask to the start, no other profile is started either.
+  Another browser started on that dir meanwhile ends the watch. On Windows a Chrome counts as closed
+  once it has an exit code and holds no handle: Windows can take over a minute more to free a big one's
+  memory.
 
 ## What a site can tell
 Sites' bot checks score how a tab behaves, and a score past their line walls the page with a check

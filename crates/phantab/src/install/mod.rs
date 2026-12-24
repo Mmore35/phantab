@@ -33,7 +33,7 @@ pub use drift::drift;
 
 /// The MCP entry's name when `--server-name` gives none.
 pub const DEFAULT_SERVER_NAME: &str = "phantab";
-/// The extension ID Chrome derives from the bridge's manifest key; the native host admits only this origin.
+/// The extension ID Chrome derives from the bridge's manifest key; used for the default unpacked installation.
 pub const EXTENSION_ID: &str = include_str!("../../../../extension/extension-id.txt").trim_ascii();
 
 const RECORD: &str = "registration-v2.json";
@@ -147,7 +147,9 @@ fn refuse_a_test_build(_args: &args::Args) -> Result<()> {
 }
 
 /// What an install writes besides the client configs, all decided before the first write.
+#[allow(clippy::struct_excessive_bools, reason = "what the install changed, one field each")]
 struct Prepared {
+    bridge_id: &'static str,
     /// The running binary, read once: these bytes are hashed for the record and copied to `bin`, so the
     /// recorded SHA-256 is the installed file's even if the source changes during the install (SR-53).
     binary: Vec<u8>,
@@ -166,6 +168,9 @@ struct Prepared {
     other_profiles: Vec<Other>,
     /// Profiles this install stopped allowing, whose copies it removes.
     removed_profiles: Vec<Other>,
+    /// Whether an install that was there changed between the Store and the unpacked bridge. A running
+    /// service serves only the one it started with.
+    bridge_switched: bool,
     /// Whether `otherProfiles` changed. A running service read the list at its start (SR-76).
     profiles_changed: bool,
     /// Whether `--dev-tools` turned `devTools` on. A running service read it at its start (SR-90).
@@ -228,9 +233,9 @@ fn execute(
     {
         return quiet::set(&runtime, on, &places, out);
     }
-    let targets = targets(args)?;
     let record_path = runtime.join(RECORD);
     let mut record = load_object(&record_path)?.unwrap_or_default();
+    let targets = targets(args, &record)?;
     let name = server_name(args, &record, &targets)?;
     let binary = runtime.join("bin").join(format!("phantab{}", std::env::consts::EXE_SUFFIX));
     let binary_text = binary.to_string_lossy().into_owned();
@@ -241,7 +246,7 @@ fn execute(
     }
 
     let manifest_path = runtime.join("native-host.json");
-    let manifest = host_manifest(&binary_text)?;
+    let manifest = host_manifest(&binary_text, prepared.as_ref().map_or(EXTENSION_ID, |p| p.bridge_id))?;
     let host_saved = record.get(HOST_RECORD).cloned();
     // An uninstall with nothing recorded for the host leaves the host alone and never looks at it.
     let site = if args.uninstall && host_saved.is_none() {
@@ -250,6 +255,7 @@ fn execute(
         Some(host_site(args, host_saved.as_ref(), prepared.as_ref())?)
     };
     let registered = site.as_ref().map(host::Site::read).transpose()?.flatten();
+    let switched = prepared.as_ref().is_some_and(|p| switches_bridge(p, registered.as_deref()));
     let host_value = site.as_ref().map(|s| s.value(&manifest_path, &manifest)).unwrap_or_default();
     if args.uninstall {
         if let Some(saved) = &host_saved
@@ -311,27 +317,22 @@ fn execute(
             quiet::report(false, state, out)?;
         }
     } else {
-        if cfg!(windows) {
-            fsops::atomic(&manifest_path, manifest.as_bytes(), None)?;
-        }
-        if let Some(site) = &site
-            && registered.as_deref() != Some(host_value.as_str())
-        {
-            site.write(Some(&host_value))?;
-        }
+        write_host(site.as_ref(), registered.as_deref(), &host_value, &manifest_path, &manifest)?;
     }
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
     if !args.uninstall {
+        // Before the last step that can fail: nothing else would stop the old service after it.
+        restart_stale(&runtime, switched, out)?;
         install_quiet(args, &runtime, &places, out, terminal)?;
-        restart_stale(&runtime, out)?;
     }
     Ok(())
 }
 
 /// After an install: a service that runs another build is stopped, so its next start runs the one just
-/// installed (`runtime::stop_stale_service` says why the swap alone is not enough). One that still has
-/// pages stays, and the owner is told when to stop it.
-fn restart_stale(runtime: &Path, out: &mut dyn Write) -> Result<()> {
+/// installed (`runtime::stop_stale_service` says why the swap alone is not enough). So is one of the same
+/// build when the install `switched` bridges, as it refuses the new one until it restarts. One that still
+/// has pages stays, and the owner is told when to stop it.
+fn restart_stale(runtime: &Path, switched: bool, out: &mut dyn Write) -> Result<()> {
     let ours = env!("CARGO_PKG_VERSION");
     let endpoint = runtime.join("endpoint.json");
     // On a runtime of its own thread, as `quiet::apply`, so it works from any caller.
@@ -339,20 +340,28 @@ fn restart_stale(runtime: &Path, out: &mut dyn Write) -> Result<()> {
         scope
             .spawn(|| -> Result<_> {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours)))
+                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours, switched)))
             })
             .join()
             .map_err(|_| anyhow!("the check of the running service stopped unexpectedly"))?
     })?;
     if let Some(found) = found {
-        writeln!(out, "{}", stale_line(&found, ours))?;
+        writeln!(out, "{}", stale_line(&found, ours, switched))?;
     }
     Ok(())
 }
 
-/// What the install says of a service of another build: stopped, or kept with its reason.
-fn stale_line(found: &StaleService, ours: &str) -> String {
+/// What the install says of a service it had to stop: stopped, or kept with its reason.
+fn stale_line(found: &StaleService, ours: &str, switched: bool) -> String {
     match found {
+        StaleService::Stopped { .. } if switched => {
+            "The bridge changed; the browser service was stopped, so its next start uses the new one."
+                .to_owned()
+        }
+        StaleService::Kept { why, .. } if switched => format!(
+            "The bridge changed, but the browser service still runs with the old one ({why}) and refuses the \
+             new one: run phantab shutdown once its pages are drained; never close Chrome."
+        ),
         StaleService::Stopped { was } => format!(
             "The browser service ran {}; it was stopped, so its next start runs {ours}.",
             was.as_deref().unwrap_or("an older build")
@@ -400,6 +409,16 @@ fn report(
     let verb = if prepared.is_none() { "Removed" } else { "Registered" };
     writeln!(out, "{verb} {name} in {count} selected clients; browser not restarted.")?;
     let Some(prepared) = prepared else { return Ok(()) };
+    if prepared.bridge_id == crate::store::id(true) {
+        writeln!(
+            out,
+            "Owner step, once: in the usual Chrome profile open {} and click Add to Chrome (skip it if it is \
+             already added). The Store bridge serves this one profile; for more, install with \
+             --bridge-source unpacked.",
+            crate::store::page()
+        )?;
+        return report_dev_tools(out, prepared);
+    }
     writeln!(
         out,
         "Owner step, once per update: in the usual Chrome profile open chrome://extensions, turn on Developer \
@@ -467,6 +486,10 @@ fn report(
              so it reads them; never close Chrome. Until then it allows the profiles it started with."
         )?;
     }
+    report_dev_tools(out, prepared)
+}
+
+fn report_dev_tools(out: &mut dyn Write, prepared: &Prepared) -> Result<()> {
     if prepared.dev_tools_turned_on {
         writeln!(
             out,
@@ -477,12 +500,56 @@ fn report(
     Ok(())
 }
 
-fn targets(args: &args::Args) -> Result<Vec<Target>> {
+/// A client's entry in the install record: its server name and kind. `None` for the native host, the
+/// binary and any note, which never have both a name and an installed entry.
+pub(crate) fn recorded_client<'a>(key: &str, entry: &'a Value) -> Option<(&'a str, Kind)> {
+    let name = entry.get("serverName").and_then(Value::as_str)?;
+    entry.get("installed")?;
+    let codex = match entry.get("kind").and_then(Value::as_str) {
+        Some(kind) => kind == "codex",
+        None => Path::new(key).extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")),
+    };
+    Some((name, if codex { Kind::Codex } else { Kind::Claude }))
+}
+
+/// Whether the client file at `path` still runs the recorded `entry`'s binary under `name`. The record
+/// keeps a client after it is uninstalled, so the file itself says whether it is registered.
+fn still_registered(path: &Path, kind: Kind, name: &str, entry: &Value) -> Result<bool> {
+    let now = entry_now(path, kind, name)?;
+    Ok(now.is_some_and(|now| now.get("command").is_some_and(|c| *c == entry["installed"]["command"])))
+}
+
+/// What the client file at `path` has under `name` now, whoever wrote it.
+pub(crate) fn entry_now(path: &Path, kind: Kind, name: &str) -> Result<Option<Value>> {
+    let bytes = std::fs::read(path).context("Could not read it")?;
+    let text = std::str::from_utf8(bytes.strip_prefix(UTF8_BOM).unwrap_or(&bytes)).context("not UTF-8")?;
+    Ok(match kind {
+        Kind::Codex => codex::entry(&codex::parse(text)?, name)?.as_ref().map(codex::to_json),
+        Kind::Claude => claude::entry(&claude::parse(text)?, name)?,
+    })
+}
+
+/// The client files named with the flags. An install that names none changes a setting of an install
+/// already there (`phantab install --bridge-source unpacked`), so it keeps the clients of the record that
+/// are still registered, under `--server-name` when that is given. An uninstall always names its clients.
+fn targets(args: &args::Args, record: &Map<String, Value>) -> Result<Vec<Target>> {
     let refusal = || anyhow!("Select distinct existing client config files explicitly.");
-    let targets: Vec<Target> = (args.codex_configs.iter().map(|p| (p, Kind::Codex)))
+    let mut targets: Vec<Target> = (args.codex_configs.iter().map(|p| (p, Kind::Codex)))
         .chain(args.claude_configs.iter().map(|p| (p, Kind::Claude)))
         .map(|(path, kind)| Target { path: fsops::resolve(path), kind })
         .collect();
+    if targets.is_empty() && !args.uninstall {
+        for (key, entry) in record {
+            let Some((name, kind)) = recorded_client(key, entry) else { continue };
+            let path = PathBuf::from(key);
+            if args.server_name.as_deref().is_none_or(|n| n == name)
+                && path.is_file()
+                && still_registered(&path, kind, name, entry).with_context(|| key.clone())?
+            {
+                targets.push(Target { path, kind });
+            }
+        }
+    }
     if targets.is_empty() || targets.iter().any(|t| !t.path.is_file()) {
         return Err(refusal());
     }
@@ -656,7 +723,20 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     let recorded = existing
         .as_ref()
         .is_some_and(|config| config.get(extension_files::MARKER) == Some(&Value::Bool(true)));
+    // Only a first install picks a bridge by itself. One with a config keeps what it has, an absent
+    // `storeBridge` included (unpacked), so an update never moves anyone. The Store bridge serves one
+    // profile and Google's build, so naming another profile or an own build asks for the unpacked one.
+    let first_choice = existing.is_none().then_some(
+        args.extension_dir.is_none() && args.add_profiles.is_empty() && args.all_profiles != Some(true),
+    );
     let mut config = existing.unwrap_or_default();
+    let on_store = |config: &Map<String, Value>| config.get("storeBridge") == Some(&Value::Bool(true));
+    let used_store = on_store(&config);
+    if let Some(store) = args.store_bridge.or(first_choice) {
+        config.insert("storeBridge".to_owned(), Value::Bool(store));
+    }
+    let store_bridge = on_store(&config);
+    let bridge_switched = first_choice.is_none() && store_bridge != used_store;
     let path_text = |p: &PathBuf| Value::String(fsops::resolve(p).to_string_lossy().into_owned());
     if let Some(profile) = &args.profile {
         config.insert("profileDirectory".to_owned(), Value::String(profile.clone()));
@@ -722,6 +802,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     config.insert(extension_files::MARKER.to_owned(), Value::Bool(true));
     let recorded_config_bytes = pretty(&Value::Object(config))?;
     Ok(Prepared {
+        bridge_id: crate::store::id(store_bridge),
         binary,
         config_bytes,
         recorded_config_bytes,
@@ -730,6 +811,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         files,
         other_profiles: profiles.allowed,
         removed_profiles: profiles.removed,
+        bridge_switched,
         profiles_changed: profiles.changed,
         dev_tools_turned_on,
         all_profiles: profiles.all,
@@ -979,15 +1061,53 @@ fn extension_id(manifest: &Path) -> Result<String> {
     Ok(digest.iter().take(16).flat_map(|b| [b >> 4, b & 0xf]).map(|n| char::from(b'a' + n)).collect())
 }
 
-fn host_manifest(binary: &str) -> Result<String> {
+fn host_manifest(binary: &str, id: &str) -> Result<String> {
     let manifest = json!({
         "name": paths::HOST_NAME,
         "description": "phantab bridge native host",
         "path": binary,
         "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{EXTENSION_ID}/")],
+        "allowed_origins": [format!("chrome-extension://{id}/")],
     });
     Ok(serde_json::to_string_pretty(&manifest)? + "\n")
+}
+
+/// Registers phantab's native host, unless `registered` says it already is.
+fn write_host(
+    site: Option<&host::Site>,
+    registered: Option<&str>,
+    value: &str,
+    manifest_path: &Path,
+    manifest: &str,
+) -> Result<()> {
+    if cfg!(windows) {
+        fsops::atomic(manifest_path, manifest.as_bytes(), None)?;
+    }
+    match site {
+        Some(site) if registered != Some(value) => site.write(Some(value)),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the service may still serve the bridge used before this install. An install that stopped halfway
+/// wrote the config and not the host, or not what comes after it: the host then still names the other bridge.
+fn switches_bridge(prepared: &Prepared, registered: Option<&str>) -> bool {
+    prepared.bridge_switched || names_other_bridge(registered, prepared.bridge_id)
+}
+
+/// Whether the `registered` native host (on Windows the path of its manifest, on macOS the manifest itself)
+/// admits phantab's other bridge than `id`.
+fn names_other_bridge(registered: Option<&str>, id: &str) -> bool {
+    let manifest = if cfg!(windows) {
+        registered.and_then(|path| std::fs::read_to_string(path).ok())
+    } else {
+        registered.map(str::to_owned)
+    };
+    let other = [true, false].map(crate::store::id).into_iter().find(|other| *other != id);
+    let origins = other.map(|other| json!([format!("chrome-extension://{other}/")]));
+    manifest
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|m| m.get("allowed_origins") == origins.as_ref())
 }
 
 /// Uninstall goes back to where install registered; an install must register where the record says.
@@ -1274,15 +1394,71 @@ mod tests {
     fn a_stale_service_is_named_in_one_sentence() {
         let stopped = StaleService::Stopped { was: Some("0.5.0".to_owned()) };
         assert_eq!(
-            stale_line(&stopped, "0.6.2"),
+            stale_line(&stopped, "0.6.2", false),
             "The browser service ran 0.5.0; it was stopped, so its next start runs 0.6.2."
         );
         let kept = StaleService::Kept { was: None, why: "2 agent pages are open".to_owned() };
         assert_eq!(
-            stale_line(&kept, "0.6.2"),
+            stale_line(&kept, "0.6.2", false),
             "The browser service still runs an older build (2 agent pages are open): run phantab shutdown \
              once its pages are drained, so it starts as 0.6.2; never close Chrome."
         );
+        assert!(
+            stale_line(&stopped, "0.6.2", true).starts_with("The bridge changed; the browser service was")
+        );
+        assert!(stale_line(&kept, "0.6.2", true).contains("run phantab shutdown once its pages are drained"));
+    }
+
+    /// Only an install that changes the bridge of an installation already there stops its service.
+    #[test]
+    fn only_a_changed_bridge_counts_as_a_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, browser) = (dir.path().join("state"), dir.path().join("browser"));
+        let extension = dir.path().join("extension");
+        for folder in [&runtime, &browser.join("Default"), &extension] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(browser.join("Default").join("Preferences"), "{}").unwrap();
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension/manifest.json");
+        std::fs::copy(manifest, extension.join("manifest.json")).unwrap();
+        let exe = dir.path().join("phantab");
+        std::fs::write(&exe, b"fixture").unwrap();
+        let switched = |config: Option<Value>, source: Option<&str>| {
+            let _ = std::fs::remove_file(runtime.join(CONFIG));
+            if let Some(config) = config {
+                std::fs::write(runtime.join(CONFIG), config.to_string()).unwrap();
+            }
+            let text = |p: &Path| p.display().to_string();
+            let mut words = vec!["--profile".to_owned(), "Default".to_owned()];
+            words.extend(["--user-data-dir".to_owned(), text(&browser), "--chrome".to_owned(), text(&exe)]);
+            words.extend(["--extension-dir".to_owned(), text(&extension)]);
+            words.extend(source.into_iter().flat_map(|s| ["--bridge-source".to_owned(), s.to_owned()]));
+            prepare(&args::parse(&words).unwrap(), &exe, &runtime, "phantab").unwrap().bridge_switched
+        };
+        let has = |store: bool| Some(json!({ "storeBridge": store }));
+        assert!(!switched(None, Some("store")), "a first install has nothing to switch from");
+        assert!(!switched(Some(json!({})), None) && !switched(Some(json!({})), Some("unpacked")));
+        assert!(switched(Some(json!({})), Some("store")), "no key is the unpacked bridge");
+        assert!(switched(has(true), Some("unpacked")) && switched(has(false), Some("store")));
+        assert!(!switched(has(true), None) && !switched(has(true), Some("store")));
+    }
+
+    /// A switch that stopped before the host was written is still a switch when the install is run again.
+    #[test]
+    fn a_host_that_names_the_other_bridge_counts_as_a_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native-host.json");
+        let registered = |id: &str| {
+            let manifest = host_manifest("phantab", id).unwrap();
+            std::fs::write(&path, &manifest).unwrap();
+            if cfg!(windows) { path.display().to_string() } else { manifest }
+        };
+        let (store, unpacked) = (crate::store::id(true), crate::store::id(false));
+        assert!(names_other_bridge(Some(&registered(unpacked)), store));
+        assert!(names_other_bridge(Some(&registered(store)), unpacked));
+        assert!(!names_other_bridge(Some(&registered(store)), store));
+        assert!(!names_other_bridge(Some(&registered("another-extension")), store));
+        assert!(!names_other_bridge(Some("gone"), store) && !names_other_bridge(None, store));
     }
 
     #[test]
@@ -1370,6 +1546,7 @@ mod tests {
         let mut recorded = config.clone();
         recorded.insert(extension_files::MARKER.to_owned(), Value::Bool(true));
         let prepared = Prepared {
+            bridge_id: EXTENSION_ID,
             binary: b"read by prepare".to_vec(),
             config_bytes: pretty(&Value::Object(config)).unwrap(),
             recorded_config_bytes: pretty(&Value::Object(recorded)).unwrap(),
@@ -1378,6 +1555,7 @@ mod tests {
             files: extension_files::read(&src).unwrap(),
             other_profiles: Vec::new(),
             removed_profiles: Vec::new(),
+            bridge_switched: false,
             profiles_changed: false,
             dev_tools_turned_on: false,
             all_profiles: true,
@@ -1409,8 +1587,14 @@ mod tests {
 
     #[test]
     fn host_manifest_admits_only_the_bridge() {
+        let store: Value =
+            serde_json::from_str(&host_manifest("test", crate::store::id(true)).unwrap()).unwrap();
+        assert_eq!(
+            store["allowed_origins"],
+            json!([format!("chrome-extension://{}/", crate::store::id(true))])
+        );
         let manifest: Value =
-            serde_json::from_str(&host_manifest(r"C:\rt\bin\phantab.exe").unwrap()).unwrap();
+            serde_json::from_str(&host_manifest(r"C:\rt\bin\phantab.exe", EXTENSION_ID).unwrap()).unwrap();
         assert_eq!(manifest["name"], "dev.phantab.bridge");
         assert_eq!(manifest["path"], r"C:\rt\bin\phantab.exe");
         assert_eq!(manifest["type"], "stdio");

@@ -15,12 +15,17 @@
      the MCP entry to %USERPROFILE%\.claude.json (and to Codex's config.toml when that file exists).
   Nothing outside the user's own profile and HKCU is written.
 
-  Afterwards (your step): in Chrome, chrome://extensions, Developer mode on, Load unpacked,
-  pick %LOCALAPPDATA%\phantab\extension. Then restart Claude Code.
+  Afterwards (your step): add the extension in Chrome. A first install uses the Chrome Web Store's: open
+  the link this script prints and click Add to Chrome. With -BridgeSource unpacked, and on installs that
+  already load the folder: chrome://extensions, Developer mode on, Load unpacked, pick
+  %LOCALAPPDATA%\phantab\extension. Then restart Claude Code.
 
 .PARAMETER ChromeProfile
   The Chrome profile folder to bind ("Default", "Profile 1"). Default: on a first install the profile
   Chrome used last; on a re-run (an update) the profile phantab is already bound to.
+.PARAMETER BridgeSource
+  store: the Chrome Web Store extension, for one Chrome profile. unpacked: the folder you load by hand,
+  needed for several profiles. Default: store on a first install; a re-run keeps what phantab uses.
 .PARAMETER ServerName
   The MCP entry's name. Default phantab.
 .PARAMETER QuietDebugging
@@ -47,6 +52,7 @@
 param(
     [string]$ChromeProfile,
     [string]$ServerName = 'phantab',
+    [ValidateSet('store', 'unpacked')][string]$BridgeSource,
     [switch]$QuietDebugging,
     [switch]$DevTools,
     [switch]$CheckOnly,
@@ -114,14 +120,20 @@ function Invoke-Program($file, $arguments) {
 # The programs this script runs, each with its hash from SHA256SUMS.txt: what an allow rule names. A hash
 # rule covers the file wherever it sits (this folder and %LOCALAPPDATA%\phantab\bin alike); a path rule for
 # the installed copy alone would not cover the bundled copy the install runs from here.
-function Get-Hashes {
+function Get-Hashes([switch]$PhantabOnly) {
     $lines = @()
     $sums = Join-Path $here 'SHA256SUMS.txt'
     if (Test-Path -LiteralPath $sums) {
         foreach ($line in Get-Content -LiteralPath $sums) {
             $parts = $line -split '  ', 2
-            if ($parts.Count -eq 2 -and $parts[1] -like '*.exe') { $lines += "      $($parts[1])  SHA-256 $($parts[0])" }
+            if ($parts.Count -eq 2 -and $parts[1] -like '*.exe' -and (-not $PhantabOnly -or $parts[1] -eq 'phantab.exe')) {
+                $lines += "      $($parts[1])  SHA-256 $($parts[0])"
+            }
         }
+    }
+    if ($PhantabOnly) {
+        return "`n    Its SHA-256 hash, for an allow rule:`n$($lines -join "`n")`n" +
+            '    A hash rule must be redone for each new version.'
     }
     return " The programs it runs, by SHA-256 hash:`n$($lines -join "`n")`n" +
         '    unsigned-check.exe is only this test: where phantab.exe alone is allowed, run this again with -SkipCheck. ' +
@@ -184,10 +196,38 @@ function Get-Explanation($result, $exe) {
     return "It did not run, for a reason this script does not recognise: $($result.text)"
 }
 
+# phantab.exe refused after the test program ran from both places. Nothing here stops unsigned programs in
+# general, so the guesses above (AppLocker or WDAC, -SkipCheck) would point the wrong way: something names
+# phantab.exe itself, and skipping the test cannot get it past that.
+function Get-ItselfExplanation($result, $exe) {
+    $t = "$($result.text) exit=$($result.code)"
+    $cause = 'This script cannot tell which part of Windows refused it: antivirus, an attack surface ' +
+        'reduction rule, an AppLocker or App Control rule that names phantab.exe, Smart App Control, or the ' +
+        "file's own permissions."
+    $hashes = Get-Hashes -PhantabOnly
+    if (-not (Test-Path -LiteralPath $exe)) {
+        $cause = 'The file disappeared: antivirus (Defender or another) quarantined it.'
+    } elseif ($t -match 'Smart App Control' -or ($t -match 'Application Control|4551|800711C7' -and (Test-SmartAppControlOn))) {
+        $cause = 'Smart App Control blocked it. It has no per-app exception: only a signed build, or Smart App ' +
+            'Control turned off, gets past it.'
+        $hashes = ''
+    }
+    return 'Windows is blocking phantab.exe itself from running. The test program ran from this folder and ' +
+        'from %LOCALAPPDATA%, so this is not a rule against unsigned programs in general. ' + $cause +
+        "`n    Skipping the check (-SkipCheck) will not help: phantab.exe is the program Chrome and Claude Code " +
+        'start, and Windows would refuse it the same way. Nothing was installed, and an existing phantab ' +
+        'install was not touched.' +
+        "`n    Windows usually records which rule it was in Event Viewer, under Applications and Services Logs > " +
+        'Microsoft > Windows: Windows Defender > Operational (1116 antivirus, 1121 attack surface reduction), ' +
+        'AppLocker > EXE and DLL, and CodeIntegrity > Operational (App Control, Smart App Control). Another ' +
+        'antivirus keeps its own log.' + $hashes
+}
+
 # Runs $exe and checks that it exited 0 and printed $expect: a refusal can exit 0 too (cmd.exe can, after
 # printing its own error). Returns $null when it ran, else what blocked it, so the caller can clean up
 # before it stops. -ViaCmd is how Chrome starts a native host by default: %COMSPEC% /d /s /c "<path>" <args>.
-function Test-Runs($label, $exe, $arguments, $expect, [switch]$ViaCmd) {
+# -Itself: $exe is phantab.exe, run after the test program passed, so a refusal is explained as one aimed at it.
+function Test-Runs($label, $exe, $arguments, $expect, [switch]$ViaCmd, [switch]$Itself) {
     if ($ViaCmd) {
         $result = Invoke-Program "$env:SystemRoot\System32\cmd.exe" "/d /s /c `"`"$exe`" $arguments`""
     } else {
@@ -199,6 +239,11 @@ function Test-Runs($label, $exe, $arguments, $expect, [switch]$ViaCmd) {
     }
     Say "  FAILED: $label"
     if ($result.text) { Say "    Windows said: $($result.text)" }
+    # Refused means it never started: Start-Process threw, so no exit code, or the file is gone. A phantab.exe
+    # that started and then exited non-zero or printed something else was not refused by Windows.
+    if ($Itself -and ($null -eq $result.code -or -not (Test-Path -LiteralPath $exe))) {
+        return (Get-ItselfExplanation $result $exe)
+    }
     return (Get-Explanation $result $exe)
 }
 
@@ -320,7 +365,7 @@ if ($SkipCheck) {
     $why = Test-Runs 'unsigned-check.exe from %LOCALAPPDATA%, started the way Chrome starts phantab' $probe '' $okCheck -ViaCmd:(-not $direct)
     Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
     if ($why) { Stop-Install $why }
-    $why = Test-Runs 'phantab.exe itself' $bundled 'install --help' $okHelp
+    $why = Test-Runs 'phantab.exe itself' $bundled 'install --help' $okHelp -Itself
     if ($why) { Stop-Install $why }
 }
 if ($CheckOnly) {
@@ -376,7 +421,7 @@ if ($profiles -notcontains $ChromeProfile) {
 if ($keep) {
     Say "  Keeping the profile phantab is bound to, '$ChromeProfile'. To change it, add -ChromeProfile 'Profile 1'."
 } else {
-    Say "  Binding to '$ChromeProfile'. Load the extension in that same Chrome profile."
+    Say "  Binding to '$ChromeProfile'. Add the extension in that same Chrome profile."
 }
 
 if (-not (Test-Path -LiteralPath $claudeConfig)) {
@@ -391,6 +436,8 @@ $flags = @('install', '--runtime', $runtime)
 if (-not $keep) { $flags += @('--user-data-dir', $userData, '--profile', $ChromeProfile) }
 $flags += @('--server-name', $ServerName) + $clients
 if ($NativeHostKey) { $flags += @('--native-host-key', $NativeHostKey) }
+# ValidateSet ignores case and keeps what was typed; phantab takes the lower-case word only.
+if ($BridgeSource) { $flags += @('--bridge-source', $BridgeSource.ToLowerInvariant()) }
 if ($QuietDebugging) { $flags += @('--quiet-debugging', 'on') }
 if ($DevTools) { $flags += @('--dev-tools') }
 & $bundled @flags
@@ -400,8 +447,13 @@ if ($why) { Stop-Install "phantab is installed, but Chrome will not be able to s
 
 Say ''
 Say 'Installed. Two steps left, both yours:'
-Say "  1. In Chrome ($ChromeProfile): open chrome://extensions, turn on Developer mode, click Load unpacked,"
-Say "     and pick $runtime\extension"
+if ((Get-Content -LiteralPath $runtimeConfig -Raw | ConvertFrom-Json).storeBridge) {
+    Say "  1. In Chrome ($ChromeProfile): open this page and click Add to Chrome (skip it if it is already added)."
+    Say '     https://chromewebstore.google.com/detail/pfkhlgghhmahofkhjapdddkjjbfadlak'
+} else {
+    Say "  1. In Chrome ($ChromeProfile): open chrome://extensions, turn on Developer mode, click Load unpacked,"
+    Say "     and pick $runtime\extension"
+}
 Say "  2. Quit and reopen Claude Code. Its MCP entry is '$ServerName'."
 if ($DevTools) {
     Say 'devTools is on in config.json: Claude Code lists the developer tools once it is reopened. A phantab'

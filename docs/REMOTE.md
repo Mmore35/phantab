@@ -1,4 +1,4 @@
-# Solving a human check (CAPTCHA) from another device
+# Phantab Live on another device
 
 When a page hits a verification check, Phantab pops it up on the computer for the owner (README
 § When a site asks if you're human). With a remote view set up, the agent also gets a link to the check that works from the owner's
@@ -7,32 +7,125 @@ keys to the page. It never solves the check itself.
 
 The remote view is off unless the runtime config turns it on.
 
-## How it is reached
-Phantab opens a second listener, on loopback only, that serves just the live view (`GET /view`) and its
-calls (`POST /viewer`). Everything else there is 404. The owner reaches it through a route they control
-that puts their identity on each request: Tailscale Serve, here. Phantab checks, on every request:
-1. the `Host` is exactly the public address's host and port;
-2. an `Origin`, if sent, is the public address's origin;
-3. the identity header is the owner's (when `trustedIdentity` is set);
-4. the link's token is a live link for this listener (the local viewer does not take it, and its tokens
-   do not work here).
+## One bookmark
+
+Use a dedicated private HTTPS hostname with a trusted proxy that strips client-supplied
+identity headers, sets the authenticated owner's header and preserves Host and Origin.
+Set `publicBaseUrl` to that exact HTTPS origin and configure `trustedIdentity` as below.
+Keep the listener on loopback. Other services on the same hostname, even on other ports,
+could receive its cookies. Never share this hostname with untrusted services.
+
+1. Bookmark `/view` without a fragment in each browser.
+2. On the host run `phantab watch`, expand **Paired browsers** and choose **Pair a device**.
+3. Enter the one-time code on the bookmarked page within two minutes. Repeat for each browser.
+   Five failed attempts or issuing a new code invalidates the previous one.
+4. **Needs you** lists checks and handoffs. **Working now** updates with no pending
+   requests. Choose **Take control** to pause a page. Attached shared pages and isolated
+   handoffs can open inline. Passkeys and unavailable remote controls need desktop Chrome.
+   **All requests** leaves the handoff waiting. Completing it returns you to the list.
+
+See the [desktop preview with an empty queue](images/live-desktop.png) and
+[phone view with two requests](images/live-phone.png). Both use example data.
+
+Pair up to eight browsers for 30 days each. A paired browser sees potentially sensitive
+previews and can control handoffs. On loss of a device use **Revoke all devices** from
+the local dashboard. This also cancels unused codes. Pair again on trusted devices.
+A service restart retains pairings. Clearing browser cookies requires a new code.
+
+## Keep an old HTTP bookmark
+
+Use this only on a trusted, encrypted private network. The first HTTP hop cannot
+authenticate its destination on its own. Prefer bookmarking HTTPS directly where possible.
+
+1. Provision a private HTTPS proxy with a valid certificate for a dedicated name.
+   Stop the old HTTP forwarding rule **before** reusing its backend port for Live.
+2. Replace the old `remoteViewer` setting with this example, substituting the
+   actual HTTPS name, old bookmark origin and owner identity. Use canonical origins
+   without paths, default ports, credentials, queries or fragments.
+
+   ```json
+   "remoteViewer": {
+     "listen": "127.0.0.1:8491",
+     "publicBaseUrl": "https://mypc.example.ts.net",
+     "trustedIdentity": { "header": "Tailscale-User-Login", "equals": "<owner's tailnet login>" },
+     "legacyBookmark": {
+       "listen": "127.0.0.1:8492",
+       "publicBaseUrl": "http://mypc:8490"
+     }
+   }
+   ```
+
+3. Restart Phantab and check that `browser_status` reports the HTTPS URL, listening
+   and identity checked. An invalid address or either port failing to bind disables both.
+4. Forward private HTTPS on port 443 to `http://127.0.0.1:8491` and private HTTP
+   port 8490 to **`http://127.0.0.1:8492`**. Preserve Host, Origin and the complete
+   request path on each route. Both proxies must replace any supplied identity header
+   with the authenticated login. Never point HTTP at the HTTPS backend.
+5. From an owner device, `curl -i http://mypc:8490/view` should return 302 with
+   `Location: https://mypc.example.ts.net/view` and no cookie. Test the identity header
+   on both routes (expect 302 on the old one). Open the old bookmark, verify the HTTPS
+   address and pair each browser as above. Subsequent opens go straight to Live.
+
+Only exact `GET /view` redirects. No query, panel, API or pairing request is forwarded.
+The browser carries an old `#token` to the HTTPS page, which clears it and opens only
+that handoff. Newly issued links already use HTTPS. To retire the redirect, remove the
+old proxy rule and `legacyBookmark`, then restart. Keep the HTTPS route and pairings.
+
+## Individual links and HTTP fallback
+
+The loopback listener serves Live, its panel and restricted actions. It rejects RPC,
+health and bridge requests. The exact host, any supplied Origin and configured identity
+must match. A single-check link works without pairing, including on the HTTP route below.
+It grants no dashboard access. On completion an unpaired browser sees pairing guidance.
+HTTP cannot carry the secure device cookie and supports individual links only.
 
 A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it,
-and the page drops it from the address bar at once. It dies when the check clears, the owner declines it,
+and the page drops it from the address bar at once. It dies when the check ends, the owner declines it,
 15 minutes pass, or the page closes. It is never written to disk or shown in `status`.
+
+## The live picture
+The view streams the page as it changes (`POST /viewer` `stream`, THREAT-MODEL SR-101): Chrome's
+screencast of the tab, about 30 pictures a second, and a sharp still of a check once it holds still.
+Through Tailscale Serve the picture is as live as the route allows. A page the view cannot stream (an
+isolated page, or an extension older than the service) is polled one picture after another instead;
+one whose stream did not start this time is polled and streams again 10 seconds later.
+At most 4 views stream one page at once.
+
+## When the site says no
+A site can swap its check for an error like "Couldn't verify your browser" with a "Try again" button.
+While the link is open, whether you are on it or at the computer, Phantab sees that and sets the check
+up again itself: the view says "That didn't go through. Setting it up again…", and 2 seconds later
+Phantab reloads the page, so a fresh check is there on the same link. Phantab never presses the site's
+button; you can, and then it waits for the check to come back. It does this 3 times. The fourth time the
+site says no, the view ends, and the agent asks you in chat before trying again (THREAT-MODEL SR-102).
+An error the check shows inside its own frame is yours to answer there, as before.
+
+A reload empties a form you or the agent typed into. When the check is gone after one, the agent is told
+to look at the page and fill the form again. Phantab empties the page just before the reload, so the
+page asks no "Leave site?", which would wait for an answer at the computer. Phantab does not reload a
+page that a form brought, which would send the form again, nor one that you or the agent had already
+reloaded, since Chrome then no longer says whether a form brought it, nor one where the check is already
+solved: there the view ends as it did before.
 
 ## Waking the agent
 The owner may solve the check long after the agent's turn has ended, and a solved check expires in about
 two minutes. So with the link the agent gets a `wake` command (`verification.wake`,
 `"<phantab>" check-wait <token>`): it starts it as a background command before it ends its turn, the
-command exits the moment the check ends, and the agent's harness wakes the agent to carry on. The wake token only reads the check's state; it opens no view (THREAT-MODEL SR-72).
+command exits the moment the check ends, and the agent's harness wakes the agent. The wake token only
+reads the check's state and opens no view (THREAT-MODEL SR-72).
+
+`verification.state: "rejected"` means the site turned the check down 4 times, after 3 resets: tell the
+owner in chat and ask before trying again. `"cleared"` means the hand-off ended. The site may have replaced the check with
+an error. Take a fresh snapshot before continuing. If the site rejected verification, tell the owner
+in chat and ask whether to try again. The old link stays closed. If a new check appears, the owner
+can use its fresh link. An ordinary `browser_show` only shows the page on the computer.
 
 An ordinary hand-off can be watched the same way, with no remote view: `browser_show {wakeOn}` gives a
 `handoff-wait` command that exits once the page shows one of the agent's phrases as new (README §
 Connect your agent, THREAT-MODEL SR-94). A `check-wait` token never answers a hand-off's watch, nor the
 reverse.
 
-## Setup (Tailscale)
+## Individual-link setup over HTTP (Tailscale)
 1. Add to `%LOCALAPPDATA%\phantab\config.json` (on a Mac,
    `~/Library/Application Support/phantab/config.json`):
    ```json
@@ -50,14 +143,13 @@ reverse.
 3. Restart the service (restart the agent clients, or stop the `phantab` service process).
 4. Check: the MCP `browser_status` result has `remoteViewer: {listening: true, url, identityChecked:
    true}`. A bad config shows `listening: false` with the reason, and the rest of Phantab runs as usual.
-5. From a device on the tailnet, `http://mypc:8490/view` shows "Nothing is waiting for you."
+5. From a device on the tailnet, `http://mypc:8490/view` shows guidance to use HTTPS for pairing.
 
 ## Identity header
 Tailscale Serve sets `Tailscale-User-Login` for a request from a tailnet user. Before trusting it, check
 that Serve replaces a header the device itself sends: from another device,
 `curl -H "Tailscale-User-Login: someone@example.test" http://mypc:8490/view` must still answer 200
-(Serve put the real login in). A 403 means Serve passed the forged one through; then rely on the tailnet's
-own access rules instead.
+(Serve put the real login in). A 403 means Serve passed the forged one through; fix the proxy before using it.
 
 ## Turning it off
 Remove `remoteViewer` from the config and run `tailscale serve --http=8490 off`.

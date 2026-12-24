@@ -13,6 +13,7 @@
 pub(crate) mod cli;
 pub(crate) mod config;
 mod create;
+mod key;
 pub(crate) mod matching;
 pub(crate) mod pin;
 pub(crate) mod policy;
@@ -33,7 +34,7 @@ use super::Outcome;
 use super::provider::Answer;
 use super::seal::Request;
 use super::secret::{NotTaken, Passkey, Scrubbed, Secret, Values};
-use super::source::{CreateRequest, Created, CredentialSource};
+use super::source::{CreateRequest, Created, CredentialSource, SaveKeyRequest};
 
 /// The least time left in which a call still runs `bw sync` before it lists, and the time the sync leaves
 /// for the list after it.
@@ -109,18 +110,25 @@ pub(crate) struct BitwardenSource {
 }
 
 impl BitwardenSource {
-    /// Lookup, one-time codes, sign-up saves, and a login's saved passkey for phantab's own
-    /// authenticator (docs/VAULTS.md § Capabilities; THREAT-MODEL SR-93).
+    /// Lookup, one-time codes, sign-up saves, a setup key put in a saved login, and a login's saved
+    /// passkey for phantab's own authenticator (docs/VAULTS.md § Capabilities; THREAT-MODEL SR-93, SR-99).
     pub(crate) const CAPS: super::caps::Caps = super::caps::Caps::LOOKUP
         .with(super::caps::Caps::TOTP)
         .with(super::caps::Caps::CREATE)
+        .with(super::caps::Caps::UPDATE)
         .with(super::caps::Caps::PASSKEY_RELEASE);
 
     pub(crate) fn new(config: Config, vault: Box<dyn SessionVault>) -> Self {
         BitwardenSource { config, vault: Arc::from(vault) }
     }
 
-    async fn decide(&self, request: &Request, deadline: Instant) -> Result<Answer, Outcome> {
+    /// The one login for `request`: the open session, every candidate's whole item, and which of them it
+    /// is. What a sign-in reads and what a setup key is saved to are chosen here, so they are the same.
+    async fn login(
+        &self,
+        request: &Request,
+        deadline: Instant,
+    ) -> Result<(SessionKey, Scrubbed, usize), Outcome> {
         let c = &self.config;
         let mut hosts = Vec::new();
         for url in &request.urls {
@@ -159,7 +167,7 @@ impl BitwardenSource {
             request.account.as_deref(),
             request.account_key.as_deref(),
         )?;
-        let item = &mut items[chosen];
+        let item = &items[chosen];
         if !no_reprompt(item.get("reprompt")) {
             // The owner asked Bitwarden to ask for the master password before this login is used.
             return Err(Outcome::of("refused"));
@@ -167,6 +175,12 @@ impl BitwardenSource {
         if matching::entries(item).iter().any(|(uri, _)| sites.iter().any(|s| policy::uri_names(uri, s))) {
             return Err(Outcome::of("ask-first"));
         }
+        Ok((session, list, chosen))
+    }
+
+    async fn decide(&self, request: &Request, deadline: Instant) -> Result<Answer, Outcome> {
+        let (session, mut list, chosen) = self.login(request, deadline).await?;
+        let item = list.0.get_mut(chosen).ok_or(Outcome::of("provider-failed"))?;
         let id = item.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
         let has_totp = item.pointer("/login/totp").and_then(Value::as_str).is_some_and(|t| !t.is_empty());
         // A login saved with a passkey and no password: a password call is the passkey's wall
@@ -359,6 +373,10 @@ impl CredentialSource for BitwardenSource {
             Ok((password, saved)) => Created::Ok { password, saved },
             Err(why) => Created::Not(why),
         }
+    }
+
+    async fn save_key(&self, request: &SaveKeyRequest, budget: Duration) -> Outcome {
+        self.keep(request, Instant::now() + budget).await.unwrap_or_else(|why| why)
     }
 }
 

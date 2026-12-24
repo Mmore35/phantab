@@ -59,12 +59,12 @@ const IDENTITY: (&str, &str) = ("Tailscale-User-Login", "owner@example.test");
 
 impl Lane {
     async fn start(chrome: &PathBuf) -> Self {
-        Self::start_with(chrome, None, None, None).await
+        Self::start_with(chrome, "http", None, None, None, None).await
     }
 
     /// With one writer per site (`siteLock: exclusive`, docs/GUARDRAILS.md), so a check holds its site.
     async fn start_exclusive(chrome: &PathBuf) -> Self {
-        Self::start_with(chrome, None, None, Some("exclusive")).await
+        Self::start_with(chrome, "http", None, None, None, Some("exclusive")).await
     }
 
     /// A lane whose service signs in with the fake provider, answering from `provider.json` in its
@@ -72,18 +72,27 @@ impl Lane {
     /// It runs the remote view too, as [`Self::start_remote`].
     async fn start_signing(chrome: &PathBuf) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Self::start_with(chrome, Some(port), Some(json!({"values": {"username": "me@example.test"}})), None)
-            .await
+        Self::start_with(
+            chrome,
+            "http",
+            None,
+            Some(port),
+            Some(json!({"values": {"username": "me@example.test"}})),
+            None,
+        )
+        .await
     }
 
     /// A lane whose service also runs the remote view, on a free loopback port.
     async fn start_remote(chrome: &PathBuf) -> Self {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Self::start_with(chrome, Some(port), None, None).await
+        Self::start_with(chrome, "http", None, Some(port), None, None).await
     }
 
     async fn start_with(
         chrome: &PathBuf,
+        scheme: &str,
+        bookmark: Option<u16>,
         remote_port: Option<u16>,
         provider: Option<Value>,
         site_lock: Option<&str>,
@@ -100,8 +109,13 @@ impl Lane {
         if let Some(p) = remote_port {
             config["remoteViewer"] = json!({
                 "listen": format!("127.0.0.1:{p}"),
-                "publicBaseUrl": format!("http://{REMOTE_HOST}/"),
+                "publicBaseUrl": format!("{scheme}://{REMOTE_HOST}/"),
                 "trustedIdentity": { "header": IDENTITY.0, "equals": IDENTITY.1 },
+            });
+        }
+        if let Some(old) = bookmark {
+            config["remoteViewer"]["legacyBookmark"] = json!({
+                "listen":format!("127.0.0.1:{old}"), "publicBaseUrl":"http://old.test:8490",
             });
         }
         if let Some(control) = &provider {
@@ -752,10 +766,29 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
         "{status}"
     );
 
+    // The remote listener cannot serve or query the local request list, even to the owner.
+    assert_eq!(lane.remote("GET", "/view/live", &[], b"").status, 404);
+    assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 200);
+    for route in [
+        "/view/live/start",
+        "/view/live/list",
+        "/view/live/focus",
+        "/view/live/select",
+        "/view/live/close",
+        "/view/live/preview",
+        "/view/live/expand",
+        "/view/live/take",
+    ] {
+        assert_eq!(
+            lane.remote("POST", route, &[], b"").status,
+            if route.ends_with("start") { 404 } else { 403 }
+        );
+    }
+
     // The page itself, through the owner's route.
     let page = lane.remote("GET", "/view", &[], b"");
     assert_eq!(page.status, 200);
-    assert!(String::from_utf8_lossy(&page.body).contains("fetch('/viewer'"));
+    assert!(String::from_utf8_lossy(&page.body).contains("Working now"));
     assert!(page.header("content-security-policy").is_some_and(|c| c.contains("frame-ancestors 'none'")));
     // Anything else, or anyone else, is refused.
     let port = lane.remote_port.unwrap();
@@ -791,6 +824,16 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     assert_eq!(woken["verification"]["state"], json!("with-owner"), "{woken}");
     let token = Lane::token_of(&woken);
     assert_eq!(lane.relay(&token, "frame", &json!({})).status, 200, "the link works as it is given");
+    assert_eq!(
+        lane.remote(
+            "POST",
+            "/view/live/list",
+            &[("Authorization", &format!("Bearer {token}")), ("Origin", &format!("http://{REMOTE_HOST}"))],
+            b""
+        )
+        .status,
+        403
+    );
     // With the link comes the wake: this binary, then check-wait and a token that is not the link's.
     let wake = woken["verification"]["wake"].as_str().unwrap_or_else(|| panic!("no wake: {woken}"));
     let bin = common::BIN.replace('\\', "/");
@@ -857,7 +900,12 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     assert_eq!(waited["verification"]["state"], json!("cleared"), "{waited}");
     let exited = tokio::task::spawn_blocking(move || waker.wait_with_output()).await.unwrap().unwrap();
     assert!(exited.status.success(), "{exited:?}");
-    assert_eq!(String::from_utf8_lossy(&exited.stdout), format!("verification cleared on page {a}\n"));
+    assert_eq!(
+        String::from_utf8_lossy(&exited.stdout),
+        format!(
+            "verification hand-off ended on page {a}. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying.\n"
+        )
+    );
     assert!(lane.text("a", &a).await.contains("Order history"));
 
     // The only input the page got was the owner's: two moves, a press, a release.
@@ -880,6 +928,268 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     eprintln!(
         "remote: hold cleared {}ms after the owner's release",
         ms((hidden - held_from).saturating_sub(Duration::from_millis(1600)))
+    );
+    lane.finish().await;
+}
+
+/// The phone's live view streams the page (THREAT-MODEL SR-101): a sharp picture at once, then each
+/// repaint as Chrome paints it, at least 20 a second while the page moves, the owner's press seen within
+/// a moment, at most four views of one page, and the stream over when the check is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_phone_view_streams_live_frames() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+
+    let (_, a, a_tab) = lane.open("a", "/verify/hold").await;
+    let began = Instant::now();
+    let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
+    lane.wait_logged("markShown true", began, GRACE + Duration::from_secs(3)).await;
+    let token = Lane::token_of(&waiting.await.unwrap().unwrap());
+    let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
+
+    let port = lane.remote_port.unwrap();
+    let auth = format!("Bearer {token}");
+    let headers = [
+        ("Host", REMOTE_HOST),
+        IDENTITY,
+        ("Authorization", auth.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    let body = json!({ "action": "stream", "args": {} }).to_string();
+    let open = || tokio::task::block_in_place(|| common::stream(port, "/viewer", &headers, body.as_bytes()));
+    let live = open().unwrap_or_else(|r| panic!("{} {}", r.status, String::from_utf8_lossy(&r.body)));
+    let first = live.wait_for(1, Duration::from_secs(5));
+    let first = first.first().expect("a picture at once");
+    assert_eq!(first.header["kind"], json!("still"), "{}", first.header);
+    assert_eq!(first.header["checking"], json!(true), "{}", first.header);
+    assert!(first.jpeg.starts_with(&[0xFF, 0xD8]), "a JPEG");
+    assert!(first.header["image"]["width"].as_f64().is_some_and(|w| w > 100.0), "{}", first.header);
+
+    // Four views of one page at most; a fifth is refused as too many, and a closed one frees its place.
+    let more: Vec<_> = (0..3).map(|_| open().unwrap_or_else(|r| panic!("{}", r.status))).collect();
+    let fifth = open().err().expect("a fifth view is refused");
+    assert_eq!(fifth.status, 429, "{}", String::from_utf8_lossy(&fifth.body));
+    drop(more);
+    let end = Instant::now() + Duration::from_secs(3);
+    let again = loop {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        match open() {
+            Ok(view) => break view,
+            Err(r) if r.status == 429 && Instant::now() < end => {}
+            Err(r) => {
+                panic!("a closed view keeps its place: {} {}", r.status, String::from_utf8_lossy(&r.body))
+            }
+        }
+    };
+    drop(again);
+
+    // The owner's press, seen on the stream: the button turns green and the next picture shows it.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (left, top, width, height) = lane.box_of(a_tab, "document.getElementById('b')").await;
+    let (cx, cy) = (left + width / 2.0, top + height / 2.0);
+    let held_from = Instant::now();
+    assert_eq!(lane.relay(&token, "pointer", &json!({ "type": "down", "x": cx, "y": cy })).status, 200);
+    let pressed = Instant::now();
+    let shown = live.wait_for(live.all().len() + 1, Duration::from_secs(2));
+    let seen =
+        shown.iter().find(|p| p.at > pressed).map(|p| p.at - held_from).expect("a picture after the press");
+    assert!(seen <= Duration::from_millis(500), "the press took {}ms to show", ms(seen));
+    // Held still, the zoomed check gets one sharp still, not a run of them: the still's capture makes
+    // Chrome cast the clip alone, and that picture neither shows nor asks for another still.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    let quiet = live.all();
+    let stills = quiet
+        .iter()
+        .filter(|p| p.at > pressed + Duration::from_millis(100) && p.header["kind"] == json!("still"))
+        .count();
+    assert!(stills <= 2, "{stills} stills while the held check stood still");
+
+    // While the page moves, pictures come at 20 a second or more: the middle of five seconds, as a busy
+    // runner can stall for part of one.
+    lane.ext
+        .eval(
+            a_tab,
+            "(() => { const d = document.createElement('div'); d.style.cssText = 'width:200px;height:40px';
+              document.body.append(d); let n = 0; window.painted = 0;
+              const step = () => { d.style.background = `hsl(${n++ % 360} 80% 50%)`; window.painted = n;
+                requestAnimationFrame(step); };
+              requestAnimationFrame(step); return true; })()",
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut seconds = Vec::new();
+    for _ in 0..5 {
+        let before = lane.ext.eval(a_tab, "window.painted").await.as_u64().unwrap();
+        let from = Instant::now();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let to = from + Duration::from_secs(1);
+        let sent = live.all().iter().filter(|p| p.at >= from && p.at < to).count();
+        let painted = lane.ext.eval(a_tab, "window.painted").await.as_u64().unwrap() - before;
+        seconds.push((sent, painted));
+    }
+    let pictures = live.all();
+    let mut sorted: Vec<usize> = seconds.iter().map(|s| s.0).collect();
+    sorted.sort_unstable();
+    let in_second = sorted[2];
+    let casts = pictures.iter().filter(|p| p.header["kind"] == json!("cast")).count();
+    assert!(casts > 0, "the stream sends the cast's pictures");
+    // Every cast picture shows the whole window, in the shape its header gives.
+    for p in pictures.iter().filter(|p| p.header["kind"] == json!("cast")) {
+        let (w, h) = jpeg_size(&p.jpeg).expect("a JPEG's size");
+        let image = &p.header["image"];
+        let want = image["width"].as_f64().unwrap() / image["height"].as_f64().unwrap();
+        assert!((w / h / want - 1.0).abs() < 0.03, "a {w}x{h} picture under {}", p.header);
+    }
+    // A cast picture is sized in the window's CSS pixels, scrollbars in, which taps land in.
+    let window = lane.ext.eval(a_tab, "[innerWidth, innerHeight]").await;
+    let last = pictures.iter().rev().find(|p| p.header["kind"] == json!("cast")).unwrap();
+    assert_eq!(last.header["image"]["width"].as_f64(), window[0].as_f64(), "{}", last.header);
+    assert_eq!(last.header["image"]["height"].as_f64(), window[1].as_f64(), "{}", last.header);
+    assert!(
+        in_second >= 20,
+        "{in_second} pictures in a second while the page moves; (sent, painted): {seconds:?}"
+    );
+    assert!(
+        in_second <= 35,
+        "{in_second} pictures in a second, paced to about 30; (sent, painted): {seconds:?}"
+    );
+
+    // The hold done, the check clears and the stream ends with it.
+    let rest = Duration::from_millis(1600).saturating_sub(held_from.elapsed());
+    tokio::time::sleep(rest).await;
+    assert_eq!(lane.relay(&token, "pointer", &json!({ "type": "up", "x": cx, "y": cy })).status, 200);
+    let hidden = lane.wait_logged("markShown false", held_from, Duration::from_secs(5)).await;
+    assert_eq!(waiting.await.unwrap().unwrap()["verification"]["state"], json!("cleared"));
+    let end = Instant::now() + Duration::from_secs(5);
+    while live.ended().is_none() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ended = live.ended().expect("the stream ends with the check");
+    assert!(open().is_err_and(|r| r.status == 400), "the link died with the check");
+
+    // Watching sent the page nothing: its only input was the owner's press and release.
+    let sent = lane.input_sent(a_tab, began, hidden);
+    assert_eq!(sent.len(), 4, "{sent:?}");
+    assert!(sent.iter().all(|e| e.ends_with("Input.dispatchMouseEvent")), "{sent:?}");
+    // The cast stops once no view is left.
+    let end = Instant::now() + Duration::from_secs(3);
+    while !lane.ext.ops().iter().any(|o| o == "liveCastStop") && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ops = lane.ext.ops();
+    for op in ["liveCast", "liveCastAck", "liveCastStop"] {
+        assert!(ops.iter().any(|o| o == op), "{op} in {ops:?}");
+    }
+    eprintln!(
+        "live view: press shown after {}ms, {in_second} pictures a second while moving {seconds:?}, stream ended {}ms after the check",
+        ms(seen),
+        ms(ended.saturating_duration_since(hidden))
+    );
+    lane.finish().await;
+}
+
+/// A JPEG's width and height, from its frame header.
+fn jpeg_size(jpeg: &[u8]) -> Option<(f64, f64)> {
+    let mut i = 2;
+    while i + 9 < jpeg.len() {
+        if jpeg[i] != 0xFF {
+            return None;
+        }
+        let marker = jpeg[i + 1];
+        let len = usize::from(u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]));
+        if matches!(marker, 0xC0..=0xC3) {
+            let h = u16::from_be_bytes([jpeg[i + 5], jpeg[i + 6]]);
+            let w = u16::from_be_bytes([jpeg[i + 7], jpeg[i + 8]]);
+            return Some((f64::from(w), f64::from(h)));
+        }
+        i += 2 + len;
+    }
+    None
+}
+
+/// A live view whose reader stops reading while the page paints: when the check ends, the view ends
+/// with its link at once (the cast stops though the reader makes no room), and once it reads again it
+/// gets only pictures from while the check was live, then the stream's end (THREAT-MODEL SR-101).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stalled_phone_view_ends_with_its_link() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+
+    let (_, a, a_tab) = lane.open("a", "/verify/hold").await;
+    let began = Instant::now();
+    let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
+    lane.wait_logged("markShown true", began, GRACE + Duration::from_secs(3)).await;
+    let token = Lane::token_of(&waiting.await.unwrap().unwrap());
+    let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
+
+    let port = lane.remote_port.unwrap();
+    let auth = format!("Bearer {token}");
+    let headers = [
+        ("Host", REMOTE_HOST),
+        IDENTITY,
+        ("Authorization", auth.as_str()),
+        ("Content-Type", "application/json"),
+    ];
+    let body = json!({ "action": "stream", "args": {} }).to_string();
+    let (stalled, go) =
+        tokio::task::block_in_place(|| common::stalled_stream(port, "/viewer", &headers, body.as_bytes()))
+            .unwrap_or_else(|r| panic!("{} {}", r.status, String::from_utf8_lossy(&r.body)));
+
+    // Noise over the whole window, new each frame: pictures that squeeze badly, so what the reader leaves
+    // unread fills the connection within a second and the stream waits for room.
+    lane.ext
+        .eval(
+            a_tab,
+            "(() => { const c = document.createElement('canvas'); c.width = innerWidth; c.height = innerHeight;
+              c.style.cssText = 'position:fixed;inset:0;pointer-events:none;opacity:0.5';
+              document.body.append(c); const g = c.getContext('2d'); const d = g.createImageData(c.width, c.height);
+              const step = () => { const u = new Uint32Array(d.data.buffer);
+                for (let i = 0; i < u.length; i++) u[i] = (Math.random() * 0xffffffff) | 0xff000000;
+                g.putImageData(d, 0, 0); requestAnimationFrame(step); };
+              requestAnimationFrame(step); return true; })()",
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // The owner holds the check on another device; it clears and the link dies.
+    let (left, top, width, height) = lane.box_of(a_tab, "document.getElementById('b')").await;
+    let (cx, cy) = (left + width / 2.0, top + height / 2.0);
+    assert_eq!(lane.relay(&token, "pointer", &json!({ "type": "down", "x": cx, "y": cy })).status, 200);
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert_eq!(lane.relay(&token, "pointer", &json!({ "type": "up", "x": cx, "y": cy })).status, 200);
+    let hidden = lane.wait_logged("markShown false", began, Duration::from_secs(5)).await;
+    assert_eq!(waiting.await.unwrap().unwrap()["verification"]["state"], json!("cleared"));
+
+    // The view ends with its link though its reader is stuck: its cast stops.
+    let end = Instant::now() + Duration::from_secs(2);
+    while !lane.ext.ops().iter().any(|o| o == "liveCastStop") && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stopped = Instant::now();
+    assert!(
+        lane.ext.ops().iter().any(|o| o == "liveCastStop"),
+        "a stalled view keeps the cast: {:?}",
+        lane.ext.ops()
+    );
+
+    // Reading again, it gets what was queued while the check was live, and the end.
+    go.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while stalled.ended().is_none() && Instant::now() < end {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(stalled.ended().is_some(), "the stream ends");
+    let pictures = stalled.all();
+    assert!(!pictures.is_empty(), "the pictures queued before the end");
+    for p in &pictures {
+        assert_eq!(p.header["checking"], json!(true), "no picture from after the link died: {}", p.header);
+    }
+    eprintln!(
+        "stalled view: cast stopped {}ms after the check, {} pictures queued behind the reader",
+        ms(stopped.saturating_duration_since(hidden)),
+        pictures.len()
     );
     lane.finish().await;
 }
@@ -948,6 +1258,238 @@ async fn a_slider_and_a_widget_clear_through_the_owners_relayed_pointer() {
     lane.finish().await;
 }
 
+/// What the page script reads as the site's rejection (SR-102): a visible retry control in or beside one
+/// of the phrases, in any case and with curly quotes, in the main document. A phrase with no control, a
+/// hidden one, a long page's text, or a widget's own frame is none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rejection_is_a_phrase_beside_a_retry_control() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, _, tab) = lane.open("a", "/verify/widget").await;
+    let long = "words ".repeat(60);
+    let again = "<p>Couldn't verify your browser <button>Try again</button></p>";
+    let cases = [
+        ("<p>Couldn't verify your browser <button>Try again</button></p>".to_owned(), true),
+        // A short page is the message: the phrase and the control need not share a block.
+        ("<p>We COULD NOT VERIFY you</p><button>Reload</button>".to_owned(), true),
+        ("<div><p>We COULD NOT VERIFY you</p><button>Reload</button></div>".to_owned(), true),
+        ("<div>Verification failed. <a href='#'>Retry</a></div>".to_owned(), true),
+        ("<div>Verification expired <span role=button>Start over</span></div>".to_owned(), true),
+        ("<input type=submit value='Please retry'>".to_owned(), true),
+        ("<div>Something went wrong.<br><input type=button value=OK></div>".to_owned(), true),
+        ("<button>Couldn\u{2019}t verify you, try again</button>".to_owned(), true),
+        ("<p>Something went wrong. Please retry.</p>".to_owned(), false),
+        ("<button style='display:none'>Try again</button>".to_owned(), false),
+        ("<button style='visibility:hidden'>Try again</button>".to_owned(), false),
+        (format!("<div>{long}Couldn't verify<button>Send</button></div>"), false),
+        ("<iframe srcdoc='<button>Try again</button>'></iframe><button>Send</button>".to_owned(), false),
+        ("<h1>Welcome back</h1><button>Continue</button>".to_owned(), false),
+        ("<button>Select your country again</button>".to_owned(), false),
+        // A solved check beside the words of an earlier try is no rejection; an unsolved one's empty field is.
+        (format!("{again}<textarea name=g-recaptcha-response>solved</textarea>"), false),
+        (format!("{again}<input type=hidden name=cf-turnstile-response value=solved>"), false),
+        (format!("{again}<textarea name=h-captcha-response></textarea>"), true),
+        (format!("{again}<div><label><input type=checkbox checked> I am human</label></div>"), false),
+        (format!("{again}<div role=checkbox aria-checked=true>I'm not a robot</div>"), false),
+        (format!("{again}<div><label><input type=checkbox checked> Remember me</label></div>"), true),
+    ];
+    for (body, rejected) in cases {
+        let set = format!("document.body.innerHTML = {}; 0", json!(body));
+        lane.ext.eval(tab, &set).await;
+        let read = lane.ext.eval(tab, &format!("({})()", phantab::page_js::REJECTED)).await;
+        assert_eq!(read, json!(rejected), "{body}");
+    }
+    lane.finish().await;
+}
+
+/// A page that asks before it is left, touched by the owner, is set up again all the same: the reload asks
+/// nothing on the computer, where nobody is (SR-102). A page the owner has sent elsewhere is let go there,
+/// however slow its answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reset_asks_nothing_and_cancels_nothing_the_owner_started() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, page, tab) = lane.open("a", "/verify/widget").await;
+    lane.ok("show", json!({ "pageId": page, "verification": true }), "a").await;
+    let token = lane.link_token("a", &page).await;
+    let frame = || lane.relay(&token, "frame", &json!({})).json();
+    let tap = async |element: &str| {
+        let (left, top, width, height) = lane.box_of(tab, element).await;
+        let at = |t: &str| json!({ "type": t, "x": left + width / 2.0, "y": top + height / 2.0 });
+        assert_eq!(lane.relay(&token, "pointer", &at("down")).status, 200);
+        assert_eq!(lane.relay(&token, "pointer", &at("up")).status, 200);
+    };
+    frame();
+
+    // Chrome asks only for a page the owner has touched.
+    let guard = "addEventListener('beforeunload', e => e.preventDefault()); onbeforeunload = () => 'stay'; 0";
+    lane.ext.eval(tab, guard).await;
+    tap("document.getElementById('email')").await;
+    assert_eq!(lane.ext.eval(tab, "navigator.userActivation.hasBeenActive").await, json!(true));
+    lane.fixtures.clear_requests();
+    lane.ext
+        .eval(tab, r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#)
+        .await;
+    assert!(
+        lane.until(Duration::from_secs(8), async || {
+            reset_frame_live(&lane.fixtures, frame)
+                && lane.ext.eval(tab, "!!document.querySelector('iframe')").await == json!(true)
+        })
+        .await,
+        "live again with no one at the computer, requests since rejection: {:?}",
+        lane.fixtures.requests().into_iter().map(|r| r.path).collect::<Vec<_>>()
+    );
+    let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+    assert_eq!(snap["verification"]["resets"], 1, "{snap}");
+    assert!(snap.get("dialogs").is_none(), "{snap}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let left = r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button> <a id=other href='/slow?ms=3000&then=/verify/shop'>Use another method</a>""#;
+    let waiting = lane.spawn_call("wait", json!({ "pageId": page, "verification": true }), "a");
+    lane.ext.eval(tab, left).await;
+    assert!(lane.until(Duration::from_secs(3), async || frame()["result"]["resetting"] == true).await);
+    tap("document.getElementById('other')").await;
+    let waited = waiting.await.unwrap().unwrap();
+    assert_eq!(waited["verification"]["state"], "cleared", "{waited}");
+    assert_eq!(waited["verification"]["resets"], 1, "the owner's own step was not reloaded away: {waited}");
+    let at = lane.ext.eval(tab, "location.pathname").await;
+    assert_eq!(at, json!("/slow"), "{waited}");
+    lane.finish().await;
+}
+
+fn reset_frame_live(fixtures: &FixtureServer, frame: impl FnOnce() -> Value) -> bool {
+    // A screenshot across the reload can stall the fake bridge's ordered replies for this tab.
+    // Wait off the bridge until the new document requests its iframe (the fixtures are no-store).
+    if !fixtures.requests().iter().any(|r| r.path.starts_with("/captcha-frame/")) {
+        return false;
+    }
+    let f = frame();
+    f["result"]["checking"] == true && f["result"].get("resetting").is_none()
+}
+
+#[test]
+fn a_reset_poll_does_not_capture_the_document_being_replaced() {
+    let fixtures = FixtureServer::start().unwrap();
+    let get = |path| assert_eq!(common::request(fixtures.port(), "GET", path, &[], b"").unwrap().status, 200);
+    let widget = "/captcha-frame/www.google.com/recaptcha/api2/anchor?k=fixture&fixture=verify/box";
+    get(widget);
+    fixtures.clear_requests();
+    get("/verify/widget");
+    // A capture stranded by the reload holds up even the next frame in the fake bridge's reply queue.
+    let stalled = std::cell::Cell::new(false);
+    assert!(!reset_frame_live(&fixtures, || {
+        stalled.set(true);
+        json!({"error": "Page.captureScreenshot timed out."})
+    }));
+    get(widget);
+    assert!(
+        reset_frame_live(&fixtures, || {
+            if stalled.get() {
+                json!({"error": "Page.getLayoutMetrics timed out."})
+            } else {
+                json!({"result": {"checking": true}})
+            }
+        }),
+        "reset 1: live again"
+    );
+}
+
+/// The site replaces its widget with an error on the same page, without the owner touching it: Phantab
+/// reloads the page for a fresh check on the same link, 3 times, and the fourth ends the view `rejected`
+/// (SR-102). An error beside a widget still up is no rejection. Phantab sends the page no input.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
+    const REJECT: &str =
+        r#"document.body.innerHTML = "Couldn't verify your browser <button>Try again</button>""#;
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, page, tab) = lane.open("a", "/verify/widget").await;
+    let began = Instant::now();
+    let note = "Complete this check so I can find the invoice.";
+    lane.ok("show", json!({ "pageId": page, "verification": true, "handoffNote": note }), "a").await;
+    let token = lane.link_token("a", &page).await;
+    let frame = || lane.relay(&token, "frame", &json!({})).json();
+    let first = frame();
+    assert_eq!(first["result"]["checking"], true);
+    assert_eq!(first["result"]["handoffNote"], note);
+    assert!(first["result"].get("resetting").is_none(), "{first}");
+
+    // An error beside the widget, its frame still up: the owner's check goes on.
+    lane.ext
+        .eval(
+            tab,
+            r#"document.body.insertAdjacentHTML('beforeend', "<p>Couldn't verify your browser <button>Try again</button></p>")"#,
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let still = frame();
+    assert_eq!(still["result"]["checking"], true);
+    assert!(still["result"].get("resetting").is_none(), "{still}");
+
+    let widget_up = async || lane.ext.eval(tab, "!!document.querySelector('iframe')").await == json!(true);
+    let mut back_in = Vec::new();
+    for n in 1..=3 {
+        lane.fixtures.clear_requests();
+        let rejected = Instant::now();
+        lane.ext.eval(tab, REJECT).await;
+        assert!(
+            lane.until(Duration::from_secs(3), async || frame()["result"]["resetting"] == true).await,
+            "reset {n}: the view is told"
+        );
+        let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+        assert_eq!(snap["verification"]["state"], "resetting", "{snap}");
+        assert_eq!(Lane::token_of(&snap), token, "reset {n} keeps the link");
+        assert!(
+            lane.until(Duration::from_secs(8), async || {
+                reset_frame_live(&lane.fixtures, frame) && widget_up().await
+            })
+            .await,
+            "reset {n}: live again, requests since rejection: {:?}",
+            lane.fixtures.requests().into_iter().map(|r| r.path).collect::<Vec<_>>()
+        );
+        back_in.push(rejected.elapsed());
+        let snap = lane.ok("snapshot", json!({ "pageId": page }), "a").await;
+        assert_eq!(snap["verification"]["resets"], n, "{snap}");
+        // Nobody fails a check in the half second before Phantab's next look at the page sees it: a reloaded
+        // page that shows no check before then reads as passed.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    eprintln!("live again after a rejection in {back_in:?}");
+    assert!(back_in.iter().all(|t| *t < Duration::from_secs(5)), "{back_in:?}");
+
+    let rejected = Instant::now();
+    let waiting = lane.spawn_call("wait", json!({ "pageId": page, "verification": true }), "a");
+    lane.ext.eval(tab, REJECT).await;
+    assert!(
+        lane.until(Duration::from_secs(3), async || frame()["result"]["rejected"] == true).await,
+        "the view is told before it ends"
+    );
+    let waited = waiting.await.unwrap().unwrap();
+    assert_eq!(waited["verification"]["state"], "rejected", "{waited}");
+    assert_eq!(waited["verification"]["resets"], 3, "{waited}");
+    assert_eq!(
+        waited["verification"]["next"],
+        "The site rejected the check 4 times; Phantab set it up again after each of the first 3. The page is yours again. Tell the owner in chat and ask before trying again."
+    );
+    assert!(rejected.elapsed() < Duration::from_secs(5), "{:?}", rejected.elapsed());
+    assert!(lane.text("a", &page).await.contains("Couldn't verify your browser"));
+    let sent = lane.input_sent(tab, began, Instant::now());
+    assert!(sent.is_empty(), "Phantab sent the page input: {sent:?}");
+    assert_eq!(frame()["error"], "This handoff has ended.");
+    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view/live/panel", &[], b"").body).into_owned();
+    for line in [
+        "That didn’t go through. Setting it up again…",
+        "The site turned the check down 4 times. Return to chat: your agent will ask you before trying again.",
+        "This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page.",
+    ] {
+        assert!(viewer.contains(line), "{line}");
+    }
+    lane.finish().await;
+}
+
 /// The viewer's own buttons, from the owner's device: Done while the site still shows its check is refused
 /// (Phantab looks for itself), and Not now ends the check as declined, hides the page and kills the link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1009,7 +1551,7 @@ async fn done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back()
 /// A passkey request is the owner's to give: a sign-in that meets one hands the tab to him
 /// at once, with no grace, the agent's writes on the page wait, Done is refused while the request is
 /// open, and the page's answer hands it back. The fixture's passkey pop-up is a stand-in that never
-/// calls the browser's own `WebAuthn` (docs/TESTING.md § 4 rule 9).
+/// calls the browser's own `WebAuthn` (docs/TESTING.md § 4 rule 8).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_passkey_request_goes_to_the_owner_at_once_and_its_answer_hands_the_page_back() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -1271,4 +1813,385 @@ async fn a_hand_off_wake_comes_in_the_same_page_and_ends_on_handback_or_close() 
     let ended = woke(waker, Duration::from_secs(10)).await;
     assert!(ended.starts_with("handoff closed"), "{ended}");
     lane.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let url = lane.fixtures.url("/verify/widget");
+    let mut pages = Vec::new();
+    for (initiative, note) in [("task-A", "Original"), ("task-A", "Retry"), ("task-B", "Independent")] {
+        let opened = lane.ok("open", json!({"url":url,"initiative":initiative}), "a").await;
+        assert!(!opened.to_string().contains(initiative));
+        let id = opened["pageId"].as_str().unwrap().to_owned();
+        let seen = lane.reported(opened, "a", &id).await;
+        assert_eq!(seen["verification"]["state"], "widget");
+        lane.ok("show", json!({"pageId":id,"verification":true,"handoffNote":note}), "a").await;
+        pages.push(id);
+    }
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    let grouped = "document.querySelectorAll('article').length===2 && document.querySelectorAll('.alternate').length===1";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
+    lane.ext.eval(tab, "document.querySelector('.others summary').click()").await;
+    let text = lane.ext.eval(tab, "document.body.innerText").await;
+    for note in ["Original", "Retry", "Independent"] {
+        assert!(text.as_str().unwrap().contains(note));
+    }
+    assert!(!text.as_str().unwrap().contains("task-A"));
+    lane.ok("close", json!({"pageId":pages[0]}), "a").await;
+    let promoted = "document.querySelectorAll('article').length===2 && !document.querySelector('.alternate') && document.querySelector('article').innerText.includes('Retry')";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, promoted).await == true).await);
+    for page in &pages[1..] {
+        lane.ok("close", json!({"pageId":page}), "a").await;
+    }
+    lane.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_closing_restores_the_queued_verification_window() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let url = lane.fixtures.url("/verify/widget");
+    let open = async || {
+        let page = lane.ok("open", json!({"url":url,"initiative":"flight"}), "a").await;
+        let id = page["pageId"].as_str().unwrap().to_owned();
+        let seen = lane.reported(page, "a", &id).await;
+        assert_eq!(seen["verification"]["state"], "widget");
+        id
+    };
+    let first = open().await;
+    let retry = open().await;
+    let began = Instant::now();
+    lane.ok("show", json!({"pageId":first,"verification":true}), "a").await;
+    lane.wait_logged("markShown true", began, Duration::from_secs(5)).await;
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    let ready = "document.querySelectorAll('article').length === 1";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
+    let again = Instant::now();
+    lane.ok("show", json!({"pageId":retry,"verification":true}), "a").await;
+    let grouped = "document.querySelectorAll('.alternate').length === 1";
+    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
+    assert!(lane.logged("markShown true", again).is_none());
+    lane.ext.close_tab_by_hand(tab).await;
+    lane.wait_logged("markShown true", again, Duration::from_secs(15)).await;
+    for id in [first, retry] {
+        lane.ok("close", json!({"pageId":id}), "a").await;
+    }
+    lane.finish().await;
+}
+
+// Opt-in timing trial. Measure the same two moving pages, interleaving 100
+// agent operations on each side of each pair. No user profile or external site.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_watch_trial() {
+    if std::env::var_os("PHANTAB_WATCH_TRIAL").is_none() {
+        return;
+    }
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let (_, a, ta) = lane.open("a", "/engine/basic").await;
+    let (_, b, tb) = lane.open("b", "/engine/basic").await;
+    for (tab, color) in [(ta, "red"), (tb, "blue")] {
+        lane.ext.eval(tab, &format!("document.body.innerHTML='<div style=\"width:70px;height:60px;background:{color}\"></div>';document.body.firstChild.animate([{{transform:'translateX(0px)'}},{{transform:'translateX(300px)'}}],{{duration:1000,iterations:Infinity}});true")).await;
+    }
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    assert!(
+        lane.until(Duration::from_secs(10), async || lane
+            .ext
+            .eval(tab, "document.querySelector('#status').textContent === 'Connected'")
+            .await
+            == true)
+            .await
+    );
+    lane.ext.eval(tab, "document.querySelector('#recent').open=false;true").await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let info = lane
+        .ext
+        .eval(tab, "(async()=>[session,(await call('list',session)).active.map(item=>item.id)])()")
+        .await;
+    let key = format!("Bearer {}", info[0].as_str().unwrap());
+    let ids = info[1].as_array().unwrap();
+    assert_eq!(ids.len(), 2);
+    let host = format!("127.0.0.1:{}", lane.svc.endpoint.port);
+    let open = |id: &Value, route: &str| {
+        let headers = [
+            ("Host", host.as_str()),
+            ("Authorization", key.as_str()),
+            ("X-Phantab-Request", id.as_str().unwrap()),
+        ];
+        tokio::task::block_in_place(|| common::stream(lane.svc.endpoint.port, route, &headers, b""))
+            .unwrap_or_else(|r| panic!("preview status {}", r.status))
+    };
+    for _ in 0..12 {
+        lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.unwrap();
+    }
+    for enabled in [false, true, true, false, false, true] {
+        let streams: Vec<_> =
+            ids.iter().filter(|_| enabled).map(|id| open(id, "/view/live/preview")).collect();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut times = Vec::new();
+        let start = Instant::now();
+        for i in 0..100 {
+            let (client, page) = if i % 2 == 0 { ("a", &a) } else { ("b", &b) };
+            let at = Instant::now();
+            lane.act(client, page, json!({"action":"press","key":"ArrowRight"})).await.unwrap();
+            times.push(at.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        let mut count = 0;
+        let mut bytes = 0;
+        for (id, stream) in ids.iter().zip(&streams) {
+            let frames = stream.all();
+            assert!(frames.iter().all(|f| f.header["id"] == *id));
+            assert!(frames.iter().any(|f| !f.jpeg.is_empty()));
+            for f in frames.iter().filter(|f| f.at >= start) {
+                bytes += f.jpeg.len() + f.header.to_string().len() + 8;
+                count += usize::from(!f.jpeg.is_empty());
+            }
+        }
+        eprintln!(
+            "WATCH enabled={enabled} median_us={} p95_us={} duration_ms={} frames={count} bytes={bytes}",
+            times[49],
+            times[94],
+            ms(start.elapsed())
+        );
+        drop(streams);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    for route in ["/view/live/preview", "/view/live/expand"] {
+        let stream = open(&ids[0], route);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let start = Instant::now();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let pictures = stream.all();
+        let frames = pictures.iter().filter(|f| f.at >= start && !f.jpeg.is_empty());
+        let bytes: usize = frames.clone().map(|f| f.jpeg.len()).sum();
+        eprintln!(
+            "WATCH {route} duration_ms={} frames={} jpeg_bytes={bytes}",
+            ms(start.elapsed()),
+            frames.count()
+        );
+        drop(stream);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    lane.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_work() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let (_, a, ta) = lane.open("a", "/engine/basic").await;
+    let (_, b, tb) = lane.open("b", "/engine/basic").await;
+    for (tab, color) in [(ta, "red"), (tb, "blue")] {
+        lane.ext
+            .eval(tab, &format!("document.body.innerHTML=''; document.body.style.background='{color}';true"))
+            .await;
+    }
+    let start = Instant::now();
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    let see = async |expr: &str| {
+        let ok = lane.until(Duration::from_secs(12), async || lane.ext.eval(tab, expr).await == true).await;
+        assert!(ok, "expected {expr}, got {}", lane.ext.eval(tab, "document.body.innerText").await);
+    };
+    let colours = "(()=>{const c=[...document.querySelectorAll('#active canvas:not([hidden])')]; return c.length===2 && c.every((v,i)=>v.width<=384 && v.getContext('2d').getImageData(20,20,1,1).data[i*2]>200 && v.getContext('2d').getImageData(20,20,1,1).data[2-i*2]<50)})()";
+    see(colours).await;
+    assert_eq!(lane.input_sent(ta, start, Instant::now()), Vec::<String>::new());
+    assert_eq!(lane.input_sent(tb, start, Instant::now()), Vec::<String>::new());
+    let stopped = Instant::now();
+    lane.ext.eval(tab, "document.querySelector('#recent').open=false;true").await;
+    see("document.querySelectorAll('#active canvas:not([hidden])').length===0").await;
+    assert!(
+        lane.until(Duration::from_secs(5), async || lane
+            .ext
+            .timeline()
+            .iter()
+            .filter(|(t, op)| *t >= stopped && op == "liveCastStop")
+            .count()
+            >= 2)
+            .await
+    );
+    assert!(!lane.ext.timeline().iter().any(|(t, op)| *t >= start && op.ends_with("Page.captureScreenshot")));
+    lane.ext.eval(tab, "document.querySelector('#recent').open=true;true").await;
+    see(colours).await;
+    lane.act("a", &a, json!({"action":"hover_xy","x":128,"y":180})).await.unwrap();
+    see("!document.querySelector('.pointer').hidden && document.querySelectorAll('.pointer:not([hidden])').length===1").await;
+    lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
+    see("document.querySelector('#watch canvas')?.width>384 && !document.querySelector('#watch canvas').hidden").await;
+    assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
+    lane.ext.eval(tab, "document.querySelector('#watchTake').click()").await;
+    lane.wait_logged("markShown true", start, Duration::from_secs(6)).await;
+    assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_err());
+    assert!(lane.act("b", &b, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
+    lane.ext.activate_tab(tab).await;
+    see("!document.querySelector('#watch').open && document.querySelectorAll('article').length===1").await;
+    lane.ok("resume", json!({"pageId":a,"ownerConfirmed":true}), "a").await;
+    for (client, page) in [("a", a), ("b", b)] {
+        lane.ok("close", json!({"pageId":page}), client).await;
+    }
+    lane.finish().await;
+}
+
+/// Real Chrome through two throwaway proxies. See docs/TESTING.md for prerequisites.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires Node with Playwright, OpenSSL and PHANTAB_TEST_CHROME"]
+async fn legacy_bookmark_opens_live_in_chrome() {
+    use std::io::Write as _;
+    let chrome = phantab_testkit::skip_unless_chrome().unwrap();
+    let _turn = SERIAL.lock().await;
+    let listeners = [0, 1].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let [live, old] = listeners.each_ref().map(|l| l.local_addr().unwrap().port());
+    drop(listeners);
+    let lane = Lane::start_with(&chrome, "https", Some(old), Some(live), None, None).await;
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    assert!(
+        lane.until(Duration::from_secs(10), async || lane
+            .ext
+            .eval(tab, "document.querySelector('#status')?.textContent === 'Connected'")
+            .await
+            == true)
+            .await
+    );
+    lane.open("a", "/engine/basic").await;
+    let code = lane.ext.eval(tab, "(async()=> (await call('invite',session)).code)()").await;
+    let ok = tokio::task::block_in_place(|| {
+        let mut child = std::process::Command::new("node")
+            .arg("tests/common/bookmark.cjs")
+            .arg(lane.rt.path())
+            .arg(old.to_string())
+            .arg(live.to_string())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(code.as_str().unwrap().as_bytes()).unwrap();
+        child.wait().unwrap().success()
+    });
+    lane.finish().await;
+    assert!(ok);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_device() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let lane = Lane::start_with(&chrome, "https", None, Some(port), None, None).await;
+    let origin = format!("https://{REMOTE_HOST}");
+    let live = |action: &str, cookie: &str, id: &str| {
+        lane.remote(
+            "POST",
+            &format!("/view/live/{action}"),
+            &[("Origin", &origin), ("Cookie", cookie), ("X-Phantab-Request", id)],
+            b"",
+        )
+    };
+    // A direct local request can forge the proxy's identity, Host and Origin.
+    assert_eq!(live("list", "", "").status, 403);
+    assert_eq!(live("resume", &format!("__Host-phantab-live={}", "a".repeat(48)), "").status, 403);
+    assert_eq!(live("start", "", "").status, 404);
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    assert!(
+        lane.until(Duration::from_secs(10), async || lane
+            .ext
+            .eval(tab, "document.querySelector('#status')?.textContent === 'Connected'")
+            .await
+            == true)
+            .await
+    );
+    let pair = async || {
+        let code = lane.ext.eval(tab, "(async()=> (await call('invite',session)).code)()").await;
+        let code = code.as_str().unwrap();
+        let reply = live("pair", "", code);
+        assert_eq!(reply.status, 200);
+        assert_eq!(live("pair", "", code).status, 403);
+        let cookie = reply.header("set-cookie").unwrap();
+        for flag in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] {
+            assert!(cookie.contains(flag));
+        }
+        cookie.split(';').next().unwrap().to_owned()
+    };
+    let phone = pair().await;
+    let desktop = pair().await;
+    for device in [&phone, &desktop] {
+        assert_eq!(live("resume", device, "").status, 200);
+        assert_eq!(live("list", device, "").json(), json!({"waiting":[],"active":[]}));
+        assert_eq!(live("invite", device, "").status, 404);
+        for bad in
+            [("Origin", ""), ("Origin", "https://wrong.test"), (IDENTITY.0, ""), ("Host", "wrong.test")]
+        {
+            let mut headers = vec![("Cookie", device.as_str()), bad];
+            if bad.0 != "Origin" {
+                headers.push(("Origin", &origin));
+            }
+            assert_eq!(lane.remote("POST", "/view/live/list", &headers, b"").status, 403);
+        }
+    }
+    let (_, page, _) = lane.open("a", "/engine/basic").await;
+    let list = live("list", &phone, "").json();
+    assert_eq!(list["waiting"], json!([]));
+    let id = list["active"][0]["id"].as_str().unwrap();
+    let streams = paired_previews(&lane, id, &phone, &desktop).await;
+    let take = live("take", &phone, id).json();
+    assert!(
+        lane.until(Duration::from_secs(3), async || streams.iter().all(|stream| stream.ended().is_some()))
+            .await
+    );
+    assert_eq!(take["state"], "inline");
+    assert_eq!(live("take", &desktop, id).json()["state"], "ended");
+    let request = take["request"].as_str().unwrap();
+    assert_eq!(live("select", &desktop, request).json()["state"], "busy");
+    let auth = format!("Bearer {}", take["panel"].as_str().unwrap());
+    let input = |cookie: &str| {
+        lane.remote(
+            "POST",
+            "/viewer",
+            &[("Origin", &origin), ("Cookie", cookie), ("Authorization", &auth)],
+            br#"{"action":"handback"}"#,
+        )
+    };
+    assert_eq!(input(&desktop).status, 403);
+    assert_eq!(input(&phone).status, 200);
+    assert_ne!(input(&phone).status, 200);
+    assert_eq!(live("list", &desktop, "").json()["waiting"], json!([]));
+    lane.ext.eval(tab, "call('revoke',session)").await;
+    for device in [&phone, &desktop] {
+        assert_eq!(live("list", device, "").status, 403);
+    }
+    lane.ok("resume", json!({"pageId":page}), "a").await;
+    lane.finish().await;
+}
+
+async fn paired_previews(lane: &Lane, id: &str, phone: &str, desktop: &str) -> [common::Pictures; 2] {
+    let port = lane.remote_port.unwrap();
+    let origin = format!("https://{REMOTE_HOST}");
+    let preview = |device: &str| {
+        let headers = [
+            ("Host", REMOTE_HOST),
+            IDENTITY,
+            ("Origin", origin.as_str()),
+            ("Cookie", device),
+            ("X-Phantab-Request", id),
+        ];
+        tokio::task::block_in_place(|| common::stream(port, "/view/live/preview", &headers, b""))
+            .unwrap_or_else(|r| panic!("preview status {}", r.status))
+    };
+    let streams = [preview(phone), preview(desktop)];
+    assert!(
+        lane.until(Duration::from_secs(8), async || streams
+            .iter()
+            .all(|stream| stream.ended().is_none() && stream.all().iter().any(|p| !p.jpeg.is_empty())))
+            .await
+    );
+    streams
 }

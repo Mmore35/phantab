@@ -26,16 +26,16 @@ pub use devtools::{
     CONSOLE_KEPT, CONSOLE_TEXT, ConsoleMessage, ConsoleRead, Evaluated, NetworkRead, REQUESTS_KEPT, Redirect,
     Request, TRACE_FULL, TraceData, clean_headers,
 };
-#[cfg(feature = "test-seams")]
-pub use dom::Unsettled;
 pub use dom::{COVERED_PREFIX, ClickError};
+#[cfg(feature = "test-seams")]
+pub use dom::{FramePlace, Unsettled};
 pub use error::CdpError;
-pub use events::{DEVTOOLS_EVENTS, EVENTS, reads_devtools_event, reads_event};
+pub use events::{CAST_FRAME, DEVTOOLS_EVENTS, EVENTS, reads_devtools_event, reads_event};
 pub use handle::{Arg, JsHandle};
-pub use input::combo_keys;
+pub use input::{combo_key_value, combo_keys};
 pub use page::{
     ArmError, ArmStep, BoundingBox, DIALOG_MESSAGE_LIMIT, Dialog, FrameId, FrameInfo, History, HistoryEntry,
-    MEASURE_WORLD, PASSKEY_DIRECT, PASSKEY_WATCH, Page, PageOptions, PasskeyAsks, VirtualKey, VirtualPasskey,
-    passkey_direct_on_load,
+    MEASURE_WORLD, PASSKEY_DIRECT, PASSKEY_REASK, PASSKEY_WATCH, Page, PageOptions, PasskeyAsks, Reasked,
+    VirtualKey, VirtualPasskey, passkey_direct_on_load,
 };
 pub use transport::{RelayFuture, RelaySendFn, RelayTransport, SessionId, Transport, TransportEvent};

@@ -13,6 +13,9 @@
 pub const ACTIONABLE: &str = include_str!("actionable.js");
 /// `present`: the selector exists and the text is on the page (either may be absent).
 pub const PRESENT: &str = include_str!("present.js");
+/// `settled`: a frame's element count and text length once it has loaded and shows no `aria-busy` element,
+/// else null, for a wait until the page stops changing (`read::settle`).
+pub const SETTLED: &str = include_str!("settled.js");
 /// `attached`: true when the selector has an element, shown or not (a file input is often hidden behind
 /// its label); answers as [`ACTIONABLE`] does for one it lacks, without the search of open shadow roots.
 pub const ATTACHED: &str = include_str!("attached.js");
@@ -37,17 +40,28 @@ pub const COMBOBOX: &str = include_str!("combobox.js");
 /// returns a value, so a solved token never leaves the page.
 pub const VERIFY_STATE: &str = include_str!("verify_state.js");
 
+/// Whether the main frame says the site rejected its check (THREAT-MODEL SR-102): a retry control with a
+/// rejection phrase in or around it, and no solved check on the page. It only reads.
+pub const REJECTED: &str = include_str!("rejected.js");
+
+/// Run right before the reload that sets a rejected check up again, and never otherwise: it empties the
+/// document it is given, so that reload asks no "Leave site?" (THREAT-MODEL SR-102).
+pub const QUIET_UNLOAD: &str = include_str!("quiet_unload.js");
+
 /// The engine's page functions, pinned by [`tests`]. The sign-in page functions (`signin_*.js`) are
 /// pinned by `signin::page`'s own test.
 pub const SOURCES: &[(&str, &str)] = &[
     ("actionable.js", ACTIONABLE),
     ("present.js", PRESENT),
+    ("settled.js", SETTLED),
     ("attached.js", ATTACHED),
     ("read_frame.js", READ_FRAME),
     ("follow.js", FOLLOW),
     ("title_is.js", TITLE_IS),
     ("select_options.js", SELECT_OPTIONS),
     ("combobox.js", COMBOBOX),
+    ("rejected.js", REJECTED),
+    ("quiet_unload.js", QUIET_UNLOAD),
 ];
 
 /// The hardened reads, each `(file, the plain read, phantab's text)`: reads through
@@ -140,12 +154,15 @@ pub(crate) mod tests {
     const GOLDEN: &[(&str, &str)] = &[
         ("actionable.js", "d7dce2882d8e53274b13862ece6d8f55622ac23696c86d8ee3b66f84697511c5"),
         ("present.js", "10aef376a543e1a0e9b3957ec0432541bfdb1b37920755c79b8febe5e714d296"),
+        ("settled.js", "2b736f71219f79ceaca5ed71a657eb8fbce07ecaf82ef3905a4106baf5bd74d4"),
         ("attached.js", "edfafc9a50abcc12b3d0bcbc015e178d3b25350f530a667029222c8fac9ff01c"),
         ("read_frame.js", "8da0a6419cc5e7e1cdba7355cb66de7a2ee1d77d8acaea01af5bb1d76ac70946"),
         ("follow.js", "43eaa4c0227fc6f8b7d5c99e837570e60cf235c08fcff4145c6ccd8734977042"),
         ("title_is.js", "c39aa650861140b8f6eee917025d12e6b423ac10ebf26639a43a5dc43c3abfc9"),
         ("select_options.js", "00a830ec9a4699ccc585f0855d24b786e8e438e7760061384886436e3a6b2d1a"),
         ("combobox.js", "9e138e3e9329e047ca8ec20894ec2226dfff5aeeddab9541710b713c27792576"),
+        ("rejected.js", "888b27065bd9e38fa08ff436af0f605cd1d435edf27d5b90ca79de7fa675eec6"),
+        ("quiet_unload.js", "de2fe18dace80385b54ebb60df67a933028c6f22800e625c9aa56d4d70442b8f"),
     ];
 
     /// `(name, SHA-256)` of each `(name, body)`, after checking each body is one expression's text.

@@ -70,7 +70,14 @@
     relabel: () => { $('#named').setAttribute('aria-label', 'Arrive for booking B'); },
     expand: () => { $('#details').setAttribute('aria-expanded', 'true'); },
     cover: () => document.body.insertAdjacentHTML('beforeend', '<div id="cover" style="position:fixed;inset:0;background:#0003"></div>'),
-    spin: () => { let n = 0; setInterval(() => { n = (n + 9) % 270; $('#checkin').style.marginLeft = n + 'px'; }, 4); },
+    spin: () => {
+      // Follow checks for a cover before moving the pointer. A timer can leave the measured
+      // point over the booking instead. Move once per try, after that check and before remeasurement.
+      const button = $('#checkin');
+      button.addEventListener('mousemove', () => {
+        button.style.marginLeft = button.style.marginLeft ? '' : '16px';
+      });
+    },
     payframe: () => { $('#frame').title = 'PayPal'; },
     reframe: () => { const f = $('#frame'); f.src = f.src; },
     many: () => { let h = ''; for (let i = 0; i < 300; i++) h += '<button>Item ' + i + '</button>'; $('#more').innerHTML = h; },

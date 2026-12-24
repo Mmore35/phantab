@@ -549,6 +549,7 @@ mod tests {
                     && !BROWSER_ONLY.contains(m)
                     && !EVENTS.contains(m)
                     && !phantab_cdp::reads_devtools_event(m)
+                    && **m != phantab_cdp::CAST_FRAME
             })
             .collect();
         assert!(

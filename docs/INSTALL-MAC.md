@@ -3,6 +3,17 @@
 For a Mac where you can't build from source. Everything runs as you: no admin, no sudo, nothing outside
 your home folder. (Windows: `docs/INSTALL-WINDOWS.md`.)
 
+## Guided setup in Finder
+
+When the release includes `Phantab-Setup-macos-arm64.zip`, check its SHA-256 as below using that
+filename. Unzip it and open **Phantab Setup** on an Apple silicon Mac running macOS 12 or newer.
+This build has no Developer ID or notarization. If macOS blocks it, check your device policy first.
+Select a profile, install, then choose **Open Chrome Web Store** and click **Add to Chrome** and **Add
+extension** in that profile. If you ticked **I use several Chrome profiles**, use **Copy Chrome address**
+and **Copy folder** to load the extension by hand instead. Choose **Check connection**, restart your agent and use **First task**.
+Reopening Setup keeps your profile. The app bundles the same installer as the manual ZIP.
+Use the manual ZIP below for removal or advanced options.
+
 ## 1. Get the zip
 `phantab-macos-arm64-bundle.zip`, from the release's page on GitHub (`Mmore35/phantab` → Releases).
 The page lists a `sha256:` value beside each file. Check you have the file that was released, in
@@ -23,9 +34,16 @@ It checks every file's hash, clears the downloaded-file mark so macOS lets the u
 lists your Chrome profiles and binds the one you used last (on a re-run, the one it is already bound to;
 `--profile "Profile 1"` picks another). `bash install.sh --dev-tools` also turns on the developer tools
 (`docs/INSTALL-WINDOWS.md` § 4). Then:
-1. In that Chrome profile: `chrome://extensions` → **Developer mode** on → **Load unpacked** → in the
-   picker press Cmd+Shift+G and paste `~/Library/Application Support/phantab/extension`.
+1. In that Chrome profile: open the Chrome Web Store link the script prints → **Add to Chrome** →
+   **Add extension**.
 2. Quit and reopen Claude Code. Ask it to *open example.com with phantab and read the title*.
+
+The Store extension works in that one profile. For several profiles, install with
+`bash install.sh --bridge-source unpacked`, and in step 1 use `chrome://extensions` → **Developer mode** on →
+**Load unpacked** → in the picker press Cmd+Shift+G and paste
+`~/Library/Application Support/phantab/extension`. An install that is already there keeps its extension
+unless you add `--bridge-source`; do that while no agent page is open, then remove the other extension. If you removed phantab earlier and install it anew, first remove an old
+unpacked copy at `chrome://extensions`: phantab accepts one of the two, not both.
 
 If it says phantab does not run: a window saying the developer cannot be verified means
 **System Settings → Privacy & Security → Open Anyway**, then run it again. A device policy
@@ -37,7 +55,7 @@ that forbids unsigned programs blocks it until phantab is allowed by its SHA-256
 which neither has, or it finds no `gh`; the `updates` folder § 5 names is
 `~/Library/Application Support/phantab/updates` here). An install from before `phantab update` existed is
 updated by hand once, as below. By hand: quit Claude Code, unpack the new bundle, run `bash install.sh`
-again (it keeps your profile), then click the extension's reload button. A phantab service still running
+again (it keeps your profile), then click the reload button of an unpacked extension. A phantab service still running
 the old build is stopped, so it starts again as the new one; if it still has pages, the install says so:
 run `phantab shutdown` once they are drained. Until then the agent's `browser_status` shows
 `serviceStale`. To see which build runs: `phantab --version` names the installed one, `phantab status`

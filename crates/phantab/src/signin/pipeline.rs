@@ -21,6 +21,7 @@ use super::page::{
     READ_INPUTS, REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
 };
 use super::passkey;
+use super::passwordless;
 use super::provider::Answer;
 use super::seal::Request;
 use super::secret::{Echo, Leftover, Scrubbed, Secret, Values};
@@ -56,7 +57,7 @@ impl From<GuardError> for Thrown {
 }
 
 /// How long `signInAccount` holds the page to one account.
-const HELD: Duration = Duration::from_secs(600);
+pub(super) const HELD: Duration = Duration::from_secs(600);
 
 fn flag(report: &Value, name: &str) -> bool {
     report.get(name).is_some_and(truthy)
@@ -1083,7 +1084,9 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     // passkey"): filling the form under the owner's pop-up would only race him.
     let fillable =
         refused.as_ref().is_none_or(|x| x.status == "not-a-sign-in" && x.reason == Some("no-field"));
-    if fillable && passkey::waiting(&r.page()).await {
+    // Passkey-only keeps every refusal above. On a mixed form, let the existing passkey path
+    // find the one sign-in button before the password provider is asked for anything.
+    if fillable && (args["passkeyOnly"] == true || passkey::waiting(&r.page()).await) {
         return Ok(passkey_wall());
     }
     if let Some(refused) = refused {
@@ -1144,7 +1147,16 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         ["username", "password", "code"].into_iter().filter(|n| flag(&report, n)).collect();
     let held = r.account().filter(|(_, at)| at.elapsed() < HELD).map(|(key, _)| key);
     let account = args.get("account").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned);
-    let request = Request { urls, account, account_key: held.clone(), want };
+    // SR-97: the address an opted-in call typed holds the page under a key no vault issued. It never
+    // goes to a vault. The first code step on that site tells us only that the form accepts a code.
+    if want == ["code"]
+        && let Some(done) = held.as_deref().and_then(|h| passwordless::coded(h, &hosts))
+    {
+        r.set_account(done);
+        return Ok(Outcome::with("wall", "emailed-code"));
+    }
+    let theirs = held.clone().filter(|h| !passwordless::ours(h));
+    let request = Request { urls, account, account_key: theirs, want };
     let left = (start + ms(t.fill_by_ms)).saturating_duration_since(Instant::now());
     let source = source::open_for(
         host.provider().as_ref(),
@@ -1152,8 +1164,21 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         source::vault_arg(args).ok().flatten(),
     );
     let (values, key) = match source.ask(&request, ms(t.provider_ms).min(left)).await {
+        // A vault's key never reads as one a typed address holds the page under (SR-97).
+        Answer::Ok { account_key, .. } if passwordless::ours(&account_key) => {
+            return Ok(Outcome::of("provider-failed"));
+        }
         Answer::Ok { values, account_key } => (values, account_key),
-        Answer::Not(outcome) => return Ok(outcome),
+        // No saved login, and the call opted in for this site's e-mailed-code sign-in (SR-97).
+        Answer::Not(outcome) => match passwordless::step(
+            passwordless::opt_in(args).ok().flatten().as_ref(),
+            &hosts,
+            &request.want,
+            &outcome,
+        ) {
+            Some(address) => address,
+            None => return Ok(outcome),
+        },
     };
     // Local to this call, from here to its last line.
     let sent = if values.password.is_some() {
@@ -1163,7 +1188,7 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     } else {
         Sent::Username
     };
-    if held.as_ref().is_some_and(|h| *h != key) {
+    if held.as_ref().is_some_and(|h| !passwordless::same(h, &key)) {
         return Ok(Outcome::of("refused"));
     }
     let Ok(guard) = read_guard(&guard_file) else { return Ok(Outcome::with("stopped", "guard-file")) };
@@ -1248,6 +1273,10 @@ impl Drop for Running {
 pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResult {
     let page_id = args.get("pageId").unwrap_or(&Value::Null);
     source::vault_arg(args).map_err(EngineError)?;
+    if args.get("passkeyOnly").is_some_and(|v| !v.is_boolean()) {
+        return Err(EngineError("passkeyOnly must be a boolean.".into()));
+    }
+    passwordless::opt_in(args).map_err(EngineError)?;
     let Some(r) = host.record(page_id, client) else {
         return Err(EngineError("Unknown page or page belongs to another agent session.".into()));
     };
@@ -1296,6 +1325,13 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         outcome
     };
     let mut out = label(&outcome);
+    // The caller chose one method. No owner popup, password suggestion or automatic hand-off.
+    if args["passkeyOnly"] == true {
+        if outcome.status == "next-step" {
+            out["next"] = Value::String("The site shows another sign-in step. Inspect the page before continuing. Do not switch to a password.".into());
+        }
+        return Ok(out);
+    }
     // A passkey wall on a page that offers another way in (Google's "Try another way", GitHub's "Use
     // your authenticator app") is the agent's to go round: it takes that way with browser_act and calls
     // again, which fills a password or a saved code. Handing the page to the owner would pause it

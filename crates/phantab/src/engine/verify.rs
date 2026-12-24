@@ -2,16 +2,18 @@
 //!
 //! When a site puts a "are you human" check in front of a page, Phantab stops writing to it, gives the
 //! check a few seconds to clear by itself, and then shows the page to the owner, here and (with
-//! `remoteViewer`) through a link the agent posts in its chat. Once the check clears, a hand-off Phantab
-//! started hands itself back: the window hides again and the agent carries on.
+//! `remoteViewer`) through a link the agent posts in its chat. Once the check ends, a hand-off Phantab
+//! started hands itself back. Only the resulting page can say whether the site accepted the check.
 //!
 //! A site asking for the owner's passkey takes the same hand-off, of kind `passkey`: only he
 //! can give one, in Bitwarden's pop-up or the OS's, and it ends once the page has its answer or moves on.
 //!
 //! **Phantab never solves the check** (THREAT-MODEL SR-68). Everything here only reads: the CDP frame
 //! tree, the challenge frame's box as its parent frame lays it out, and [`VERIFY_STATE`] in the main
-//! frame. No input event, focus or script goes to a challenge frame. Every input the page gets during a
-//! check is the owner's, through the viewer or his own window.
+//! frame (and a live view's read of the window's size, `engine::cast`). No input event, focus or script
+//! goes to a challenge frame. One script is no read: [`QUIET_UNLOAD`] empties a rejected check's page
+//! right before its reload (SR-102). Every input the page gets during a check is the owner's, through
+//! the viewer or his own window.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +26,7 @@ use tokio::time::Instant;
 use super::Engine;
 use super::record::{CheckKind, CheckState, PasskeyFrom, Rec, Verification};
 use crate::engine_api::{EngineError, EngineResult};
-use crate::page_js::VERIFY_STATE;
+use crate::page_js::{QUIET_UNLOAD, REJECTED, VERIFY_STATE};
 use crate::signin::{challenge_frame, challenge_shows, passkey};
 use crate::util::{iso_now, random_hex, same_secret};
 
@@ -50,6 +52,19 @@ const PAGE_WINDOW: Duration = Duration::from_secs(600);
 const PAGE_LIMIT: usize = 1;
 const SITE_WINDOW: Duration = Duration::from_secs(3600);
 const SITE_LIMIT: usize = 3;
+/// A rejected check's reload waits this long: time for the owner to press the site's own retry, which
+/// Phantab never presses (SR-68, SR-102).
+const RESET_WAIT: Duration = Duration::from_secs(2);
+/// How often one hand-off reloads a rejected check. The next rejection ends it `rejected`: a page that
+/// fakes rejections gets no more reloads than this (T109).
+pub(crate) const MAX_RESETS: u8 = 3;
+/// How long a reset's reload may take before the watcher looks again.
+const RELOAD_LIMIT: Duration = Duration::from_secs(15);
+/// After a reset's reload, a page with no check yet is not taken for a cleared one this long: a site's
+/// check script draws its widget a moment after the document loads.
+const RELOAD_SETTLE: Duration = Duration::from_secs(5);
+/// A rejected end's link lives this long after it, so an open view can say so before it dies.
+const REJECTED_NOTICE: Duration = Duration::from_millis(1500);
 /// `browser_wait {verification:true}` returns after at most this long, so an agent's call never hangs.
 pub(crate) const WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// How long a wake token answers after its pop-up: past [`EXPIRY`], so a waiter that looks just after
@@ -77,7 +92,7 @@ fn classify(state: &Value, visible_frame: bool) -> Seen {
     let n = |k: &str| state.pointer(k).and_then(Value::as_u64).unwrap_or(0);
     let (total, empty, usable) = (n("/fields/total"), n("/fields/empty"), n("/usable"));
     let says = |k: &str| state.get(k).and_then(Value::as_bool).unwrap_or(false);
-    // Every response field filled: the check is solved, whatever the page still looks like.
+    // Filled response fields end the hand-off even if the box remains. The site may reject the response.
     if total > 0 && empty == 0 {
         return Seen::Nothing;
     }
@@ -136,6 +151,48 @@ pub(crate) async fn detect(page: &Page) -> Seen {
 
 async fn detect_within(page: &Page, budget: Duration) -> Seen {
     tokio::time::timeout(budget, detect(page)).await.unwrap_or(Seen::Unknown)
+}
+
+/// Whether the page's main document says the site rejected the check ([`REJECTED`]). Only read: no
+/// challenge frame's document, no input (SR-68). A page that does not answer in time is no rejection.
+async fn rejected(page: &Page, budget: Duration) -> bool {
+    let Ok(main) = page.main_frame() else { return false };
+    matches!(
+        tokio::time::timeout(budget, page.evaluate(&main, REJECTED, Vec::new())).await,
+        Ok(Ok(Value::Bool(true)))
+    )
+}
+
+/// Whether a rejected check may be set up again by a reload: the page says the site rejected it, and a
+/// form did not send the page, since a reload would send that form again, unasked (the same rule as
+/// `guardrails::RESEND`). Chrome calls an entry `reload` once it was reloaded, a form's answer too, and
+/// still sends the form with the next one, so `reload` counts only when this hand-off's own reset brought
+/// the document. A press on a `#` link adds an entry of its own for the same document, form and all, so the
+/// entries before this one count too, back to another address. A history that cannot be read is no leave to
+/// reload.
+async fn resettable(r: &Rec, page: &Page, budget: Duration) -> bool {
+    if !rejected(page, budget).await {
+        return false;
+    }
+    let Ok(Ok(h)) = tokio::time::timeout(budget, page.history()).await else { return false };
+    let Some(current) = h.entries.get(h.current) else { return false };
+    let shown = page.document();
+    let ours = r.lock().verification.as_ref().is_some_and(|v| v.reset_to.as_ref() == Some(&shown));
+    let address = without_fragment(&current.url);
+    h.entries[..=h.current].iter().rev().take_while(|e| without_fragment(&e.url) == address).all(|e| match e
+        .transition
+        .as_str()
+    {
+        "form_submit" => false,
+        "reload" => ours,
+        _ => true,
+    })
+}
+
+/// Whether the reload of a rejection seen at `since` is due. A page on its way somewhere, as when the owner
+/// pressed something on it, is given the time to get there: a reload would cancel that.
+fn reset_due(page: &Page, since: Instant) -> bool {
+    since.elapsed() >= RESET_WAIT && (!page.loading() || since.elapsed() >= RESET_WAIT + RELOAD_LIMIT)
 }
 
 /// The page's address without its fragment: a hash change is not the page moving on.
@@ -281,7 +338,26 @@ impl Engine {
                 m.insert("wake".into(), Value::String(wake));
             }
         }
-        m.insert("next".into(), Value::String(next_line(v.kind, state, v.link_token.is_some()).to_owned()));
+        let next = if v.queued && state == CheckState::WithOwner && v.link_token.is_none() {
+            "The check is waiting in Phantab Live. Carry on with other sites while the owner reviews it."
+        } else if v.kind == CheckKind::Passkey
+            && state == CheckState::WithOwner
+            && s.page.options().quiet_passkeys
+        {
+            "The site wants your passkey. This Windows tab keeps the system picker off. Use Bitwarden if offered or another sign-in option on the page. For a hardware key, use a regular owner tab."
+        } else if state == CheckState::Cleared
+            && v.resets > 0
+            && !v.still_rejected
+            && v.kind == CheckKind::Widget
+        {
+            "The check is gone since Phantab reloaded the page, and so is anything typed on it. Take a fresh snapshot and fill the form again before continuing."
+        } else {
+            next_line(v.kind, state, v.link_token.is_some())
+        };
+        m.insert("next".into(), Value::String(next.to_owned()));
+        if v.resets > 0 {
+            m.insert("resets".into(), Value::from(v.resets));
+        }
         if state.live()
             && let Some(front) = v.on_screen
         {
@@ -401,9 +477,11 @@ impl Engine {
                 return;
             }
             let prior_paused = s.paused;
+            s.watch_epoch = s.watch_epoch.wrapping_add(1);
             s.paused = true;
             if !prior_paused {
                 s.handback = false;
+                s.viewer_controller = None;
             }
             // The calls counter is unique per record, which is all a hand-off id needs.
             s.next_call += 1;
@@ -417,6 +495,7 @@ impl Engine {
                 state,
                 prior_paused,
                 shown: prior_paused,
+                queued: false,
                 on_screen: None,
                 origin,
                 link_token: None,
@@ -424,6 +503,11 @@ impl Engine {
                 owner_done: false,
                 declined: false,
                 passkey,
+                resets: 0,
+                rejected: false,
+                still_rejected: false,
+                replacing: None,
+                reset_to: None,
             });
             id
         };
@@ -435,28 +519,28 @@ impl Engine {
     /// The hand-off's own task, outside the service queue so the agent's other pages carry on. Window
     /// work (the pop-up, the hand-back) still goes through the queue, as every other window change does.
     async fn watch_check(self: Arc<Self>, r: Arc<Rec>, id: u64, asked: bool) {
+        let mut fallback_tried = false;
         let mut clear_since: Option<Instant> = None;
+        // When the site's rejection was seen, while a reset waits to reload (SR-102).
+        let mut rejected_at: Option<Instant> = None;
+        let mut reloaded_at: Option<Instant> = None;
+        // Whether a check showed since the last reset's reload: without one, a reloaded page ends the check
+        // whatever its text says, so a page that merely reads "try again" is never reloaded in a loop.
+        let mut check_since_reload = true;
         loop {
-            let (started, state, owner_done, declined, page, from) = {
+            let (started, state, over, page, from, viewed, resets) = {
                 let s = r.lock();
                 let Some(v) = s.verification.as_ref().filter(|v| v.id == id && v.current().live()) else {
                     return;
                 };
-                (v.started, v.current(), v.owner_done, v.declined, s.page.clone(), v.passkey.clone())
+                let viewed = v.link_token.is_some();
+                (v.started, v.current(), Self::over(v), s.page.clone(), v.passkey.clone(), viewed, v.resets)
             };
             if !self.alive(&r) {
                 return;
             }
-            if declined {
-                self.end_check(&r, id, CheckState::Declined).await;
-                return;
-            }
-            if owner_done {
-                self.end_check(&r, id, CheckState::Cleared).await;
-                return;
-            }
-            if started.elapsed() >= EXPIRY {
-                self.end_check(&r, id, CheckState::Expired).await;
+            if let Some(outcome) = over {
+                self.end_as(&r, id, &page, outcome).await;
                 return;
             }
             let seen = match &from {
@@ -464,14 +548,60 @@ impl Engine {
                 None => self.look_now(&r, &page, WATCH_BUDGET).await,
             };
             match seen {
+                // A check the owner had on an open link, gone, and the page saying the site said no: set
+                // it up again on the same link (SR-102), never by pressing the site's retry (SR-68).
+                Seen::Nothing
+                    if rejected_at.is_none()
+                        && check_since_reload
+                        && state == CheckState::WithOwner
+                        && viewed
+                        && from.is_none()
+                        && resettable(&r, &page, WATCH_BUDGET).await =>
+                {
+                    clear_since = None;
+                    if resets >= MAX_RESETS {
+                        self.end_rejected(&r, id).await;
+                        return;
+                    }
+                    if !Self::set_resetting(&r, id, true) {
+                        return;
+                    }
+                    rejected_at = Some(Instant::now());
+                    tracing::info!(page = %r.id, resets, "verification rejected by the site; resetting");
+                }
+                // A reset waits for its reload, and a reloaded page for its check to draw; nothing seen
+                // meanwhile ends it.
+                Seen::Nothing
+                    if rejected_at.is_some() || reloaded_at.is_some_and(|t| t.elapsed() < RELOAD_SETTLE) => {}
                 Seen::Nothing => {
                     let since = *clear_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= STEADY {
-                        self.end_check(&r, id, CheckState::Cleared).await;
+                        self.end_as(&r, id, &page, CheckState::Cleared).await;
                         return;
                     }
                 }
-                Seen::Check(_) | Seen::Unknown => clear_since = None,
+                Seen::Check(_) => {
+                    clear_since = None;
+                    reloaded_at = None;
+                    check_since_reload = true;
+                    // The owner pressed the site's own retry before the reload: the check is back.
+                    if rejected_at.take().is_some() {
+                        Self::set_resetting(&r, id, false);
+                    }
+                }
+                Seen::Unknown => clear_since = None,
+            }
+            if let Some(since) = rejected_at.filter(|t| reset_due(&page, *t)) {
+                rejected_at = None;
+                clear_since = None;
+                if Self::reset_reload(&r, id, &page, since).await {
+                    reloaded_at = Some(Instant::now());
+                    check_since_reload = false;
+                }
+                if page.dialog_open() {
+                    self.end_held(&r, id).await;
+                    return;
+                }
             }
             if state == CheckState::Checking && clear_since.is_none() && (asked || started.elapsed() >= GRACE)
             {
@@ -480,8 +610,25 @@ impl Engine {
                     return;
                 }
                 self.pop_up(&r, id).await;
+            } else if state == CheckState::WithOwner
+                && !fallback_tried
+                && r.lock().verification.as_ref().is_some_and(|v| v.queued)
+                && !self.dashboard_visible()
+            {
+                fallback_tried = self.reveal_unwatched(&r, id).await;
             }
             tokio::time::sleep(POLL).await;
+        }
+    }
+
+    /// How a hand-off ends whatever its page shows: the owner answered, or its time is up.
+    fn over(v: &Verification) -> Option<CheckState> {
+        if v.declined {
+            Some(CheckState::Declined)
+        } else if v.owner_done {
+            Some(CheckState::Cleared)
+        } else {
+            (v.started.elapsed() >= EXPIRY).then_some(CheckState::Expired)
         }
     }
 
@@ -562,6 +709,9 @@ impl Engine {
             .setup
             .serializer
             .run(async {
+                if self.queue_retry(r, id) {
+                    return Ok(json!({}));
+                }
                 let shown = self.show_inner(r, workspace).await;
                 if let Ok(out) = &shown {
                     let front = out.get("onScreen").and_then(Value::as_bool);
@@ -579,10 +729,170 @@ impl Engine {
         }
     }
 
+    /// Called in the window queue, either on selection or when Live stops refreshing.
+    pub(super) async fn reveal_queued(&self, r: &Arc<Rec>, id: u64) -> bool {
+        let workspace = {
+            let s = r.lock();
+            if !s.verification.as_ref().is_some_and(|v| {
+                // A reset is still the owner's (SR-102), and its link keeps the page attached when shown.
+                let owners = matches!(v.current(), CheckState::WithOwner | CheckState::Resetting);
+                v.id == id && v.queued && owners && !v.owner_done && !v.declined
+            }) {
+                return false;
+            }
+            s.workspace
+        };
+        let Ok(out) = self.show_inner(r, workspace).await else { return false };
+        if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+            v.queued = false;
+            v.on_screen = out.get("onScreen").and_then(Value::as_bool);
+        }
+        self.hand_to_owner(r).await;
+        true
+    }
+
+    /// A closed or sleeping dashboard must never strand an unshown check: its page is shown after all.
+    /// Whether that was tried; a failed OS operation is not retried every poll, and the owner can still
+    /// choose the row to try again after restoring Chrome.
+    async fn reveal_unwatched(&self, r: &Arc<Rec>, id: u64) -> bool {
+        self.setup
+            .serializer
+            .run(async {
+                let unwatched = !self.dashboard_visible();
+                if unwatched {
+                    self.reveal_queued(r, id).await;
+                }
+                unwatched
+            })
+            .await
+    }
+
     fn add_remote_viewer(&self, r: &Rec, token: Option<String>) {
         if let Some(t) = token {
-            self.st().viewers.push(super::Viewer { token: t, page: r.id.clone(), remote: true });
+            self.st().viewers.push(super::Viewer { token: t, page: r.id.clone(), remote: true, note: None });
         }
+    }
+
+    /// Moves a live hand-off into or out of [`CheckState::Resetting`]. Whether the hand-off is still this
+    /// one and live.
+    pub(super) fn set_resetting(r: &Rec, id: u64, resetting: bool) -> bool {
+        let s = r.lock();
+        let Some(v) = s.verification.as_ref().filter(|v| v.id == id && v.current().live()) else {
+            return false;
+        };
+        if resetting {
+            v.state.send_replace(CheckState::Resetting);
+        } else if v.current() == CheckState::Resetting {
+            v.state.send_replace(CheckState::WithOwner);
+        }
+        true
+    }
+
+    /// A reset's reload, then the check is the owner's again on the same link. A reload is a navigation the
+    /// agent may make itself; it sends the page no input (SR-68, SR-102). The page is looked at once more
+    /// first: one that recovered, came from a form or set off elsewhere since is left alone ([`reset_due`],
+    /// for a rejection seen at `since`), and so is one the owner has answered (Done, Not now), who waits
+    /// for no reload either. The reload names the document looked at, so a page that moves on meanwhile is
+    /// not reloaded. Whether it reloaded.
+    async fn reset_reload(r: &Rec, id: u64, page: &Page, since: Instant) -> bool {
+        let answered =
+            || !r.lock().verification.as_ref().is_some_and(|v| v.id == id && Self::over(v).is_none());
+        let count = |resets: fn(u8) -> u8| {
+            if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                v.resets = resets(v.resets);
+            }
+        };
+        // All that follows is for the document shown now. One that comes meanwhile is neither emptied (the
+        // handle is the old one's) nor reloaded (the reload names the old one).
+        let document = page.document();
+        let handle = async { page.evaluate_handle(&page.main_frame()?, "() => document", Vec::new()).await };
+        let judged = tokio::time::timeout(WATCH_BUDGET, handle).await;
+        let mut reloads = !answered()
+            && resettable(r, page, WATCH_BUDGET).await
+            && page.document() == document
+            && reset_due(page, since)
+            && !answered();
+        if reloads {
+            count(|n| n.saturating_add(1));
+            if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                v.replacing = Some(document.clone());
+            }
+            // Empties the page, so nothing may keep the reload from following.
+            if let Ok(Ok(judged)) = judged {
+                let _ = tokio::time::timeout(WATCH_BUDGET, judged.evaluate(QUIET_UNLOAD, Vec::new())).await;
+            }
+            let reload = page.reload_document(&document, RELOAD_LIMIT);
+            tokio::pin!(reload);
+            loop {
+                tokio::select! {
+                    done = &mut reload => {
+                        if let Err(e) = done {
+                            tracing::warn!(page = %r.id, error = %e, "verification reset's reload failed");
+                            // Chrome's words for a `document` that is gone. The events that name the new one
+                            // may still be on their way here.
+                            if e.to_string().contains("already navigated") {
+                                count(|n| n.saturating_sub(1));
+                                reloads = false;
+                            }
+                        } else if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                            v.reset_to = Some(page.document());
+                        }
+                        break;
+                    }
+                    () = tokio::time::sleep(POLL) => {
+                        if answered() || page.dialog_open() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Self::set_resetting(r, id, false);
+        reloads
+    }
+
+    /// Ends a hand-off whose reset a dialog holds up: Phantab answers none the owner can see (SR-60), and
+    /// nobody can answer it through the link. Not reported as passed. The window stays up, since nothing
+    /// could answer the dialog in a hidden one: the extension answers only as a dialog opens.
+    async fn end_held(&self, r: &Arc<Rec>, id: u64) {
+        let outcome = {
+            let mut s = r.lock();
+            let Some(v) = s.verification.as_mut().filter(|v| v.id == id) else { return };
+            v.still_rejected = true;
+            v.shown = false;
+            Self::over(v).unwrap_or(CheckState::Cleared)
+        };
+        self.end_check(r, id, outcome).await;
+    }
+
+    /// Ends a hand-off by `outcome`. After a reset, a cleared page that still reads as a rejection is noted,
+    /// so the report does not tell the agent to carry on (a site that blocks the page outright shows no new
+    /// check, and the owner's Done is no proof either). So is a page whose reload has not arrived: Phantab
+    /// emptied it, so it reads as nothing.
+    async fn end_as(&self, r: &Arc<Rec>, id: u64, page: &Page, outcome: CheckState) {
+        let replacing = {
+            let s = r.lock();
+            let v = s.verification.as_ref().filter(|v| v.id == id && v.resets > 0);
+            v.and_then(|v| v.replacing.clone())
+        };
+        if outcome == CheckState::Cleared
+            && let Some(old) = replacing
+            && (page.document() == old || rejected(page, WATCH_BUDGET).await)
+            && let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id)
+        {
+            v.still_rejected = true;
+        }
+        self.end_check(r, id, outcome).await;
+    }
+
+    /// The site rejected the check once more than Phantab resets it: the open view says so, then the
+    /// hand-off ends `rejected` and its link dies (SR-71, SR-102).
+    async fn end_rejected(&self, r: &Arc<Rec>, id: u64) {
+        if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+            v.rejected = true;
+        }
+        tokio::time::sleep(REJECTED_NOTICE).await;
+        self.end_check(r, id, CheckState::Rejected).await;
     }
 
     /// Ends a hand-off. A hand-off Phantab started gives the page back to the agent; one the owner already
@@ -631,7 +941,10 @@ impl Engine {
         let token = {
             let mut s = r.lock();
             s.paused = false;
+            s.reveal = None;
+            s.task_note = None;
             s.handback = false;
+            s.viewer_controller = None;
             s.viewer_token.take()
         };
         if let Some(t) = token {
@@ -646,7 +959,10 @@ impl Engine {
             let Some(v) = s.verification.take() else { return };
             if !v.prior_paused && v.current().live() {
                 s.paused = false;
+                s.reveal = None;
+                s.task_note = None;
                 s.handback = false;
+                s.viewer_controller = None;
             }
             v.state.send_replace(CheckState::Declined);
             v.link_token
@@ -660,7 +976,7 @@ impl Engine {
     /// The release of a press the owner's device left down (its tab locked or closed mid-hold, or the
     /// check ended first), sent once the check is over: else every later click on the page refuses
     /// ("'left' is already pressed."). It is the owner's own press ending, never input of Phantab's own.
-    fn release_held(r: &Rec) {
+    pub(super) fn release_held(r: &Rec) {
         let Some((x, y)) = r.lock().pointer_held.take() else { return };
         let page = r.page();
         super::relay::fire(async move {
@@ -858,7 +1174,7 @@ async fn wait_end<S: Ends>(mut rx: watch::Receiver<S>) -> &'static str {
 /// A reported state that is still live (a widget is reported but not yet a hand-off): the result's own
 /// field is current for it, so `look`'s copy is not kept.
 fn is_live_name(state: &str) -> bool {
-    matches!(state, "checking" | "with-owner")
+    matches!(state, "checking" | "with-owner" | "resetting")
 }
 
 /// The `wake` command for a wake token: this binary, quoted, then `check-wait <token>`.
@@ -893,13 +1209,19 @@ fn next_line(kind: CheckKind, state: CheckState, link: bool) -> &'static str {
             "A site is checking that a human is here. Leave this page alone for a moment and carry on with other sites; browser_wait {pageId, verification: true} returns once it clears or the owner has it."
         }
         (CheckState::WithOwner, true) => {
-            "The owner has the check. Post the link once in your chat, as a plain line: \"A site needs you to confirm you're human: <link>\". Don't repeat it. Before you end your turn, start the wake command as a background command (in PowerShell, put & before it): it exits the moment the check ends, and your harness wakes you then. On waking, carry on with this page at once, since a solved check expires in about two minutes. While your turn lasts, browser_wait {pageId, verification: true} also returns once it clears."
+            "The owner has the check. Post the link once in your chat, as a plain line: \"A site needs you to confirm you're human: <link>\". Don't repeat it. Before you end your turn, start the wake command as a background command (in PowerShell, put & before it): it exits the moment the check ends, and your harness wakes you then. On waking, check the outcome at once. If the state is cleared, take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying. While your turn lasts, browser_wait {pageId, verification: true} also returns when the check ends."
         }
         (CheckState::WithOwner, false) => {
             "The check is open in the owner's Chrome. browser_wait {pageId, verification: true} returns once it clears; carry on with other sites meanwhile."
         }
+        (CheckState::Resetting, _) => {
+            "The site rejected the check, so Phantab is reloading the page for a fresh one, on the same link. Don't post the link again; browser_wait {pageId, verification: true} returns once the check ends."
+        }
+        (CheckState::Rejected, _) => {
+            "The site rejected the check 4 times; Phantab set it up again after each of the first 3. The page is yours again. Tell the owner in chat and ask before trying again."
+        }
         (CheckState::Cleared, _) => {
-            "The check cleared and the page is yours again. Snapshot it and carry on."
+            "The check ended. The site may still have rejected it. Take a fresh snapshot before continuing. If verification failed, tell the owner in chat and ask before retrying."
         }
         (CheckState::Declined, _) => {
             "The owner chose not to solve this check now. Leave this site for now and tell the owner what is waiting on it."
@@ -924,6 +1246,13 @@ fn passkey_line(state: CheckState, link: bool) -> &'static str {
         }
         (CheckState::WithOwner, false) => {
             "The site wants the owner's passkey, which only they can give. Tell them once, as a plain line: \"<site> wants your passkey: confirm it in the pop-up on your computer (Bitwarden, Windows Hello or Touch ID) and I'll take it from there.\" browser_wait {pageId, verification: true} returns once they are done; carry on with other sites meanwhile."
+        }
+        // A passkey prompt is never reset (SR-102); these lines are only for completeness.
+        (CheckState::Resetting, _) => {
+            "Phantab is reloading the page for a fresh passkey prompt. browser_wait {pageId, verification: true} returns once the owner is done."
+        }
+        (CheckState::Rejected, _) => {
+            "The site turned the passkey down 4 times. The page is yours again. Tell the owner in chat and ask before trying again."
         }
         (CheckState::Cleared, _) => {
             "The owner is done with the passkey and the page is yours again. Snapshot it to see whether the sign-in finished, and carry on."
@@ -1119,10 +1448,12 @@ mod tests {
         for s in [
             CheckState::Checking,
             CheckState::WithOwner,
+            CheckState::Resetting,
             CheckState::Cleared,
             CheckState::Declined,
             CheckState::Expired,
             CheckState::Suspected,
+            CheckState::Rejected,
         ] {
             assert_ne!(s.name(), "");
             for kind in [CheckKind::Wall, CheckKind::Widget, CheckKind::Passkey] {
@@ -1130,8 +1461,15 @@ mod tests {
                 assert_ne!(next_line(kind, s, false), "");
             }
             assert_ne!(next_line(CheckKind::Passkey, s, true), next_line(CheckKind::Wall, s, true));
-            assert_eq!(s.live(), matches!(s, CheckState::Checking | CheckState::WithOwner));
+            assert_eq!(
+                s.live(),
+                matches!(s, CheckState::Checking | CheckState::WithOwner | CheckState::Resetting)
+            );
+            assert_eq!(is_live_name(s.name()), s.live(), "{}", s.name());
         }
+        // The lines and the wake's say the site rejected it 4 times, after 3 resets.
+        assert_eq!(MAX_RESETS, 3);
+        assert!(next_line(CheckKind::Widget, CheckState::Rejected, false).contains("4 times"));
         // The owner is told of the passkey and the pop-up; the link is only for another way.
         for link in [true, false] {
             let line = next_line(CheckKind::Passkey, CheckState::WithOwner, link);

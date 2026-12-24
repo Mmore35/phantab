@@ -6,6 +6,16 @@ test keeps, the shared test kit, and notes on each lane.
 Lane names: `docs/ARCHITECTURE.md` § Test lanes. Security requirements (`SR-n`):
 `docs/THREAT-MODEL.md`.
 
+### Automatic releases
+
+`node --test scripts/release-policy.test.mjs` runs offline as part of `scripts/check.sh`. A disposable
+Git history and fake host exercise the version PR through publication, including holds, stale
+approvals and a lost response. The fake clock covers the push timer without sleeping, including
+a newer main during the delay. Event fixtures cover spoofed approvals, forked builds and
+wrong workflow, branch or actor. No GitHub credentials are needed. For a read-only check against the
+real repository use `node scripts/reconcile-release.mjs` from a full clone with tags and authenticated
+GitHub CLI. See [activation and recovery](AUTOMATIC-RELEASES.md) before enabling any writes.
+
 ## 1. Lanes
 
 | # | Lane | What it drives | Where | Needs | OS |
@@ -129,6 +139,7 @@ nvm's or Homebrew's newer node first for the run.
 | `PHANTAB_TEST_*` | test builds only: passed through to a fake sign-in provider (SR-14) | fake provider control |
 | `PHANTAB_TEST_TRACE_RELOAD_MS` | the service, test builds only (`test-seams`) | how long a trace's reload waits, in ms, instead of the 30 s navigation time limit |
 | `PHANTAB_TEST_OPEN_WAIT_MS` | the service, test builds only (`test-seams`) | how long `open` waits for its page, in ms, instead of the 30 s navigation time limit |
+| `PHANTAB_TEST_SERVE_DELAY_MS` | the service, test builds only (`test-seams`) | how long a starting service holds back its endpoint, in ms: a start as slow as on a loaded machine |
 | `CARGO_TARGET_DIR` | cargo | keep parallel sessions apart |
 
 ### Traps
@@ -162,16 +173,27 @@ nvm's or Homebrew's newer node first for the run.
   parallel: one test's COM apartment starting as another's, the process's last, ended made the shell
   throw past a frame that cannot unwind. Apartments take turns since PR 98, so that exit is now a real
   failure.
+- Moving a worktree with its `target/` can leave the old absolute fixture path in
+  `phantab-testkit`. If `every_page_renders_and_every_file_is_listed` fails at `read_dir`
+  after a move, run `cargo clean -p phantab-testkit` in that worktree to rebuild the path
+  compiled from `CARGO_MANIFEST_DIR`, then run the gate again.
 - A `target/debug/phantab.exe serve` that a test started can outlive its run and keep the file open.
   Every later head in that worktree then fails to link (`cannot open output file …phantab-<hash>.exe:
   Permission denied`), and the Chrome lanes before it fail by the dozen, docs-only heads too. Before
   rerunning, stop any process whose path is the worktree's `target\debug\phantab.exe` (not the
   installed one under `%LOCALAPPDATA%\phantab`).
-- `cdp::real_chrome` failed once on the `ci` macOS runner with `Other("'left' is already pressed.")`
-  from `page.mouse_click` in its out-of-process-frame click retry (`crates/phantab-cdp/tests/chrome.rs`),
-  at a head whose only `phantab-cdp` change was `network_idle`'s limit. The same head passed a Mac's
-  full `--chrome --real-extension` run and `cargo test -p phantab-cdp --test chrome` five times out of
-  five. A PR that changes `crates/phantab-cdp` gets no ci rerun, so take it to a macOS run by hand.
+- `cdp::real_chrome` failed now and then on the `ci` macOS runner with `'left' is already pressed.` in
+  its clicks on out-of-process frames under a fractional transform (`crates/phantab-cdp/tests/chrome.rs`),
+  the click before it having passed. Chrome answered that click's release before its press, and the
+  mouse kept its changes in answer order, so the press landed last and the button stayed held. Kept
+  changes now land in staging order (`Mouse::settle`, `crates/phantab-cdp/src/input.rs`), and
+  `a_click_whose_release_answers_first_leaves_the_button_up` (`page/tests.rs`) answers the press late to
+  hold it there. A failure of that message is now a real one.
+- `engine_chrome`'s `emulation_reaches_the_page_and_clears_on_clear_and_close` failed once on the `ci`
+  macOS runner (2026-12-17) with "cpu null left the slowdown: 7.5 ms against 7.9 ms": nothing had been
+  slowed yet. Chrome answers `Emulation.setCPUThrottlingRate` before the slowdown bites, and with two or
+  three CPUs free, work of a few milliseconds often ends first (seen on Windows with the test held to
+  that many). The case now repeats the work until it runs slowly, so a failure there is a real one.
 - `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
   failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
   bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every
@@ -182,8 +204,9 @@ nvm's or Homebrew's newer node first for the run.
   and the engine ends the link's pages a moment later on its own event task. The case now asks again
   for up to 5 s there, so a failure at that snapshot is a real one.
 - The `ci` workflow's macOS runner has 3 cores, and its Chrome lane fails there now and then, a different
-  case each time. Two cases are listed: `engine_chrome`'s `recording_traffic_is_counted`, bounded in
-  time above, and the shared-pages case in the item before this one. Three more were listed and are
+  case each time. Three cases are listed: `engine_chrome`'s `recording_traffic_is_counted`, bounded in
+  time above, the shared-pages case in the item before this one, and lane 4's handover case in the last item
+  of these Traps. Three more were listed and are
   fixed, so a failure of any of them is now a real one. `verification`'s
   `a_check_that_clears_by_itself_never_pops_up` and
   `a_link_hands_the_check_to_another_device_and_opens_nothing_else` failed with `left: Null` when the
@@ -195,8 +218,41 @@ nvm's or Homebrew's newer node first for the run.
   rerun at the same head (`gh run rerun <run> --failed`), and a green rerun is the job's pass. A rerun
   that fails on any case is the job's fail, and so is any other failure. The rerun is not for a PR that
   changes what these cases test (`engine/verify.rs`, `engine/devtools.rs`, `engine/ops.rs`,
-  `engine/read.rs`, `engine/guardrails.rs`, `signin/`, `crates/phantab-cdp`, the extension): its job
+  `engine/read.rs`, `engine/guardrails.rs`, `engine/handover.rs`, `engine/steps.rs`, `signin/`,
+  `crates/phantab-cdp`, the extension): its job
   passes on its first run, or its PR waits for a macOS `--chrome` run by hand that passes.
+- A fresh headless Chrome on the `ci` macOS runner (Chrome 158) hung for good around its first window,
+  about one launch in 800: a Chrome lane case failed with "The phantab bridge did not answer attach in 15
+  s", on the first `attach` of that case's own Chrome, the `createWindow` before it answered, and with the
+  case run alone too (7 of 44 macOS runs, 2026-12-10 to 2026-12-15). A spindump of one (PR 129, a probe)
+  showed Chrome's browser main thread blocked in `pthread_rwlock` write-lock on one of Chrome's own locks
+  that no other thread was using, unmoved for 28 s, while its DevTools pipe reader still read the
+  commands; Chrome's own log said nothing. The test Chrome (`launch_chrome_with`,
+  `crates/phantab/tests/common/cdp_extension.rs`) now opens, attaches to and closes a window of its own
+  first, and a Chrome that does not answer in 12 s, or answers with an error, is killed and another
+  launched: its stderr says `test Chrome <n> hung at its first window` or `test Chrome <n> failed its
+  first window (<error>)`. A failed first `attach` is now a real failure.
+- A headless Chrome on that runner aborted as it started, once (2026-12-17, PR 142's run 50001613541):
+  `engine_chrome`'s `a_refused_script_leaves_its_page_open_to_sign_in` failed with "exited with signal: 6
+  (SIGABRT) before answering on the debugging pipe". The run kept no word of why Chrome aborted.
+  `launch_chrome_with` now launches another, and its stderr says `test Chrome <n> aborted as it started`.
+  Three in a row, or any other failed launch, is a real failure.
+- `verification`'s `the_phone_view_streams_live_frames` failed once on that runner (2026-12-17, PR 142's run
+  50008369318, attempt 2) with 17 pictures in the one second it then sampled, the rest of the run at its
+  usual pace; the cause is not known. Windows gives 32 to 34, and 23 once held to one core. It now takes the
+  middle of five seconds, and a failure lists each second's pictures beside the page's own paints: few
+  paints is a slow runner, many with few pictures is the stream. Either is a real failure. On a Mac
+  with real Chrome (2026-12-19) it failed the other way, 36 to 38 pictures a second against 35 at a
+  steady 60 paints, on main as on PR 145. The pacer subtracted a lag it measured only when a picture
+  came after its ack. The test's still start pushed that lag up, and it was never measured again once
+  the page moved. Acks are now timed from the previous ack (`ack_due`, `engine/cast.rs`), and a unit
+  test there models it, so any count past 35 is a real failure.
+- Lane 4's `a_handover_keeps_two_clients_hidden_pages_in_the_next_service` failed twice on the `ci` macOS
+  runner (PR 120's run, attempts 3 and 4) at its fill before the handover, with "the page did not confirm in
+  time, but it may still have landed": the answer the engine gives, as designed, when an input outlasts its
+  time. That runner was slow throughout those attempts: the lane's build test, which uses no Chrome, took 61
+  s and 34 s (12 to 26 s in other runs) and the lane 98 to 129 s (about 74 s); its window opened in 13.4 s
+  and 7.6 s (median 1.2 s over 27 runs). It is a listed case under the one-rerun rule above.
 
 ## 3. Checks
 `scripts/check.sh` runs the checks, once on Windows and once on macOS, and a PR merges when both have
@@ -359,13 +415,15 @@ that tag's binary and unpacked extension with `install.ps1`, a tiny unsigned tes
 cuts PATH to System32 (no cargo, rustc, node, gcc or npm), points `USERPROFILE` and `LOCALAPPDATA` at a
 temp folder with a fake Chrome user-data dir (two profiles; `Profile 7` last used), and passes
 `-NativeHostKey` so the native host goes under a scratch HKCU key. It checks that a changed file is
-refused, then runs `-CheckOnly`, an install, a second install and `-Uninstall -RemoveFiles`, each in a
-session lowered to Constrained Language Mode (what AppLocker or WDAC gives an unsigned script; Windows
-11 ignores `__PSLockdownPolicy` in a process environment, so the session sets its own mode), and
-asserts the binary, extension, registration, profile binding, BOM-less `.claude.json`, MCP and Codex
-entries, and their removal. Last it compares this machine's real native host value, runtime state and
-client entries with their values before: they must not change. It must print `RESULT: PASSED`; run it
-after any change under `scripts/windows-bundle/`. It is safe to run on a machine in use.
+refused, then runs `-CheckOnly`, `-CheckOnly` on a copy whose `phantab.exe` this user may not execute
+(the message must say Windows blocks phantab itself and that `-SkipCheck` will not help), an install,
+a second install and `-Uninstall -RemoveFiles`, each in a session lowered to Constrained Language Mode
+(what AppLocker or WDAC gives an unsigned script; Windows 11 ignores `__PSLockdownPolicy` in a process
+environment, so the session sets its own mode), and asserts the binary, extension, registration, profile
+binding, BOM-less `.claude.json`, MCP and Codex entries, and their removal. Last it compares this
+machine's real native host value, runtime state and client entries with their values before: they must
+not change. It must print `RESULT: PASSED`; run it after any change under `scripts/windows-bundle/`. It
+is safe to run on a machine in use.
 
 The macOS bundle (`scripts/bundle-macos.sh <tag>`, on a Mac after `release.sh --extension <tag>`)
 packs the same way with `install.sh` and runs `scripts/macos-bundle/test-bundle.sh` on the zip. It
@@ -377,6 +435,18 @@ profile, `--profile`, `--uninstall` then `--uninstall --remove-files`, and that 
 host manifest, runtime state and client entries did not change. It needs node for its JSON checks; the
 install itself does not. The release workflow runs both bundle tests on its runners.
 
+### Store installation
+The `store-test` workflow (`.github/workflows/store-test.yml`, started by hand) runs the checklist of
+`onboarding/README.md` § Store compatibility preview on throwaway Windows and Apple silicon runners. It
+installs the latest release as a new user would, with no `--bridge-source`, then `scripts/store-test/run.mjs` presses the
+Chrome Web Store's own "Add to Chrome" and "Add extension" buttons: an extension placed by policy or loaded
+unpacked fails phantab's checks of a Store bridge. The Store page must open for someone who is signed out,
+so the listing has to be unlisted or public. A release older than the one that
+made the Store bridge the default fails it. With `rehearse` on, the unpacked bridge is loaded instead and
+the refusal of a second profile, which only a Store bridge makes, is left out. That tries the script itself.
+Each run leaves its results in the run's summary and a screenshot of every step. The script refuses to run
+anywhere else, because it uses the Chrome profile and phantab install it finds.
+
 ### Security lane
 `scripts/security-tests.txt` names the tests that feed phantab a hostile input and need the refusal.
 `scripts/security-check.sh` runs them, and `scripts/check.sh` runs that as one step, so the merge gate
@@ -387,6 +457,7 @@ exists.
 
 | Hostile input | Where the tests are |
 |---|---|
+| A caller forges proxy headers, replays a pairing code or uses another device’s control panel | `lib`, `verification` (real Chrome) |
 | A web page calls the local service: a foreign `Origin`, a rebound `Host`, no token or a near-miss token, a body before the key is known | `daemon` |
 | Another user or program on the machine reads the endpoint, the runtime folder or the binary folder, or links the runtime folder elsewhere | `daemon` |
 | A program posing as the service, or as our extension, asks the native host for the token | `cli_host` |
@@ -397,6 +468,8 @@ exists.
 | A changed binary, a test build or a moved workflow action reaches an install or a release | `install`, `lib` |
 | `phantab update` is handed a release this repository's workflow did not build (a swapped zip, no attestation, files off their sums, a zip holding more than its folder or a link, a draft), or an install that changed since it was written | `update`, `lib` |
 | An agent reads a request's cookie or authorization header, or reaches the developer tools with `devTools` off | `cdp` (phantab-cdp's unit tests), `lib`, `bridge`, `mcp`, the extension's `ops` and `events` tests, `engine_chrome` (real Chrome) |
+| A page shows a setup key of its own, or a picture made to break the QR reader; an agent or a script gets between a setup page and the vault | `signin_fake_page`, `signin_bitwarden`, `lib`, `authenticator_chrome` (real Chrome) |
+| The client or a back sends an update's switch the front's own methods or ids, a forged page map, or starts a back with no front | `lib`, `switch` |
 | An agent's script and a password phantab filled share a page, in either order | `lib`, `signin_fake_page`, `engine_chrome` (real Chrome) |
 | An agent, or any shell without the owner at it, restarts the owner's Chrome | `cli_host`, `lib` |
 
@@ -449,7 +522,11 @@ Every test, in every lane:
    provider stands in for the Bitwarden source and releases the fixture passkey
    (`Lane::releasing_passkeys`); a shipped build ignores the key, and no command provider is asked for a
    passkey there (THREAT-MODEL SR-93).
-8. **No OS passkey dialog.** A request that reaches Chrome's own `WebAuthn` with no authenticator of
+8. **No OS passkey dialog.** Run the mixed-form and no-control cases with
+   `PHANTAB_SIGNIN_CASE=direct passkey` and `PHANTAB_TEST_CHROME` set for `signin_chrome`.
+   The first checks the fixture site's signed-in landing page, exactly one passkey-only
+   lookup and zero password posts. The second requires no lookup at all.
+   A request that reaches Chrome's own `WebAuthn` with no authenticator of
    its own goes to the OS: Windows draws its passkey dialog on the owner's screen, even for a headless
    Chrome. A test page that asks for a passkey replaces `navigator.credentials.get` (or `.create`)
    with a stand-in (`sign-in/passkey-ask`, `sign-in/passkey-onload`), or a test calls the real one
@@ -457,8 +534,11 @@ Every test, in every lane:
    aborted signal and a CDP virtual authenticator (`WebAuthn.enable`, `addVirtualAuthenticator`) set
    on the page's own session before it loads. Never send `WebAuthn.disable` while the page can still
    call it. `sign-in/passkey-site` keeps a stand-in that never answers, so only the sign-in's own
-   armed key (direct mode, after its authenticator is up) reaches the real one; its key is the fixture
-   key `phantab_testkit::sign_in::PASSKEY_KEY`, made for it alone.
+   armed key reaches the real one: direct mode, or a re-ask (`Page::passkey_reask`), which calls the
+   real `WebAuthn` with the page's own options in its own last step (`reask('ask')`) and never from a
+   page timer. Both happen only while its authenticator is up; a test that drives the steps itself
+   keeps the key armed from `abort` until its `ask` has answered. Its key is the fixture key
+   `phantab_testkit::sign_in::PASSKEY_KEY`, made for it alone.
 
 ## 5. Test kit: `crates/phantab-testkit`
 A dev-dependency of every crate with browser or service tests.
@@ -475,6 +555,7 @@ A dev-dependency of every crate with browser or service tests.
 | `fixture_paths()`, `fixture_source(key)`, `fixtures_dir()` | the page list and raw templates |
 | `foreign_extension_dir()` | an MV3 extension that injects another extension's frame (below) |
 | `sign_in::{USERNAME, PASSWORD, CODE}` | `fixture-user@example.test`, `S3ntinel pw+/=!`, `914207` |
+| `qr::{SETUP_LINK, SETUP_KEY, OTHER_LINK}`, `qr::picture(codes, light_on_dark)` | the setup links `setup/qr` draws, and a PNG of QR codes |
 | `sign_in::sweep_forms(pw)` | the six forms the leak sweep searches for |
 | `sign_in::leak_forms(pw, code)`, `fixture_leak_forms()` | those, plus the real form-post encoding and the code |
 | `sign_in::find_leak(text, forms)` | the first form found in `text` |
@@ -511,19 +592,20 @@ A dev-dependency of every crate with browser or service tests.
 | anything else | 404 `none` |
 
 <!-- The count below is the fixture .html files under crates/phantab-testkit/fixtures, less one. Merging main into a stack of branches that each add fixtures: git raises no conflict on a level where the branch's count happens to equal its base's new count, and main's additions drop silently from there up. Check each level's count against its files after the merge. -->
-### Fixture pages (219)
+### Fixture pages (222)
 | Group | Keys |
 |---|---|
-| engine | `engine/basic`, `engine/dialogs`, `engine/framed-task` (a task form in a frame, inside open shadow roots), `engine/task-form`, `engine/record` (a filled record beside password, card and code fields), `engine/booking` (an airline's passenger fields beside fields named for secrets), `engine/framed-pay` (`engine/clobber-pay` in a frame), `engine/two-frames` (two `engine/one-frame` frames, one holding its controls only in an open shadow root), `engine/handoff`, `engine/late-data` (a loaded page whose only button comes with a request that answers after 3 s, or `?ms=`), `engine/login`, `engine/moves`, `engine/popup`, `engine/shots` (a page taller than the view, with a box in the document, one in an open shadow root, one in `engine/shot-frame`, a website frame, and one below the tall part), `engine/wait`, `engine/hover` (a menu that opens on CSS `:hover`), `engine/press` (a button that logs each pointer and mouse event of a press, trusted or not, and the click's point), `engine/drag` (a list sorted by mouse events), `engine/drag-covered` (that list under a clear submit button over the whole view, or with `?over=drop` over the drop item alone; with `later=1` the button shows on the first `mousemove`; with `slide=1` that `mousemove` covers the drop item with something clear for 600 ms and lays the button over the start at 300 ms), `engine/drag-html5` (the same list sorted by HTML5 drag and drop), `engine/upload` (a single and a multiple file input beside a text field), `engine/upload-frame` (`engine/upload` in another site's frame), `engine/history` (a page with an in-memory counter and a link on), `engine/resend` (a form that posts), `engine/devtools` (a page that logs an error, throws, fails two requests and is sent an httpOnly cookie, framing `engine/devtools-frame` from the twin site), `engine/measure` (a late picture that is the largest paint, a layout shift 300 ms after load, a fixed amount of computing inline and from a timer, and the `engine/devtools` cookie and header; `?late=<ms>` sets the picture's wait), `changes`, `navigates` |
+| engine | `engine/basic`, `engine/dialogs`, `engine/framed-task` (a task form in a frame, inside open shadow roots), `engine/task-form`, `engine/record` (a filled record beside password, card and code fields), `engine/booking` (an airline's passenger fields beside fields named for secrets), `engine/framed-pay` (`engine/clobber-pay` in a frame), `engine/two-frames` (two `engine/one-frame` frames, one holding its controls only in an open shadow root), `engine/handoff`, `engine/late-data` (a loaded page whose only button comes with a request that answers after 3 s, or `?ms=`), `engine/login`, `engine/moves`, `engine/popup`, `engine/shots` (a page taller than the view, with a box in the document, one in an open shadow root, one in `engine/shot-frame`, a website frame, and one below the tall part), `engine/wait`, `engine/hover` (a menu that opens on CSS `:hover`), `engine/press` (a button that logs each pointer and mouse event of a press, trusted or not, and the click's point), `engine/drag` (a list sorted by mouse events), `engine/drag-covered` (that list under a clear submit button over the whole view, or with `?over=drop` over the drop item alone; with `later=1` the button shows on the first `mousemove`; with `slide=1` that `mousemove` covers the drop item with something clear for 600 ms and lays the button over the start at 300 ms), `engine/drag-html5` (the same list sorted by HTML5 drag and drop), `engine/upload` (a single and a multiple file input beside a text field), `engine/upload-frame` (`engine/upload` in another site's frame), `engine/history` (a page with an in-memory counter and a link on), `engine/resend` (a form that posts), `engine/devtools` (a page that logs an error, throws, fails two requests and is sent an httpOnly cookie, framing `engine/devtools-frame` from the twin site), `engine/measure` (a late picture that is the largest paint, a layout shift 300 ms after load, a fixed amount of computing inline and from a timer, and the `engine/devtools` cookie and header; `?late=<ms>` sets the picture's wait), `engine/mask` (canary card numbers in magenta, in three repeated inputs, a text shadow and outline with an SVG icon inside, a text shadow a zoom and a scale draw three times as far, a `::first-letter` shadow, a span and a `::before` its paragraph's `::first-line` shadows, an overflow, an `::after`, an open shadow root, a slot, `engine/mask-frame` from the same and the twin site, a fixed bar and below a tall part, beside cyan copy and an SVG chart with a shadowed label; `?v=` makes it move, replace, restyle or slide an element, blur it, add a `srcdoc` frame, place its `::after` away, turn a frame, give a canary a marker of its own outside it, turn the far shadow in 3D, move a shadowed canary into the chart's `foreignObject`, zoom a shadowed `::after`, put a `srcdoc` frame below the fold or grow too large to mask), `changes`, `navigates` |
 | hand-off wake | `handoff/cart` (a cart whose app adds an earlier order's banner 600 ms after load, and a card form that GETs `handoff/declined`), `handoff/declined` (the site's "Payment declined") |
 | snapshot | `snapshot/busy`, `snapshot/deep`, `snapshot/inner`, `snapshot/long-text`, `snapshot/many`, `shadow/nested`, `frames/cross-site`, `forms/controls` |
 | sign-in, one step | `sign-in/one`, `framed`, `nested`, `crossframe`, `shadow`, `noform`, `outside`, `deep`, `react`, `jsaction`, `actionfield`, `landed`, `beside-signup` (beside a separate sign-up form, as Hacker News's login page), `signup-first` (below one), `linkbutton` (a sign-in submit beside one with its own `formaction`, as Craigslist's login), `sparkasse` (a button that names a bank whose name ends in the German word for the checkout), `and-checkout` (a sign-in whose button reads "Sign in and check out"), `checkout` (a returning-customer sign-in beside a checkout's card form), `cardframe` (a sign-in beside a card frame), `framed-signup` and `signup-over-framed` (a sign-in form and a sign-up form in different frames) |
-| sign-in, steps | `userstep`, `passstep`, `passthencode`, `code`, `passthenkey`, `securitykey`, `codebeside`, `opensframe`, `inertpass`, `aca`, `aca-c`, `labelledby` (a Continue named only by `aria-labelledby`, as Amazon's email step), `registry-step` (a registry's username step in Japanese: "registry" and "registrant" in its path and names, "the address you registered" in its placeholder), `code-beside-card` (a code step beside a checkout's card form) |
+| sign-in, steps | `userstep`, `passstep`, `passthencode`, `code`, `passthenkey`, `securitykey`, `codebeside`, `opensframe`, `inertpass`, `aca`, `aca-c`, `labelledby` (a Continue named only by `aria-labelledby`, as Amazon's email step), `continue-with` (an email step whose submit reads "Continue with email" beside Google and Apple buttons), `registry-step` (a registry's username step in Japanese: "registry" and "registrant" in its path and names, "the address you registered" in its placeholder), `code-beside-card` (a code step beside a checkout's card form) |
 | sign-in, refusals | `newpass`, `twopass`, `card`, `noform-card`, `card-in-form` (a card frame inside the sign-in's form), `card-frame-split` (the same, where the frame's page keeps a form of its own beside its card fields), `card-by-button` (a card field in no form beside the button a form is pressed by), `cardonly`, `cardsplit`, `only-framed-signup`, `pay`, `and-pay` (a sign-in whose button reads "Log in and pay now"), `pay-confirm` (a password typed to confirm a purchase, in German and in no form), `subscribe`, `forgot-password`, `signup`, `blank`, `change`, `noform-signup`, `beside-loose`, `form-attr`, `beside-unmarked` (a new or second password that is not another sign-up form's) |
 | sign-in, walls | `passkey`, `passkey-ask`, `passkey-onload`, `passkey-site` (a site that checks a passkey assertion against its fixture key; `?onload=1` asks as it loads), `captcha`, `captcha-frame`, `captcha-invisible`, `captcha-zero`, `captcha-hidden`, `captcha-offscreen`, `captcha-solved`, `captcha-unsolved`, `captcha-framed-solved`, `captcha-framed-unsolved`, `captcha-other-kind`, `captcha-shadow-solved`, `captcha-scrolled`, `captcha-shadow-scrolled`, `captcha-slotted-scrolled`, `captcha-rtl`, `captcha-inner-rtl`, `captcha-column-reverse`, `captcha-parked-long`, `captcha-parked-fixed`, `code-boxes`, `readonly`, `twobuttons`, `twosubmits`, `nobutton`, `otherform`, `ignores`, `aimframe`, `closedframe`, `overframe` |
 | verification | `verify/box`, `verify/shop`, `verify/wall`, `verify/autoclear`, `verify/never`, `verify/widget`, `verify/challenge-only`, `verify/captcha-word-title`, `verify/hold`, `verify/slider`, `verify/offscreen`, `verify/nested` (a check inside another frame), `verify/nested-widget`, `verify/checkpoint` (a site's own "I am human" box on a page of its links, as Amazon's), `verify/own-box` (that box in a contact form beside a newsletter box), `verify/remember` (a "Keep me signed in" box, not a check), `verify/checkup` (an ordinary page titled "Security Checkup", not a check), `verify/word-check` (a page of links titled "Security Check" around a text captcha), `verify/badge` (a shop's "One more step to your order" with reCAPTCHA's badge, terms line and hidden challenge frame, not a check), `verify/badge-asks` (the same once reCAPTCHA shows its picture challenge: a check), `verify/picture-check` (the same around a picture whose address says captcha, in the form that asks for its letters), `verify/picture-check-formless` (the same with no form, its answer sent by script: a check), `verify/robot-post` (a blog post titled "Are you a robot? Introducing…" that shows pictures of captchas, named for them: not a check), `verify/robot-check` (a page of links titled "Example News - Are you a robot?" around a press-and-hold named for a captcha: a check), `verify/last-step` (a sign-up's "One more step": a code, Continue, Resend; not a check), `verify/slider-in-page` (a slider a site draws inside its own links under "Security check": the check the title rule does not recognise) |
 | sign-in, hazards | `leaves`, `plainhttp`, `getform`, `getshadow`, `echo`, `echo-long`, `wrong`, `hides`, `moves`, `detaching`, `landsthendetaches`, `leak-dom`, `leak-hash`, `leak-url`, `clobber-base`, `clobber-id`, `clobber-get`, `clobber-doc`, `tamper`, `leak-clobber`, `unresolved`, `form-button`, `rerender` |
 | parity benchmark | `parity/signin`, `parity/signin2`, `parity/join` (`docs/PARITY.md`) |
+| two-factor setup | `setup/qr` (the site's QR code and a code field; `?show=` one, other or web, `&dark`, `&below`, `&late`, `&link`, `&text`) |
 | sign-up | `signup/basic`, `confirm`, `signin`, `change`, `card`, `pay`, `getform`, `elsewhere`, `crossframe`, `framed`, `shadow`, `maxlength`, `shortmax`, `rules`, `copy`, `copytext`, `reveal` |
 
 (The sign-in keys all start `sign-in/`, the sign-up keys `signup/`.) The `verify/*` pages are stand-in checks only: a box, a wall,
@@ -630,12 +712,54 @@ Test files, by the short names used above:
   clicked" check fails when it reads the wrong world.
 - Lane 3, built-in Bitwarden source: `signin_bitwarden` against `tests/bin/fake_bw.rs` (`phantab-fake-bw`,
   test-seams), a stand-in for the Bitwarden CLI; never a real `bw` (`docs/BITWARDEN.md` § Testing).
+- Lane 3, authenticator keys: `authenticator_chrome` on `setup/qr` in a headless Chrome: the code on a
+  light and a dark page, below the window, drawn late, as a link, and two of them; a `MemorySource`, never
+  a vault. It reads the QR code with the real `phantab read-qr` child, then signs in with the code.
+- The Working now tests (SR-104) check two different Chrome pages by pixel colour,
+  collapse, expansion, pointer and takeover. To compare the same local fixtures with
+  previews off and on, set PHANTAB_TEST_CHROME to Chrome's path and PHANTAB_WATCH_TRIAL
+  to 1 and run `cargo test --locked -p phantab --test verification dashboard_watch_trial -- --nocapture`.
+  The three pairs report 100 alternating key actions per sample and framed bytes during
+  those actions. A separate three-second sample measures each preview size.
+  The fixture uses the test bridge. Page complexity, real profiles and
+  browser scheduling all affect results. Run separately from other load tests.
+- The dashboard grouping cases check multiple requests for one task, separate origins, profiles,
+  agents and tasks, missing and malformed hints, passkeys, selecting a second request and
+  promoting it when the first ends. Both MCP tool lists include the optional opening hint.
+- The local dashboard (SR-103) has engine tests for duplicate and concurrent requests, stale
+  selection, expiry, personal tabs and key separation. Lane 3 opens the dashboard in headless
+  Chrome, checks literal agent text, opens and dismisses a panel, switches to the
+  existing isolated viewer, returns to Live and hands the page back. The daemon tests
+  check the local headers and authentication. The remote verification tests (SR-105) exercise the
+  HTTPS proxy contract with a disposable service and synthetic headers, including forged
+  identity without a cookie, replay, concurrent takeovers, late input and revocation.
+  Run `cargo test -p phantab --test verification dashboard` with `PHANTAB_TEST_CHROME` set.
+  Run `cargo test -p phantab --lib --test daemon legacy_bookmark` for the redirect
+  configuration and negative HTTP cases. For the full migration test, set
+  `PHANTAB_TEST_CHROME` to Chrome, put Node and OpenSSL on PATH and make the
+  `playwright` module available to Node (for example via NODE_PATH). Run
+  `cargo test -p phantab --test verification legacy_bookmark -- --ignored`.
+  The test creates disposable HTTP and TLS proxies, checks an expired fragment,
+  pairs through Live, then opens the original bookmark at desktop and phone widths
+  with no waiting checks and a real active fixture preview.
+  On a private test route pair two browsers. At desktop and phone widths check an empty
+  list, then a moving preview with no checks, two checks, handback, expiry and reload.
+  Confirm the preview returns after the last check and a link alone cannot list pages.
 - Lane 3, verification hand-off: `verification` against the `verify/*` pages with a fake
   CDP extension and `PHANTAB_TEST_WINDOWS=none` (pop-up and hide are the logged `markShown true` and
   `markShown false`). It proves the grace, the pop-up, the hide, a check that clears by itself never
   popping up, a page the owner holds staying with them, a widget waiting for the agent to ask, the
   viewer's Done and Not now, and the remote listener: only the live view, only through the owner's route, and only with a live link. In
   every case the only input the page gets is the owner's own (relayed) input; Phantab sends none.
+- Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
+  The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
+  then at least 20 pictures a second (about 30, paced; the middle of five seconds) while the page moves.
+  The owner's press shows within 500 ms (about 20 ms measured), a fifth view of one page gets 429, a closed
+  view frees its place, and the stream and the cast end with the check, also the window's size in each
+  picture's header.
+  `a_stalled_phone_view_ends_with_its_link`: a reader that stops reading while the page paints noise
+  (so the connection fills) still has its view and the cast ended with the check (about 120 ms
+  measured), and once it reads again it gets only pictures from while the check was live, then the end.
 - Lane 3, hand-off wake (THREAT-MODEL SR-94): `verification`'s `a_hand_off_wake*` tests, through the
   same fake CDP extension, which runs the extension's own `look-for.js` in the page. A real
   `phantab handoff-wait` process wakes on a new phrase (an error page after the pay click; a

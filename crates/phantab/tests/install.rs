@@ -5,6 +5,8 @@
 // Test helpers fail by panicking, like the tests themselves (clippy.toml allows it only inside #[test]).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -301,7 +303,9 @@ fn quiet_debugging_round_trip_on_a_scratch_key() {
     let other = r#""C:\Other\app.exe" --keep"#;
     world.keys.set_run("Browser", &browser);
     world.keys.set_run("Other", other);
-    let flagged = format!(r#""{chrome}" --silent-debugger-extension-api --no-startup-window /prefetch:5"#);
+    let flagged = format!(
+        r#""{chrome}" --silent-debugger-extension-api --disable-renderer-backgrounding --no-startup-window /prefetch:5"#
+    );
     std::fs::create_dir_all(&world.runtime).unwrap();
     std::fs::write(world.runtime.join("config.json"), json!({ "chromeExecutable": chrome }).to_string())
         .unwrap();
@@ -336,7 +340,7 @@ fn quiet_debugging_round_trip_on_scratch_shortcuts() {
     let dir = world.root.join("shortcuts");
     std::fs::create_dir_all(&dir).unwrap();
     let plain = format!(r#"--user-data-dir="{}" --profile-directory=Default"#, world.browser.display());
-    let flagged = format!("--silent-debugger-extension-api {plain}");
+    let flagged = format!("--silent-debugger-extension-api --disable-renderer-backgrounding {plain}");
     let (ours, other) = (dir.join("Chrome.lnk"), dir.join("Other.lnk"));
     lnk::make(&ours, &world.chrome, &plain);
     lnk::make(&other, &world.exe, "--silent-debugger-extension-api");
@@ -349,12 +353,12 @@ fn quiet_debugging_round_trip_on_scratch_shortcuts() {
     };
 
     let on = world.run(&with(&["--quiet-debugging", "on"])).unwrap();
-    assert!(on.contains("1 shortcut start Chrome with the flag (1 changed now)"), "{on}");
+    assert!(on.contains("1 shortcut start Chrome with the flags (1 changed now)"), "{on}");
     assert_eq!(lnk::arguments(&ours), flagged);
     let again = world.run(&with(&["--quiet-debugging", "on"])).unwrap();
     assert!(again.contains("(0 changed now)"), "{again}");
     let off = world.run(&with(&["--quiet-debugging", "off"])).unwrap();
-    assert!(off.contains("phantab took the flag off 1 shortcut."), "{off}");
+    assert!(off.contains("phantab took the flags off 1 shortcut."), "{off}");
     assert_eq!(lnk::arguments(&ours), plain);
     assert_eq!(lnk::arguments(&other), "--silent-debugger-extension-api", "another program's shortcut");
 
@@ -366,7 +370,7 @@ fn quiet_debugging_round_trip_on_scratch_shortcuts() {
     assert!(format!("{:#}", failed.unwrap_err()).contains("nothing was uninstalled"));
     assert!(world.runtime.join("quiet-debugging.on").exists(), "the answer stays for the next uninstall");
     let gone = world.run_as(&argv, true).unwrap();
-    assert!(gone.contains("phantab took the flag off 1 shortcut."), "{gone}");
+    assert!(gone.contains("phantab took the flags off 1 shortcut."), "{gone}");
     assert_eq!(lnk::arguments(&ours), plain);
     assert_eq!(world.answer(), (false, false));
 }
@@ -468,7 +472,9 @@ fn a_no_is_kept_and_without_a_terminal_nothing_is_asked() {
 fn uninstall_turns_quiet_debugging_off() {
     let world = Fixture::new("uninstall-quiet").with_runtime("1");
     let chrome = world.chrome.display().to_string();
-    let flagged = format!(r#""{chrome}" --silent-debugger-extension-api --no-startup-window"#);
+    let flagged = format!(
+        r#""{chrome}" --silent-debugger-extension-api --disable-renderer-backgrounding --no-startup-window"#
+    );
     world.keys.set_run("Browser", &flagged);
     world.run(&world.argv(&[])).unwrap();
     world.run(&world.argv(&["--uninstall"])).unwrap();
@@ -649,6 +655,148 @@ fn sign_in_providers_are_added_replaced_and_removed_and_a_bad_list_is_never_writ
     world.run(&world.argv(&["--sign-in-provider", "[]"])).unwrap();
     assert_eq!(read("signInProviders"), None);
     assert_eq!(read("signInProvider"), None);
+}
+
+#[test]
+fn store_registration_is_exclusive_persistent_and_reversible() {
+    let world = Fixture::new("store-host").with_runtime("1");
+    #[cfg(windows)]
+    let manifest = world.runtime.join("native-host.json");
+    #[cfg(not(windows))]
+    let manifest = world.browser.join("NativeMessagingHosts").join("dev.phantab.bridge.json");
+    let verify = |id: &str| {
+        let host: Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+        assert_eq!(host["allowed_origins"], json!([format!("chrome-extension://{id}/")]));
+        assert_eq!(phantab::install::drift(&world.runtime).unwrap(), Vec::<String>::new());
+    };
+    let store = include_str!("../../../extension/store-id.txt").trim();
+    world.run(&world.argv(&[])).unwrap();
+    verify(phantab::install::EXTENSION_ID);
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    verify(store);
+    world.run(&world.argv(&[])).unwrap();
+    verify(store);
+    world.run(&world.argv(&["--bridge-source", "unpacked"])).unwrap();
+    verify(phantab::install::EXTENSION_ID);
+}
+
+/// The old service is stopped before the quiet-debugging step, the last one and one that can fail:
+/// nothing would stop it after that.
+#[test]
+fn a_switched_bridge_stops_the_service_before_the_quiet_step() {
+    let mut world = Fixture::new("switch-order");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let mut service = rt.serve();
+    let out = world.run(&world.argv(&["--bridge-source", "unpacked"])).unwrap();
+    let stopped = out.find("the browser service was stopped").expect(&out);
+    let quiet = out.find("Chrome's debugging bar shows").expect(&out);
+    assert!(stopped < quiet, "{out}");
+    assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "the service exits");
+}
+
+/// The command the docs and the engine give a Store user who wants more profiles names no client.
+#[test]
+fn an_install_naming_no_client_keeps_the_recorded_ones() {
+    let world = Fixture::new("no-client").with_runtime("1");
+    let claude = world.root.join("claude.json");
+    std::fs::write(&claude, "{}").unwrap();
+    let claude_arg = claude.display().to_string();
+    let with = |extra: &[&str]| {
+        let mut words = world.base();
+        words.extend(extra.iter().map(|s| (*s).to_owned()));
+        words
+    };
+    assert!(world.run(&with(&["--bridge-source", "store"])).is_err(), "nothing is recorded yet");
+    let out = world
+        .run(&world.argv(&["--claude-config", &claude_arg, "--bridge-source", "store", "--dev-tools"]))
+        .unwrap();
+    assert!(out.contains("Add to Chrome") && out.contains("Developer tools turned on"), "{out}");
+    let clients = [std::fs::read(&world.target).unwrap(), std::fs::read(&claude).unwrap()];
+    let out = world.run(&with(&["--bridge-source", "unpacked"])).unwrap();
+    assert!(out.contains("in 2 selected clients") && out.contains("Load unpacked"), "{out}");
+    assert_eq!(world.config()["storeBridge"], json!(false));
+    assert_eq!([std::fs::read(&world.target).unwrap(), std::fs::read(&claude).unwrap()], clients);
+    assert!(world.run(&with(&["--server-name", "other"])).is_err(), "no client has that name");
+    assert!(world.run_as(&with(&[]), true).is_err(), "an uninstall names its clients");
+    // A client it was uninstalled from stays out, though the record still names it.
+    world.run_as(&world.argv(&[]), true).unwrap();
+    let removed = std::fs::read(&world.target).unwrap();
+    assert!(world.run(&with(&[])).unwrap().contains("in 1 selected clients"));
+    assert_eq!(std::fs::read(&world.target).unwrap(), removed);
+    // A client file that is gone is left out too, and with none left the install says so.
+    std::fs::remove_file(&claude).unwrap();
+    assert!(world.run(&with(&[])).is_err());
+    world.run(&world.argv(&[])).unwrap();
+    assert!(world.run(&with(&[])).unwrap().contains("in 1 selected clients"));
+}
+
+/// Runs a built copy of phantab laid out as a bundle, the extension beside it and no --extension-dir.
+fn bundle_run(world: &Fixture, extra: &[&str]) -> String {
+    let mut argv = world.argv(extra);
+    let at = argv.iter().position(|w| w == "--extension-dir").unwrap();
+    argv.drain(at..at + 2);
+    let bundle = world.root.join("bundle");
+    std::fs::create_dir_all(bundle.join("extension")).unwrap();
+    std::fs::copy(world.extension.join("manifest.json"), bundle.join("extension").join("manifest.json"))
+        .unwrap();
+    let exe = bundle.join("phantab.exe");
+    std::fs::write(&exe, FAKE_EXE).unwrap();
+    let mut out = Vec::new();
+    phantab::install::run_with(&argv, false, &exe, &mut out).unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn only_a_first_install_picks_the_store_bridge() {
+    let source = |world: &Fixture| world.config().get("storeBridge").cloned();
+    let binding = |world: &Fixture| {
+        vec![
+            "--user-data-dir".to_owned(),
+            world.browser.display().to_string(),
+            "--profile".to_owned(),
+            "Default".to_owned(),
+            "--chrome".to_owned(),
+            world.chrome.display().to_string(),
+        ]
+    };
+    let first = |tag: &str, extra: &[&str]| {
+        let world = Fixture::new(tag);
+        std::fs::create_dir_all(world.browser.join("Default")).unwrap();
+        std::fs::write(world.browser.join("Default").join("Preferences"), "{}").unwrap();
+        let bind = binding(&world);
+        let mut all: Vec<&str> = bind.iter().map(String::as_str).collect();
+        all.extend(extra);
+        let out = bundle_run(&world, &all);
+        (world, out)
+    };
+    let (world, out) = first("first-store", &[]);
+    assert_eq!(source(&world), Some(json!(true)));
+    assert!(!out.contains("Load unpacked"), "{out}");
+    bundle_run(&world, &[]);
+    assert_eq!(source(&world), Some(json!(true)));
+    let (world, out) = first("first-unpacked", &["--bridge-source", "unpacked"]);
+    assert_eq!(source(&world), Some(json!(false)));
+    assert!(out.contains("Load unpacked"), "{out}");
+    let (world, _) = first("first-all", &["--all-profiles", "on"]);
+    assert_eq!(source(&world), Some(json!(false)));
+    let (world, _) = first("first-store-all", &["--all-profiles", "on", "--bridge-source", "store"]);
+    assert_eq!(source(&world), Some(json!(true)), "an explicit source always wins");
+    let world = Fixture::new("first-add");
+    std::fs::create_dir_all(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1").join("Preferences"), "{}").unwrap();
+    let mut all = binding(&world);
+    all.extend(["--add-profile".to_owned(), "Profile 1".to_owned()]);
+    bundle_run(&world, &all.iter().map(String::as_str).collect::<Vec<_>>());
+    assert_eq!(source(&world), Some(json!(false)));
+
+    // An install from before the choice: no key, so it stays unpacked through a replay.
+    let world = Fixture::new("before-store").with_runtime("1");
+    let out = bundle_run(&world, &[]);
+    assert_eq!(source(&world), None);
+    assert!(out.contains("Load unpacked"), "{out}");
 }
 
 #[cfg(windows)]

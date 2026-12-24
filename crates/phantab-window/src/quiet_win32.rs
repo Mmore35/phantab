@@ -1,6 +1,6 @@
-//! Windows quiet debugging. Chrome reads `--silent-debugger-extension-api` only from the command line that
-//! starts its browser process, so the flag goes where Windows starts Chrome from: its sign-in (Run) entry
-//! and the shortcuts that start it (Start menu, taskbar, Desktop). Only that flag is added or removed, and
+//! Windows quiet debugging. Chrome reads [`crate::START_FLAGS`] only from the command line that starts its
+//! browser process, so the flags go where Windows starts Chrome from: its sign-in (Run) entry
+//! and the shortcuts that start it (Start menu, taskbar, Desktop). Only those are added or removed, and
 //! only on entries and shortcuts whose target is the configured Chrome. All users' shortcuts and those on a
 //! `OneDrive` Desktop are only reported: another account's Chrome starts from the first, and a change to the
 //! second syncs to the owner's other PCs. The running browser is found by
@@ -19,19 +19,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, FILETIME, HMODULE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    ERROR_FAIL_NOACTION_REBOOT, ERROR_FILE_NOT_FOUND, FILETIME, HMODULE, STILL_ACTIVE, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Com::{IPersistFile, STGM_READ};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    GetExitCodeProcess, GetProcessHandleCount, GetProcessTimes, OpenProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR, s, w};
 use windows_registry::{CURRENT_USER, Type};
 
 use crate::matching::{
-    expand_env, hkcu_subkey, is_browser_process, on_user_data_dir, rewrite_run_value, rewrite_shortcut_args,
-    running_state, windows_args,
+    PRIORITY_FLAG, QUIET_FLAG, expand_env, hkcu_subkey, is_browser_process, on_user_data_dir,
+    rewrite_run_value, rewrite_shortcut_args, running_state, windows_args,
 };
 use crate::win32::{Owned, chrome_pids, command_line, image_path};
 use crate::{
@@ -58,9 +61,11 @@ pub(crate) fn quiet(request: &QuietRequest) -> Result<QuietState> {
     let found =
         if dirs.is_empty() { Shortcuts::default() } else { shortcuts(&dirs, request.mode_on, browser)? };
     let running = browsers(browser)?;
+    let has = |flag| running_state(running.iter().map(|(_, _, line)| line.as_str()), flag);
     Ok(QuietState {
         run_value,
-        running: running_state(running.iter().map(|(_, _, line)| line.as_str())),
+        running: has(QUIET_FLAG),
+        running_priority: has(PRIORITY_FLAG),
         shortcuts: found.in_mode,
         changed: found.changed,
         unwritable: found.unwritable,
@@ -135,6 +140,11 @@ fn browsers(browser: &Browser) -> Result<Vec<(u32, Owned, String)>> {
         .collect())
 }
 
+/// The pids of [`browsers`], less any that has exited and Windows has not signalled yet.
+pub(crate) fn browser_pids(browser: &Browser) -> Result<Vec<u32>> {
+    Ok(browsers(browser)?.into_iter().filter(|(_, p, _)| !has_ended(p)).map(|(pid, _, _)| pid).collect())
+}
+
 /// A Windows path for comparing: case and the separator's direction do not matter.
 fn normalize(path: &str) -> String {
     path.replace('/', "\\").to_lowercase()
@@ -162,7 +172,7 @@ pub(crate) fn quit_browser(browser: &Browser) -> Result<Option<Quit>> {
     let created = created(&process)?;
     // RmShutdown returns only once the process is gone or the Restart Manager gives up, which can take longer
     // than the wait. So it runs on a thread of its own, and this waits on the process, to the one deadline;
-    // a shutdown that fails ends the wait at once.
+    // a shutdown that surely asked nothing ends the wait at once.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("phantab-quit".into())
@@ -170,12 +180,13 @@ pub(crate) fn quit_browser(browser: &Browser) -> Result<Option<Quit>> {
             let _ = tx.send(rm.shut_down(pid, created));
         })
         .map_err(|e| WindowError::Os { context: "start the quit thread", message: e.to_string() })?;
-    let quit = Quit { pid, args: windows_args(&line).into_iter().skip(1).collect() };
+    let mut quit =
+        Quit { pid, args: windows_args(&line).into_iter().skip(1).collect(), still_running: false };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let slice = u32::try_from(left.min(Duration::from_millis(250)).as_millis()).unwrap_or(250);
         // SAFETY: `process` is a handle this module opened with synchronize access and still owns.
-        if unsafe { WaitForSingleObject(process.0, slice) } == WAIT_OBJECT_0 {
+        if unsafe { WaitForSingleObject(process.0, slice) } == WAIT_OBJECT_0 || has_ended(&process) {
             return Ok(Some(quit));
         }
         if let Ok(Err(e)) = rx.try_recv() {
@@ -185,10 +196,31 @@ pub(crate) fn quit_browser(browser: &Browser) -> Result<Option<Quit>> {
             break;
         }
     }
-    Err(WindowError::Os {
-        context: "quit the browser",
-        message: format!("Chrome (pid {pid}) was asked to close but still runs after {QUIT_WAIT:?}"),
-    })
+    quit.still_running = true;
+    Ok(Some(quit))
+}
+
+/// The process has ended even if Windows does not signal it yet: it has an exit code and holds no handle, so
+/// no file, lock or window of its own. Windows can take more than a minute after that to free the memory of
+/// a Chrome that ran for days, and signals the process only then.
+fn has_ended(process: &Owned) -> bool {
+    let mut code = 0u32;
+    // SAFETY: a process handle held open for the call, with query access, and a writable u32.
+    let read = unsafe { GetExitCodeProcess(process.0, &raw mut code) }.is_ok();
+    if !read || i32::try_from(code) == Ok(STILL_ACTIVE.0) {
+        return false;
+    }
+    let mut handles = 0u32;
+    // SAFETY: as above.
+    let counted = unsafe { GetProcessHandleCount(process.0, &raw mut handles) }.is_ok();
+    counted && handles == 0
+}
+
+/// Whether Chrome may have been asked to close although `RmShutdown` answered `code`. That answer is the
+/// latest error it met, not what it did: 351 (could not be shut down) also comes for a Chrome that is only
+/// slow and closes a moment later. Just one code says that nothing was shut down.
+fn may_have_asked(code: u32) -> bool {
+    code != ERROR_FAIL_NOACTION_REBOOT.0
 }
 
 /// When the process was created: with the pid, the Restart Manager's name for exactly this process, so a
@@ -279,7 +311,8 @@ fn restart_manager() -> Result<&'static RestartManager> {
 
 impl RestartManager {
     /// Shuts `pid` (created at `created`) down as Windows does for a restart: it is told the session ends
-    /// and closes itself, with no force, so Chrome saves its session as it goes.
+    /// and closes itself, with no force, so Chrome saves its session as it goes. An error means it was
+    /// not asked; `Ok` says no more than that it may have been ([`may_have_asked`]).
     fn shut_down(&self, pid: u32, created: FILETIME) -> Result<()> {
         let fail = |step: &str, code: u32| WindowError::Os {
             context: "quit the browser",
@@ -303,7 +336,7 @@ impl RestartManager {
         if result.is_ok() {
             // SAFETY: the session started above; flags 0 ask without forcing; no progress callback.
             let code = unsafe { (self.shutdown)(session, 0, std::ptr::null()) };
-            if code != 0 {
+            if code != 0 && !may_have_asked(code) {
                 result = Err(fail("RmShutdown", code));
             }
         }
@@ -632,6 +665,34 @@ mod tests {
         dir
     }
 
+    /// 351 came for a Chrome that closed a moment later; only 350 says that nothing was shut down.
+    #[test]
+    fn a_shutdown_that_failed_may_still_have_asked() {
+        assert!(may_have_asked(351) && may_have_asked(29));
+        assert!(!may_have_asked(350));
+    }
+
+    #[test]
+    fn a_process_has_ended_once_it_exited_and_not_before() {
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "set /p x="])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // SAFETY: plain by-value call; the returned handle is owned by `Owned`. The rights `browsers` asks for.
+        let process = Owned(
+            unsafe {
+                OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, false, child.id())
+            }
+            .unwrap(),
+        );
+        assert!(!has_ended(&process), "it waits for a line");
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(has_ended(&process));
+    }
+
     /// A shortcut at `path` to `target` with `args`, made through the same COM calls.
     fn make_shortcut(path: &Path, target: &str, args: &str) {
         in_apartment(|com| {
@@ -724,22 +785,23 @@ mod tests {
             default_dir: true,
             ..Browser::default()
         };
+        let flags = crate::START_FLAGS.join(" ");
         let tree = vec![ShortcutDir::own(dir.clone(), true)];
         let found = shortcuts(&tree, true, &browser).unwrap();
         assert_eq!((found.in_mode, found.changed), (2, 2), "the default-dir ones start this browser");
         assert!(found.unwritable.is_empty() && found.shared.is_empty() && found.synced.is_empty());
-        assert_eq!(arguments(&plain), "--silent-debugger-extension-api");
-        assert_eq!(arguments(&profile), r#"--silent-debugger-extension-api --profile-directory="Profile 1""#);
+        assert_eq!(arguments(&plain), flags);
+        assert_eq!(arguments(&profile), format!(r#"{flags} --profile-directory="Profile 1""#));
         assert_eq!(arguments(&elsewhere), before[2], "another user-data dir is another browser");
         assert_eq!(arguments(&notepad), before[3]);
         let again = shortcuts(&tree, true, &browser).unwrap();
         assert_eq!((again.in_mode, again.changed), (2, 0), "again changes nothing");
-        assert_eq!(arguments(&plain), "--silent-debugger-extension-api");
+        assert_eq!(arguments(&plain), flags);
 
         let top_only = vec![ShortcutDir::own(dir.clone(), false)];
         let off = shortcuts(&top_only, false, &browser).unwrap();
         assert_eq!((off.in_mode, off.changed), (2, 1), "off: every one that starts Chrome, here");
-        assert_eq!(arguments(&plain), "--silent-debugger-extension-api", "not into subfolders");
+        assert_eq!(arguments(&plain), flags, "not into subfolders");
         shortcuts(&tree, false, &browser).unwrap();
         let after: Vec<String> =
             [&plain, &profile, &elsewhere, &notepad].iter().map(|p| arguments(p)).collect();

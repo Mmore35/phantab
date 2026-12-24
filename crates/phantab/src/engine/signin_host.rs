@@ -58,7 +58,11 @@ impl SignInRecord for Rec {
     }
 
     fn set_sign_in(&self, phase: Option<Phase>) {
-        self.lock().sign_in = phase;
+        let mut s = self.lock();
+        if phase.is_some() {
+            s.watch_epoch = s.watch_epoch.wrapping_add(1);
+        }
+        s.sign_in = phase;
     }
 
     fn leftover(&self) -> Option<Arc<Leftover>> {
@@ -90,7 +94,11 @@ impl SignInRecord for Rec {
     }
 
     fn set_on_page(&self, mark: Option<Arc<OnPage>>) {
-        self.lock().sign_up_on_page = mark;
+        let mut s = self.lock();
+        if mark.is_some() {
+            s.watch_epoch = s.watch_epoch.wrapping_add(1);
+        }
+        s.sign_up_on_page = mark;
     }
 }
 

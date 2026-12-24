@@ -103,6 +103,48 @@ test('keepRendering starts a tiny screencast', async () => {
   assert.deepEqual(fake.callsOf('debugger.sendCommand'), [[{ tabId: 5 }, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 }]]);
 });
 
+test('liveCast restarts the screencast at view size; its stop puts a hidden tab back on the tiny one', async () => {
+  const fake = await startWorker();
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('keepRendering', { tabId: 5 });
+  assert.deepEqual(await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 1280, maxHeight: 1280 }, 1), { id: 1, result: {} });
+  // Hidden again meanwhile: the live view's screencast keeps it rendering, so it is not shrunk.
+  await fake.op('keepRendering', { tabId: 5 });
+  await fake.op('liveCastStop', { tabId: 5 });
+  // A second stop has nothing to stop.
+  await fake.op('liveCastStop', { tabId: 5 });
+  const tiny = { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 };
+  assert.deepEqual(fake.callsOf('debugger.sendCommand'), [
+    [{ tabId: 5 }, 'Page.startScreencast', tiny],
+    [{ tabId: 5 }, 'Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280, everyNthFrame: 1 }],
+    [{ tabId: 5 }, 'Page.startScreencast', tiny],
+  ]);
+});
+
+test('liveCastStop on a tab not kept rendering stops the screencast', async () => {
+  const fake = await startWorker();
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 800, maxHeight: 600 });
+  await fake.op('liveCastStop', { tabId: 5 });
+  assert.deepEqual(fake.callsOf('debugger.sendCommand').at(-1), [{ tabId: 5 }, 'Page.stopScreencast']);
+});
+
+test('liveCast refuses sizes and qualities out of range, and a failed start leaves no live cast', async () => {
+  const fake = await startWorker();
+  await fake.op('attach', { tabId: 5 });
+  for (const bad of [{ quality: 0, maxWidth: 800, maxHeight: 600 }, { quality: 60, maxWidth: 8000, maxHeight: 600 }, { quality: 60, maxWidth: 800 }]) {
+    const reply = await fake.op('liveCast', { tabId: 5, ...bad }, 1);
+    assert.match(reply.error, /liveCast takes/);
+  }
+  assert.equal(fake.callsOf('debugger.sendCommand').length, 0);
+  fake.overrides['debugger.sendCommand'] = async () => { throw Error('Debugger is not attached to the tab with id: 5.'); };
+  assert.match((await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 800, maxHeight: 600 }, 1)).error, /not attached/);
+  delete fake.overrides['debugger.sendCommand'];
+  await fake.op('liveCastStop', { tabId: 5 });
+  // Only the failed start: the stop found no live cast to end.
+  assert.deepEqual(fake.callsOf('debugger.sendCommand').map(c => c[1]), ['Page.startScreencast']);
+});
+
 test('createWindow opens an unfocused window at the given place and records it as a hidden agent window', async () => {
   const fake = await startWorker();
   const reply = await fake.op('createWindow', { url: 'about:blank', left: 10, top: 20, width: 800, height: 600 }, 1);
