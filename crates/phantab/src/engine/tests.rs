@@ -1503,6 +1503,7 @@ async fn re_attaching_a_hidden_page_stops_at_six_a_minute() {
                     .contains(&format!("{PM}'s autofill menu keeps coming back (6 re-attaches this minute)")),
                 "{message}"
             );
+            assert!(message.ends_with(super::recover::SHOW_IT), "{message}");
         }
     }
     assert!(has(e, &r));
@@ -1546,6 +1547,63 @@ async fn an_action_a_detach_interrupts_is_never_replayed_but_a_read_runs_once_mo
     assert_eq!(e.cdp(&r, None, &detach_mid_call).await.unwrap(), 3);
     assert_eq!(runs.load(Ordering::SeqCst), 3);
     assert!(r.lock().detached.is_none());
+}
+
+/// An email-first sign-in: filling the email makes a password manager put its frame in the hidden tab,
+/// Chrome detaches the agent and refuses it while that frame is there. The errors name the way on that
+/// keeps the sign-in, giving the owner the same tab, and that way works on the detached page. Nothing is
+/// typed again and the tab is never closed.
+#[tokio::test]
+async fn a_hidden_page_an_extensions_frame_keeps_detached_says_show_hands_the_owner_the_same_tab() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": "https://fixture.invalid/x" })).await.unwrap();
+    let id = json!({ "pageId": opened["pageId"], "ownerConfirmed": true });
+    let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    let tab = r.lock().tab_id.unwrap();
+    // The first command of the fill brings the frame up; it stays until the owner is done with it.
+    let in_tab = Arc::new(AtomicBool::new(false));
+    let (frame, out) = (Arc::clone(&in_tab), ext.out.clone());
+    ext.set_handler(move |op, _| match op {
+        "send" if !frame.swap(true, Ordering::SeqCst) => {
+            out.send(detach_event(tab, true)).unwrap();
+            Some(Err("Debugger is not attached to the tab.".to_owned()))
+        }
+        "attach" if frame.load(Ordering::SeqCst) => {
+            Some(Err("Cannot access a chrome-extension:// URL of different extension".to_owned()))
+        }
+        _ => None,
+    });
+    let from = ext.calls().len();
+    let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "a@fixture.invalid" });
+    let filled = err(e.act("a", &fill, false).await);
+    assert!(filled.contains("The page is still detached: re-attaching failed"), "{filled}");
+    assert!(filled.ends_with("may or may not have taken effect: snapshot before repeating it."), "{filled}");
+    let read = err(e.snapshot("a", &id).await);
+    for message in [&filled, &read] {
+        assert!(message.contains(super::recover::SHOW_IT), "{message}");
+        assert!(!message.contains("or close the page"), "{message}");
+    }
+    let sent = ext.calls()[from..].iter().filter(|(op, _)| op == "send").count();
+    assert_eq!(sent, 1, "the fill was sent again");
+
+    // What the errors say to do: the same tab, on the owner's screen and theirs.
+    let shown = e.show("a", &id).await.unwrap();
+    assert_eq!(
+        (&shown["handoff"], &shown["exactPage"], &shown["onScreen"], &shown["paused"], &shown["pageId"]),
+        (&json!("actual-tab"), &json!(true), &json!(true), &json!(true), &opened["pageId"])
+    );
+    assert_eq!(err(e.snapshot("a", &id).await), super::recover::HANDED);
+    // Handed back with the frame still there, the error says the same, and showing works again.
+    let back = err(e.resume("a", &id).await);
+    assert!(back.contains("The page was with its owner"), "{back}");
+    assert!(back.ends_with(super::recover::SHOW_IT), "{back}");
+    assert_eq!(e.show("a", &id).await.unwrap()["exactPage"], json!(true));
+    // The owner is done, so the frame is gone: the agent has the same page again.
+    ext.set_handler(|_, _| None);
+    e.resume("a", &id).await.unwrap();
+    assert_eq!(e.snapshot("a", &id).await.unwrap()["pageId"], opened["pageId"]);
+    assert!(!ext.ops().contains(&"closeTab".to_owned()), "{:?}", ext.ops());
 }
 
 /// A page whose every page function throws, as a selector the page cannot parse does. It has an isolated
