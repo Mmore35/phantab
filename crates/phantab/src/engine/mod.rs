@@ -265,7 +265,7 @@ impl std::fmt::Debug for Engine {
 /// of a hidden window at idle priority (`relay::ATTACH_TIMEOUT` says more), and with every core busy an
 /// agent saw one Amazon page answer nothing for minutes, reloaded it to no effect, and could not tell
 /// why (owner report 2026-12-08).
-pub(crate) const STARVED: &str = "Chrome runs a tab in a hidden window at low priority, so a machine with every core busy can hold up its answers that long. Wait a moment and try again; a reload does not change the tab's priority.";
+pub(crate) const STARVED: &str = "Chrome runs a tab in a hidden window at low priority, so a machine with every core busy can hold up its answers that long. Wait a moment and try again; a reload does not change the tab's priority. If it keeps happening, look at browser_status: its quietDebugging note says when Chrome runs without the flag that keeps hidden pages at normal priority, and how the owner puts it on.";
 
 impl From<CdpError> for EngineError {
     /// The error's text, with a page's own words (a thrown error) cut to [`PAGE_TEXT_LIMIT`] (SR-32), and
@@ -820,6 +820,7 @@ impl PageService for Engine {
     /// Every answer passes [`Engine::redacted`].
     async fn call(&self, method: EngineMethod, args: Value, client: &str) -> EngineResult {
         let result = self.call_raw(method, args, client).await;
+        self.note_failed(method, &result);
         self.redacted(result, matches!(method, EngineMethod::Screenshot | EngineMethod::ScreenshotMasked))
     }
 
@@ -929,6 +930,27 @@ impl PageService for Engine {
 }
 
 impl Engine {
+    /// Notes a sign-in, a sign-up or a saved key that answered `failed`, with its reason: such a call ends in
+    /// an answer, not an error, so nothing else in the log tells it from one that worked. The reason is one of
+    /// the label's fixed words (THREAT-MODEL SR-39), and the line says nothing else.
+    fn note_failed(&self, method: EngineMethod, result: &EngineResult) {
+        if !matches!(
+            method,
+            EngineMethod::SignIn
+                | EngineMethod::SignInPasskey
+                | EngineMethod::SignUp
+                | EngineMethod::SaveAuthenticator
+        ) {
+            return;
+        }
+        if let Ok(answer) = result
+            && answer["status"] == "failed"
+        {
+            let reason = answer["reason"].as_str().unwrap_or("error");
+            self.log.note(&format!("call {} answered failed: {reason}", method.name()));
+        }
+    }
+
     /// [`PageService::call`] before its redaction.
     async fn call_raw(&self, method: EngineMethod, args: Value, client: &str) -> EngineResult {
         if self.handed.load(std::sync::atomic::Ordering::SeqCst) {

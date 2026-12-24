@@ -3,6 +3,19 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- A sign-in, sign-up or authenticator save on a page Chrome cut phantab off from answers `failed` /
+  `detached` and says what to do, where it answered only `error`.
+- `phantab.log` keeps each page Chrome cut phantab off from, and each of those calls that answered
+  `failed`, with its reason.
+- When no other extension's frame was seen in such a tab, the error gives the reason the page could not
+  be reached again, where it blamed an extension nobody saw.
+- A hidden page that does not answer on a busy computer: the error now points to `browser_status`, which
+  says when Chrome runs without the switch that keeps hidden pages at normal priority, also while the
+  debugging bar still shows, and that `phantab chrome restart-quiet` puts it on.
+
 ## 0.6.22 (2026-12-23)
 
 ### Changed

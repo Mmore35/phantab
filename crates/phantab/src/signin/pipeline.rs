@@ -1253,6 +1253,28 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     Ok(outcome)
 }
 
+/// What a call answers for a page it could not re-attach: the owner took it, it is gone, or Chrome keeps
+/// phantab off it. `error` alone left an agent nothing to do (owner report 2026-12-23). The recovery's own
+/// text stays out: it names what the page framed (SR-32), and only literals leave (SR-39).
+pub(super) fn unattached(r: &dyn SignInRecord) -> Outcome {
+    if r.paused() {
+        Outcome::of("owner-has-page")
+    } else if !r.is_current() {
+        Outcome::with("failed", "page-ended")
+    } else if r.detached() {
+        Outcome::with("failed", "detached")
+    } else {
+        Outcome::FAILED
+    }
+}
+
+/// `out`, or [`unattached`]'s answer for a `not-ready` whose page is still detached: Chrome cut phantab off
+/// during the call and a re-attach failed, so waiting for the page, as `not-ready` asks, does not help.
+/// Nothing was sent either way.
+pub(super) fn unread(r: &dyn SignInRecord, out: Outcome) -> Outcome {
+    if out.status == "not-ready" && r.detached() { unattached(r) } else { out }
+}
+
 /// Clears `r.signIn` when the call ends while it is still `running`, however it ends.
 pub(super) struct Running(pub(super) Arc<dyn SignInRecord>);
 
@@ -1309,8 +1331,11 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     let _running = Running(Arc::clone(&r));
     let outcome = match r.recover().await {
         // Boxed, as the fill is: the sign-in's state goes on the heap, not into the engine's future.
-        Ok(()) => Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED),
-        Err(_) => Outcome::FAILED,
+        Ok(()) => {
+            let out = Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED);
+            unread(r.as_ref(), out)
+        }
+        Err(_) => unattached(r.as_ref()),
     };
     // Any passkey wall (a login saved with a passkey alone, a page that asks for one on load, a second
     // step after the password): first the saved passkey, where the host allows it (THREAT-MODEL SR-93),

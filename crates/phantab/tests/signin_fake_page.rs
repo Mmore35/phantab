@@ -321,6 +321,8 @@ struct RecState {
     leaked: bool,
     /// The owner has the page.
     paused: bool,
+    /// Chrome cut phantab off the page, and it was not re-attached.
+    detached: bool,
 }
 
 struct Rec {
@@ -337,7 +339,7 @@ impl SignInRecord for Rec {
     }
 
     fn detached(&self) -> bool {
-        false
+        self.st.lock().unwrap().detached
     }
 
     fn detaches(&self) -> u64 {
@@ -841,6 +843,23 @@ async fn a_report_that_disagrees_with_the_frame_tree_gets_nothing() {
         assert_eq!(lane.value("F", "password"), "");
         assert_eq!(lane.phase(), None);
     }
+}
+
+/// A page Chrome detached during the call reads as `not-ready`, and waiting for it does not help: the answer
+/// names the detach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_still_detached_after_the_call_is_not_called_not_ready() {
+    let mut elsewhere = report(&["username", "password"]);
+    elsewhere["href"] = json!("https://bank.test/login");
+    let lane = Lane::new(Script::new(vec![doc("F", 1, LOGIN, sign_in_form())], elsewhere)).await;
+    assert_eq!(lane.sign().await, json!({"status": "not-ready"}));
+
+    lane.rec.st.lock().unwrap().detached = true;
+    let said = lane.sign().await;
+    assert_eq!((&said["status"], &said["reason"]), (&json!("failed"), &json!("detached")), "{said}");
+    assert!(said["next"].as_str().is_some_and(|n| n.contains("browser_snapshot")), "{said}");
+    assert_eq!(lane.requests(), 0);
+    assert!(lane.typed_nothing());
 }
 
 /// Chrome's frame tree shows the sign-in frame moved on (an in-page navigation) after the call's check,

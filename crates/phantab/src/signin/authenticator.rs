@@ -22,7 +22,7 @@ use super::label::{Outcome, label_save_key};
 use super::options::{debug_logging_on, ms};
 use super::page::AUTHENTICATOR_LINKS;
 use super::passwordless;
-use super::pipeline::{HELD, Running, start_reblank, top_href};
+use super::pipeline::{HELD, Running, start_reblank, top_href, unattached, unread};
 use super::seal::Request;
 use super::secret::{Echo, Scrubbed};
 use super::setup_key::{NotAKey, SetupKey};
@@ -275,8 +275,11 @@ async fn save_from(
     r.set_sign_in(Some(Phase::Running));
     let _running = Running(Arc::clone(&r));
     let outcome = match r.recover().await {
-        Ok(()) => Box::pin(run(host, &r, &asks, given, start)).await.unwrap_or_else(|why| why),
-        Err(_) => Outcome::FAILED,
+        Ok(()) => {
+            let out = Box::pin(run(host, &r, &asks, given, start)).await.unwrap_or_else(|why| why);
+            unread(r.as_ref(), out)
+        }
+        Err(_) => unattached(r.as_ref()),
     };
     answer(outcome)
 }

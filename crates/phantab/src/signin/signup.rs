@@ -16,7 +16,7 @@ use super::host::{Host, Phase, SignInRecord};
 use super::label::{Outcome, label_sign_up, sign_up_reason};
 use super::options::{debug_logging_on, ms};
 use super::page::{BLANK, BLANK_SIGN_UP, FILL_SIGN_UP, FIND_SIGN_UP, READ_SIGN_UP, REPORT};
-use super::pipeline::{Running, frame_tree_agrees, gone, start_reblank, top_href};
+use super::pipeline::{Running, frame_tree_agrees, gone, start_reblank, top_href, unattached, unread};
 use super::secret::{OnPage, Scrubbed, Secret};
 use super::source::{self, CreateRequest, Created, CredentialSource, Saved};
 use super::web::{excepted, host_of, origin_of, readable, registrable, secure};
@@ -514,8 +514,8 @@ async fn sign_up_from(
     r.set_sign_in(Some(Phase::Running));
     let _running = Running(Arc::clone(&r));
     let outcome = match r.recover().await {
-        Ok(()) => Box::pin(run(host, &r, &asks, given, start)).await,
-        Err(_) => Outcome::FAILED,
+        Ok(()) => unread(r.as_ref(), Box::pin(run(host, &r, &asks, given, start)).await),
+        Err(_) => unattached(r.as_ref()),
     };
     Ok(label_sign_up(&outcome))
 }
