@@ -1289,6 +1289,11 @@ pub(super) fn unattached(r: &dyn SignInRecord) -> Outcome {
     }
 }
 
+/// [`unattached`]'s answer in place of `earlier`, which may already say that the site showed a value back.
+fn unattached_after(r: &dyn SignInRecord, earlier: Outcome) -> Outcome {
+    unattached(r).keeping_echo(earlier)
+}
+
 /// `out`, or [`unattached`]'s answer where the page is still detached and `out` only says it could not be
 /// read: `not-ready`, `failed` / `page-moved` and `failed` / `error`. Chrome cut phantab off during the call
 /// and has not attached again since, so waiting for the page, as those ask, does not help.
@@ -1298,7 +1303,7 @@ pub(super) async fn unread(r: &dyn SignInRecord, out: Outcome) -> Outcome {
         "failed" => matches!(out.reason, Some("page-moved" | "error")),
         _ => false,
     };
-    if blind && detach_seen(r).await { unattached(r) } else { out }
+    if blind && detach_seen(r).await { unattached_after(r, out) } else { out }
 }
 
 /// Whether the page is detached, given 500 ms to show it: Chrome fails a command at once, and the extension
@@ -1321,7 +1326,7 @@ fn page_gave_out(why: &str) -> bool {
 /// re-attach fails, [`unattached`]'s answer: there is no page to hand the owner or to go round the wall on.
 async fn passkey_unused(r: &dyn SignInRecord, wall: Outcome, why: &'static str) -> Outcome {
     if page_gave_out(why) && detach_seen(r).await && r.recover().await.is_err() {
-        return unattached(r).keeping_echo(wall);
+        return unattached_after(r, wall);
     }
     wall.why(why)
 }

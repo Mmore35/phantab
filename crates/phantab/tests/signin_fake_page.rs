@@ -109,10 +109,11 @@ enum FillGoes {
 }
 
 /// The page: the main frame first, then its children. The report is the main frame's sign-in, until the
-/// submit; after it the form is gone.
+/// submit; after it the form is gone, and the report is `then`.
 struct Script {
     docs: Vec<Doc>,
     report: Value,
+    then: Value,
     submitted: bool,
     on_submit: Option<OnSubmit>,
     /// A frame and the URL Chrome reports it moved to, at the first `location.href` read after the
@@ -151,6 +152,7 @@ impl Script {
         Script {
             docs,
             report,
+            then: json!({}),
             submitted: false,
             on_submit: None,
             moves_when_asked: None,
@@ -261,7 +263,7 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
             by_value(Value::Null)
         }
         _ if js == AUTHENTICATOR_LINKS => by_value(json!(s.setup.links)),
-        "o=>o.report" => by_value(if s.submitted { json!({}) } else { s.report.clone() }),
+        "o=>o.report" => by_value(if s.submitted { s.then.clone() } else { s.report.clone() }),
         _ if js == HREF => by_value(json!(s.docs[at].url)),
         "o=>o.submitByForm" => by_value(json!(s.by_form)),
         "o=>o.state()" => by_value(json!({"gone": true})),
@@ -354,9 +356,8 @@ struct Rec {
     detaches: Arc<AtomicU64>,
     /// Chrome cut phantab off the page, and it was not re-attached.
     detached: Arc<AtomicBool>,
-    /// The call's own re-attach at its start works, and none after it does.
-    recovers_once: AtomicBool,
-    recovered: AtomicBool,
+    /// How many more re-attaches work, the call's own at its start the first; none after them does.
+    recovers: AtomicUsize,
     /// The page ended.
     ended: AtomicBool,
     /// What a re-attach that fails leaves behind; unset, every re-attach works.
@@ -370,8 +371,7 @@ impl Rec {
             st: Mutex::default(),
             detaches,
             detached: cut_off,
-            recovers_once: AtomicBool::new(false),
-            recovered: AtomicBool::new(false),
+            recovers: AtomicUsize::new(usize::MAX),
             ended: AtomicBool::new(false),
             recover_fails: OnceLock::new(),
         }
@@ -395,9 +395,12 @@ impl SignInRecord for Rec {
     async fn recover(&self) -> Result<(), EngineError> {
         if let Some(fails) = self.recover_fails.get() {
             fails(self);
-        } else if !(self.recovers_once.load(Ordering::SeqCst) && self.recovered.swap(true, Ordering::SeqCst))
-        {
-            return Ok(());
+        } else {
+            let left = self.recovers.load(Ordering::SeqCst);
+            self.recovers.store(left.saturating_sub(1), Ordering::SeqCst);
+            if left > 0 {
+                return Ok(());
+            }
         }
         Err(EngineError("The page is still detached: evil.example's frame".into()))
     }
@@ -468,6 +471,8 @@ struct Lane {
     marks: AtomicUsize,
     /// Whether a passkey wall may be signed in with a saved passkey (`Host::passkeys`).
     passkeys: bool,
+    /// Chrome cuts phantab off for good as the call turns to a passkey wall.
+    cut_off_at_the_wall: bool,
     /// How long a picture of a setup page may take to decode.
     decode_ms: u64,
 }
@@ -522,6 +527,10 @@ impl Host for Lane {
     }
 
     fn passkeys(&self) -> bool {
+        if self.cut_off_at_the_wall {
+            self.rec.detached.store(true, Ordering::SeqCst);
+            self.rec.recovers.store(0, Ordering::SeqCst);
+        }
         self.passkeys
     }
 }
@@ -693,6 +702,7 @@ impl Lane {
             unmarkable_from: None,
             marks: AtomicUsize::new(0),
             passkeys: false,
+            cut_off_at_the_wall: false,
             decode_ms: 15_000,
         }
     }
@@ -1061,7 +1071,9 @@ async fn a_passkey_wall_on_a_detached_page_names_the_detach() {
         let mut lane = Lane::new(script).await;
         lane.passkeys = true;
         lane.rec.detached.store(detached, Ordering::SeqCst);
-        lane.rec.recovers_once.store(!back, Ordering::SeqCst);
+        if !back {
+            lane.rec.recovers.store(1, Ordering::SeqCst);
+        }
         let said = lane.sign().await;
         if back {
             assert_eq!(said, json!({"status": "wall", "reason": "passkey", "passkey": "no-watch"}));
@@ -1070,6 +1082,25 @@ async fn a_passkey_wall_on_a_detached_page_names_the_detach() {
         }
         assert_eq!(lane.requests(), 0);
     }
+}
+
+/// The site showed the password back and then asked for a passkey, and the page is detached by then: the
+/// answer names the detach and still says that the password was shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_detach_after_a_value_was_shown_back_still_says_so() {
+    let docs = vec![doc("F", 1, LOGIN, sign_in_form())];
+    let mut script = Script::new(docs, report(&["username", "password"]))
+        .on_submit(|docs| docs[0].text = format!("Your password is {PASSWORD}"));
+    script.then = report(&["passkey"]);
+    let mut lane = Lane::new(script).await;
+    lane.passkeys = true;
+    lane.cut_off_at_the_wall = true;
+
+    let said = lane.sign().await;
+    says_detached(&said);
+    assert_eq!(said["echoed"], json!(true), "{said}");
+    assert!(said["note"].as_str().is_some_and(|n| n.contains("reset")), "{said}");
+    assert!(!said.to_string().contains(PASSWORD));
 }
 
 /// The page is found detached once the vault made the login: the answer names the detach, nothing is typed,
