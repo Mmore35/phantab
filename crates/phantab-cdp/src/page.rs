@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::handle::{Arg, JsHandle, call_function, value_from_remote};
+use crate::handle::{Arg, JsHandle, call_function, call_function_as, value_from_remote};
 use crate::input::{Keyboard, Mouse, MouseButton, Txn, char_is_key};
 use crate::{CdpError, SessionId, Transport, TransportEvent};
 
@@ -2055,14 +2055,16 @@ impl Page {
         Ok((n(0), n(1)))
     }
 
-    /// Has the page draw its window again, changing nothing in it. Now and then Chrome's screencast keeps
-    /// sending the picture from before the page's last change, also when it is started again, until the
-    /// page draws a frame. Two, since the first may already be under way. Its answer waits for them 100 ms
-    /// at most; a page that is slower still draws them.
+    /// Has the page draw its next two frames, changing nothing in it. Now and then Chrome's screencast keeps
+    /// sending the picture from before the page's last change, also when it is started again, until the page
+    /// draws. Two, since the first may already be under way. Answers at once, not when they are drawn.
+    ///
+    /// Not a user gesture, as phantab's other calls are: a page that is only watched must not be able to
+    /// open a pop-up or ask before it is left because of it.
     pub async fn draw_again(&self) -> Result<(), CdpError> {
-        const TWO_FRAMES: &str = "() => new Promise(done => { \
-             requestAnimationFrame(() => requestAnimationFrame(() => done())); setTimeout(done, 100); })";
-        self.evaluate(&self.main_frame()?, TWO_FRAMES, vec![]).await.map(drop)
+        const TWO_FRAMES: &str = "() => { requestAnimationFrame(() => requestAnimationFrame(() => {})); }";
+        let ctx = self.inner.world_for(&self.main_frame()?).await?;
+        call_function_as(&self.inner, &ctx, TWO_FRAMES, &[], true, false).await.map(drop)
     }
 
     /// A JPEG of the `clip` rectangle, scaled by `scale`, base64-encoded. `clip` is in viewport

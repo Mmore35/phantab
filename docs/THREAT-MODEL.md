@@ -1126,7 +1126,8 @@ its anchored words and a test where it must not fire.
   on the element in the parent document), `VERIFY_STATE` in the main frame and, once the
   check is gone, the page's rejection words and history (SR-102), the page's visual
   viewport in the main frame's isolated world when Chrome refuses its layout metrics, and, while a
-  live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world. `VERIFY_STATE`
+  live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world. A live
+  view whose pictures stopped also has the main frame draw two frames there (SR-101). `VERIFY_STATE`
   also names a site's own "I am human" box (`humanCheck`), which Phantab never ticks or continues. It
   sends no input, focus or script to a challenge frame, and no input to the page at all except the
   owner's, through the viewer or their own window. No solving service, no change to the browser's
@@ -2066,15 +2067,16 @@ they apply; these are its own.
     no room), when the reader goes or makes no room for 10 s, or when the page goes. The last view of
     a tab ends its cast, and the extension puts a hidden tab back on its tiny keep-alive screencast
     or stops it; a detach ends the cast too. After two seconds without a picture the cast is
-    restarted and the page is asked to draw two frames (a constant function in phantab's isolated world,
-    which changes nothing in the page): without them Chrome can send the picture from before the last
-    change every time. The picture a page that holds still then sends is not sent on, but one the reader
-    may not have seen brings a fresh still. A Phantab Live preview asks the same way.
+    restarted and the page is asked to draw two frames (`Page::draw_again`: a constant function in
+    phantab's isolated world that changes nothing in the page and, unlike phantab's other calls, is no
+    user gesture, so it opens no way to a pop-up). Without them Chrome can send the picture from before
+    the last change every time. The picture a page that holds still then sends is not sent on, but one
+    the reader may not have seen brings a fresh still.
   - **What it costs.** A start is a viewer action (SR-8: 20 a second, then 429), at most 4 views
     stream one tab at once (the 5th gets 429), the service paces its acks to about 30 pictures a
     second, and a picture or header over 16 MiB is not sent. The page reads (the window's size and the
     check's box every 500 ms, the still) take the page's slot as the polled frame's do. During a check
-    the stream only reads (SR-68). An isolated page, or an extension from before `liveCast`, cannot
+    the stream only reads and asks for frames (SR-68). An isolated page, or an extension from before `liveCast`, cannot
     stream: the view polls `frame` instead, as before. A picture's size is in device independent
     pixels, which Chrome's page zoom sets apart from the CSS pixels taps land in: the header sizes it
     by the window instead.
@@ -2165,7 +2167,8 @@ they apply; these are its own.
   can include private data. The operator and the local machine remain trusted.
   - Per device, up to four small views or one expanded view share the SR-101 cast machinery. The
     bridge buffer keeps the latest picture, with one queued packet per preview. A slow
-    reader can lose frames. After two seconds without a picture the cast is asked for again,
+    reader can lose frames. After two seconds without a picture the cast is asked for again, and the
+    page, if it is still eligible, for two frames (SR-101), the only call a preview makes in a page;
     then ever less often, down to every 30 seconds, until the page changes or the agent acts;
     everything is rechecked before a picture goes out. Cancellation drops its subscription.
     A preview cannot dispatch input. Only a separate take request in the operation queue can

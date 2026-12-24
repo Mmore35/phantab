@@ -252,7 +252,9 @@ impl Engine {
                 ask_after = (ask_after * 2).min(ASK_AT_LEAST_EVERY);
                 tokio::select! {
                     () = tx.closed() => return,
-                    () = self.ask_again(r, &view) => {}
+                    () = self.ask_again(r, &view, || {
+                        self.active_page(r, &labels).is_some_and(|a| a.id == sub.id)
+                    }) => {}
                 }
                 // The page may have gone private meanwhile: nothing goes out before it is checked again.
                 continue;

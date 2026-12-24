@@ -1028,6 +1028,13 @@ async fn the_phone_view_streams_live_frames() {
         "a soft picture replaced the still"
     );
     drop(second);
+    // Chrome keeps sending the picture from before a change: asked for a frame, it sends the page as it is.
+    lane.ext.stick_cast(a_tab);
+    let before = live.all().len();
+    lane.ext.eval(a_tab, "document.body.style.background = 'rgb(255, 250, 205)'; true").await;
+    let changed = live.wait_for(before + 1, Duration::from_secs(8));
+    assert!(changed.len() > before, "the view stayed on the page before its last change");
+    assert!(!lane.ext.cast_stuck(a_tab));
 
     // While the page moves, pictures keep up with it (`keeps_up`) in most of five seconds, as a busy runner
     // can stall for part of one.
@@ -2304,6 +2311,10 @@ async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
     lane.ext.lose_cast(ta);
     paint("blue").await;
     shows("#watch", 2, "the enlarged view shows the page after its last change").await;
+    // Asking for a frame is no user gesture: a page that is only watched stays barred from pop-ups.
+    let asked = lane.ext.timeline().iter().filter(|(_, op)| op == "liveCast").count();
+    assert!(asked >= 4, "the cast was asked for {asked} times");
+    assert_eq!(lane.ext.eval(ta, "navigator.userActivation.isActive").await, json!(false));
     lane.ok("close", json!({"pageId":a}), "a").await;
     lane.finish().await;
 }

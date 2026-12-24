@@ -46,6 +46,8 @@ pub struct CastFrame {
     pub jpeg: Bytes,
     /// The frame's screencast `sessionId`, which `liveCastAck` hands back so Chrome sends the next.
     pub ack: i64,
+    /// Its number in its cast: a sink keeps only the newest picture, and a gap tells that others came.
+    pub number: u64,
     /// The viewport the picture shows, in device independent pixels (the frame's `deviceWidth` and
     /// `deviceHeight`): CSS pixels only at 100 % page zoom, so the live view sizes taps by the window's
     /// own size instead.
@@ -874,9 +876,11 @@ impl Bridge {
         let Some((_, sink)) = casts.get(&(Arc::clone(profile), tab)) else { return };
         let Some(f) = params.and_then(|p| serde_json::from_str::<Screencast>(p.get()).ok()) else { return };
         let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(f.data) else { return };
+        let number = sink.borrow().as_ref().map_or(0, |last| last.number + 1);
         sink.send_replace(Some(Arc::new(CastFrame {
             jpeg: Bytes::from(jpeg),
             ack: f.ack,
+            number,
             width: f.metadata.width,
             height: f.metadata.height,
             at: std::time::Instant::now(),

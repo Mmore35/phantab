@@ -1468,6 +1468,19 @@ async fn a_world_destroyed_before_its_answer_is_applied_is_made_again() {
 }
 
 #[tokio::test]
+async fn drawing_again_is_no_user_gesture() {
+    let rig = Rig::new(eval_handler()).await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    let gesture = || rig.mock.last("Runtime.callFunctionOn").unwrap().1["userGesture"].clone();
+    rig.page.draw_again().await.unwrap();
+    assert_eq!(gesture(), json!(false), "a page that is only watched");
+    assert_eq!(last_call_context(&rig), FIRST_WORLD, "in phantab's own world");
+    rig.page.evaluate(&FrameId::from("MAIN"), "() => 1", vec![]).await.unwrap();
+    assert_eq!(gesture(), json!(true), "an agent's call");
+}
+
+#[tokio::test]
 async fn the_isolated_world_is_made_once_per_document() {
     let rig = Rig::new(eval_handler()).await;
     let main = FrameId::from("MAIN");

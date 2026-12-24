@@ -39,8 +39,8 @@ const STILL_AFTER: Duration = Duration::from_millis(150);
 /// After this long with no picture, the cast is asked for again: a re-attach, or a new extension worker,
 /// ends a screencast without a word, and Chrome sometimes sends no picture of a page's last change.
 pub(super) const REARM_AFTER: Duration = Duration::from_secs(2);
-/// How long a view waits for that answer: it sends nothing meanwhile, and a preview's reader gives up
-/// after 6.5 s without a word.
+/// How long a view waits for the extension, then for the page, when it asks again: it sends nothing
+/// meanwhile, and a preview's reader gives up after 6.5 s without a word.
 const ASK_WAIT: Duration = Duration::from_secs(1);
 /// How often the window's size, and a check's box for the zoom, are read again.
 const BOX_EVERY: Duration = Duration::from_millis(500);
@@ -198,6 +198,36 @@ fn shows_window(f: &CastFrame, window: Option<(f64, f64)>) -> bool {
     ((f.width / f.height) / (w / h) - 1.0).abs() < 0.03
 }
 
+/// The cast picture of what a view's reader sees now and the page's address then, if known.
+#[derive(Default)]
+struct Seen {
+    picture: Option<(Bytes, String)>,
+    /// The newest of the cast's pictures that this takes into account.
+    number: u64,
+}
+
+impl Seen {
+    fn of(f: &CastFrame, url: String) -> Self {
+        Self { picture: Some((f.jpeg.clone(), url)), number: f.number }
+    }
+
+    /// The next picture the view reads. Those from around a still's capture are not sent, and the still may
+    /// show any of them: after another picture, or a gap that may hold one, what the reader sees is not
+    /// known. One of a clip alone tells nothing.
+    fn follow(&mut self, f: &CastFrame, window: Option<(f64, f64)>) {
+        let gap = f.number > self.number + 1;
+        self.number = f.number;
+        if gap || (shows_window(f, window) && self.picture.as_ref().is_some_and(|(j, _)| *j != f.jpeg)) {
+            self.picture = None;
+        }
+    }
+
+    /// Whether the reader has this picture. At another address it is news: the view shows the address too.
+    fn is(&self, jpeg: &Bytes, url: &str) -> bool {
+        self.picture.as_ref().is_some_and(|(j, u)| j == jpeg && u == url)
+    }
+}
+
 /// What a view is told of the hand-off's check.
 #[allow(clippy::struct_excessive_bools, reason = "what one picture tells the view, one field each")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -292,15 +322,14 @@ impl Engine {
     }
 
     /// Asks again for the cast of `view`, whose pictures stopped ([`REARM_AFTER`]), and has its page `r`
-    /// draw itself: asked alone, Chrome can send the picture from before the last change every time
-    /// ([`phantab_cdp::Page::draw_again`]).
-    pub(super) async fn ask_again(&self, r: &Rec, view: &View) {
-        let page = r.page();
-        let _ = tokio::time::timeout(ASK_WAIT, async {
-            let _ = self.arm(&view.0).await;
-            let _ = page.draw_again().await;
-        })
-        .await;
+    /// draw, if it `may` still be watched then: asked alone, Chrome can send the picture from before the
+    /// last change every time ([`phantab_cdp::Page::draw_again`]).
+    pub(super) async fn ask_again(&self, r: &Rec, view: &View, may: impl Fn() -> bool) {
+        let _ = tokio::time::timeout(ASK_WAIT, self.arm(&view.0)).await;
+        if may() {
+            let page = r.page();
+            let _ = tokio::time::timeout(ASK_WAIT, page.draw_again()).await;
+        }
     }
 
     /// Whether `token` still views the page `id` on its listener, the hand-off still live.
@@ -357,9 +386,8 @@ impl Engine {
         let mut still_sent = false;
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
-        // The cast picture of what the reader sees now, if known. After a still it is not: the page may
-        // have changed around its capture.
-        let mut seen: Option<Bytes> = None;
+        // After a still that no picture asked for, what the reader sees is not known.
+        let mut seen = Seen::default();
         // The picture that made the next still due, and the page's address then.
         let mut answer: Option<(Arc<CastFrame>, String)> = None;
         loop {
@@ -384,7 +412,7 @@ impl Engine {
             if want_still {
                 want_still = false;
                 still_sent = true;
-                seen = None;
+                seen = Seen::default();
                 let answer = answer.take();
                 let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                 let still = self.capture_still(r, view, check, whole).await;
@@ -393,7 +421,7 @@ impl Engine {
                 }
                 let c = match still.and_then(|f| self.still_chunk(r, token, remote, check, f)) {
                     Some(c) => {
-                        seen = answer.map(|(f, _)| f.jpeg.clone());
+                        seen = answer.map(|(f, url)| Seen::of(&f, url)).unwrap_or_default();
                         Some(c)
                     }
                     // With no still to be had, the picture that asked for one is better than none, unless
@@ -416,20 +444,20 @@ impl Engine {
                     let shown = |f: &CastFrame| {
                         shows_window(f, size) && Instant::from_std(f.at) >= *lock(&view.0.settled)
                     };
-                    let Some(mut f) = frames.borrow_and_update().clone().filter(|f| shown(f)) else { continue };
+                    let Some(mut f) = frames.borrow_and_update().clone() else { continue };
+                    seen.follow(&f, size);
+                    if !shown(&f) {
+                        continue;
+                    }
+                    let url = r.page().url();
                     // The cast was asked for again and the page holds still. Sent, its picture would replace
                     // a sharp still with a soft one: a fresh still shows any change the last one missed.
                     let asked = *lock(&view.0.armed) > last_picture;
                     last_picture = Instant::now();
-                    if asked {
-                        if seen.as_ref() != Some(&f.jpeg) {
-                            answer = Some((f, r.page().url()));
-                            want_still = true;
-                        }
-                        continue;
-                    }
-                    // Drawn again, a page that holds still can send the same picture a second time.
-                    if seen.as_ref() == Some(&f.jpeg) {
+                    let known = seen.is(&f.jpeg, &url);
+                    if asked || known {
+                        want_still = !known;
+                        answer = want_still.then_some((f, url));
                         continue;
                     }
                     still_sent = false;
@@ -441,7 +469,7 @@ impl Engine {
                     if let Some(c) = self.cast_chunk(r, token, remote, check, &f, size, zoom) {
                         permit.send(c);
                     }
-                    seen = Some(f.jpeg.clone());
+                    seen = Seen::of(&f, r.page().url());
                     told = Some(check);
                 }
                 () = tokio::time::sleep(STILL_AFTER) => {
@@ -449,7 +477,7 @@ impl Engine {
                         want_still = true;
                     }
                     if last_picture.elapsed() >= REARM_AFTER && lock(&view.0.armed).elapsed() >= REARM_AFTER {
-                        self.ask_again(r, view).await;
+                        self.ask_again(r, view, || self.view_live(token, remote, &r.id)).await;
                     }
                 }
                 () = tx.closed() => return,
@@ -595,6 +623,38 @@ pub(crate) type Casts = Mutex<HashMap<(Profile, TabId), Weak<Cast>>>;
 mod tests {
     use super::*;
 
+    /// A page that showed something else while its still was captured, and is back, sends its picture.
+    #[test]
+    fn a_picture_is_left_out_only_when_the_reader_surely_has_it() {
+        const ONE: &str = "https://one.example/";
+        let at = std::time::Instant::now();
+        let picture = |number, jpeg: &'static [u8], height| CastFrame {
+            jpeg: Bytes::from_static(jpeg),
+            ack: 1,
+            number,
+            width: 800.0,
+            height,
+            at,
+        };
+        let window = Some((800.0, 600.0));
+        let a = Bytes::from_static(b"a");
+        let after = |pictures: &[CastFrame]| {
+            let mut seen = Seen::of(&picture(5, b"a", 600.0), ONE.to_owned());
+            for f in pictures {
+                seen.follow(f, window);
+            }
+            seen
+        };
+        assert!(after(&[]).is(&a, ONE));
+        assert!(!after(&[]).is(&Bytes::from_static(b"b"), ONE));
+        assert!(!after(&[]).is(&a, "https://two.example/"), "the view shows the address too");
+        let same = after(&[picture(6, b"a", 600.0), picture(7, b"b", 200.0), picture(8, b"a", 600.0)]);
+        assert!(same.is(&a, ONE), "the same picture, or one of a clip, tells nothing new");
+        let other = after(&[picture(6, b"b", 600.0), picture(7, b"a", 600.0)]);
+        assert!(!other.is(&a, ONE), "the still may show b");
+        assert!(!after(&[picture(7, b"a", 600.0)]).is(&a, ONE), "the still may show the one never read");
+    }
+
     /// Pictures a second over seconds 2 to 5 of a model Chrome that paints every `paint` once a still
     /// first second is over (a paint each 300 ms), holds up to `in_flight` pictures unacked (Chrome's own
     /// limit is two) and delivers each `delay` after its paint, acked as [`ack_pictures`] does: the newest
@@ -674,6 +734,7 @@ mod tests {
         let f = CastFrame {
             jpeg: Bytes::new(),
             ack: 1,
+            number: 0,
             width: 390.0,
             height: 844.0,
             at: std::time::Instant::now(),
@@ -695,7 +756,7 @@ mod tests {
     #[test]
     fn a_picture_of_a_clip_alone_does_not_show_the_window() {
         let at = std::time::Instant::now();
-        let frame = |width, height| CastFrame { jpeg: Bytes::new(), ack: 1, width, height, at };
+        let frame = |width, height| CastFrame { jpeg: Bytes::new(), ack: 1, number: 0, width, height, at };
         let window = Some((784.0, 605.0));
         assert!(shows_window(&frame(784.0, 605.0), window));
         // Page zoom at 125 %: the picture is bigger, its shape the window's.
@@ -712,6 +773,7 @@ mod tests {
         let f = CastFrame {
             jpeg: Bytes::new(),
             ack: 1,
+            number: 0,
             width: 984.0,
             height: 700.0,
             at: std::time::Instant::now(),
