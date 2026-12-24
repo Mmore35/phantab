@@ -37,13 +37,16 @@ const TILE_GAP: Duration = Duration::from_millis(167);
 /// pictures are CSS pixels, soft on a phone's screen once zoomed.
 const STILL_AFTER: Duration = Duration::from_millis(150);
 /// After this long with no picture, the cast is asked for again: a re-attach, or a new extension worker,
-/// ends a screencast without a word.
-const REARM_AFTER: Duration = Duration::from_secs(2);
+/// ends a screencast without a word, and Chrome sometimes sends no picture of a page's last change.
+pub(super) const REARM_AFTER: Duration = Duration::from_secs(2);
 /// How often the window's size, and a check's box for the zoom, are read again.
 const BOX_EVERY: Duration = Duration::from_millis(500);
 /// After a sharp still, the cast's pictures that came during its capture or this soon after it are
-/// passed over: the capture's own repaint would replace the still and ask for another.
+/// passed over: the capture's own repaint would replace the still and ask for another. By every view of the
+/// tab: the repaint reaches them all, and two that each settled alone could set each other off without end.
 const STILL_SETTLE: Duration = Duration::from_millis(300);
+/// The longest a capture under way holds the cast's pictures back; its end sets [`STILL_SETTLE`].
+const CAPTURE_HOLD: Duration = Duration::from_secs(2);
 /// A reader that makes no room for a picture this long is dropped: it holds the tab's cast and its place.
 const STALLED: Duration = Duration::from_secs(10);
 /// Live views of one tab at once. Each is a stream and a loop; a view that opens more is refused (429).
@@ -66,6 +69,10 @@ pub(crate) struct Cast {
     acks: AbortHandle,
     views: AtomicUsize,
     purpose: Purpose,
+    /// When the screencast was last asked for, by any view.
+    armed: Mutex<Instant>,
+    /// Pictures that arrived before this are passed over by every view ([`STILL_SETTLE`]).
+    settled: Mutex<Instant>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -251,6 +258,8 @@ impl Engine {
                 acks: acks.abort_handle(),
                 views: AtomicUsize::new(0),
                 purpose,
+                armed: Mutex::new(Instant::now()),
+                settled: Mutex::new(Instant::now()),
             });
             casts.insert(key, Arc::downgrade(&cast));
             cast
@@ -259,8 +268,10 @@ impl Engine {
         Ok(cast)
     }
 
-    /// Asks the extension for the tab's screencast at view size. Again, it restarts one Chrome ended.
+    /// Asks the extension for the tab's screencast at view size. Again, it restarts it, and a page that
+    /// holds still sends its picture once more.
     async fn arm(&self, cast: &Cast) -> Result<Value, crate::bridge::BridgeError> {
+        *lock(&cast.armed) = Instant::now();
         let side = if matches!(cast.purpose, Purpose::Tile(_)) { 384 } else { MAX_SIDE };
         let args = json!({ "tabId": cast.tab, "quality": QUALITY, "maxWidth": side, "maxHeight": side });
         self.bridge().op_in(&cast.profile, "liveCast", args).await
@@ -275,6 +286,11 @@ impl Engine {
     ) -> EngineResult<View> {
         let purpose = if tile { Purpose::Tile(generation) } else { Purpose::Expanded(generation) };
         View::take(self.cast_for(profile, tab, purpose).await?)
+    }
+
+    /// Asks again for the cast of `view`, whose pictures stopped ([`REARM_AFTER`]).
+    pub(super) async fn ask_again(&self, view: &View) {
+        let _ = self.arm(&view.0).await;
     }
 
     /// Whether `token` still views the page `id` on its listener, the hand-off still live.
@@ -327,13 +343,15 @@ impl Engine {
         let mut size: Option<(f64, f64)> = None;
         let mut box_read: Option<Instant> = None;
         let mut last_picture = Instant::now();
-        let mut armed = Instant::now();
         let mut want_still = true;
         let mut still_sent = false;
-        // Cast pictures that arrived before this are passed over (STILL_SETTLE).
-        let mut settled: Option<Instant> = None;
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
+        // The cast picture of what the reader sees now, if known. After a still it is not: the page may
+        // have changed around its capture.
+        let mut seen: Option<Bytes> = None;
+        // The picture that made the next still due, and the page's address then.
+        let mut answer: Option<(Arc<CastFrame>, String)> = None;
         loop {
             if !self.view_live(token, remote, &r.id) {
                 return;
@@ -348,35 +366,35 @@ impl Engine {
                 zoom = None;
             }
             if box_read.is_none_or(|t| t.elapsed() >= BOX_EVERY) {
-                // Page reads take the queue's slot, as the polled frame's do.
-                let page = r.page();
-                let (view, check) = self
-                    .setup
-                    .serializer
-                    .run(async {
-                        let view = page.window_size().await.ok();
-                        let check = if zoomable { super::verify::challenge_box(&page).await } else { None };
-                        (view, check)
-                    })
-                    .await;
-                size = view.filter(|(w, h)| *w > 0.0 && *h > 0.0).or(size);
-                zoom = check;
+                let (window, check_box) = self.read_window(r, zoomable).await;
+                size = window.or(size);
+                zoom = check_box;
                 box_read = Some(Instant::now());
             }
             if want_still {
                 want_still = false;
                 still_sent = true;
+                seen = None;
+                let answer = answer.take();
                 let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
-                let args = json!({ "whole": whole });
-                let page = r.page();
-                if let Ok(frame) =
-                    self.setup.serializer.run(viewer_frame(&page, checking, passkey, &args)).await
-                    && self.view_live(token, remote, &r.id)
-                    && let Some(c) = self.still_chunk(r, token, remote, check, frame)
-                {
+                let still = self.capture_still(r, view, check, whole).await;
+                if !self.view_live(token, remote, &r.id) {
+                    return;
+                }
+                let c = match still.and_then(|f| self.still_chunk(r, token, remote, check, f)) {
+                    Some(c) => {
+                        seen = answer.map(|(f, _)| f.jpeg.clone());
+                        Some(c)
+                    }
+                    // With no still to be had, the picture that asked for one is better than none, unless
+                    // the page has left the address it was taken on. The next one asks for a still again.
+                    None => answer
+                        .filter(|(_, url)| *url == r.page().url())
+                        .and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom)),
+                };
+                if let Some(c) = c {
                     permit.send(c);
                 }
-                settled = Some(Instant::now() + STILL_SETTLE);
                 told = Some(check);
                 continue;
             }
@@ -386,35 +404,69 @@ impl Engine {
                         return;
                     }
                     let shown = |f: &CastFrame| {
-                        shows_window(f, size) && settled.is_none_or(|t| Instant::from_std(f.at) >= t)
+                        shows_window(f, size) && Instant::from_std(f.at) >= *lock(&view.0.settled)
                     };
                     let Some(mut f) = frames.borrow_and_update().clone().filter(|f| shown(f)) else { continue };
+                    // The cast was asked for again and the page holds still. Sent, its picture would replace
+                    // a sharp still with a soft one: a fresh still shows any change the last one missed.
+                    let asked = *lock(&view.0.armed) > last_picture;
                     last_picture = Instant::now();
+                    if asked {
+                        if seen.as_ref() != Some(&f.jpeg) {
+                            answer = Some((f, r.page().url()));
+                            want_still = true;
+                        }
+                        continue;
+                    }
                     still_sent = false;
                     let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                     // The newest by the time the reader had room.
                     if let Some(newer) = frames.borrow_and_update().clone().filter(|f| shown(f)) {
                         f = newer;
                     }
-                    let mut header = cast_header(&f, size, zoom);
-                    self.tell_view(r, token, remote, check, None, &mut header);
-                    if let Some(c) = chunk(&header, &f.jpeg) {
+                    if let Some(c) = self.cast_chunk(r, token, remote, check, &f, size, zoom) {
                         permit.send(c);
                     }
+                    seen = Some(f.jpeg.clone());
                     told = Some(check);
                 }
                 () = tokio::time::sleep(STILL_AFTER) => {
                     if zoom.is_some() && !still_sent && last_picture.elapsed() >= STILL_AFTER {
                         want_still = true;
                     }
-                    if last_picture.elapsed() >= REARM_AFTER && armed.elapsed() >= REARM_AFTER {
-                        armed = Instant::now();
+                    if last_picture.elapsed() >= REARM_AFTER && lock(&view.0.armed).elapsed() >= REARM_AFTER {
                         let _ = self.arm(&view.0).await;
                     }
                 }
                 () = tx.closed() => return,
             }
         }
+    }
+
+    /// A sharp still of the page, as the polled frame gives it. The cast's pictures that a view has not
+    /// read when its capture starts, and those until it has settled, are passed over by that view.
+    async fn capture_still(&self, r: &Rec, view: &View, check: ViewCheck, whole: bool) -> Option<Value> {
+        let args = json!({ "whole": whole });
+        let page = r.page();
+        let capture = async {
+            *lock(&view.0.settled) = Instant::now() + CAPTURE_HOLD;
+            let frame = viewer_frame(&page, check.checking, check.passkey, &args).await;
+            *lock(&view.0.settled) = Instant::now() + STILL_SETTLE;
+            frame
+        };
+        self.setup.serializer.run(capture).await.ok()
+    }
+
+    /// The window's CSS size, and the check's box when the view may zoom to it. The page reads take the
+    /// queue's slot, as the polled frame's do.
+    async fn read_window(&self, r: &Rec, zoomable: bool) -> (Option<(f64, f64)>, Option<BoundingBox>) {
+        let page = r.page();
+        let read = async {
+            let window = page.window_size().await.ok().filter(|(w, h)| *w > 0.0 && *h > 0.0);
+            let check = if zoomable { super::verify::challenge_box(&page).await } else { None };
+            (window, check)
+        };
+        self.setup.serializer.run(read).await
     }
 
     /// Room for one picture once the reader makes it, the link still live then. None when the link dies
@@ -438,6 +490,23 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// A cast picture as a stream picture.
+    #[allow(clippy::too_many_arguments, reason = "the view's link and what it shows, one each")]
+    fn cast_chunk(
+        &self,
+        r: &Rec,
+        token: &str,
+        remote: bool,
+        check: ViewCheck,
+        f: &CastFrame,
+        size: Option<(f64, f64)>,
+        zoom: Option<BoundingBox>,
+    ) -> Option<Bytes> {
+        let mut header = cast_header(f, size, zoom);
+        self.tell_view(r, token, remote, check, None, &mut header);
+        chunk(&header, &f.jpeg)
     }
 
     /// A polled frame's answer as a stream picture: the image out of the JSON, `image` the part of the
