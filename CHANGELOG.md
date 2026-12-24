@@ -3,6 +3,12 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- `browser_sign_in` answers `wall` with the reason `captcha` on a login page with a human check whose own frames
+  do not answer (seen on Shopify's login), instead of `not-ready` on every call. [171]
+
 ## 0.6.23 (2026-12-24)
 
 0.6.22 was never released: its changes are in this version.
