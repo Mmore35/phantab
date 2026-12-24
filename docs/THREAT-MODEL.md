@@ -2185,14 +2185,18 @@ they apply; these are its own.
     machine that takes over the name on another network. Neither can use it alone: the listener is on
     loopback, and the owner's proxy must name the owner's own login. What is left is a program on the
     computer itself, which R1 already covers.
-  - The computer's own page never gets a device cookie: pages of an agent share that Chrome profile.
+  - The computer's own Chrome never gets or uses a device cookie: agents' pages share that profile. A
+    request whose `X-Forwarded-For` holds an address of this computer is refused (421) before the cookie or
+    link is read. Tailscale Serve sets that header itself. Behind a proxy that does not set it, the owner
+    must not open a connect link in that Chrome.
+  - A failed read or write of the devices file answers 503. It neither uses up a link nor disconnects.
   - The optional legacy HTTP socket has no Live routes. It checks the previous Host,
     supplied Origin and proxy identity and issues a non-cacheable 302 for exact GET /view
     only. Location uses the configured HTTPS origin alone. The browser inherits any
     fragment locally. Use a trusted private transport for that first hop since a network
     attacker able to rewrite HTTP could substitute a destination. L1 checks the config,
     daemon tests isolate the sockets and the optional Chrome test follows the redirect.
-  - The remote allowlist under `/view/live/` is pair, resume, list, preview, expand,
+  - The remote allowlist under `/view/live/` is connect, resume, list, preview, expand,
     take, select, focus and close. No launch exchange or arbitrary dispatch. A check link
     grants only SR-71. A paired alias requires its owning cookie on every request.
     A panel leases a request exclusively. Individual viewers claim a 20-second lease on input,

@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::{Method, RemoteState, Service};
+use crate::engine_api::{LIVE_AGAIN, SAVED_DEVICES};
 use crate::paths::{BRIDGE_UPGRADE, SERVICE_NAME, SERVICE_PROTOCOL};
 use crate::util::{json_error, same_secret};
 
@@ -261,7 +262,7 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
         if key.len() != 48 {
-            return error(StatusCode::FORBIDDEN, "Open Phantab Live again.");
+            return error(StatusCode::FORBIDDEN, LIVE_AGAIN);
         }
         if restarting(svc) {
             return unavailable();
@@ -300,6 +301,11 @@ fn restarting(svc: &Service) -> bool {
     svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst)
 }
 
+/// The computer's disk failed, not the device: a 403 would tell the owner to connect it again.
+fn unsaved() -> Res {
+    error(StatusCode::SERVICE_UNAVAILABLE, "Phantab could not read or save its connected devices.")
+}
+
 fn unavailable() -> Res {
     error(StatusCode::SERVICE_UNAVAILABLE, "Phantab is restarting.")
 }
@@ -313,7 +319,8 @@ async fn live_call(svc: &Service, key: &str, action: &str, request: &str) -> Res
     }
     match svc.engine.dashboard(key, action, request).await {
         Ok(value) => finish(StatusCode::OK, &value),
-        Err(_) => error(StatusCode::FORBIDDEN, "Open Phantab Live again."),
+        Err(e) if e.0.starts_with(SAVED_DEVICES) => unsaved(),
+        Err(_) => error(StatusCode::FORBIDDEN, LIVE_AGAIN),
     }
 }
 
@@ -481,6 +488,18 @@ fn device_cookie<'a>(svc: &Service, h: &'a HeaderMap) -> Option<&'a str> {
     })
 }
 
+/// Whether the owner's proxy says the request came from this computer. Agents' pages share its Chrome, so
+/// a device cookie there would let one of them open Live as the owner (SR-105). Tailscale Serve sets the
+/// header itself. Only an address of this computer can be bound.
+fn from_this_computer(h: &HeaderMap) -> bool {
+    h.get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|ip| ip.trim().parse::<std::net::IpAddr>().ok())
+        .any(|ip| std::net::UdpSocket::bind((ip, 0)).is_ok())
+}
+
 fn device_key(svc: &Service, h: &HeaderMap, cookie: &str) -> Option<String> {
     use sha2::{Digest as _, Sha256};
     let RemoteState::Listening(route) = &svc.remote else { return None };
@@ -504,6 +523,9 @@ async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
     if restarting(svc) {
         return unavailable();
     }
+    if from_this_computer(h) {
+        return error(StatusCode::MISDIRECTED_REQUEST, "Run phantab watch on this computer.");
+    }
     let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
     let fresh = if action == "connect" { crate::util::random_hex(24).ok() } else { None };
     let Some(cookie) = fresh.as_deref().or_else(|| device_cookie(svc, h)) else { return forbidden() };
@@ -513,9 +535,13 @@ async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
     }
     let code = if action == "connect" { request } else { "" };
     // An empty code only renews a device the service already knows.
-    if (action == "connect" && code.len() != 48) || svc.engine.dashboard(&key, "connect", code).await.is_err()
-    {
+    if action == "connect" && code.len() != 48 {
         return forbidden();
+    }
+    match svc.engine.dashboard(&key, "connect", code).await {
+        Ok(_) => {}
+        Err(e) if e.0.starts_with(SAVED_DEVICES) => return unsaved(),
+        Err(_) => return forbidden(),
     }
     let mut res = finish(StatusCode::OK, &json!({}));
     if let RemoteState::Listening(route) = &svc.remote {

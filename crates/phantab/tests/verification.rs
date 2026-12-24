@@ -2184,6 +2184,17 @@ async fn phone_connects(scheme: &str) {
         assert!(cookie.starts_with(&format!("{name}=")));
         cookie
     };
+    // The computer's own Chrome is no device: agents' pages share it. The link stays good for the phone.
+    let here = |action: &str, id: &str, from: &str| {
+        let path = format!("/view/live/{action}");
+        let headers = [("Origin", origin.as_str()), ("X-Phantab-Request", id), ("X-Forwarded-For", from)];
+        lane.remote("POST", &path, &headers, b"").status
+    };
+    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
+    let code = link.as_str().unwrap().rsplit('-').next().unwrap();
+    assert_eq!(here("connect", code, "127.0.0.1"), 421);
+    assert_eq!(here("list", "", "127.0.0.1"), 421);
+    assert_eq!(here("connect", code, "192.0.2.7"), 200);
     let phone = connect().await;
     let desktop = connect().await;
     for device in [&phone, &desktop] {
@@ -2275,10 +2286,12 @@ async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
     paint("blue").await;
     shows("#active", 2, "the tile shows the page after its last change").await;
     lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
-    shows("#watch", 2, "the enlarged view shows the blue page").await;
-    lane.ext.lose_cast(ta);
+    // It opens with the tile's blue picture. A new color can only come over its own stream.
     paint("red").await;
-    shows("#watch", 0, "the enlarged view shows the page after its last change").await;
+    shows("#watch", 0, "the enlarged view shows the red page").await;
+    lane.ext.lose_cast(ta);
+    paint("blue").await;
+    shows("#watch", 2, "the enlarged view shows the page after its last change").await;
     lane.ok("close", json!({"pageId":a}), "a").await;
     lane.finish().await;
 }

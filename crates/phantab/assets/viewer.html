@@ -240,7 +240,7 @@ function panel(heading, detail, retry = false) {
   $('detail').textContent = detail;
   $('retry').hidden = !retry;
 }
-function end(heading, detail) {
+function end(heading, detail, outcome = 'ended') {
   ended = true;
   clearTimeout(timer);
   entry.value = $('url').textContent = $('error').textContent = '';
@@ -250,7 +250,7 @@ function end(heading, detail) {
   screen.width = screen.height = 0;
   status('Ended');
   if (location.pathname === '/view/live/panel' && window.parent !== window) {
-    window.parent.postMessage({handoff:'ended'},location.origin);
+    window.parent.postMessage({handoff:outcome},location.origin);
   }
   panel(heading, detail);
   $('heading').tabIndex = -1;
@@ -284,7 +284,7 @@ function notice() {
 }
 function show(frame, picture, part) {
   if (frame.rejected) {
-    if (!ended) end('The site said no', rejectedEnded);
+    if (!ended) end('The site said no', rejectedEnded, 'rejected');
     return;
   }
   const next = frame.passkey ? 'passkey' : frame.checking ? 'check' : 'page';
@@ -376,6 +376,7 @@ function wait(label) {
 }
 function lost() {
   release();
+  drop();
   generation++;
   failures++;
   if ($('session').hidden) panel('Reconnecting…', '', true);
@@ -478,6 +479,7 @@ document.addEventListener('visibilitychange', () => {
   if (ended || finishing) return;
   if (document.hidden) {
     release();
+    drop();
     stopStream();
     clearTimeout(timer);
   } else {
@@ -512,7 +514,7 @@ function magnify(value, center = false) {
   scale = Math.max(1, Math.min(4, value));
   $('minus').disabled = scale === 1;
   $('plus').disabled = scale === 4;
-  $('fit').textContent = scale === 1 ? 'Fit' : scale + '× · Fit';
+  $('fit').textContent = scale === 1 ? 'Fit' : Math.round(scale * 10) / 10 + '× · Fit';
   $('pan').hidden = scale === 1;
   if (scale === 1) pan(false);
   layout(center);
@@ -588,6 +590,11 @@ function point(e) {
 // clicks, a press held still picks up what is under it, and two fingers zoom. A check gets every touch as it
 // is, because dragging can be the check.
 let touch = null, pinch = null;
+// A touch belongs to the page it began on, never to one that took its place under the finger.
+function drop() {
+  clearTimeout(touch?.timer);
+  touch = pinch = null;
+}
 const spread = () => Math.hypot(pinch.a.x - pinch.b.x, pinch.a.y - pinch.b.y);
 function touched(e) {
   e.preventDefault();
@@ -599,9 +606,9 @@ function touched(e) {
     return;
   }
   if (touch) return;
-  const mine = touch = {id: e.pointerId, x: e.clientX, y: e.clientY, at: point(e), moved: false, held: false};
+  const mine = touch = {id: e.pointerId, x: e.clientX, y: e.clientY, at: point(e), batch: generation, moved: false, held: false};
   mine.timer = setTimeout(() => {
-    if (touch !== mine || mine.moved || !connected) return;
+    if (touch !== mine || mine.moved || mine.batch !== generation || !connected) return;
     mine.held = true;
     navigator.vibrate?.(15);
     pointer = {id: mine.id, at: mine.at};
@@ -636,10 +643,10 @@ function lifted(e) {
     return;
   }
   if (touch?.id !== e.pointerId) return;
-  const {moved, held, at, timer} = touch;
+  const {moved, held, at, batch, timer} = touch;
   clearTimeout(timer);
   touch = null;
-  if (moved || held || e.type !== 'pointerup') return;
+  if (moved || held || batch !== generation || e.type !== 'pointerup') return;
   act('pointer', {type: 'down', ...at});
   act('pointer', {type: 'up', ...at});
 }

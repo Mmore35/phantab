@@ -16,8 +16,9 @@ change by themselves. See the [phone view](images/live-phone.png) and the
 
 1. On the computer run `phantab watch --phone`. It prints a link that works once, within an hour.
 2. Open the link on the phone and bookmark the page. That browser stays connected: 30 days from its last
-   use, also across service restarts. Clearing its cookies takes a new link.
-3. **Open** a card to act on it and choose **All requests**, or go Back, to leave it waiting. Tap an
+   use, also across service restarts. Clearing its cookies takes a new link. The computer Phantab runs on
+   cannot be connected this way: agents' pages share its Chrome.
+3. **Open** a card to act on it and choose **‹**, or go Back, to leave it waiting. Tap an
    agent's page to watch it larger and **Take control** to pause that agent. A passkey, and a page Chrome
    shows in its own window, are finished on the computer.
 

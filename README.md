@@ -296,7 +296,7 @@ ordinary tab and leaves the agent's list.
 **Everything waiting for you.** Run `phantab watch` on the computer running Phantab to open
 **Phantab Live** in Chrome. **Needs you** lists human checks, passkeys and handoffs on agent-created
 pages, oldest first, and a new one appears by itself. Isolated pages open inside Live. Choose
-**All requests** to leave the handoff waiting, or **Open in tab** to use its separate viewer. **Return to agent** hands
+**‹** to leave the handoff waiting, or **Open in Chrome** to use its separate viewer. **Return to agent** hands
 control back. For a human check, **Done** asks Phantab to check the page. Shared Chrome
 windows and passkeys open separately. Repeated requests for the same open check share one row.
 

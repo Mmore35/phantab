@@ -8,6 +8,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::time::Instant;
 
 use super::{EngineError, EngineResult, denied, json, random_hex, same_secret};
+use crate::engine_api::SAVED_DEVICES;
 use crate::util::{hex, unix_ms};
 
 const DAY: u64 = 24 * 3600 * 1000;
@@ -51,7 +52,7 @@ impl Devices {
                 // A file nobody can read back connects nobody, and the next link replaces it.
                 Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                Err(_) => return Err(denied()),
+                Err(e) => return Err(EngineError(format!("{SAVED_DEVICES}: {e}"))),
             });
         }
         Ok(())
@@ -67,10 +68,11 @@ impl Devices {
         if code.is_empty() {
             let known = devices.iter_mut().find(|(v, _)| same_secret(v.as_bytes(), hash.as_bytes()));
             let (_, until) = known.ok_or_else(denied)?;
-            // A device in use stays connected. One write a day is enough for that.
+            // A device in use stays connected. One write a day is enough for that, and one that fails
+            // costs nothing yet: the device is still known, and its next renewal tries again.
             if *until < now + MONTH - DAY {
                 *until = now + MONTH;
-                self.store(path, devices)?;
+                let _ = self.store(path, devices);
             }
             return Ok(json!({}));
         }
@@ -78,7 +80,6 @@ impl Devices {
         if made.elapsed() >= INVITED || !same_secret(expected.as_bytes(), code.as_bytes()) {
             return Err(denied());
         }
-        self.invite = None;
         if devices.len() >= DEVICES
             && let Some(oldest) =
                 devices.iter().enumerate().min_by_key(|(_, (_, until))| *until).map(|(i, _)| i)
@@ -86,7 +87,10 @@ impl Devices {
             devices.remove(oldest);
         }
         devices.push((hash, now + MONTH));
-        self.store(path, devices)
+        // The link is used up only once the device is saved.
+        self.store(path, devices)?;
+        self.invite = None;
+        Ok(json!({}))
     }
 
     /// Disconnects every device and ends a link not yet used.
@@ -97,10 +101,11 @@ impl Devices {
 
     fn store(&mut self, path: &Path, devices: Vec<(String, u64)>) -> EngineResult {
         // This is the service's owner-only runtime directory (SR-11).
-        let tmp = path.with_extension(format!("{}.tmp", random_hex(8).map_err(|_| denied())?));
-        let data = serde_json::to_vec(&devices).map_err(|_| denied())?;
-        std::fs::write(&tmp, data).map_err(|_| denied())?;
-        std::fs::rename(tmp, path).map_err(|_| EngineError("Could not save connected devices.".into()))?;
+        let failed = |e: String| EngineError(format!("{SAVED_DEVICES}: {e}"));
+        let tmp = path.with_extension(format!("{}.tmp", random_hex(8).map_err(|e| failed(e.to_string()))?));
+        let data = serde_json::to_vec(&devices).map_err(|e| failed(e.to_string()))?;
+        std::fs::write(&tmp, data).map_err(|e| failed(e.to_string()))?;
+        std::fs::rename(tmp, path).map_err(|e| failed(e.to_string()))?;
         self.paired = Some(devices);
         Ok(json!({}))
     }
@@ -155,6 +160,14 @@ mod tests {
         assert!(fresh.accepts("device-0") && fresh.accepts("device-2") && fresh.accepts("device-new"));
         assert!(!fresh.accepts("device-1"));
         assert_eq!(fresh.paired.as_ref().unwrap().len(), 8);
+        // A disk that cannot be written neither disconnects a device in use nor uses up a link.
+        let lost = dir.path().join("gone").join("paired.json");
+        fresh.paired = Some(vec![(verifier("device-0"), days(2))]);
+        fresh.connect(&lost, "device-0", "").unwrap();
+        let code = fresh.invite().unwrap();
+        let error = fresh.connect(&lost, "device-late", &code).unwrap_err();
+        assert!(error.0.starts_with(SAVED_DEVICES) && !fresh.accepts("device-late"));
+        fresh.connect(&path, "device-late", &code).unwrap();
         // A lapsed device needs a new link, and a damaged file connects nobody.
         d.store(&path, vec![(verifier("device-late"), now - 1)]).unwrap();
         assert!(d.connect(&path, "device-late", "").is_err());

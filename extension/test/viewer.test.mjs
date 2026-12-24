@@ -34,7 +34,7 @@ function streamed(bytes, { size = 5, end = false } = {}) {
   } };
 }
 
-async function viewer({ hash = '#test', reply, width = 390, height = 500, clock = performance, bitmap } = {}) {
+async function viewer({ hash = '#test', reply, width = 390, height = 500, clock = performance, bitmap, pathname = '/view', window = {} } = {}) {
   const requests = [], nodes = {}, events = {}, draws = [];
   let path, tick, timer = 0;
   for (const [tag, id] of html.matchAll(/<[^>]* id="([^"]+)"[^>]*>/g)) {
@@ -50,15 +50,15 @@ async function viewer({ hash = '#test', reply, width = 390, height = 500, clock 
   const listen = (name, fn) => { events[name] = fn; };
   const document = { getElementById: id => nodes[id], addEventListener: listen, body: { classList: { toggle() {} } } };
   runInNewContext(script, {
-    document, navigator: {}, window: { addEventListener: listen, matchMedia: () => ({ matches: false }) }, URL, AbortSignal,
+    document, navigator: {}, window: { addEventListener: listen, matchMedia: () => ({ matches: false }), ...window }, URL, AbortSignal,
     AbortController, Blob, TextDecoder, atob, crypto, performance: clock,
     createImageBitmap: async blob => ({ ...(bitmap ?? { width: 100, height: 100 }), bytes: blob.size, close() {} }),
     getComputedStyle: () => ({ paddingLeft: '0px' }),
     ResizeObserver: class { observe() {} },
-    location: { hash, pathname: '/view' }, history: { replaceState: (_, __, value) => { path = value; } },
+    location: { hash, pathname, origin: 'http://pc' }, history: { replaceState: (_, __, value) => { path = value; } },
     setTimeout: fn => { tick = fn; return ++timer; }, clearTimeout: id => { if (id === timer) tick = undefined; },
     async fetch(url, options) {
-      assert.equal(path, '/view');
+      assert.equal(path, pathname);
       assert.equal(url, '/viewer');
       assert.equal(options.headers.Authorization, 'Bearer test');
       const body = JSON.parse(options.body);
@@ -254,6 +254,35 @@ test('on a phone a finger scrolls, a tap clicks, a held press drags and two fing
   await settle();
   assert.equal(sent().length, before);
   assert.ok(parseFloat(screen.style.width) > width);
+});
+
+test('a tap that began on one page never lands on the next', async () => {
+  const { nodes, requests, frame, next } = await viewer();
+  const finger = type => nodes.screen['on' + type]({ type, pointerType: 'touch', pointerId: 1, button: 0,
+    clientX: 60, clientY: 35, preventDefault() {} });
+  const tapped = () => requests.filter(r => r.action === 'pointer').length;
+  finger('pointerdown');
+  frame.url = 'https://bank.example/pay';
+  // The pressed finger took the harness's one timer: the next picture comes by the page's own Retry.
+  await nodes.retry.onclick();
+  await next();
+  assert.equal(nodes.url.textContent, 'bank.example');
+  finger('pointerup');
+  await settle();
+  assert.equal(tapped(), 0);
+  finger('pointerdown');
+  finger('pointerup');
+  await settle();
+  assert.equal(tapped(), 2);
+});
+
+test('inside Live a check the site turned down for good is told apart from one that ended', async () => {
+  const posted = [];
+  const { frame, next } = await viewer({ pathname: '/view/live/panel',
+    window: { parent: { postMessage: data => posted.push(data.handoff) } } });
+  frame.rejected = true;
+  await next();
+  assert.deepEqual(posted, ['rejected']);
 });
 
 test('the live view draws streamed pictures, cropped to the check, and maps a tap through the crop', async () => {

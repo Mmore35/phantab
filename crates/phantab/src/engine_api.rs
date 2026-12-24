@@ -580,6 +580,10 @@ pub fn build_engine(setup: EngineSetup) -> anyhow::Result<Arc<dyn PageService>> 
 pub const NOT_CONNECTED: &str = "The phantab bridge extension has not connected. In the usual Chrome profile open chrome://extensions, turn on Developer mode and Load unpacked ";
 pub const CONNECTION_POLICY: &str = "phantab bridge extension; reconnects automatically; never prompts";
 pub const NOT_BUILT: &str = "engine not built";
+/// Phantab Live's refusal of a page or device it does not know.
+pub const LIVE_AGAIN: &str = "Open Phantab Live again.";
+/// How an error starts when the file of connected devices could not be read or written.
+pub const SAVED_DEVICES: &str = "Could not read or save the connected devices";
 /// A call that came in while the service hands its pages to the next one: it did not run, so the
 /// client sends it again, to that service (`runtime::rpc`).
 pub const HANDING_OVER: &str = "Browser service handing over to its next start: the call did not run. Retry.";

@@ -67,7 +67,7 @@ fn devices_file() -> std::path::PathBuf {
 }
 
 fn denied() -> EngineError {
-    EngineError("Open Phantab Live again.".into())
+    EngineError(crate::engine_api::LIVE_AGAIN.into())
 }
 
 impl Access {

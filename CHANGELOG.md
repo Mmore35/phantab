@@ -17,8 +17,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - The agents' pictures on Phantab Live move at up to 20 a second, from about 6.
 
 ### Fixed
-- Phantab Live keeps its place: a lost answer, a phone that was locked or in another app, a service restart, an
-  agent that thinks for a few minutes or signs in no longer empties the page or closes the request you have open.
+- Phantab Live keeps its place: a lost answer, a phone that was locked or in another app, an agent that thinks
+  for a few minutes or signs in no longer empties the page or closes the request you have open. A connected
+  phone also comes back by itself after a service restart; the computer's own page is opened again.
+- A check the site turned down for good now says so inside Phantab Live, where it said only that it ended.
 - A sign-in, sign-up or authenticator save on a page Chrome cut phantab off from answers `failed` /
   `detached` and says what to do, where it answered only `error`. [174]
 - A sign-in that gave up while the password or code was in the page, and could not confirm it was cleared,
