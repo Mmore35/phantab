@@ -162,7 +162,7 @@ gives that one job a token for 15 minutes.
 4. Set the environment's variables: `STORE_SERVICE_ACCOUNT` (its email), `STORE_IDENTITY_PROVIDER`
    (`projects/N/locations/global/workloadIdentityPools/github/providers/phantab`) and `STORE_PUBLISHER`
    (the ID in the dashboard's address).
-5. Phantab 0.6.21 and 0.6.22 accept only Store version 0.6.11, and Chrome updates the extension by itself. Go on
+5. Phantab 0.6.21 and earlier accept only Store version 0.6.11, and Chrome updates the extension by itself. Go on
    only when the Store installs in use run phantab 0.6.23 or later, or the owner accepts that the others
    stop working until they update.
 6. Run the workflow by hand. It checks and packs, and sends nothing. Then set the **repository** variable
