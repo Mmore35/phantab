@@ -30,9 +30,9 @@ const QUALITY: u8 = 60;
 const MAX_SIDE: u32 = 1280;
 /// About 30 pictures a second: acks go out this far apart, and Chrome sends a picture only for an ack.
 pub(crate) const MIN_GAP: Duration = Duration::from_millis(33);
-/// A tile's acks go this far apart, about 6 pictures a second: a small tile must not pay for a full-rate
-/// cast.
-const TILE_GAP: Duration = Duration::from_millis(167);
+/// A tile's acks go this far apart, about 20 pictures a second: smooth to look at, and still less than a
+/// full-rate cast for a small tile. A slow connection gets the newest picture, never a queue of old ones.
+const TILE_GAP: Duration = Duration::from_millis(50);
 /// During a check, after this long with no new picture, one sharp still of the check: the screencast's
 /// pictures are CSS pixels, soft on a phone's screen once zoomed.
 const STILL_AFTER: Duration = Duration::from_millis(150);
@@ -638,9 +638,9 @@ mod tests {
         // A page that paints fewer than 30 a second sends every one of them.
         let seconds = paced(ms(40), 2, ms(5), MIN_GAP);
         assert!(seconds.iter().all(|n| (24..=26).contains(n)), "{seconds:?}");
-        // A tile's cast is held to about 6 a second.
+        // A tile's cast is held to about 20 a second.
         let seconds = paced(Duration::from_micros(16_667), 2, ms(5), TILE_GAP);
-        assert!(seconds.iter().all(|n| (5..=7).contains(n)), "{seconds:?}");
+        assert!(seconds.iter().all(|n| (19..=21).contains(n)), "{seconds:?}");
     }
 
     #[test]

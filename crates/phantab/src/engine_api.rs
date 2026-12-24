@@ -483,7 +483,12 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     async fn open_dashboard(&self) -> EngineResult {
         Err(EngineError("Phantab Live is unavailable.".into()))
     }
-    /// The HTTP adapter checks a panel against its listener and paired device.
+    /// The one-use link that connects a phone to Phantab Live, or with `forget` the end of every one
+    /// connected. Only the owner's own command line reaches it.
+    async fn phone(&self, _forget: bool) -> EngineResult {
+        Err(EngineError("Phantab Live is unavailable.".into()))
+    }
+    /// The HTTP adapter checks a panel against its listener and connected device.
     fn panel_owner(&self, _token: &str, _owner: Option<&str>) -> bool {
         false
     }

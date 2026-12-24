@@ -255,15 +255,16 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
     if method != HttpMethod::POST {
         return error(StatusCode::NOT_FOUND, "Not found");
     }
-    if let Some(
-        action @ ("invite" | "revoke" | "start" | "list" | "focus" | "select" | "close" | "preview"
-        | "expand" | "take"),
-    ) = url.strip_prefix("/view/live/")
+    if let Some(action @ ("start" | "list" | "focus" | "select" | "close" | "preview" | "expand" | "take")) =
+        url.strip_prefix("/view/live/")
     {
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if key.len() != 48 || svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst) {
+        if key.len() != 48 {
             return error(StatusCode::FORBIDDEN, "Open Phantab Live again.");
+        }
+        if restarting(svc) {
+            return unavailable();
         }
         return live_call(svc, key, action, request).await;
     }
@@ -293,6 +294,16 @@ fn live_page(html: &'static [u8], csp: &'static str) -> Res {
     res
 }
 
+/// The service is going away for a moment. The page keeps what it shows and asks again, where a 403
+/// would tell it that it is no longer connected.
+fn restarting(svc: &Service) -> bool {
+    svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst)
+}
+
+fn unavailable() -> Res {
+    error(StatusCode::SERVICE_UNAVAILABLE, "Phantab is restarting.")
+}
+
 async fn live_call(svc: &Service, key: &str, action: &str, request: &str) -> Res {
     if matches!(action, "preview" | "expand") {
         return match svc.engine.preview(key, request, action == "expand").await {
@@ -320,8 +331,13 @@ async fn viewer_post(svc: &Arc<Service>, h: &HeaderMap, body: &mut Option<Incomi
         .unwrap_or_default();
     let key = auth.strip_prefix("Bearer ").unwrap_or(&auth).to_owned();
     let remote = if key.starts_with("panel-") {
+        if restarting(svc) {
+            return unavailable();
+        }
         let owner = if remote {
-            let Some(device) = device_key(svc, h, None) else { return forbidden() };
+            let Some(device) = device_cookie(svc, h).and_then(|c| device_key(svc, h, c)) else {
+                return forbidden();
+            };
             Some(device)
         } else {
             None
@@ -437,7 +453,7 @@ async fn remote_route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incomin
     }
     if req.method == HttpMethod::POST
         && let Some(
-            action @ ("pair" | "resume" | "list" | "preview" | "expand" | "take" | "select" | "focus"
+            action @ ("connect" | "resume" | "list" | "preview" | "expand" | "take" | "select" | "focus"
             | "close"),
         ) = url.strip_prefix("/view/live/")
     {
@@ -447,34 +463,37 @@ async fn remote_route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incomin
 }
 
 fn forbidden() -> Res {
-    error(StatusCode::FORBIDDEN, "Pair this browser from Phantab Live.")
+    error(StatusCode::FORBIDDEN, "This device is not connected.")
 }
 
-const COOKIE: &str = "__Host-phantab-live";
+/// The name of the device cookie. `__Host-` and `Secure` hold only on HTTPS; a private HTTP route
+/// (Tailscale Serve inside the tailnet, already encrypted by `WireGuard`) uses the plain name.
+fn cookie_name(origin: &str) -> &'static str {
+    if origin.starts_with("https://") { "__Host-phantab-live" } else { "phantab-live" }
+}
 
-fn device_key(svc: &Service, h: &HeaderMap, issued: Option<&str>) -> Option<String> {
+fn device_cookie<'a>(svc: &Service, h: &'a HeaderMap) -> Option<&'a str> {
+    let RemoteState::Listening(route) = &svc.remote else { return None };
+    let name = cookie_name(&route.origin);
+    text(h, &header::COOKIE)?.split(';').find_map(|part| {
+        let (k, v) = part.trim().split_once('=')?;
+        (k == name).then_some(v)
+    })
+}
+
+fn device_key(svc: &Service, h: &HeaderMap, cookie: &str) -> Option<String> {
     use sha2::{Digest as _, Sha256};
     let RemoteState::Listening(route) = &svc.remote else { return None };
     let (name, identity) = route.identity.as_ref()?;
     // Loopback alone cannot authenticate a proxy. Even a caller forging all
     // its headers needs the independently issued device cookie (SR-105).
-    if !route.origin.starts_with("https://")
-        || text(h, &header::ORIGIN)? != route.origin
+    if text(h, &header::ORIGIN)? != route.origin
         || h.get_all(header::ORIGIN).iter().count() != 1
         || h.get_all(header::HOST).iter().count() != 1
         || h.get_all(name.as_str()).iter().count() != 1
-        || svc.stopping.load(Ordering::SeqCst)
-        || svc.handing_over.load(Ordering::SeqCst)
+        || cookie.len() != 48
+        || !cookie.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return None;
-    }
-    let cookie = issued.or_else(|| {
-        text(h, &header::COOKIE)?.split(';').find_map(|part| {
-            let (k, v) = part.trim().split_once('=')?;
-            (k == COOKIE).then_some(v)
-        })
-    })?;
-    if cookie.len() != 48 || !cookie.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let scope = format!("{}\0{name}\0{identity}\0{cookie}", route.origin);
@@ -482,25 +501,32 @@ fn device_key(svc: &Service, h: &HeaderMap, issued: Option<&str>) -> Option<Stri
 }
 
 async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
+    if restarting(svc) {
+        return unavailable();
+    }
     let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if action == "pair" {
-        let Ok(cookie) = crate::util::random_hex(24) else { return forbidden() };
-        let Some(key) = device_key(svc, h, Some(&cookie)) else { return forbidden() };
-        if request.len() != 12 || svc.engine.dashboard(&key, "connect", request).await.is_err() {
-            return forbidden();
-        }
-        let mut res = finish(StatusCode::OK, &json!({}));
-        let value = format!("{COOKIE}={cookie}; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict");
+    let fresh = if action == "connect" { crate::util::random_hex(24).ok() } else { None };
+    let Some(cookie) = fresh.as_deref().or_else(|| device_cookie(svc, h)) else { return forbidden() };
+    let Some(key) = device_key(svc, h, cookie) else { return forbidden() };
+    if !matches!(action, "connect" | "resume") {
+        return live_call(svc, &key, action, request).await;
+    }
+    let code = if action == "connect" { request } else { "" };
+    // An empty code only renews a device the service already knows.
+    if (action == "connect" && code.len() != 48) || svc.engine.dashboard(&key, "connect", code).await.is_err()
+    {
+        return forbidden();
+    }
+    let mut res = finish(StatusCode::OK, &json!({}));
+    if let RemoteState::Listening(route) = &svc.remote {
+        let secure = if route.origin.starts_with("https://") { " Secure;" } else { "" };
+        let name = cookie_name(&route.origin);
+        let value = format!("{name}={cookie}; Path=/; Max-Age=2592000;{secure} HttpOnly; SameSite=Strict");
         if let Ok(header) = HeaderValue::from_str(&value) {
             res.headers_mut().insert(header::SET_COOKIE, header);
         }
-        return res;
     }
-    let Some(key) = device_key(svc, h, None) else { return forbidden() };
-    if action == "resume" {
-        return live_call(svc, &key, "connect", "").await;
-    }
-    live_call(svc, &key, action, request).await
+    res
 }
 
 /// The engine's SR-8 refusals (too many viewer actions or pointer moves a second), which the engine

@@ -295,42 +295,37 @@ ordinary tab and leaves the agent's list.
 
 **Everything waiting for you.** Run `phantab watch` on the computer running Phantab to open
 **Phantab Live** in Chrome. **Needs you** lists human checks, passkeys and handoffs on agent-created
-pages, oldest first. Isolated pages open inside Live. Choose **All requests** to leave the
-handoff waiting, or **Open in tab** to use its separate viewer. **Return to agent** hands
+pages, oldest first, and a new one appears by itself. Isolated pages open inside Live. Choose
+**All requests** to leave the handoff waiting, or **Open in tab** to use its separate viewer. **Return to agent** hands
 control back. For a human check, **Done** asks Phantab to check the page. Shared Chrome
 windows and passkeys open separately. Repeated requests for the same open check share one row.
-The short agent label groups requests from the same client during this service run.
 
 When an agent retries one task across several pages, it can pass the same optional
 `initiative` on each `browser_open`, for example `{"url":"https://example.org","initiative":"flight-1"}`.
 Use a distinct ID for independent work. Use 1–64 ASCII letters, digits, underscores or hyphens
 and leave out secrets. Live groups human checks only for the same agent, Chrome profile, origin
-and initiative. Expand **other pages** to reach a specific check. When the first one ends,
+and initiative. Expand **more like this** to reach a specific check. When the first one ends,
 the next one still waiting moves up. While Live is refreshing, another hidden page for that
 same waiting task can wait in the queue without raising another window. If Live stops
 refreshing for eight seconds, Phantab shows the waiting page in Chrome. No answers are shared.
 Missing or unusable IDs keep separate rows. Passkeys and ordinary handoffs stay separate.
 The ID stays in memory and is discarded on service restart.
 
-**Working now** shows one card per agent with eligible activity in the last 90 seconds.
-Choose a page from the card when the agent has several. Open a preview to watch at full size.
-A green pointer briefly shows the agent's last mouse action. **Take control** pauses the
-agent on that page and opens the usual handoff. Watching alone leaves the agent working.
+**Working now** shows one moving picture per agent, of the page it works on, up to five minutes after its
+last action. Tap it to watch at full size. A green pointer briefly shows the agent's last mouse action.
+**Take control** pauses the agent on that page and opens the usual handoff. Watching alone leaves the
+agent working.
 
-Live previews use the extension's stream for hidden shared workspace tabs. For visible or
-isolated pages, choose **Take control** to see the page. Up to four visible cards stream at
-once. Opening one full size stops the others. Collapse **Working now** to stop previews.
-Hiding Live stops the streams and the two-second list refresh. There is no recording.
-Personal tabs and active Phantab sign-ins are excluded. Previews can still show private
+The pictures use the extension's stream for hidden shared workspace tabs. For visible or
+isolated pages, choose **Take control** to see the page. Four move at once; with more, they take turns.
+Hiding Live stops them, and a lost connection keeps the last ones until it is back. There is no recording.
+Personal tabs are excluded, and a page that signs in shows only that. Previews can still show private
 page content. Check the address in Chrome before acting.
 
-**One bookmark on your phone and computer.** With a private HTTPS route and trusted
-identity configured, bookmark `/view` on each device. Run `phantab watch` on the host,
-expand **Paired browsers** and choose **Pair a device**. Enter the code on the other
-device. Each paired browser sees the queue and previews even with no checks waiting.
-Individual links open just one handoff. Finishing it returns you to Live if paired.
-Keep an old HTTP `/view` bookmark with the optional [private redirect](docs/REMOTE.md#keep-an-old-http-bookmark).
-See [remote access](docs/REMOTE.md) for setup and revocation.
+**On your phone.** Live has one address on your private network, the same page as on the computer.
+[Set it up once](docs/REMOTE.md#setup-with-tailscale), run `phantab watch --phone` and open the link it
+prints on the phone. Bookmark the page: it stays connected. `phantab watch --forget-phones` disconnects
+every phone. See [remote access](docs/REMOTE.md).
 
 Opening another local dashboard replaces only the previous local session.
 Run `phantab watch` again after a local reload, restart or eight hours.
@@ -341,7 +336,8 @@ Click or tap a field, then type directly or use the text box and **Type**. The e
 that box only. **Enter** sends the Enter key to the site. With the page focused, Shift+Tab moves
 focus back to the viewer controls. Use the arrows to scroll the site. On a tall phone a wide page
 may open enlarged. **Fit** reveals the edges. Zoom in with **+**, turn **Pan** on to drag the view,
-then turn it off to interact. During a check, **Whole page** shows the area around the check.
+then turn it off to interact. On a phone a finger scrolls, a tap clicks, a held press drags, two fingers
+zoom and **Keyboard** opens the text box; a human check gets every touch as it is. During a check, **Whole page** shows the area around the check.
 
 **From your agent** explains the task when the agent includes a short note. For example, call
 `browser_show` with `{"pageId":"…","handoffNote":"Sign in so I can find your March invoice."}`.

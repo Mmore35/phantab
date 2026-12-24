@@ -455,6 +455,22 @@ impl Service {
         Value::Object(m)
     }
 
+    /// `phantab watch`: opens Phantab Live here, or with `phone` answers the link that connects one.
+    async fn watch(&self, args: &Value) -> EngineResult {
+        match args.get("phone").and_then(Value::as_str) {
+            None => self.engine.open_dashboard().await,
+            Some("forget") => self.engine.phone(true).await,
+            // A device connects only where a proxy names the owner (SR-105).
+            Some(_) if matches!(&self.remote, RemoteState::Listening(r) if r.identity.is_some()) => {
+                self.engine.phone(false).await
+            }
+            Some(_) => Err(EngineError(
+                "Phantab Live has no private address yet. Set remoteViewer with trustedIdentity first: see docs/REMOTE.md."
+                    .into(),
+            )),
+        }
+    }
+
     /// Runs a validated method for a client. Engine work is spawned, so a client that hangs up does not
     /// cancel it halfway: as in Node, a call once started finishes.
     /// The place in the queue is taken here, before the spawn, so calls keep the order they came in
@@ -468,7 +484,7 @@ impl Service {
             let work = async move {
                 match method {
                     Method::Status => Ok(svc.status()),
-                    Method::Watch if client == "operator" => svc.engine.open_dashboard().await,
+                    Method::Watch if client == "operator" => svc.watch(&args).await,
                     Method::Watch => Err(EngineError("Run phantab watch locally.".into())),
                     // The reply names this service's build, so an agent process learns which build the
                     // service runs with no call of its own (ARCHITECTURE § Pieces). A service before

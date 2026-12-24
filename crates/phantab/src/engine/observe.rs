@@ -23,13 +23,19 @@ pub(super) struct Active {
     age: u64,
     tab: Option<TabId>,
     pointer: Option<(f64, f64)>,
+    /// What keeps the page's picture private, for the owner to read in its place.
+    private: Option<&'static str>,
 }
 
 impl Active {
     pub(super) fn card(&self, agent: &str) -> Value {
-        json!({"id":self.id, "site":self.site, "seconds":self.age, "agent":agent, "group":format!("{:016x}",self.group), "preview":self.tab.is_some()})
+        json!({"id":self.id, "site":self.site, "seconds":self.age, "agent":agent, "group":format!("{:016x}",self.group), "preview":self.tab.is_some(), "private":self.private})
     }
 }
+
+/// How long after its last action an agent's page stays on Phantab Live. An agent thinks for minutes
+/// between two actions, and a tile that comes and goes with that is hard to follow.
+const RECENT: Duration = Duration::from_mins(5);
 
 pub(super) struct Subscription {
     owner: String,
@@ -48,15 +54,20 @@ fn ended() -> EngineError {
 }
 
 impl Engine {
+    /// A page that may be watched and taken over: [`Self::recent_page`] without the private ones.
+    pub(super) fn active_page(&self, r: &Rec, labels: &RandomState) -> Option<Active> {
+        self.recent_page(r, labels).filter(|a| a.private.is_none())
+    }
+
     // Neither get() nor a screenshot sweep belongs here. Observing cannot make
     // a page active, change a page or reattach an abandoned debugger.
-    pub(super) fn active_page(&self, r: &Rec, labels: &RandomState) -> Option<Active> {
+    pub(super) fn recent_page(&self, r: &Rec, labels: &RandomState) -> Option<Active> {
         if self.echo_marked(r) {
             return None;
         }
         let s = r.lock();
-        let age = s.dashboard_activity?.elapsed().as_secs();
-        if age >= 90
+        let age = s.dashboard_activity?.elapsed();
+        if age >= RECENT
             || !s.owned
             || s.closed
             || s.orphaned
@@ -65,17 +76,25 @@ impl Engine {
             || s.mode == "existing-tab"
             || s.detached.is_some()
             || s.recovering.is_some()
-            || s.sign_in.is_some()
-            || s.sign_in_leftover.is_some()
-            || s.sign_in_blanking
-            || s.sign_up_on_page.is_some()
-            || s.verification.as_ref().is_some_and(|v| v.current().live())
         {
             return None;
         }
+        let private = if s.sign_in.is_some()
+            || s.sign_in_leftover.is_some()
+            || s.sign_in_blanking
+            || s.sign_up_on_page.is_some()
+        {
+            Some("signing in")
+        } else if s.verification.as_ref().is_some_and(|v| v.current().live()) {
+            Some("checking")
+        } else {
+            None
+        };
         let site = website_origin(&s.page.url())?;
         let id = labels.hash_one((&r.id, &s.owner, &site, s.generation, s.watch_epoch, s.tab_id));
-        let tab = s.tab_id.filter(|_| s.workspace && s.mode == "shared-hidden" && s.isolated.is_none());
+        let tab = s.tab_id.filter(|_| {
+            private.is_none() && s.workspace && s.mode == "shared-hidden" && s.isolated.is_none()
+        });
         let pointer = s.agent_pointer.and_then(|(when, x, y, epoch)| {
             (epoch == s.watch_epoch
                 && when.elapsed() < Duration::from_millis(1500)
@@ -87,9 +106,10 @@ impl Engine {
             id: format!("work-{id:016x}"),
             group: labels.hash_one(&s.owner),
             site,
-            age,
+            age: age.as_secs(),
             tab,
             pointer,
+            private,
         })
     }
 

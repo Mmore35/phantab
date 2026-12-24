@@ -10,11 +10,16 @@ use tokio::time::Instant;
 use super::{EngineError, EngineResult, denied, json, random_hex, same_secret};
 use crate::util::{hex, unix_ms};
 
-const MONTH: u64 = 30 * 24 * 3600 * 1000;
+const DAY: u64 = 24 * 3600 * 1000;
+const MONTH: u64 = 30 * DAY;
+/// How long a connect link waits for its one use.
+const INVITED: Duration = Duration::from_hours(1);
+/// Devices kept connected. One more replaces the one unused longest.
+const DEVICES: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Devices {
-    invite: Option<(String, Instant, u8)>,
+    invite: Option<(String, Instant)>,
     paired: Option<Vec<(String, u64)>>,
 }
 
@@ -31,50 +36,72 @@ impl Devices {
             .any(|(v, until)| same_secret(v.as_bytes(), hash.as_bytes()) && unix_ms() < *until)
     }
 
-    pub(super) fn invite(&mut self) -> EngineResult {
-        let code = random_hex(6).map_err(|_| denied())?;
-        self.invite = Some((code.clone(), Instant::now(), 5));
-        Ok(json!({"code": code}))
+    /// The code of a new connect link. It replaces the last one.
+    pub(super) fn invite(&mut self) -> EngineResult<String> {
+        // Long enough that no one guesses it, so a wrong one needs no counting.
+        let code = random_hex(24).map_err(|_| denied())?;
+        self.invite = Some((code.clone(), Instant::now()));
+        Ok(code)
     }
 
-    pub(super) fn connect(&mut self, path: &Path, key: &str, code: &str) -> EngineResult {
+    /// Reads the connected devices once, so a restarted service knows them at a device's first call.
+    pub(super) fn load(&mut self, path: &Path) -> EngineResult<()> {
         if self.paired.is_none() {
             self.paired = Some(match std::fs::read(path) {
-                Ok(data) => serde_json::from_slice(&data).map_err(|_| denied())?,
+                // A file nobody can read back connects nobody, and the next link replaces it.
+                Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(_) => return Err(denied()),
             });
         }
-        if code.is_empty() {
-            return self.accepts(key).then(|| json!({})).ok_or_else(denied);
-        }
-        let (expected, made, attempts) = self.invite.as_mut().ok_or_else(denied)?;
-        if *attempts == 0 || made.elapsed() >= Duration::from_secs(120) {
-            return Err(denied());
-        }
-        *attempts -= 1;
-        if !same_secret(expected.as_bytes(), code.as_bytes()) {
-            return Err(denied());
-        }
-        self.invite = None;
+        Ok(())
+    }
+
+    /// Connects a device by a link's code, or with no code renews one already connected.
+    pub(super) fn connect(&mut self, path: &Path, key: &str, code: &str) -> EngineResult {
+        self.load(path)?;
         let now = unix_ms();
         let mut devices = self.paired.clone().ok_or_else(denied)?;
         devices.retain(|(_, until)| now < *until);
-        if devices.len() >= 8 {
+        let hash = verifier(key);
+        if code.is_empty() {
+            let known = devices.iter_mut().find(|(v, _)| same_secret(v.as_bytes(), hash.as_bytes()));
+            let (_, until) = known.ok_or_else(denied)?;
+            // A device in use stays connected. One write a day is enough for that.
+            if *until < now + MONTH - DAY {
+                *until = now + MONTH;
+                self.store(path, devices)?;
+            }
+            return Ok(json!({}));
+        }
+        let (expected, made) = self.invite.as_ref().ok_or_else(denied)?;
+        if made.elapsed() >= INVITED || !same_secret(expected.as_bytes(), code.as_bytes()) {
             return Err(denied());
         }
-        devices.push((verifier(key), now + MONTH));
-        self.save(path, devices)
+        self.invite = None;
+        if devices.len() >= DEVICES
+            && let Some(oldest) =
+                devices.iter().enumerate().min_by_key(|(_, (_, until))| *until).map(|(i, _)| i)
+        {
+            devices.remove(oldest);
+        }
+        devices.push((hash, now + MONTH));
+        self.store(path, devices)
     }
 
-    pub(super) fn save(&mut self, path: &Path, devices: Vec<(String, u64)>) -> EngineResult {
+    /// Disconnects every device and ends a link not yet used.
+    pub(super) fn forget(&mut self, path: &Path) -> EngineResult {
+        self.invite = None;
+        self.store(path, Vec::new())
+    }
+
+    fn store(&mut self, path: &Path, devices: Vec<(String, u64)>) -> EngineResult {
         // This is the service's owner-only runtime directory (SR-11).
         let tmp = path.with_extension(format!("{}.tmp", random_hex(8).map_err(|_| denied())?));
         let data = serde_json::to_vec(&devices).map_err(|_| denied())?;
         std::fs::write(&tmp, data).map_err(|_| denied())?;
-        std::fs::rename(tmp, path).map_err(|_| EngineError("Could not save paired devices.".into()))?;
+        std::fs::rename(tmp, path).map_err(|_| EngineError("Could not save connected devices.".into()))?;
         self.paired = Some(devices);
-        self.invite = None;
         Ok(json!({}))
     }
 }
@@ -88,24 +115,53 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("paired.json");
         let mut d = Devices::default();
-        let code = d.invite().unwrap();
-        let old = code["code"].as_str().unwrap();
-        tokio::time::advance(Duration::from_secs(121)).await;
-        assert!(d.connect(&path, "device-phone", old).is_err());
+        let old = d.invite().unwrap();
+        tokio::time::advance(INVITED).await;
+        assert!(d.connect(&path, "device-phone", &old).is_err());
         for key in ["device-phone", "device-desktop"] {
             let code = d.invite().unwrap();
-            let code = code["code"].as_str().unwrap();
-            d.connect(&path, key, code).unwrap();
-            assert!(d.connect(&path, "device-other", code).is_err());
+            assert!(d.connect(&path, key, &"0".repeat(48)).is_err());
+            d.connect(&path, key, &code).unwrap();
+            assert!(d.connect(&path, "device-other", &code).is_err());
             let file = std::fs::read_to_string(&path).unwrap();
-            assert!(!file.contains(key) && !file.contains(code));
+            assert!(!file.contains(key) && !file.contains(&code));
         }
         let mut fresh = Devices::default();
         fresh.connect(&path, "device-phone", "").unwrap();
         assert!(fresh.accepts("device-desktop"));
         assert!(!fresh.accepts("device-other"));
-        fresh.save(&path, vec![]).unwrap();
+        let unused = fresh.invite().unwrap();
+        fresh.forget(&path).unwrap();
         assert!(!fresh.accepts("device-phone"));
+        assert!(fresh.connect(&path, "device-phone", &unused).is_err());
         assert!(Devices::default().connect(&path, "device-phone", "").is_err());
+    }
+
+    #[test]
+    fn dashboard_device_in_use_is_renewed_and_a_ninth_replaces_the_one_unused_longest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("paired.json");
+        let mut d = Devices::default();
+        let now = unix_ms();
+        let days = |n: u64| now + n * DAY;
+        let old: Vec<_> = (0..8).map(|n| (verifier(&format!("device-{n}")), days(2 + n))).collect();
+        d.store(&path, old).unwrap();
+        // The first to lapse is in use again, so the second is now the oldest.
+        d.connect(&path, "device-0", "").unwrap();
+        let code = d.invite().unwrap();
+        d.connect(&path, "device-new", &code).unwrap();
+        let mut fresh = Devices::default();
+        fresh.load(&path).unwrap();
+        assert!(fresh.accepts("device-0") && fresh.accepts("device-2") && fresh.accepts("device-new"));
+        assert!(!fresh.accepts("device-1"));
+        assert_eq!(fresh.paired.as_ref().unwrap().len(), 8);
+        // A lapsed device needs a new link, and a damaged file connects nobody.
+        d.store(&path, vec![(verifier("device-late"), now - 1)]).unwrap();
+        assert!(d.connect(&path, "device-late", "").is_err());
+        std::fs::write(&path, "{").unwrap();
+        let mut damaged = Devices::default();
+        assert!(damaged.connect(&path, "device-0", "").is_err());
+        let code = damaged.invite().unwrap();
+        damaged.connect(&path, "device-0", &code).unwrap();
     }
 }

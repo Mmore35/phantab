@@ -36,11 +36,11 @@ function streamed(bytes, { size = 5, end = false } = {}) {
 
 async function viewer({ hash = '#test', reply, width = 390, height = 500, clock = performance, bitmap } = {}) {
   const requests = [], nodes = {}, events = {}, draws = [];
-  let path, tick;
-  for (const [, id] of html.matchAll(/ id="([^"]+)"/g)) {
+  let path, tick, timer = 0;
+  for (const [tag, id] of html.matchAll(/<[^>]* id="([^"]+)"[^>]*>/g)) {
     nodes[id] = {
-      value: '', style: {}, clientWidth: width, clientHeight: height, scrollLeft: 0, scrollTop: 0,
-      classList: { toggle() {} }, focus() {}, setAttribute() {}, removeAttribute() {}, setPointerCapture() {},
+      hidden: / hidden\b/.test(tag), value: '', style: {}, clientWidth: width, clientHeight: height, scrollLeft: 0, scrollTop: 0,
+      classList: { toggle() {}, add() {}, remove() {} }, focus() {}, setAttribute() {}, removeAttribute() {}, setPointerCapture() {},
       getBoundingClientRect: () => ({ left: 10, top: 20, width: 200, height: 100 }),
       getContext: () => ({ drawImage: (...args) => draws.push(args.slice(1)) })
     };
@@ -48,15 +48,15 @@ async function viewer({ hash = '#test', reply, width = 390, height = 500, clock 
   const frame = { image: 'test', url: 'https://user:pwd@shop.example/secret?code=abc#token',
     checking: false, clip: { x: 0, y: 0, width: 1100, height: 640, scale: 1 } };
   const listen = (name, fn) => { events[name] = fn; };
-  const document = { getElementById: id => nodes[id], addEventListener: listen };
+  const document = { getElementById: id => nodes[id], addEventListener: listen, body: { classList: { toggle() {} } } };
   runInNewContext(script, {
-    document, window: { addEventListener: listen, matchMedia: () => ({ matches: false }) }, URL, AbortSignal,
+    document, navigator: {}, window: { addEventListener: listen, matchMedia: () => ({ matches: false }) }, URL, AbortSignal,
     AbortController, Blob, TextDecoder, atob, crypto, performance: clock,
     createImageBitmap: async blob => ({ ...(bitmap ?? { width: 100, height: 100 }), bytes: blob.size, close() {} }),
     getComputedStyle: () => ({ paddingLeft: '0px' }),
     ResizeObserver: class { observe() {} },
     location: { hash, pathname: '/view' }, history: { replaceState: (_, __, value) => { path = value; } },
-    setTimeout: fn => { tick = fn; return 1; }, clearTimeout: () => { tick = undefined; },
+    setTimeout: fn => { tick = fn; return ++timer; }, clearTimeout: id => { if (id === timer) tick = undefined; },
     async fetch(url, options) {
       assert.equal(path, '/view');
       assert.equal(url, '/viewer');
@@ -193,6 +193,67 @@ test('read failures pause input, recover in place and distinguish an expired pas
   assert.equal(nodes.status.textContent, 'Ended');
   assert.equal(nodes.retry.hidden, true);
   assert.match(nodes.detail.textContent, /check the result/);
+});
+
+test('a dropped connection keeps the last picture, takes no input and comes back by itself', async () => {
+  let down = false;
+  const { nodes, requests, next } = await viewer({ reply: () => { if (down) throw Error('Offline'); } });
+  assert.equal(nodes.session.hidden, false);
+  down = true;
+  for (let i = 0; i < 6; i++) {
+    await next();
+    assert.equal(nodes.session.hidden, false);
+    assert.equal(nodes.status.textContent, 'Reconnecting…');
+  }
+  const sent = requests.length;
+  const tap = { pointerType: 'touch', pointerId: 1, button: 0, clientX: 60, clientY: 35, preventDefault() {} };
+  nodes.screen.onpointerdown(tap);
+  nodes.screen.onpointerup({ ...tap, type: 'pointerup' });
+  await settle();
+  assert.equal(requests.length, sent);
+  down = false;
+  await next();
+  assert.equal(nodes.status.textContent, 'Live');
+});
+
+test('on a phone a finger scrolls, a tap clicks, a held press drags and two fingers zoom', async () => {
+  const { nodes, requests, next } = await viewer({ width: 200, height: 100 });
+  const { screen, stage } = nodes;
+  // The fake stage has no scroll range of its own, so the whole swipe reaches the site.
+  Object.defineProperty(stage, 'scrollTop', { get: () => 0, set() {} });
+  const finger = (type, x, y, id = 1) => screen[`on${type}`]({
+    type, pointerType: 'touch', pointerId: id, button: 0, clientX: x, clientY: y, preventDefault() {} });
+  const sent = () => requests.slice(2).map(r => [r.action, r.args.type ?? Math.round(r.args.deltaY)]);
+
+  finger('pointerdown', 60, 80);
+  finger('pointermove', 60, 50);
+  finger('pointerup', 60, 50);
+  await next();
+  assert.deepEqual(sent(), [['scroll', 192]]);
+
+  finger('pointerdown', 60, 50);
+  finger('pointerup', 60, 50);
+  await settle();
+  assert.deepEqual(sent().slice(1), [['pointer', 'down'], ['pointer', 'up']]);
+
+  finger('pointerdown', 60, 50);
+  await next();
+  finger('pointermove', 80, 50);
+  finger('pointerup', 80, 50);
+  await settle();
+  assert.equal(sent()[3][1], 'down');
+  assert.equal(sent().at(-1)[1], 'up');
+  assert.equal(sent().filter(([, type]) => type === 'down').length, 2);
+
+  const before = sent().length, width = parseFloat(screen.style.width);
+  finger('pointerdown', 60, 50, 1);
+  finger('pointerdown', 80, 50, 2);
+  finger('pointermove', 100, 50, 2);
+  finger('pointerup', 100, 50, 2);
+  finger('pointerup', 60, 50, 1);
+  await settle();
+  assert.equal(sent().length, before);
+  assert.ok(parseFloat(screen.style.width) > width);
 });
 
 test('the live view draws streamed pictures, cropped to the check, and maps a tap through the crop', async () => {

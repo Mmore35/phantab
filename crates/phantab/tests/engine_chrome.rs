@@ -779,6 +779,8 @@ async fn dashboard_opens_an_existing_isolated_request_and_keeps_its_key_private(
     lane.ok("show", json!({"pageId":page,"handoffNote":note}), "a").await;
     let viewer = lane.ext.viewer_token().unwrap();
     assert!(lane.err("watch", json!({}), "mcp:a").await.contains("locally"));
+    assert!(lane.err("watch", json!({"phone":"connect"}), "mcp:a").await.contains("locally"));
+    assert!(lane.err("watch", json!({"phone":"connect"}), "operator").await.contains("docs/REMOTE.md"));
     assert_eq!(lane.ok("watch", json!({}), "operator").await, json!({"opened":true}));
     let tab = lane.ext.last_created_tab();
     let ready = "location.hash === '' && document.querySelectorAll('article').length === 1";

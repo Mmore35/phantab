@@ -2,428 +2,301 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#00362f">
 <title>Phantab Live</title>
 <style>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-:root{color-scheme:light;--ink:#00362f;--line:#cbdad2;--mint:#8deca7;--paper:#f8faf6;--sub:#46655d;--green:#08724b}
-body{margin:0;background:radial-gradient(#c6d8ce .85px,transparent 1px) 0 0/17px 17px,#e8efe9;color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,sans-serif}
-header{background:var(--ink);color:white}
-nav,main{width:min(960px,92%);margin:auto}
-nav,.brand,h1,summary,.site,.meta,button,.status,.head{display:flex;align-items:center;gap:10px}
-nav{height:72px;justify-content:space-between}
-.brand{font-weight:720;font-size:24px;letter-spacing:-1px;gap:6px}
-.brand span{font-weight:500;color:var(--mint)}
-.brand img{width:37px;height:37px}
-.status{font-size:12px;font-weight:600;gap:7px;background:#ffffff15;border-radius:20px;padding:5px 10px;color:#effff5}
-.status:before,.pip{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:#cd832b}
-.status.ok:before,.pip{background:var(--mint)}
-main{padding:40px 0 60px}
-h1,summary{letter-spacing:-.7px;font-size:clamp(23px,4vw,30px);line-height:1.25;font-weight:650;margin:0}
-.head{justify-content:space-between;flex-wrap:wrap}
-.count{display:inline-grid;place-items:center;min-width:29px;padding:3px 8px;border-radius:30px;background:#d9eee3;color:#13583e;font-size:16px;font-weight:650;letter-spacing:0}
-#count{background:#ffe9b9;color:#7b4707}
-p{color:var(--sub);margin:7px 0 0}
-button,summary{cursor:pointer}
-button{font:inherit;font-weight:600;color:white;background:var(--ink);border:none;border-radius:11px;min-height:44px;padding:10px 18px;justify-content:center}
-button:hover{background:#0b624e}
-button:disabled{cursor:wait;opacity:.68}
-:focus-visible{outline:3px solid #147dcb;outline-offset:4px}
-#list{display:grid;gap:12px;margin-top:22px}
-article,.empty,.activity{background:white;border:1px solid var(--line);border-radius:17px;box-shadow:0 8px 38px #00362f10}
-article{padding:19px 22px;display:grid;grid-template-columns:48px minmax(0,1fr) auto;align-items:center;gap:17px}
-svg{width:21px;height:21px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
-.icon{display:grid;place-items:center;width:48px;height:48px;border-radius:15px;background:#ffefd1;color:#965000}
-.icon svg{width:25px;height:25px}
-.passkey{background:#eee8ff;color:#6446a3}
-.handoff{background:#dcf4e7;color:#056740}
-.site{font-weight:650;font-size:19px;letter-spacing:-.32px;overflow-wrap:anywhere}
-.meta{font-size:13px;color:var(--sub);gap:7px;flex-wrap:wrap;margin-top:3px}
-.meta b{color:var(--ink);font-weight:600}
-.note{font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap}
-.empty{text-align:center;padding:34px 16px}
-.empty b{font-size:19px}
-.others{grid-column:2/-1;margin:0;border:0;padding:0}
-.others summary{color:var(--green);font-size:14px;letter-spacing:0;display:list-item;list-style:revert}
-.others summary::-webkit-details-marker{display:inline}
-.alternate{display:flex;align-items:center;justify-content:space-between;gap:8px;overflow-wrap:anywhere;padding-top:10px;font-size:14px}
-.alternate button{flex-shrink:0;background:#e4f6ed;color:#075039;padding:8px 12px}
-details{margin-top:40px;border-top:1px solid var(--line);padding-top:26px}
-summary{list-style:none;user-select:none;font-size:22px}
-summary::-webkit-details-marker{display:none}
-summary svg{margin-left:auto}
-details[open] summary svg{transform:rotate(180deg)}
-#active{display:grid;gap:32px 18px;grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr));margin-top:32px}
-.activity{position:relative;min-width:0;padding:12px;display:grid;gap:10px;align-content:start}
-.activity:only-child{max-width:520px}
-.peek{position:absolute;top:-23px;right:17px;width:40px;height:40px;transform:rotate(8deg);pointer-events:none}
-.bar,.foot{display:flex;gap:8px;align-items:center;justify-content:space-between}
-.bar{padding:4px 3px 1px;font-size:13px;min-height:30px}
-.bar b{font-weight:660;white-space:nowrap}
-.badge{border-radius:20px;padding:3px 9px;font-weight:600;font-size:12px;background:#edf1ee;color:var(--sub)}
-.badge.on{color:#095d3c;background:#dcf8e5}
-.badge.on:before{content:"";display:inline-block;width:7px;height:7px;border-radius:100%;background:#09975a;margin-right:6px}
-.preview{position:relative;min-width:0;overflow:hidden;background:#e5efe8;border:1px solid #dfeae3;border-radius:10px;display:grid;place-items:center;width:100%;padding:0;isolation:isolate}
-button.preview{aspect-ratio:1.5;cursor:zoom-in}
-button.preview:hover{background:#dceae0;box-shadow:0 0 0 2px #079a63}
-.preview canvas{position:absolute;width:100%;height:100%;object-fit:contain;inset:0}
-.emptyShot{max-width:240px;text-align:center;font-size:14px;color:var(--sub);padding:16px;font-weight:500}
-.pointer{position:absolute;pointer-events:none;filter:drop-shadow(0 1px 2px #042e2480);transform:translate(-2px,-2px);width:21px;height:24px;z-index:1}
-.zoomMark{display:grid;place-items:center;position:absolute;bottom:7px;right:7px;background:#05291fe0;color:white;width:29px;height:29px;border-radius:8px;font-size:18px}
-.foot{min-height:44px}
-.foot strong,.foot select{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1;color:var(--ink);font:600 14px "Segoe UI",system-ui,sans-serif}
-.foot select{background:white;border:1px solid var(--line);border-radius:9px;padding:8px 4px;min-height:44px}
-.foot button{font-size:13px;background:var(--mint);color:#075039;flex:none;padding:8px 12px}
-.foot button:hover{background:#caead9}
-#watch{background:var(--ink)}
-.tools{background:var(--ink);flex-wrap:wrap}.tools span#remaining,.tools span#watchSite{color:white}.tools button,#workBack,#separate{background:var(--mint);color:var(--ink)}
-#watch .tools span{min-width:85px;overflow-wrap:anywhere}
-#watch .preview{background:var(--ink);border:none;border-radius:0;min-height:0}
-#watch .emptyShot{color:#d3eade}
-#workBack{background:var(--mint);color:var(--ink)}
-#watchCaption{font-size:13px}
-@media(max-width:500px){#watchSite{order:-1;flex-basis:100%}.tools #watchTake{margin-left:auto}}
-
-#message{color:#834410;font-weight:600;overflow-wrap:anywhere}
-#message:empty{margin:0}
-code{color:var(--ink);font-size:14px}
+:root{color-scheme:light;--ink:#00362f;--line:#cbdad2;--mint:#8deca7;--sub:#46655d}
+body{margin:0;background:#e8efe9;color:var(--ink);font:16px/1.4 "Segoe UI",system-ui,sans-serif;-webkit-text-size-adjust:100%}
+header{position:sticky;top:0;z-index:5;background:var(--ink);color:white;padding-top:env(safe-area-inset-top)}
+nav{display:flex;align-items:center;gap:12px;height:54px}
+nav,main{width:min(1100px,100% - 28px);margin:auto}
+.brand{display:flex;align-items:center;gap:6px;font-weight:720;font-size:20px;letter-spacing:-.8px;margin-right:auto}
+.brand img{width:29px;height:29px}
+#status{font-size:14px;color:#ffe0a3}
+main{padding:20px 0 calc(40px + env(safe-area-inset-bottom))}
+h1,h2{font-size:21px;letter-spacing:-.4px;line-height:1.25;margin:0 0 12px}
+section{margin-bottom:30px}
+button{font:inherit;font-weight:650;color:white;background:var(--ink);border:0;border-radius:12px;min-height:46px;padding:9px 20px;cursor:pointer;touch-action:manipulation}
+button:disabled{cursor:wait;opacity:.65}
+:focus-visible{outline:3px solid #147dcb;outline-offset:3px}
+#count,.waiting{background:#ffd479;color:#4d3000;font-size:14px;min-height:36px;padding:5px 13px;border-radius:20px}
+#message{position:fixed;z-index:9;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:calc(100% - 28px);margin:0;padding:12px 18px;border-radius:14px;background:#052b25;color:white;box-shadow:0 6px 30px #00191155;overflow-wrap:anywhere}
+#message:empty{display:none}
+#list{display:grid;gap:10px}
+article{background:white;border-radius:16px;border-left:6px solid #ffc04a;padding:15px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 16px}
+.site{font-weight:660;font-size:18px;overflow-wrap:anywhere}
+.what{color:var(--sub);margin:2px 0 0;overflow-wrap:anywhere;white-space:pre-wrap}
+.others{grid-column:1/-1}
+.others summary{cursor:pointer;color:#08724b;font-weight:600;padding:6px 0}
+.alternate{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;overflow-wrap:anywhere}
+.alternate button{background:#e0f3e9;color:#075039;flex:none}
+#active{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr))}
+.preview{position:relative;display:block;width:100%;min-height:0;padding:0;overflow:hidden;border-radius:14px;background:#d5e2da;color:var(--sub)}
+button.preview{aspect-ratio:1.6;box-shadow:0 3px 18px #00362f1c}
+.preview canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.words{position:absolute;inset:0;display:grid;place-items:center;padding:16px;text-align:center;font-weight:500}
+.label{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);padding:4px 11px;border-radius:9px;background:#05291fdd;color:white;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pointer{position:absolute;pointer-events:none;width:21px;height:24px;transform:translate(-2px,-2px);filter:drop-shadow(0 1px 2px #042e2480)}
+.plain{text-align:center;color:var(--sub);padding:56px 12px}
+.plain b{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
+code{color:var(--ink);font-size:15px;white-space:nowrap}
 body:has(dialog[open]){overflow:hidden}
-dialog{padding:0;border:1px solid var(--line);border-radius:20px;color:var(--ink);width:min(1320px,96vw);max-width:none;height:94dvh;max-height:none;overflow:hidden;box-shadow:0 20px 90px #00191144}
+dialog{padding:0;border:0;border-radius:18px;color:var(--ink);background:var(--ink);width:min(1320px,96vw);max-width:none;height:94dvh;max-height:none;overflow:hidden}
 dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr)}
 dialog::backdrop{background:#002e27a6}
-.tools{display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--line)}
-.tools span{flex:1;text-align:center;color:var(--sub);font-size:14px}
-.tools button{font-size:14px;padding:9px 14px}
-#separate{background:var(--mint);color:var(--ink)}
-#separate:hover{background:#ceebdd}
+.tools{display:flex;align-items:center;gap:8px;padding:calc(6px + env(safe-area-inset-top)) 10px 6px;color:white}
+.tools button{background:var(--mint);color:var(--ink);padding:8px 15px;flex:none}
+.tools .back{background:none;color:white;font-size:26px;line-height:1;padding:4px 14px}
+.tools .waiting{background:#ffd479;color:#4d3000}
+.tools span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+#watch .preview{border-radius:0;background:var(--ink);color:#d3eade}
+#surface{background:white}
 #surface iframe{display:block;border:0;width:100%;height:100%}
 @media(max-width:620px){
- dialog{width:100vw;height:100dvh;border:0;border-radius:0}
- .tools{gap:6px;padding:6px 8px}.tools button{padding:8px;font-size:13px}.tools span{font-size:12px}
- nav{height:60px}.brand{font-size:20px}.brand img{width:30px;height:30px}
- main{padding-top:26px}article{grid-template-columns:38px minmax(0,1fr);padding:16px;gap:12px}
- .others{grid-column:1/-1}.alternate{align-items:stretch;flex-direction:column}
- article button{grid-column:1/-1}.site{font-size:17px}.icon{width:38px;height:38px;border-radius:12px}
- .meta{font-size:12px;gap:5px}details{margin-top:25px;padding-top:20px}summary{font-size:20px}
+ dialog{width:100vw;height:100dvh;border-radius:0}
+ #watchSite{font-size:14px}
 }
-#devices,#pair{margin-top:24px;padding:18px;border-radius:16px;background:var(--paper);border:1px solid var(--line)}
-#devices summary{font-size:16px;display:list-item}
-.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px}
-#code{font:inherit;min-height:44px;padding:8px;border:1px solid var(--line);border-radius:10px;min-width:0;width:14em}
-#issued{overflow-wrap:anywhere;font-weight:600}
-#forget{background:white;color:var(--ink);border:1px solid var(--line)}
 </style>
 </head>
 <body>
-<header><nav><div class="brand"><img id="logo" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iLTEgLTEgNjYgNjYiIGZpbGw9IiMwMDM2MkYiIHJvbGU9ImltZyIgYXJpYS1sYWJlbD0icGhhbnRhYiBwZXJjaCBQNCI+CjxwYXRoIGZpbGw9IiM4REVDQTciIHN0cm9rZT0iIzAwMzYyRiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNNSA0NUM3IDI2IDEyIDggMjUgOEMzOCA4IDM4IDI1IDYxIDE5UTUzIDM0IDQyIDM0UTQ2IDQ0IDMzIDQ3TDYgNTRaIi8+CjxlbGxpcHNlIGN4PSIxNyIgY3k9IjI1IiByeD0iMy41IiByeT0iNi41IiB0cmFuc2Zvcm09InJvdGF0ZSgxMiAxNyAyNSkiLz48ZWxsaXBzZSBjeD0iMjciIGN5PSIyNyIgcng9IjMuNiIgcnk9IjYuNiIgdHJhbnNmb3JtPSJyb3RhdGUoMTIgMjcgMjcpIi8+CjxwYXRoIGZpbGw9IiNGRkYyRDgiIHN0cm9rZT0iIzAwMzYyRiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNNCA1M1Y0MlE0IDM3IDkgMzdIMjJRMjYgMzcgMjkgNDJMMzIgNDZINTNRNTcgNDYgNTcgNTBWNTRINFoiLz4KPHBhdGggZmlsbD0iIzhERUNBNyIgc3Ryb2tlPSIjMDAzNjJGIiBzdHJva2Utd2lkdGg9IjMuNyIgZD0iTTMwIDQ1QzI4IDM1IDQ0IDM0IDQ2IDQyQzQ5IDQ4IDQ1IDUxIDQxIDQ5UTM4IDUyIDM1IDQ5UTMwIDUwIDMwIDQ1WiIvPgo8cGF0aCBmaWxsPSJub25lIiBzdHJva2U9IiMwMDM2MkYiIHN0cm9rZS13aWR0aD0iMS45IiBzdHJva2UtbGluZWNhcD0icm91bmQiIGQ9Ik0zNSA0OUwzNSA0NU00MSA0OUw0MSA0NSIvPgo8L3N2Zz4K" width="32" height="32" alt="">phantab <span>Live</span></div><div id="status" class="status" role="status">Connecting</div></nav></header>
+<header><nav><div class="brand"><img id="logo" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iLTEgLTEgNjYgNjYiIGZpbGw9IiMwMDM2MkYiIHJvbGU9ImltZyIgYXJpYS1sYWJlbD0icGhhbnRhYiBwZXJjaCBQNCI+CjxwYXRoIGZpbGw9IiM4REVDQTciIHN0cm9rZT0iIzAwMzYyRiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNNSA0NUM3IDI2IDEyIDggMjUgOEMzOCA4IDM4IDI1IDYxIDE5UTUzIDM0IDQyIDM0UTQ2IDQ0IDMzIDQ3TDYgNTRaIi8+CjxlbGxpcHNlIGN4PSIxNyIgY3k9IjI1IiByeD0iMy41IiByeT0iNi41IiB0cmFuc2Zvcm09InJvdGF0ZSgxMiAxNyAyNSkiLz48ZWxsaXBzZSBjeD0iMjciIGN5PSIyNyIgcng9IjMuNiIgcnk9IjYuNiIgdHJhbnNmb3JtPSJyb3RhdGUoMTIgMjcgMjcpIi8+CjxwYXRoIGZpbGw9IiNGRkYyRDgiIHN0cm9rZT0iIzAwMzYyRiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNNCA1M1Y0MlE0IDM3IDkgMzdIMjJRMjYgMzcgMjkgNDJMMzIgNDZINTNRNTcgNDYgNTcgNTBWNTRINFoiLz4KPHBhdGggZmlsbD0iIzhERUNBNyIgc3Ryb2tlPSIjMDAzNjJGIiBzdHJva2Utd2lkdGg9IjMuNyIgZD0iTTMwIDQ1QzI4IDM1IDQ0IDM0IDQ2IDQyQzQ5IDQ4IDQ1IDUxIDQxIDQ5UTM4IDUyIDM1IDQ5UTMwIDUwIDMwIDQ1WiIvPgo8cGF0aCBmaWxsPSJub25lIiBzdHJva2U9IiMwMDM2MkYiIHN0cm9rZS13aWR0aD0iMS45IiBzdHJva2UtbGluZWNhcD0icm91bmQiIGQ9Ik0zNSA0OUwzNSA0NU00MSA0OUw0MSA0NSIvPgo8L3N2Zz4K" width="32" height="32" alt="">phantab</div><span id="status" role="status"></span><button id="count" hidden></button></nav></header>
 <main>
-<div class="head"><h1>Needs you <span id="count" class="count" hidden></span></h1></div>
-<p id="hint">Checks and handoffs from your agents appear here.</p>
-<p id="message" role="status"></p>
-<div id="list"></div>
-<div class="empty" id="empty" hidden><b>You're all caught up</b><p>Leave this tab open to see the next request.</p></div>
-<details open id="recent" hidden>
-<summary>Working now <span class="count" id="total"></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></summary>
-<p id="watchCaption" hidden>Open a preview to watch. Take control pauses the agent on that page.</p>
-<div id="active"></div>
-<p id="quiet" hidden>No agent pages used in the last 90 seconds.</p>
-</details>
-<form id="pair" hidden>
-<label for="code">To pair this browser, run <b>phantab watch</b> on your computer and choose <b>Pair a device</b>.</label>
-<div class="controls"><input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="One-time code" required><button>Pair browser</button></div>
-<p role="status" id="pairError"></p>
-</form>
-<details id="devices" hidden><summary>Paired browsers</summary>
-<p>Use your private HTTPS /view bookmark on another device.</p>
-<div class="controls"><button id="invite">Pair a device</button><button id="forget">Revoke all devices</button></div>
-<p id="issued" role="status"></p></details>
+<section id="needs" hidden><h1 tabindex="-1">Needs you</h1><div id="list"></div></section>
+<section id="recent" hidden><h2>Working now</h2><div id="active"></div></section>
+<div class="plain" id="empty" hidden><b>All quiet</b>New requests and working agents show up here.</div>
+<div class="plain" id="connect" hidden></div>
 </main>
+<p id="message" role="status"></p>
 <dialog id="watch" aria-labelledby="watchSite">
   <div class="tools">
-    <button id="workBack" autofocus>‹ All agents</button>
+    <button id="workBack" class="back" aria-label="Back" autofocus>‹</button>
     <span id="watchSite"></span>
-    <b id="watchState" class="badge"></b>
+    <button id="watchNeeds" class="waiting" hidden></button>
     <button id="watchTake">Take control</button>
   </div>
 </dialog>
-<dialog id="panel" aria-label="Selected handoff">
+<dialog id="panel" aria-labelledby="panelSite">
   <div class="tools">
-    <button id="queue" autofocus>‹ All requests</button>
-    <span id="remaining" role="status"></span>
-    <button id="separate">Open in tab</button>
+    <button id="queue" class="back" aria-label="Back" autofocus>‹</button>
+    <span id="panelSite"></span>
+    <button id="separate">Open in Chrome</button>
   </div>
   <div id="surface"></div>
 </dialog>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const labels = {verification:'Human check', passkey:'Passkey', handoff:'Handoff'};
-const icons = {
-  verification:'M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6z M8 12l3 3 5-6',
-  passkey:'M14 9a6 6 0 1 0-6 6h1v6h4v-3h3v-3h3l3-3-4-4-4 1 M7 8h.1',
-  handoff:'M4 13V9a2 2 0 0 1 4 0v3-7a2 2 0 0 1 4 0v7-5a2 2 0 0 1 4 0v6-3a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7h-1c-4 0-7-4-10-8a2 2 0 0 1 2-1'
-};
+const kinds = {verification:'Human check', passkey:'Passkey', handoff:'Your turn'};
+const secrets = {'signing in':'Signing in…', checking:'Site check…'};
+const computer = location.hostname === '127.0.0.1';
+// The computer's own page holds its key in memory. Any other device holds a cookie no script can read.
 const local = location.pathname === '/view/live';
-const secure = location.protocol === 'https:';
-let linked = !local && location.hash.slice(1);
-let launch = local && location.hash.slice(1), session, timer, loading = false, opening = false;
-history.replaceState(null, '', location.pathname);
-const cards = new Map();
-let selected, lastWaiting = [];
-function el(tag, cls, text) {
+const hash = location.hash.slice(1);
+let launch = local ? hash : '';
+let code = !local && hash.startsWith('connect-') ? hash.slice(8) : '';
+let linked = !local && !code ? hash : '';
+history.replaceState(null,'',location.pathname);
+let session, timer, loading = false, again = false, misses = 0;
+let waiting = [], drawn = false;
+
+function el(tag,cls,text) {
   const node = document.createElement(tag);
   node.className = cls;
   if (text !== undefined) node.textContent = text;
   return node;
 }
-function site(item) { return item.site.replace(/^https:\/\//, ''); }
-function age(seconds) {
-  if (seconds < 60) return 'Just now';
-  if (seconds < 3600) return Math.floor(seconds/60) + 'm ago';
-  return Math.floor(seconds/3600) + 'h ago';
+const site = item => item.site.replace(/^https?:\/\//,'');
+let sayTimer;
+function say(text='') {
+  clearTimeout(sayTimer);
+  $('message').textContent = text;
+  if (text) sayTimer = setTimeout(say,8000);
+}
+function headers(id) {
+  return {...(local ? {Authorization:'Bearer '+(session || launch)} : {}),...(id ? {'X-Phantab-Request':id} : {})};
+}
+async function call(action,id) {
+  const response = await fetch('/view/live/'+action,{method:'POST',headers:headers(id),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+  if (response.status === 403) throw Error('refused');
+  if (!response.ok) throw Error('offline');
+  return response.json();
+}
+
+// The phone's Back gesture closes what is open over the page, and never leaves the page for it.
+let layer = null, leaving = false;
+function enter(close) {
+  if (!layer && !leaving) history.pushState(1,'');
+  layer = close;
+}
+function leave() {
+  if (layer && !leaving) { leaving = true; history.back(); }
+  layer = null;
+}
+window.addEventListener('popstate',() => {
+  if (leaving) {
+    leaving = false;
+    if (layer) history.pushState(1,'');
+    return;
+  }
+  const close = layer;
+  layer = null;
+  close?.();
+});
+// A link opened in the tab that already shows this page changes only the hash.
+window.addEventListener('hashchange',() => { if (location.hash) location.reload(); });
+
+// ---- What waits for the owner
+const cards = new Map();
+function words(item) {
+  return item.note || kinds[item.kind];
+}
+function openButton(item,text) {
+  const button = el('button','',text);
+  button.onclick = () => focusRequest(item.id,button);
+  return button;
 }
 function card(item) {
-  const row = el('article',''), icon = el('div','icon '+item.kind);
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns,'svg'), path = document.createElementNS(ns,'path');
-  svg.setAttribute('viewBox','0 0 24 24');
-  svg.setAttribute('aria-hidden','true');
-  path.setAttribute('d',icons[item.kind]);
-  svg.append(path);
-  icon.append(svg);
-  const info = el('div',''), title = el('div','site'), meta = el('div','meta');
-  const when = el('span',''), note = el('p','note');
-  meta.append(el('b','',labels[item.kind]),el('span','','· Agent '+item.agent+' ·'),when);
-  info.append(title,meta,note);
-  const button = el('button','',item.kind === 'verification' ? 'Open check' : item.kind === 'passkey' ? 'Use passkey' : 'Open handoff');
-  button.onclick = () => focusRequest(item.id,button);
-  const more = el('details','others'), summary = el('summary',''), pages = el('div','');
+  const row = el('article',''), info = el('div',''), title = el('div','site'), what = el('p','what');
+  const button = openButton(item,'Open'), more = el('details','others'), summary = el('summary',''), pages = el('div','');
+  info.append(title,what);
   more.append(summary,pages);
-  row.append(icon,info,button,more);
-  return {row,title,when,note,button,more,summary,pages,alternates:new Map()};
+  row.append(info,button,more);
+  return {row,title,what,button,more,summary,pages,alternates:new Map()};
 }
 function alternatives(c,items=[]) {
-  c.more.hidden = items.length===0;
-  c.summary.textContent = items.length+' other '+(items.length===1?'page':'pages')+' for this task';
-  const ids = new Set(items.map(item=>item.id));
+  c.more.hidden = !items.length;
+  c.summary.textContent = items.length+' more like this';
+  const ids = new Set(items.map(item => item.id));
   for (const [id,a] of c.alternates) if (!ids.has(id)) { a.row.remove(); c.alternates.delete(id); }
-  items.forEach((item,i)=>{
+  for (const item of items) {
     let a = c.alternates.get(item.id);
     if (!a) {
-      const row = el('div','alternate'), text = el('span',''), button = el('button','','Open this page');
-      button.onclick = () => focusRequest(item.id,button);
-      row.append(text,button);
-      c.pages.append(row);
-      a = {row,text,button};
+      a = {row:el('div','alternate'),text:el('span','')};
+      a.row.append(a.text,openButton(item,'Open'));
+      c.pages.append(a.row);
       c.alternates.set(item.id,a);
     }
-    a.text.textContent = 'Page '+(i+2)+' · '+age(item.seconds)+(item.note?' · Agent note · '+item.note:'');
-    a.button.setAttribute('aria-label','Open page '+(i+2)+' for '+site(item)+', agent '+item.agent);
-  });
-
+    a.text.textContent = words(item);
+  }
 }
-function draw({waiting,active}) {
-  const ids = new Set(waiting.map(x => x.id));
+function hasRequest(id) {
+  return waiting.some(item => item.id === id || item.more?.some(other => other.id === id));
+}
+function requests() {
+  const ids = new Set(waiting.map(item => item.id));
   for (const [id,c] of cards) if (!ids.has(id)) { c.row.remove(); cards.delete(id); }
   waiting.forEach((item,i) => {
     const c = cards.get(item.id) || card(item);
     cards.set(item.id,c);
     alternatives(c,item.more);
     c.title.textContent = site(item);
-    c.when.textContent = age(item.seconds);
-    c.note.hidden = !item.note;
-    c.note.textContent = item.note ? 'Agent note · '+item.note : '';
-    c.button.setAttribute('aria-label',c.button.textContent+' for '+site(item)+', agent '+item.agent);
+    c.what.textContent = words(item);
+    c.button.setAttribute('aria-label','Open '+site(item));
     if ($('list').children[i] !== c.row) $('list').insertBefore(c.row,$('list').children[i] || null);
   });
-  $('count').textContent = waiting.length;
-  $('count').hidden = !waiting.length;
-  $('empty').hidden = !!waiting.length;
-  $('hint').textContent = waiting.length ? 'Choose a request. Some steps open in Chrome. Other agents can keep working.' : '';
-  lastWaiting = waiting;
-  if (selected && !transferring) {
-    if (hasRequest(selected.id)) showRemaining();
-    else dismiss('This request is no longer waiting. Check with your agent for the result.');
-  }
-  document.title = (waiting.length ? '('+waiting.length+') ' : '')+'Phantab Live';
-  $('recent').hidden = false;
-  gallery(active);
+  const n = waiting.length, text = n+' waiting';
+  $('needs').hidden = $('count').hidden = $('watchNeeds').hidden = !n;
+  $('count').textContent = $('watchNeeds').textContent = text;
+  document.title = (n ? '('+n+') ' : '')+'Phantab Live';
 }
-async function call(action,key,id) {
-  const headers = local ? {Authorization:'Bearer '+key} : {};
-  if (id) headers['X-Phantab-Request'] = id;
-  const response = await fetch('/view/live/'+action,{method:'POST',headers,cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
-  if (response.status === 403) { session = null; throw Error('expired'); }
-  if (!response.ok) throw Error('offline');
-  return response.json();
-}
-function status(text,ok=false) {
-  $('status').textContent = text;
-  $('status').className = ok ? 'status ok' : 'status';
-}
-function clear() {
-  gallery([]);
-  shrink();
-  cards.clear();
-  $('list').replaceChildren();
-  $('active').replaceChildren();
-  $('count').hidden = $('empty').hidden = $('recent').hidden = true;
-  document.title = 'Phantab Live';
-}
-function hasRequest(id) {
-  return lastWaiting.some(item => item.id === id || item.more?.some(other => other.id === id));
-}
-function showRemaining() {
-  const others = Math.max(0,lastWaiting.length-1);
-  $('remaining').textContent = others ? others+' more waiting' : 'Last task';
-}
-function dismiss(message='') {
-  if (!selected) return;
-  const {key,button} = selected;
-  selected = null;
-  schedule();
-  $('surface').replaceChildren();
-  $('panel').close();
-  $('message').textContent = message;
-  const target = button.isConnected ? button : $('list').querySelector('button') || $('recent').querySelector('summary');
-  target.focus({preventScroll:true});
-  if (linked) {
-    linked = '';
-    refresh();
-  } else if (session) call('close',session,key).catch(()=>{});
-}
-function openPanel(id,key,button) {
+$('count').onclick = () => scrollTo({top:0,behavior:'smooth'});
+$('watchNeeds').onclick = () => { shrink(); scrollTo({top:0}); };
+
+// ---- One request, open over the page
+let selected, opening = false;
+const outcomes = new Map([
+  ['handback','Control returned. Your agent can resume.'],
+  ['done','Check finished.'],
+  ['decline','Skipped.']
+]);
+function showFrame(key) {
   const frame = el('iframe','');
   frame.title = 'Live browser page';
-  selected = {id,key,button,frame};
-  schedule();
-  $('separate').hidden = !!linked;
-  if (linked) $('remaining').textContent = 'Individual handoff';
-  else showRemaining();
+  selected.key = key;
+  selected.frame = frame;
+  selected.opened = performance.now();
   $('surface').replaceChildren(frame);
-  $('panel').showModal();
   // Navigate the empty child directly. A src attribute would retain the private fragment.
   frame.contentWindow.location.replace('/view/live/panel#'+key);
 }
-$('queue').onclick = () => dismiss('Still waiting. You can reopen this request.');
+function openPanel(item,key,button) {
+  selected = {id:item?.id,key,button};
+  schedule();
+  $('panelSite').textContent = item?.site ? site(item) : '';
+  $('separate').hidden = !local;
+  $('panel').showModal();
+  enter(dismiss);
+  showFrame(key);
+}
+function dismiss(message='') {
+  if (!selected) return;
+  const {key,button} = selected, wasLink = linked;
+  selected = null;
+  linked = '';
+  $('surface').replaceChildren();
+  $('panel').close();
+  leave();
+  say(message);
+  const heading = $('needs').querySelector('h1');
+  (button?.isConnected ? button : $('needs').hidden ? document.body : heading).focus({preventScroll:true});
+  if (!wasLink) call('close',key).catch(() => {});
+  schedule();
+  refresh();
+}
+// The phone was away, the connection dropped or Phantab restarted: the request is still the
+// owner's, so its view opens again in place.
+async function reopen() {
+  const mine = selected;
+  if (!mine || mine.reopening) return;
+  if (linked || performance.now()-mine.opened < 4000) return dismiss('This request has ended.');
+  mine.reopening = true;
+  try {
+    const {state,panel} = await call('select',mine.id);
+    if (selected !== mine) { if (panel) call('close',panel).catch(() => {}); }
+    else if (state === 'inline') showFrame(panel);
+    else dismiss(state === 'busy' ? 'Another device has this request open.' : 'This request has ended.');
+  } catch { /* Still offline: the next answered poll tries again. */ }
+  finally { mine.reopening = false; }
+}
+$('queue').onclick = () => dismiss();
 $('panel').oncancel = e => { e.preventDefault(); dismiss(); };
 $('separate').onclick = () => {
-  if (!selected) return;
   const {id,button} = selected;
   dismiss();
-  focusRequest(id,button,'focus');
+  focusRequest(id,button || $('count'),'focus');
 };
-window.addEventListener('message',e=>{
+window.addEventListener('message',e => {
   if (!selected || e.origin !== location.origin || e.source !== selected.frame.contentWindow) return;
-  const message = new Map([
-    ['ended','This handoff has ended.'],
-    ['handback','Control returned. Your agent can resume.'],
-    ['done','Check finished. Your agent can check the result.'],
-    ['decline','Step skipped.']
-  ]).get(e.data?.handoff);
-  if (message) { dismiss(message); refresh(); }
+  if (e.data?.handoff === 'ended') reopen();
+  else if (outcomes.has(e.data?.handoff)) dismiss(outcomes.get(e.data.handoff));
 });
 async function focusRequest(id,button,action='select') {
   if (opening || !session) return;
-  opening = true;
-  button.disabled = true;
-  $('message').textContent = '';
+  opening = button.disabled = true;
+  say();
   try {
-    const {state,panel} = await call(action,session,id);
+    const {state,panel} = await call(action,id);
+    const item = waiting.flatMap(w => [w,...(w.more || [])]).find(w => w.id === id);
     if (state === 'inline') {
-      if (document.hidden || !hasRequest(id)) call('close',session,panel).catch(()=>{});
-      else openPanel(id,panel,button);
+      if (item) openPanel(item,panel,button);
+      else call('close',panel).catch(() => {});
     }
-    if (state === 'busy') $('message').textContent = 'Another device is handling this request.';
-    if (state === 'ended') $('message').textContent = 'That request has already ended.';
-    if (state === 'unavailable') $('message').textContent = 'Chrome could not open this request. Check its window and try again.';
-  } catch { $('message').textContent = 'Could not reach Phantab. Check Chrome before trying again.'; }
-  finally { button.disabled = false; opening = false; refresh(); }
+    if (state === 'opened' && !local) say('Finish this one on the computer.');
+    if (state === 'busy') say('Another device has this request open.');
+    if (state === 'ended') say('This request has ended.');
+    if (state === 'unavailable') say('Chrome could not open this request. Try again.');
+  } catch { say('Could not reach Phantab. Try again.'); }
+  finally { button.disabled = opening = false; refresh(); }
 }
-let expiry;
-$('invite').onclick = async () => {
-  try {
-    const {code} = await call('invite', session);
-    $('issued').textContent = 'Enter '+code+' within two minutes.';
-    clearTimeout(expiry);
-    expiry = setTimeout(()=>$('issued').textContent='',120000);
-  } catch { $('issued').textContent = 'Open phantab watch again.'; }
-};
-$('forget').onclick = async () => {
-  if (!confirm('Disconnect all paired browsers and cancel outstanding codes?')) return;
-  try {
-    await call('revoke', session);
-    $('issued').textContent = 'All paired browsers disconnected.';
-  } catch { $('issued').textContent = 'Could not confirm revocation.'; }
-};
-$('pair').onsubmit = async e => {
-  e.preventDefault();
-  const code = $('code').value.trim().toLowerCase();
-  $('code').value = '';
-  try {
-    await call('pair',null,code);
-    $('pairError').textContent = '';
-    refresh();
-  } catch { $('pairError').textContent = 'Pairing failed. Check the private address and get a new code.'; }
-};
-async function refresh() {
-  clearTimeout(timer);
-  if (linked || document.hidden || loading) return;
-  loading = true;
-  let delay = 2000;
-  try {
-    if (launch) {
-      const key = launch;
-      launch = '';
-      session = (await call('start',key)).session;
-    }
-    if (!local && secure && !session) {
-      await call('resume');
-      session = true;
-    }
-    if (!session) throw Error('expired');
-    let data;
-    try {
-      data = await call('list',session,selected?.key);
-    } catch (error) {
-      // A restarted service has not loaded its saved pairings yet.
-      if (local || error.message !== 'expired') throw error;
-      await call('resume');
-      session = true;
-      data = await call('list',session);
-    }
-    if (!document.hidden && session) {
-      $('pair').hidden = true;
-      $('devices').hidden = !local;
-      draw(data);
-      status('Connected',true);
-    }
-  } catch (error) {
-    dismiss();
-    clear();
-    $('devices').hidden = true;
-    $('pair').hidden = local || !secure || error.message !== 'expired';
-    status(session || error.message !== 'expired' ? 'Reconnecting' : 'Disconnected');
-    $('hint').textContent = session || error.message !== 'expired' ? 'Waiting for the service…' :
-      local || location.hostname==='127.0.0.1' ? 'Run phantab watch on this computer.' :
-      secure ? 'Pair this browser to see all requests and previews.' :
-      'Use the private HTTPS address to pair this browser. Individual handoff links still work here.';
-    delay = 5000;
-  } finally {
-    loading = false;
-    if ((session || (!local && secure && $('pair').hidden)) && !document.hidden) timer = setTimeout(refresh,delay);
-  }
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { clearTimeout(timer); if (!linked) dismiss(); clear(); }
-  else refresh();
-});
-window.addEventListener('pagehide',()=>{dismiss();clear();});
-// One reader and one decoded picture per visible surface. The same two
-// length-prefixed parts as the phone stream. Zero JPEG bytes update the pointer only.
+
+// ---- The agents' pages. One reader and one decoded picture per visible surface, each packet two
+// length-prefixed parts: a header, then a JPEG. An empty JPEG moves only the pointer.
 const groups = new Map();
-let expanded, transferring = false, work = [], scheduleTimer;
+const STREAMS = 4, TURN = 3000, GRACE = 8000;
+let expanded, transferring = false, scheduleTimer;
 function displayPointer(view) {
   const {point,canvas,cursor} = view;
   cursor.hidden = !point || canvas.hidden;
@@ -436,56 +309,67 @@ function displayPointer(view) {
 const sizes = new ResizeObserver(entries => {
   for (const entry of entries) displayPointer(entry.target.surface);
 });
-function surface(box,badge) {
-  const canvas = el('canvas',''), cursor = el('img','pointer'), message = el('span','emptyShot');
+const seen = new IntersectionObserver(entries => {
+  for (const e of entries) e.target.surface.visible = e.intersectionRatio;
+  schedule();
+},{threshold:[0,.01,.25,.5,.75,1]});
+function surface(box) {
+  const canvas = el('canvas',''), cursor = el('img','pointer'), message = el('span','words');
   cursor.alt = '';
-  cursor.src = "data:image/svg+xml,"+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="21" height="24" viewBox="0 0 21 24"><path d="M2 2L18 12L11 13L15 20L11 22L7 15L2 20Z" fill="#0cde75" stroke="#06372e" stroke-width="3" stroke-linejoin="round"/><path d="M2 2L18 12L11 13L15 20L11 22L7 15L2 20Z" fill="#0cde75" stroke="white" stroke-width="1.3" stroke-linejoin="round"/></svg>');
-  const view = {canvas,cursor,message,box,badge,visible:false};
-  canvas.surface = view;
+  cursor.src = 'data:image/svg+xml,'+encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="21" height="24" viewBox="0 0 21 24"><path d="M2 2L18 12L11 13L15 20L11 22L7 15L2 20Z" fill="#0cde75" stroke="#06372e" stroke-width="3" stroke-linejoin="round"/></svg>');
+  const view = {canvas,cursor,message,box,visible:0,started:0,failures:0,retry:0};
+  canvas.surface = box.surface = view;
   canvas.hidden = cursor.hidden = true;
   box.append(canvas,message,cursor);
   sizes.observe(canvas);
   return view;
 }
-function stop(view,label='Paused',message='Preview paused') {
+// The last picture stays: a tile that waits for the next one must not flash empty.
+function pause(view) {
   clearTimeout(view.timeout);
   view.reader?.abort();
-  view.reader = null;
-  view.point = null;
-  view.canvas.hidden = view.cursor.hidden = true;
+  view.reader = view.point = null;
+  view.cursor.hidden = true;
+}
+function blank(view,text) {
+  pause(view);
+  view.canvas.hidden = true;
   view.canvas.width = view.canvas.height = 0;
-  view.message.hidden = false;
-  view.message.textContent = message;
-  view.badge.textContent = label;
-  view.badge.classList.remove('on');
+  view.message.textContent = text;
 }
 function removeView(view) {
-  stop(view);
+  blank(view,'');
   sizes.unobserve(view.canvas);
   seen.unobserve(view.box);
+}
+function paint(view,picture) {
+  const {canvas} = view;
+  if (canvas.width !== picture.width) canvas.width = picture.width;
+  if (canvas.height !== picture.height) canvas.height = picture.height;
+  canvas.getContext('2d',{alpha:false}).drawImage(picture,0,0);
+  canvas.hidden = false;
+  view.message.textContent = '';
 }
 async function play(view,large) {
   const token = new AbortController(), id = view.item.id;
   view.reader = token;
+  view.started = performance.now();
   const current = () => view.reader === token;
   const deadline = () => {
     clearTimeout(view.timeout);
-    view.timeout = setTimeout(()=>token.abort(),6500);
+    view.timeout = setTimeout(() => token.abort(),6500);
   };
-  view.message.textContent = 'Connecting…';
-  view.badge.textContent = 'Connecting';
   deadline();
   try {
-    const res = await fetch('/view/live/'+(large?'expand':'preview'), {
-      method:'POST', cache:'no-store',redirect:'error',signal:token.signal,
-      headers:{...(local ? {Authorization:'Bearer '+session} : {}),'X-Phantab-Request':id}
+    const res = await fetch('/view/live/'+(large ? 'expand' : 'preview'),{
+      method:'POST',cache:'no-store',redirect:'error',signal:token.signal,headers:headers(id)
     });
     if (!res.ok || !res.body) throw Error();
     const reader = res.body.getReader(), utf = new TextDecoder();
     let buf = new Uint8Array();
     const read = async size => {
       const copy = new Uint8Array(size);
-      for (let offset=0;offset<size;) {
+      for (let offset = 0; offset < size;) {
         if (!buf.length) {
           const packet = await reader.read();
           if (packet.done) throw Error();
@@ -498,12 +382,11 @@ async function play(view,large) {
       }
       return copy;
     };
-    async function part(limit) {
+    const part = async limit => {
       const n = new DataView((await read(4)).buffer).getUint32(0);
-      if (n>limit) throw Error();
+      if (n > limit) throw Error();
       return read(n);
-    }
-    let painted = performance.now();
+    };
     while (current()) {
       const header = JSON.parse(utf.decode(await part(4096)));
       if (header.kind !== 'preview' || header.id !== id) throw Error();
@@ -514,192 +397,237 @@ async function play(view,large) {
         const picture = await createImageBitmap(new Blob([jpeg],{type:'image/jpeg'}));
         try {
           if (!current() || token.signal.aborted) return;
-          const canvas = view.canvas;
-          if (canvas.width !== picture.width) canvas.width = picture.width;
-          if (canvas.height !== picture.height) canvas.height = picture.height;
-          canvas.getContext('2d',{alpha:false}).drawImage(picture,0,0);
-          canvas.hidden = false;
-          view.message.hidden = true;
-          painted = performance.now();
-          view.badge.textContent = 'Live';
-          view.badge.classList.add('on');
+          paint(view,picture);
           view.failures = 0;
         } finally { picture.close(); }
-      } else if (performance.now()-painted>4000) {
-        if (view.canvas.hidden) throw Error();
-        view.badge.textContent = 'Still';
-        view.badge.classList.remove('on');
       }
       view.point = header.pointer;
       displayPointer(view);
     }
   } catch {
-    // stop() drops this reader first, so only an unexpected failure schedules a retry.
+    // pause() drops this reader first, so only an unexpected end schedules a retry.
   } finally {
     token.abort();
     if (current()) {
-      stop(view,'Reconnecting','Waiting for a fresh picture…');
-      view.failures = (view.failures || 0)+1;
-      view.retry = performance.now()+Math.min(12000, 450*2**Math.min(5,view.failures-1));
+      pause(view);
+      view.retry = performance.now()+Math.min(5000,250*2**Math.min(5,view.failures++));
+      // It usually ends because the agent moved to another page: ask which one.
+      refresh();
       schedule();
     }
   }
 }
 function schedule() {
   clearTimeout(scheduleTimer);
-  const canPlay = session && !document.hidden && !selected && !transferring && $('recent').open;
-  const tiles = [...groups.values()].map(g=>g.view);
-  const wanted = !canPlay ? [] : expanded ? [expanded] :
-    tiles.filter(v=>v.visible && v.item.preview).sort((a,b)=>b.visible-a.visible).slice(0,4);
-  const views = expanded ? [...tiles,expanded] : tiles;
-  let delay = Infinity;
-  for (const v of views) {
-    if (wanted.includes(v)) continue;
-    if (v.reader) stop(v);
+  const now = performance.now(), canPlay = session && !document.hidden && !selected && !transferring;
+  const tiles = [...groups.values()].map(g => g.view);
+  const ready = tiles.filter(v => v.visible > .1 && v.item.preview);
+  let wanted = !canPlay ? [] : expanded ? (expanded.item.preview ? [expanded] : []) : ready, delay = Infinity;
+  if (wanted.length > STREAMS) {
+    // More agents than streams: each tile keeps its picture and gets its turn.
+    const turn = v => v.reader && now-v.started < TURN ? 1 : -v.started;
+    wanted = wanted.sort((a,b) => turn(b)-turn(a)).slice(0,STREAMS);
+    delay = TURN/STREAMS;
   }
+  for (const v of expanded ? [...tiles,expanded] : tiles) if (v.reader && !wanted.includes(v)) pause(v);
   for (const v of wanted) {
     if (v.reader) continue;
-    const left = (v.retry||0) - performance.now();
-    if (left>0) delay = Math.min(delay,left);
-    else play(v,v===expanded);
+    if (v.retry > now) delay = Math.min(delay,v.retry-now);
+    else play(v,v === expanded);
   }
   if (isFinite(delay)) scheduleTimer = setTimeout(schedule,Math.max(10,delay));
 }
-const seen = new IntersectionObserver(entries=>{
-  for (const e of entries) e.target.surface.visible = e.intersectionRatio;
-  schedule();
-},{threshold:[0,.01,.25,.5,.75,1]});
-function pageFor(g,item) {
-  const v = g.view;
-  if (v.item?.id !== item.id) {
-    stop(v,item.preview?'Paused':'No preview',item.preview?'Preview paused':'Take control to open this page');
-    v.retry = v.failures = 0;
+function show(view,item) {
+  if (view.item?.id !== item.id) {
+    pause(view);
+    view.retry = view.failures = 0;
   }
-  v.item = item;
-  v.box.disabled = !item.preview;
-  v.box.setAttribute('aria-label','Watch '+site(item)+' · Agent '+item.agent);
-  g.zoom.hidden = !item.preview;
-  g.take.setAttribute('aria-label','Take control of '+site(item)+' · Agent '+item.agent);
-  g.name.textContent = site(item);
-  g.name.title = site(item);
-  g.select.value = item.id;
+  view.item = item;
+  if (!item.preview) blank(view,secrets[item.private] || 'No live picture');
+  else if (view.canvas.hidden) view.message.textContent = '';
 }
 function makeGroup(item) {
-  const row = el('div','activity'), top = el('div','bar'), foot = el('div','foot');
-  const peek = el('img','peek'), badge = el('span','badge'), box = el('button','preview');
-  peek.src = $('logo').src;
-  peek.alt = '';
-  top.append(el('b','','Agent '+item.agent),badge);
-  const view = surface(box,badge);
-  box.surface = view;
-  const zoom = el('span','zoomMark','↗');
-  zoom.setAttribute('aria-hidden','true');
-  box.append(zoom);
-  const name = el('strong',''), select = el('select',''), take = el('button','','Take control');
-  select.setAttribute('aria-label','Page for agent '+item.agent);
-  foot.append(name,select,take);
-  row.append(peek,top,box,foot);
-  const g = {row,view,name,select,take,zoom};
-  select.onchange = () => {
-    const next = work.find(x=>x.id===select.value);
-    if (next) { pageFor(g,next); schedule(); }
-  };
-  box.onclick = () => expand(view);
-  take.onclick = () => takeControl(view.item);
-  $('active').append(row);
+  const box = el('button','preview'), view = surface(box), label = el('span','label');
+  box.append(label);
+  const g = {box,view,label};
+  box.onclick = () => expand(g);
+  $('active').append(box);
   seen.observe(box);
   return g;
 }
 function gallery(items) {
-  work = items;
-  if (expanded && !items.some(item=>item.id===expanded.item.id)) {
-    shrink();
-    $('message').textContent = 'This page is no longer available to watch. Check Needs you for a handoff.';
+  const now = performance.now(), agents = new Map();
+  for (const item of items) agents.set(item.group,[...(agents.get(item.group) || []),item]);
+  for (const [id,pages] of agents) {
+    const g = groups.get(id) || makeGroup(pages[0]);
+    groups.set(id,g);
+    g.last = now;
+    // Follow the agent to the page it works on, without hopping between two it uses at once.
+    const newest = pages.reduce((a,b) => b.seconds < a.seconds ? b : a);
+    const same = pages.find(p => p.id === g.view.item?.id);
+    const item = same && same.seconds-newest.seconds < 8 ? same : newest;
+    show(g.view,item);
+    g.label.textContent = site(item);
+    g.box.setAttribute('aria-label','Watch '+site(item)+', agent '+item.agent);
+    if (expanded?.group === g) {
+      show(expanded,item);
+      $('watchSite').textContent = site(item);
+      $('watchTake').hidden = !!item.private;
+    }
   }
-  const agents = new Map();
-  for (const item of items) {
-    if (!agents.has(item.group)) agents.set(item.group,[]);
-    agents.get(item.group).push(item);
-  }
-  for (const [id,g] of groups) if (!agents.has(id)) {
+  for (const [id,g] of groups) {
+    // Between two pages an agent has none for a moment.
+    if (agents.has(id) || now-g.last < GRACE) continue;
+    if (expanded?.group === g) { shrink(); say('This agent has finished or needs you.'); }
     removeView(g.view);
-    g.row.remove();
+    g.box.remove();
     groups.delete(id);
   }
-  $('total').textContent = agents.size;
-  $('quiet').hidden = !!agents.size;
-  $('watchCaption').hidden = !agents.size;
-  for (const [agent,pages] of agents) {
-    const g = groups.get(agent) || makeGroup(pages[0]);
-    groups.set(agent,g);
-    const signature = pages.map(p=>p.id).join(',');
-    if (signature !== g.signature) {
-      g.select.replaceChildren(...pages.map((p,i)=>new Option((i+1)+' · '+site(p),p.id)));
-      g.signature = signature;
-    }
-    g.select.hidden = pages.length===1;
-    g.name.hidden = !g.select.hidden;
-    pageFor(g,pages.find(p=>p.id===g.view.item?.id) || pages[0]);
-  }
+  $('recent').hidden = !groups.size;
   schedule();
 }
-function expand(view) {
-  if (expanded || !view.item.preview || transferring) return;
+function expand(g) {
+  if (expanded || transferring || !session) return;
   const box = el('div','preview');
-  expanded = surface(box,$('watchState'));
-  expanded.item = view.item;
-  expanded.back = view.box;
-  $('watchSite').textContent = site(view.item)+' · Agent '+view.item.agent+' is in control';
+  expanded = surface(box);
+  expanded.group = g;
+  if (!g.view.canvas.hidden) paint(expanded,g.view.canvas);
+  show(expanded,g.view.item);
+  $('watchSite').textContent = site(g.view.item);
+  $('watchTake').hidden = !!g.view.item.private;
   $('watch').append(box);
   $('watch').showModal();
+  enter(shrink);
   schedule();
 }
-function shrink() {
+function shrink(keep=false) {
   if (!expanded) return;
   const v = expanded;
   expanded = null;
   removeView(v);
   v.box.remove();
   $('watch').close();
-  if (v.back.isConnected) v.back.focus({preventScroll:true});
+  if (keep !== true) leave();
+  if (v.group.box.isConnected) v.group.box.focus({preventScroll:true});
   schedule();
 }
-async function takeControl(item) {
-  if (transferring || !session || !item) return;
-  transferring = true;
-  const buttons = [...document.querySelectorAll('.foot button,#watchTake')];
-  for (const b of buttons) b.disabled = true;
-  $('watchTake').textContent = 'Taking control…';
-  $('message').textContent = 'Opening '+site(item)+'…';
-  schedule();
+$('workBack').onclick = () => shrink();
+$('watch').oncancel = e => { e.preventDefault(); shrink(); };
+$('watchTake').onclick = async () => {
+  if (transferring || !expanded) return;
+  const {item,group} = expanded, button = $('watchTake');
+  transferring = button.disabled = true;
   try {
-    const {state,panel,request} = await call('take',session,item.id);
+    const {state,panel,request} = await call('take',item.id);
     if (state === 'inline') {
+      if (expanded) {
+        shrink(true);
+        openPanel({id:request,site:item.site},panel,group.box);
+      } else call('close',panel).catch(() => {});
+    } else {
       shrink();
-      if (document.hidden) call('close',session,panel).catch(()=>{});
-      else openPanel(request,panel,$('recent').querySelector('summary'));
-      $('message').textContent = '';
-      return;
+      say(state === 'opened' ? 'The agent is paused. Finish in Chrome.' :
+        state === 'ended' ? 'The agent moved on. Try again.' : 'Could not open this page. Try again.');
     }
-    $('message').textContent = state==='opened' ? 'Your agent is paused. Finish in Chrome or open the handoff above.' :
-      state==='ended' ? 'This page changed. Choose a current request.' : 'Could not open this page. Check Chrome and try again.';
-  } catch {
-    $('message').textContent = 'Could not confirm the handoff. Check Chrome before trying again.';
+  } catch { say('Could not reach Phantab. Try again.'); }
+  finally { transferring = button.disabled = false; schedule(); refresh(); }
+};
+
+// ---- Keeping it all current
+function draw(data) {
+  waiting = data.waiting;
+  requests();
+  gallery(data.active);
+  drawn = true;
+  $('connect').hidden = true;
+  $('empty').hidden = !!waiting.length || !!groups.size;
+  if (!selected || linked || selected.reopening) return;
+  // A taken page can lag a moment behind its own request.
+  if (!hasRequest(selected.id) && performance.now()-selected.opened > 4000) dismiss('This request has ended.');
+  else if (data.panel === false) reopen();
+}
+function disconnected(text) {
+  session = null;
+  drawn = false;
+  waiting = [];
+  if (!linked) dismiss();
+  shrink();
+  requests();
+  for (const g of groups.values()) { removeView(g.view); g.box.remove(); }
+  groups.clear();
+  $('recent').hidden = $('empty').hidden = true;
+  const box = $('connect');
+  box.replaceChildren(el('b','',text));
+  box.append(computer ? 'Run ' : 'On the computer, run ',el('code','',computer ? 'phantab watch' : 'phantab watch --phone'),
+    computer ? ' to open Phantab Live.' : ' and open its link here once.');
+  box.hidden = false;
+  status('');
+}
+function status(text) { $('status').textContent = text; }
+async function connect() {
+  if (computer) {
+    if (!launch) throw Error('refused');
+    ({session} = await call('start'));
+    launch = '';
+    return;
+  }
+  try { await call('resume'); }
+  catch (error) {
+    if (error.message !== 'refused' || !code) throw error;
+    try { await call('connect',code); }
+    catch (failed) {
+      if (failed.message === 'refused') code = '';
+      throw failed;
+    }
+  }
+  code = '';
+  session = true;
+}
+async function refresh() {
+  clearTimeout(timer);
+  if (document.hidden) return;
+  if (loading) { again = true; return; }
+  loading = true;
+  again = false;
+  const hadCode = !!code;
+  let delay = 1500;
+  try {
+    if (!session) await connect();
+    const key = selected && !linked ? selected.key : '';
+    let data;
+    try { data = await call('list',key); }
+    catch (error) {
+      if (error.message !== 'refused' || computer) throw error;
+      await connect();
+      data = await call('list',key);
+    }
+    // The answer is about the view that was open when it was asked.
+    if (key !== selected?.key) delete data.panel;
+    misses = 0;
+    status('');
+    draw(data);
+  } catch (error) {
+    if (error.message === 'refused') {
+      disconnected(computer ? 'This page has ended' : hadCode ? 'This link was used or is too old' : 'This device is not connected');
+      delay = computer ? Infinity : 15000;
+    } else {
+      // Everything stays as it was: one lost answer on a phone is ordinary.
+      if (++misses > 1 || !drawn) status('Reconnecting…');
+      delay = Math.min(5000,800*misses);
+    }
   } finally {
-    shrink();
-    for (const b of buttons) b.disabled = false;
-    $('watchTake').textContent = 'Take control';
-    transferring = false;
-    refresh();
+    loading = false;
+    clearTimeout(timer);
+    if (isFinite(delay) && !document.hidden) timer = setTimeout(refresh,again ? 250 : delay);
   }
 }
-$('workBack').onclick = shrink;
-$('watch').oncancel = e=>{e.preventDefault();shrink();};
-$('watchTake').onclick = ()=>takeControl(expanded?.item);
-
-$('recent').addEventListener('toggle', () => { schedule(); if ($('recent').open) refresh(); });
-if (linked) openPanel(null,linked,$('queue'));
-else refresh();
+document.addEventListener('visibilitychange',() => { schedule(); refresh(); });
+window.addEventListener('online',refresh);
+window.addEventListener('pagehide',() => {
+  if (selected && !linked) fetch('/view/live/close',{method:'POST',keepalive:true,headers:headers(selected.key)}).catch(() => {});
+});
+if (linked) openPanel(null,linked);
+refresh();
 </script>
 </body>
 </html>

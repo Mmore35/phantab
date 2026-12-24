@@ -5,7 +5,20 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Changed
+- Phantab Live works at the plain address Tailscale gives, with no HTTPS certificate: `phantab watch --phone`
+  prints a link that connects a phone with one tap, and `phantab watch --forget-phones` disconnects them all. It
+  replaces the typed pairing code and the **Paired browsers** panel; browsers paired before stay connected.
+- Phantab Live is simpler: what waits for you, and one moving picture per agent underneath. The settings, page
+  pickers, labels and explanations around them are gone. On a phone a finger scrolls the page you control, a held
+  press drags, two fingers zoom, and Back closes what is open.
+
+### Performance
+- The agents' pictures on Phantab Live move at up to 20 a second, from about 6.
+
 ### Fixed
+- Phantab Live keeps its place: a lost answer, a phone that was locked or in another app, a service restart, an
+  agent that thinks for a few minutes or signs in no longer empties the page or closes the request you have open.
 - A sign-in, sign-up or authenticator save on a page Chrome cut phantab off from answers `failed` /
   `detached` and says what to do, where it answered only `error`. [174]
 - A sign-in that gave up while the password or code was in the page, and could not confirm it was cleared,

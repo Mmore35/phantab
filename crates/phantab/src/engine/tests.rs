@@ -4636,7 +4636,7 @@ async fn dashboard_shows_each_wait_once_and_focus_cannot_retarget_a_replacement(
     let personal = rec(e, "personal", "https://private.test/", hidden(44)).await;
     personal.lock().owned = false;
     let idle = rec(e, "idle", "https://old.test/", hidden(45)).await;
-    idle.lock().dashboard_activity = Some(tokio::time::Instant::now() - Duration::from_secs(120));
+    idle.lock().dashboard_activity = Some(tokio::time::Instant::now() - Duration::from_secs(301));
     for page in [&first, &other, &personal] {
         check_on(page, "https://fixture.invalid");
         page.lock().paused = true;
@@ -4785,6 +4785,8 @@ async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session
         chosen["panel"].as_str().unwrap().to_owned()
     };
     let a = select(0).await;
+    assert_eq!(e.dashboard(&key, "list", &a).await.unwrap()["panel"], true);
+    assert!(e.dashboard(&key, "list", "").await.unwrap().get("panel").is_none());
     assert!(e.viewer_known(&a, false) && !e.viewer_known(&a, true));
     assert_eq!(e.viewer_page(&a, false).as_deref(), Some(first.id.as_str()));
     assert_ne!(a, first.lock().viewer_token.as_deref().unwrap());
@@ -4814,7 +4816,10 @@ async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session
     tokio::time::advance(Duration::from_secs(10)).await;
     assert!(e.viewer_known(&d, false));
     tokio::time::advance(Duration::from_secs(11)).await;
-    e.dashboard(&key, "list", &d).await.unwrap();
+    // A phone that was away learns its view lapsed, and opens the same request again.
+    let late = e.dashboard(&key, "list", &d).await.unwrap();
+    assert_eq!(late["panel"], false);
+    assert_eq!(late["waiting"][0]["id"], ids[0]["id"]);
     assert!(!e.viewer_known(&d, false));
     tokio::time::resume();
     let d = select(0).await;
@@ -4917,7 +4922,15 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
     let idle = rec(e, "a", FIXTURE, hidden(16)).await;
     idle.lock().dashboard_activity = None;
     let list = e.dashboard(&session, "list", "").await.unwrap();
-    let active = list["active"].as_array().unwrap();
+    let mut active = list["active"].as_array().unwrap().clone();
+    // A page that signs in keeps its place, without its picture or a way in.
+    let at = active.iter().position(|item| !item["private"].is_null()).unwrap();
+    let private = active.remove(at);
+    assert_eq!((&private["private"], &private["preview"]), (&json!("signing in"), &json!(false)));
+    let hidden_id = private["id"].as_str().unwrap();
+    assert!(e.preview(&session, hidden_id, false).await.is_err());
+    assert_eq!(e.dashboard(&session, "take", hidden_id).await.unwrap()["state"], "ended");
+    assert!(!secret.lock().paused);
     assert_eq!(active.len(), 2);
     let first = active[0]["id"].as_str().unwrap();
     let second = active[1]["id"].as_str().unwrap();

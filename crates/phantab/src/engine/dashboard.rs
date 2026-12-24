@@ -62,6 +62,10 @@ fn new_key() -> Result<String, EngineError> {
     random_hex(24).map_err(|e| EngineError(e.to_string()))
 }
 
+fn devices_file() -> std::path::PathBuf {
+    crate::paths::runtime_dir().join("live-devices.json")
+}
+
 fn denied() -> EngineError {
     EngineError("Open Phantab Live again.".into())
 }
@@ -137,39 +141,34 @@ impl Engine {
                 })
                 .await;
         }
-        // connect is internal. Only the remote HTTP adapter constructs a
-        // device key, after checking the route, identity and exact Origin.
-        let path = crate::paths::runtime_dir().join("live-devices.json");
-        if action == "connect" && key.starts_with("device-") {
-            return self.st().dashboard.devices.connect(&path, key, request);
+        // Only the remote HTTP adapter constructs a device key, after checking
+        // the route, identity and exact Origin.
+        if key.starts_with("device-") {
+            let devices = &mut self.st().dashboard.devices;
+            if action == "connect" {
+                return devices.connect(&devices_file(), key, request);
+            }
+            devices.load(&devices_file())?;
         }
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
         }
         match action {
-            "invite" if !key.starts_with("device-") => self.st().dashboard.devices.invite(),
-            "revoke" if !key.starts_with("device-") => {
-                self.setup
-                    .serializer
-                    .run(async {
-                        if !self.st().dashboard.accepts(key) {
-                            return Err(denied());
-                        }
-                        self.st().dashboard.devices.save(&path, vec![])?;
-                        self.close_panels(|p| p.owner.starts_with("device-"));
-                        Ok(json!({}))
-                    })
-                    .await
-            }
             "list" => {
-                self.st().dashboard.refreshed = Some(Instant::now());
-                if let Some(panel) = self.st().dashboard.panels.iter_mut().find(|p| p.owner == key)
-                    && panel.matches(request)
-                    && panel.seen.elapsed() < LEASE
-                {
-                    panel.seen = Instant::now();
+                let held = {
+                    let access = &mut self.st().dashboard;
+                    access.refreshed = Some(Instant::now());
+                    let mut panels = access.panels.iter_mut();
+                    let held =
+                        panels.find(|p| p.owner == key && p.matches(request) && p.seen.elapsed() < LEASE);
+                    held.map(|p| p.seen = Instant::now()).is_some()
+                };
+                let mut list = self.dashboard_list();
+                // A phone that was away longer than the lease learns to open its request again.
+                if !request.is_empty() {
+                    list["panel"] = json!(held);
                 }
-                Ok(self.dashboard_list())
+                Ok(list)
             }
             "take" => self.take_control(key, request).await,
             "focus" | "select" | "close" => {
@@ -177,6 +176,25 @@ impl Engine {
             }
             _ => Err(denied()),
         }
+    }
+
+    /// The one-use link that connects a phone, for the owner's own command line only.
+    pub(super) fn connect_link(&self) -> EngineResult {
+        let base = self.setup.remote_base.as_ref().ok_or_else(denied)?;
+        let code = self.st().dashboard.devices.invite()?;
+        Ok(json!({"link": format!("{base}/view#connect-{code}")}))
+    }
+
+    /// Disconnects every phone, and ends what each holds.
+    pub(super) async fn forget_devices(&self) -> EngineResult {
+        self.setup
+            .serializer
+            .run(async {
+                self.st().dashboard.devices.forget(&devices_file())?;
+                self.close_panels(|p| p.owner.starts_with("device-"));
+                Ok(json!({"forgotten":true}))
+            })
+            .await
     }
 
     fn dashboard_list(&self) -> Value {
@@ -195,7 +213,7 @@ impl Engine {
                 let agent = format!("{:04X}", labels.hash_one(&s.owner) & 0xffff);
                 if !s.paused {
                     drop(s);
-                    if let Some(work) = self.active_page(&r, &labels) {
+                    if let Some(work) = self.recent_page(&r, &labels) {
                         active.push(work.card(&agent));
                     }
                     continue;

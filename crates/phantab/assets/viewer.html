@@ -100,6 +100,25 @@ button[aria-pressed=true],button[aria-pressed=true]:hover:not(:disabled),#type,#
   .controls{gap:4px;padding-inline:4px}
   .controls button{padding-inline:6px}
 }
+#screen{transition:opacity .2s .8s}
+#screen.stale{opacity:.45}
+#open{display:none}
+/* Inside Phantab Live, which already names the site: the page, and what ends the turn. */
+.inside header{background:white;border-bottom:1px solid var(--line);padding-block:8px;flex-wrap:nowrap}
+.inside .brand{font-size:0}
+.inside #logo,.inside #site,.inside h1,.inside #status.live{display:none}
+.inside #status{background:#fff2d8;color:#693813}
+.inside #actions{margin-left:auto}
+.inside #actions button:not(.main){background:white;color:var(--ink);border-color:var(--line)}
+.inside .bar{padding-block:8px}
+.inside .copy:not(:has(#context:not([hidden]),#notice:not(:empty))){display:none}
+/* A finger scrolls, zooms and drags on the page itself, so these stay out of its way. */
+@media(pointer:coarse){
+  #scroll,.page #pan,.page .controls .group{display:none}
+  #open{display:inline-flex;width:100%}
+  #keyboard.open #open,#keyboard:not(.open) #keys,#keyboard:not(.open) #shortcuts{display:none}
+  #stage{padding:0}
+}
 @media(max-height:500px){
   header,.bar,#keyboard,.copy{padding-block:5px}
   #context{margin-top:3px}
@@ -146,6 +165,7 @@ button[aria-pressed=true],button[aria-pressed=true]:hover:not(:disabled),#type,#
     <canvas id="screen" width="0" height="0" tabindex="0" role="img" aria-label="Live browser page" aria-describedby="hint"></canvas>
   </div>
   <div id="keyboard">
+    <button id="open">Keyboard</button>
     <form id="keys" autocomplete="off">
       <input id="entry" aria-label="Text for the selected field" placeholder="Type into selected field" spellcheck="false" autocapitalize="off" autocomplete="off">
       <button type="button" id="mask" aria-pressed="false" aria-label="Hide typed text" title="Hide typed text">
@@ -178,11 +198,13 @@ const token = location.hash.slice(1);
 const controller = crypto.getRandomValues(new Uint32Array(4)).join('-');
 history.replaceState(null, '', location.pathname);
 const $ = id => document.getElementById(id);
+const inside = location.pathname === '/view/live/panel';
+document.body.classList.toggle('inside', inside);
 const screen = $('screen'), stage = $('stage'), entry = $('entry'), paint = screen.getContext('2d');
 const checkEnded = 'This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page.';
 const tasks = {
-  page: ['You’re in control', 'Your agent is paused. Click or tap the page, then type or use the controls below.'],
-  check: ['Confirm you’re human', 'Complete the check on the page, then press Done. Your agent is waiting.'],
+  page: ['You’re in control', 'Your agent is paused.'],
+  check: ['Confirm you’re human', 'Complete the check, then press Done.'],
   passkey: ['Use your passkey', 'Respond to the pop-up on your computer, then press Done. Away from it? Choose another sign-in method on the page.']
 };
 // The site rejected the check: Phantab sets it up again on this link, up to 3 times (SR-102).
@@ -257,7 +279,7 @@ function origin(value) {
 }
 // The notice under the title: a reset's, the pan hint, or the task's own.
 function notice() {
-  $('notice').textContent = resetting ? resetNotice :
+  $('notice').textContent = resetting ? resetNotice : inside && mode === 'page' && !panning ? '' :
     panning ? 'Drag to move the view. Turn Pan off to interact with the page.' : tasks[mode][1];
 }
 function show(frame, picture, part) {
@@ -287,6 +309,7 @@ function show(frame, picture, part) {
     $('url').textContent = site;
     mode = next;
     $('title').textContent = tasks[mode][0];
+    $('session').classList.toggle('page', mode !== 'check');
     resetting = !!frame.resetting;
     notice();
     $('done').hidden = $('later').hidden = mode === 'page';
@@ -303,6 +326,7 @@ function show(frame, picture, part) {
   $('state').hidden = true;
   $('session').hidden = $('actions').hidden = $('site').hidden = false;
   connected = true;
+  screen.classList.remove('stale');
   status('Live');
   clip = frame.clip;
   draw(picture, part, frame.clip);
@@ -344,14 +368,20 @@ function stopStream() {
   stream?.abort();
   stream = null;
 }
+// A dropped connection keeps the last picture and pauses input until a fresh one arrives.
+function wait(label) {
+  connected = false;
+  status(label);
+  screen.classList.add('stale');
+}
 function lost() {
   release();
   generation++;
   failures++;
-  status('Offline');
-  panel(failures < 4 ? 'Reconnecting…' : 'Connection interrupted',
-    'Input is paused until a fresh picture arrives. Keep this view open or ask your agent for a new handoff.', true);
+  if ($('session').hidden) panel('Reconnecting…', '', true);
+  wait('Reconnecting…');
 }
+const backoff = () => Math.min(4000, 250 * 2 ** failures);
 // A picture whose hit map moved while a pointer is down waits: a drag keeps its original map.
 function steady(view) {
   return !pointer || ['x','y','width','height'].every(k => view.clip[k] === clip[k]);
@@ -373,7 +403,7 @@ async function frame() {
   } finally {
     reading = false;
     // A polled view asks again at once: the reply's own time paces it.
-    if (failures < 4) schedule(failures ? 500 * 2 ** failures : 0);
+    schedule(failures ? backoff() : 0);
   }
 }
 // `stream`: one request, answered with each new picture as the page changes. Each picture is a
@@ -439,7 +469,7 @@ async function live() {
     if (control === stream) {
       stream = null;
       if (refused) await frame();
-      else if (failures < 4) schedule(failures ? 500 * 2 ** failures : 100);
+      else schedule(failures ? backoff() : 100);
     }
   }
 }
@@ -452,8 +482,7 @@ document.addEventListener('visibilitychange', () => {
     clearTimeout(timer);
   } else {
     failures = 0;
-    panel('Refreshing the page…', '');
-    status('Connecting');
+    wait('Reconnecting…');
     schedule();
   }
 });
@@ -555,7 +584,71 @@ function point(e) {
   return {x: clip.x + fraction((e.clientX - b.left) / b.width) * clip.width,
           y: clip.y + fraction((e.clientY - b.top) / b.height) * clip.height};
 }
+// On a phone one finger scrolls, as in any app: first what is zoomed out of sight, then the site. A tap
+// clicks, a press held still picks up what is under it, and two fingers zoom. A check gets every touch as it
+// is, because dragging can be the check.
+let touch = null, pinch = null;
+const spread = () => Math.hypot(pinch.a.x - pinch.b.x, pinch.a.y - pinch.b.y);
+function touched(e) {
+  e.preventDefault();
+  if (touch && !pinch && !touch.held) {
+    clearTimeout(touch.timer);
+    pinch = {a: touch, b: {id: e.pointerId, x: e.clientX, y: e.clientY}, scale};
+    pinch.from = Math.max(1, spread());
+    touch.moved = true;
+    return;
+  }
+  if (touch) return;
+  const mine = touch = {id: e.pointerId, x: e.clientX, y: e.clientY, at: point(e), moved: false, held: false};
+  mine.timer = setTimeout(() => {
+    if (touch !== mine || mine.moved || !connected) return;
+    mine.held = true;
+    navigator.vibrate?.(15);
+    pointer = {id: mine.id, at: mine.at};
+    act('pointer', {type: 'down', ...mine.at});
+  }, 450);
+}
+function slid(e) {
+  if (pinch) {
+    const finger = [pinch.a, pinch.b].find(f => f.id === e.pointerId);
+    if (!finger) return;
+    finger.x = e.clientX;
+    finger.y = e.clientY;
+    magnify(pinch.scale * spread() / pinch.from);
+    return;
+  }
+  if (touch?.id !== e.pointerId || touch.held) return;
+  const dx = e.clientX - touch.x, dy = e.clientY - touch.y;
+  if (!touch.moved && Math.hypot(dx, dy) < 9) return;
+  touch.moved = true;
+  touch.x = e.clientX;
+  touch.y = e.clientY;
+  stage.scrollLeft -= dx;
+  const top = stage.scrollTop;
+  stage.scrollTop = top - dy;
+  const rest = -dy - (stage.scrollTop - top);
+  if (Math.abs(rest) >= 1 && connected) roll(rest * clip.height / screen.getBoundingClientRect().height);
+}
+function lifted(e) {
+  if (pinch) {
+    // The finger left behind neither scrolls nor taps.
+    if (e.pointerId === pinch.a.id || e.pointerId === pinch.b.id) pinch = touch = null;
+    return;
+  }
+  if (touch?.id !== e.pointerId) return;
+  const {moved, held, at, timer} = touch;
+  clearTimeout(timer);
+  touch = null;
+  if (moved || held || e.type !== 'pointerup') return;
+  act('pointer', {type: 'down', ...at});
+  act('pointer', {type: 'up', ...at});
+}
+const byTouch = e => e.pointerType === 'touch' && mode !== 'check';
 screen.onpointerdown = e => {
+  if (byTouch(e) && connected) {
+    screen.setPointerCapture(e.pointerId);
+    return touched(e);
+  }
   if (pointer || e.button !== 0 || !connected) return;
   e.preventDefault();
   screen.setPointerCapture(e.pointerId);
@@ -564,6 +657,7 @@ screen.onpointerdown = e => {
   if (!pointer.pan) act('pointer', {type: 'down', ...pointer.at});
 };
 screen.onpointermove = e => {
+  if (byTouch(e)) slid(e);
   if (pointer?.id !== e.pointerId) return;
   if (pointer.pan) {
     stage.scrollLeft = pointer.x - e.clientX;
@@ -581,7 +675,10 @@ function release(e) {
   if (!pointer.pan) act('pointer', {type: 'up', ...(e?.type === 'pointerup' ? point(e) : pointer.at)});
   pointer = null;
 }
-screen.onpointerup = screen.onpointercancel = screen.onlostpointercapture = release;
+screen.onpointerup = screen.onpointercancel = screen.onlostpointercapture = e => {
+  release(e);
+  lifted(e);
+};
 window.addEventListener('blur', () => release());
 
 // Trackpads can produce many more wheel events than the viewer's 20 actions per second.
@@ -592,13 +689,16 @@ function flushWheel() {
   delta = 0;
   wheelTimer = null;
 }
+function roll(distance) {
+  if (wheelBatch !== generation) delta = 0;
+  wheelBatch = generation;
+  delta += distance;
+  wheelTimer ??= setTimeout(flushWheel, 80);
+}
 screen.onwheel = e => {
   if (e.ctrlKey || panning) return;
   e.preventDefault();
-  if (wheelBatch !== generation) delta = 0;
-  wheelBatch = generation;
-  delta += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? clip.height : 1);
-  wheelTimer ??= setTimeout(flushWheel, 80);
+  roll(e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? clip.height : 1));
 };
 $('up').onclick = () => act('scroll', {deltaY: -clip.height * 0.7});
 $('down').onclick = () => act('scroll', {deltaY: clip.height * 0.7});
@@ -612,6 +712,10 @@ screen.onkeydown = e => {
 for (const [id, key] of Object.entries({tab:'Tab', enter:'Enter', esc:'Escape', delete:'Backspace'})) {
   $(id).onclick = () => act('press', {key});
 }
+$('open').onclick = () => {
+  $('keyboard').classList.add('open');
+  entry.focus();
+};
 $('mask').onclick = () => {
   const hide = entry.type !== 'password';
   entry.type = hide ? 'password' : 'text';
