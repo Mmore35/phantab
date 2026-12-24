@@ -12,6 +12,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   owner the same tab with a half-done sign-in still in it, instead of only a retry or closing the page. [175]
 - Tests: on a busy machine, the test of one agent's snapshots during another's slow navigation and the test of
   how often a wait checks the page no longer fail.
+- Tests: on a busy machine, the test that a snapshot reads the page and its website frames at once no longer fails.
 
 ## 0.6.23 (2026-12-24)
 

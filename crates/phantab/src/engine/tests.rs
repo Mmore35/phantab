@@ -1718,8 +1718,9 @@ async fn a_quick_wait_checks_a_light_page_sooner_and_a_heavy_page_no_more_often(
     }
 }
 
-// perf-data-5: the main frame is read alongside the website frames, and the reads merge as before.
-#[tokio::test]
+// perf-data-5: the main frame is read alongside the website frames, and the reads merge as before. On paused
+// time, so what it took is the reads' order and not the machine's load.
+#[tokio::test(start_paused = true)]
 async fn a_snapshot_reads_the_main_frame_and_its_website_frames_at_once() {
     let delay = Duration::from_millis(150);
     let page = framed_page(delay).await;
