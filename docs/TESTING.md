@@ -231,7 +231,11 @@ nvm's or Homebrew's newer node first for the run.
   `crates/phantab/tests/common/cdp_extension.rs`) now opens, attaches to and closes a window of its own
   first, and a Chrome that does not answer in 12 s, or answers with an error, is killed and another
   launched: its stderr says `test Chrome <n> hung at its first window` or `test Chrome <n> failed its
-  first window (<error>)`. A failed first `attach` is now a real failure.
+  first window (<error>)`. One answered all that and hung at the test's own first `createWindow`
+  (2026-12-24, run 51490024817: "did not answer createWindow in 15 s"). The fake extension now gives
+  that one 6 s, launches another and opens the window there; the stderr says `the test Chrome hung at
+  the test's first window; launching another`. A Chrome that stops answering after it gave the test a
+  tab, or after the test used the browser itself, is a real failure.
 - A headless Chrome on that runner aborted as it started, once (2026-12-17, PR 142's run 50001613541):
   `engine_chrome`'s `a_refused_script_leaves_its_page_open_to_sign_in` failed with "exited with signal: 6
   (SIGABRT) before answering on the debugging pipe". The run kept no word of why Chrome aborted.

@@ -35,9 +35,9 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cdp_extension::CdpExtension;
+use cdp_extension::{CdpExtension, TestChrome};
 use common::{Runtime, Service, upgrade};
-use phantab_cdp::{Browser, Transport as _};
+use phantab_cdp::Transport as _;
 use phantab_testkit::FixtureServer;
 use phantab_testkit::parity;
 use phantab_testkit::sign_in::{CODE, PASSWORD, USERNAME};
@@ -71,7 +71,7 @@ const PARITY: &[(&str, &str)] = &[
 /// One service on a temp runtime, with the CDP-backed extension connected (as in `engine_chrome.rs`).
 struct Lane {
     ext: CdpExtension,
-    browser: Arc<Browser>,
+    browser: Arc<TestChrome>,
     svc: Service,
     rt: Runtime,
     fixtures: FixtureServer,
