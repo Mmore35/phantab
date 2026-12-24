@@ -16,9 +16,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cdp_extension::CdpExtension;
+use cdp_extension::{CdpExtension, TestChrome};
 use common::{Runtime, Service, upgrade};
-use phantab_cdp::Browser;
 use phantab_testkit::FixtureServer;
 use phantab_testkit::sign_in::{CODE, PASSWORD, USERNAME, fixture_leak_forms};
 use serde_json::{Value, json};
@@ -34,7 +33,7 @@ const ECHOES: &[&str] = &["echo", "leak-url", "leak-dom", "leak-hash", "leak-clo
 
 struct Lane {
     ext: CdpExtension,
-    browser: Arc<Browser>,
+    browser: Arc<TestChrome>,
     svc: Service,
     rt: Runtime,
     fixtures: FixtureServer,

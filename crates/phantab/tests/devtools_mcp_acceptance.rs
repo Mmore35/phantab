@@ -24,9 +24,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cdp_extension::CdpExtension;
+use cdp_extension::{CdpExtension, TestChrome};
 use common::{Runtime, Service, upgrade};
-use phantab_cdp::Browser;
 use phantab_testkit::FixtureServer;
 use serde_json::{Value, json};
 
@@ -199,7 +198,7 @@ fn every_parity_row_has_a_test_page_and_a_test_that_passes_on_it() {
 /// guardrails left at its default, `parity`), and the CDP-backed extension connected to it.
 struct Lane {
     ext: CdpExtension,
-    browser: Arc<Browser>,
+    browser: Arc<TestChrome>,
     svc: Service,
     rt: Runtime,
     fixtures: FixtureServer,
