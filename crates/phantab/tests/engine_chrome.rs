@@ -3351,6 +3351,12 @@ async fn emulation_reaches_the_page_and_clears_on_clear_and_close() {
     // Close ends it on an owner's tab, which stays open.
     let url = lane.fixtures.url("/engine/basic");
     let tab = lane.ext.open_owner_tab(&url).await;
+    // Loaded first: on a busy PC the page was still arriving at the read, which lost its document.
+    let loaded = format!("location.href === '{url}' && document.readyState === 'complete'");
+    assert!(
+        lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, &loaded).await == json!(true)).await,
+        "the owner's tab loaded"
+    );
     let attach = async || {
         let r = lane.ok("attach", json!({ "tabId": tab.to_string() }), "a").await;
         r["pageId"].as_str().unwrap().to_owned()
