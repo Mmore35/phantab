@@ -88,6 +88,8 @@ struct Doc {
     /// A child frame whose element has a size, so sign-in looks for a form in it, and whose document
     /// never answers that look.
     silent: bool,
+    /// How many times a `silent` frame was asked for its form.
+    asked: usize,
     /// The frame's element answers that it does not show, whatever [`Script::shows`] says.
     hidden: bool,
 }
@@ -102,6 +104,7 @@ fn doc(id: &'static str, ctx: i64, url: &'static str, inputs: Vec<Input>) -> Doc
         read: Mode::Answer,
         blank: Mode::Answer,
         silent: false,
+        asked: 0,
         hidden: false,
     }
 }
@@ -241,7 +244,10 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
     }
     let Some(at) = s.docs.iter().position(|d| d.ctx == ctx) else { return by_value(Value::Null) };
     match js {
-        _ if js == FIND_SIGN_IN && s.docs[at].silent => Reply::Hang,
+        _ if js == FIND_SIGN_IN && s.docs[at].silent => {
+            s.docs[at].asked += 1;
+            Reply::Hang
+        }
         _ if js == FIND_SIGN_IN => Reply::Now(json!({"result": {"type": "object", "objectId": "sign-in"}})),
         _ if js == FIND_SIGN_UP => Reply::Now(json!({"result": {"type": "object", "objectId": "sign-up"}})),
         // One value into every password field of the frame, as signup_fill.js writes it.
@@ -1059,6 +1065,29 @@ async fn a_shown_check_whose_frames_do_not_answer_is_a_wall() {
         assert!(lane.typed_nothing(), "{case}");
     }))
     .await;
+}
+
+/// A check's frame that the page removes during the last read shows nothing any more, whatever was asked
+/// of it: the page is changing, so the call answers `not-ready`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_removed_while_it_is_read_is_no_wall() {
+    let docs = vec![doc("F", 1, LOGIN, sign_in_form()), silent("C", 2, HCAPTCHA_BOX)];
+    let script = Script { shows: Shows::Hang, ..Script::new(docs, report(&["username", "password"])) };
+    let lane = Lane::new(script).await;
+    let removed = async {
+        let end = Instant::now() + Duration::from_secs(20);
+        while lane.script.lock().unwrap().docs[1].asked < 2 {
+            assert!(Instant::now() < end, "the second read did not begin");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        lane.detach("C").await;
+    };
+
+    let (said, ()) = futures_util::join!(lane.sign(), removed);
+
+    assert_eq!(said, json!({"status": "not-ready"}));
+    assert_eq!(lane.requests(), 0);
+    assert!(lane.typed_nothing());
 }
 
 /// A form that is no sign-in says so beside a shown check that does not answer, as it does beside one that

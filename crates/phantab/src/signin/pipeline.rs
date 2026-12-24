@@ -86,7 +86,7 @@ struct Scan {
     /// `r.detaches` when the read began: the link it read through.
     at: u64,
     unread: usize,
-    /// How many of `unread` are a check's own frames ([`captcha_frame`]).
+    /// How many of `unread` are a check's own frames ([`captcha_frame`]), still on the page.
     unread_checks: usize,
     main_read: bool,
     captcha: bool,
@@ -304,7 +304,9 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
         None => Some(false),
     };
     // The main frame's read comes first, so the others line up from the second on.
-    let silent_check = |(read, f): &(&Option<_>, &FrameInfo)| read.is_none() && captcha_frame(&f.url);
+    // A check's frame the page has removed shows nothing: it is a page still changing, no silent check.
+    let silent_check =
+        |(read, f): &(&Option<_>, &FrameInfo)| read.is_none() && captcha_frame(&f.url) && !gone(&page, &f.id);
     Some(Scan {
         card_frame,
         unread_checks: results.iter().skip(1).zip(&others).filter(silent_check).count(),
