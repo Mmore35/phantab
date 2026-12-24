@@ -1,8 +1,8 @@
 # Automatic public patch releases
 
 The upstream repository can ship a stable release without a second request after review.
-Publishing is off by default. It does not upload to the Chrome Web Store, deploy a website,
-or change anyone's update schedule. Administrators can still release manually.
+Publishing is off by default. It does not deploy a website or change anyone's update schedule.
+Each published release also goes to the Chrome Web Store, by a [workflow of its own](#chrome-web-store). Administrators can still release manually.
 
 ## Review once
 
@@ -99,6 +99,67 @@ response before any separate deployment.
    review, tests and dry run pass, set repository variable `RELEASE_ENABLED` to `true`. Verify the
    next eligible release through the public GitHub release page, including digest and version.
    Never publish a synthetic version to test the setup.
+
+## Chrome Web Store
+
+`store-upload.yml` sends the latest published release's extension to the Chrome Web Store, whether the
+release was automatic or by hand. It goes live once Google approves it, and the listing keeps the
+visibility set in the dashboard. A Store problem never holds a release.
+
+It runs when a release is published, once a day, and by hand. Each run reads the Store and does what is due:
+
+1. Download the release's `extension.zip`, verify its attestation and turn it into the Store package.
+   These are the released files with the Store's manifest. Nothing is built again.
+2. Stop if the owner has to decide: other permissions, any manifest difference from
+   `onboarding/store-package.json` except the version, or another bridge `PROTOCOL`. Chrome updates the
+   extension before people update phantab, so every phantab in use must accept it
+   (`onboarding/README.md`). The permissions the owner allowed are also in `scripts/store-upload.mjs`.
+3. Wait while Google reviews an earlier version. A later run sends the release that is the latest by then.
+4. Stop if the last submission was rejected or cancelled, or Google warned about the listing.
+5. Upload the package and submit it.
+
+A stop is a failed run whose summary gives the reason. The daily run fails again until it is settled, and
+GitHub tells the person who last changed its schedule. After a rejection, submit the corrected version once in
+the dashboard. Uploads go on from there. If an upload succeeded but its submission did not, submit
+the draft in the dashboard, or let the next release replace it.
+
+To pause uploads, set `STORE_UPLOAD_ENABLED` to anything but `true`. To end them for good, also remove
+the service account in the dashboard.
+
+### Turn it on
+
+No key is stored anywhere. Google trusts GitHub's own signed statement of which workflow is running and
+gives that one job a token for 15 minutes.
+
+1. Create the GitHub environment `chrome-web-store`, limited to the **branch** `main`, before this
+   workflow first runs: GitHub makes a missing environment with no limits.
+2. In a Google Cloud project of the publisher's own account, run this in Cloud Shell. The numeric
+   repository ID comes from `gh api repos/OWNER/REPO --jq .id`.
+
+   ```sh
+   P=$(gcloud config get-value project); N=$(gcloud projects describe "$P" --format='value(projectNumber)')
+   REPO=Mmore35/phantab REPO_ID=1457298890
+   gcloud services enable chromewebstore.googleapis.com iam.googleapis.com iamcredentials.googleapis.com \
+     sts.googleapis.com cloudresourcemanager.googleapis.com
+   gcloud iam service-accounts create store-upload --display-name='Phantab Store upload'
+   gcloud iam workload-identity-pools create github --location=global
+   gcloud iam workload-identity-pools providers create-oidc phantab --location=global \
+     --workload-identity-pool=github --issuer-uri=https://token.actions.githubusercontent.com \
+     --attribute-mapping='google.subject=assertion.sub,attribute.repository_id=assertion.repository_id' \
+     --attribute-condition="assertion.repository_id == '$REPO_ID' && assertion.environment == 'chrome-web-store' && assertion.workflow_ref == '$REPO/.github/workflows/store-upload.yml@refs/heads/main'"
+   gcloud iam service-accounts add-iam-policy-binding "store-upload@$P.iam.gserviceaccount.com" \
+     --role=roles/iam.workloadIdentityUser \
+     --member="principalSet://iam.googleapis.com/projects/$N/locations/global/workloadIdentityPools/github/attribute.repository_id/$REPO_ID"
+   ```
+
+   Give the account no other role and create no key for it.
+3. Add the service account's email under **Account** in the Chrome Web Store Developer Dashboard. A
+   publisher can have one. It can manage every item of that publisher, not just this one.
+4. Set the environment's variables: `STORE_SERVICE_ACCOUNT` (its email), `STORE_IDENTITY_PROVIDER`
+   (`projects/N/locations/global/workloadIdentityPools/github/providers/phantab`) and `STORE_PUBLISHER`
+   (the ID in the dashboard's address).
+5. Run the workflow by hand. It checks and packs, and sends nothing. Then set the **repository** variable
+   `STORE_UPLOAD_ENABLED` to `true` and run it again.
 
 ## Recovery
 

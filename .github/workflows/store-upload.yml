@@ -1,0 +1,86 @@
+# Sends the latest published release's extension to the Chrome Web Store, where it goes live once Google
+# approves it (docs/AUTOMATIC-RELEASES.md § Chrome Web Store). It is apart from the release controller, so a
+# Store problem never holds a release. Off until the repository variable STORE_UPLOAD_ENABLED is `true`;
+# a manual run before that only checks and packs.
+#
+# No key is stored. Google gives the `send` job a token of a few minutes for this workflow on main, in this
+# environment, and nothing else (THREAT-MODEL SR-106).
+name: store-upload
+on:
+  release:
+    types: [published]
+  # Google reviews one version at a time. This sends what was released meanwhile, and shows a rejection.
+  schedule:
+    - cron: '41 9 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  # A release event runs at its tag. Only main may reach the Store, so this just starts the run there.
+  start:
+    if: github.event_name == 'release' && github.repository == 'Mmore35/phantab' && vars.STORE_UPLOAD_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run store-upload.yml -R "$GITHUB_REPOSITORY" --ref main
+
+  send:
+    if: >-
+      github.repository == 'Mmore35/phantab' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'schedule' && vars.STORE_UPLOAD_ENABLED == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: chrome-web-store
+    concurrency:
+      group: store-upload
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      attestations: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 26
+      # The released, attested bytes, not a new build: nothing from npm runs in this job.
+      - name: The latest release's extension
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "unexpected release tag"; exit 1; }
+          cd "$RUNNER_TEMP"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p extension.zip
+          gh attestation verify extension.zip -R "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+            --source-ref "refs/tags/$tag" \
+            --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag"
+          unzip -q extension.zip -d extension
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Check and pack
+        run: node scripts/store-upload.mjs pack "$RUNNER_TEMP/extension" "$TAG" "$RUNNER_TEMP/store.zip"
+      - name: A Store token for a few minutes
+        if: vars.STORE_UPLOAD_ENABLED == 'true'
+        id: google
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
+        with:
+          workload_identity_provider: ${{ vars.STORE_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.STORE_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 900s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Upload and submit for review
+        if: vars.STORE_UPLOAD_ENABLED == 'true'
+        env:
+          STORE_TOKEN: ${{ steps.google.outputs.access_token }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+        run: node scripts/store-upload.mjs send "$RUNNER_TEMP/store.zip" "$TAG"

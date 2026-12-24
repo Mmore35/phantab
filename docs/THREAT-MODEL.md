@@ -186,6 +186,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T85 | An npm package runs an install script on a build machine, or a compromised dev package (the TypeScript compiler, which writes the shipped JS) is never audited. | SR-56 | L1 (`scripts/check.sh`, `scripts/release.sh`) |
 | T89 | An action the release workflow runs is changed under its tag (`@v4` moved to other code), and the changed code builds or uploads the release. | SR-56 | L1 (`tests/install.rs`) |
 | T101 | `phantab update` installs code that is not the project's release: a swapped or corrupted download, a draft or pre-release, a release uploaded by hand or from a fork's workflow, another repository named in its place, or a release built from a tag whose `release.yml` was changed. | SR-54: only the configured repository's latest or highest age-eligible stable upgrade; GitHub's digest, the `.sha256`, the build attestation (the signer's identity matched exactly) and `SHA256SUMS.txt` checked before anything installs. A changed `release.yml` at a pushed tag still attests: R24 | L1 (`tests/update.rs`, `update::release::tests`) |
+| T112 | The automatic Store upload gives every Store user an extension the owner did not allow: code that is not the release's, new permissions, or a token used by another workflow, branch or fork. | SR-106. Whoever can change `main` and publish a release still can: R24 | L1 (`scripts/store-upload.test.mjs`) |
 
 ### Window control (part of A7)
 
@@ -2191,6 +2192,13 @@ they apply; these are its own.
     one cast only for the same work generation. Revocation closes panels and stops previews.
   - L1 covers invite expiry, reuse, persistence and revocation. L3 checks forged proxy
     headers, cookies, cross-origin refusal, concurrent devices and late handback.
+- **SR-106** Only `store-upload.yml` on `main`, in the `chrome-web-store` environment, can get a token for the
+  Chrome Web Store account. No key exists: Google checks GitHub's signed statement of the repository's
+  number, the workflow and the environment, and the token lasts 15 minutes. The job runs no pull request
+  code and nothing from npm. It sends the latest release's own `extension.zip`, attested by `release.yml`
+  at that tag, with the Store's manifest. It refuses other permissions than the ones listed in
+  `scripts/store-upload.mjs`, another manifest than the pinned one but for its version, and another
+  bridge protocol. *L1 (`scripts/store-upload.test.mjs`).*
 
 ## Residual risks
 

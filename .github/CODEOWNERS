@@ -6,3 +6,6 @@
 /.gitattributes @Mmore35
 /.gitmodules @Mmore35
 /package.json @Mmore35
+# What the Store upload trusts besides scripts/.
+/onboarding/store.mjs @Mmore35
+/onboarding/store-package.json @Mmore35
