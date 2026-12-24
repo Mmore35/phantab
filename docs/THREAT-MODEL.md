@@ -1387,11 +1387,13 @@ its anchored words and a test where it must not fire.
   main frame, the sign-in frame and any frame whose value the sweep could not blank have answered (a
   frame other than the main one may instead have gone). Another frame that does not answer is passed
   over. A sign-in that gives up after the fill, a detach during it included, holds the page by the same
-  rule (*L3: `a_page_detached_with_the_password_in_it_is_held_until_it_is_blank`*). When the sweep finds the value echoed, the sign-in goes on to its outcome with
-  `echoed: true` and a fixed note, and from then on, in every `guardrails` mode and for the service's
-  life, phantab redacts every form of the value (`[redacted]`) from every answer and error the agent
-  gets (snapshots, text, URLs, tab titles, act, wait and status results), holding only keyed digests
-  of them, never a value (SR-38). A screenshot of that tab is refused until the tab closes, a fresh
+  rule (*L3: `a_page_detached_with_the_password_in_it_is_held_until_it_is_blank`,
+  `a_page_that_is_gone_from_phantab_after_the_fill_is_held`,
+  `a_second_fill_that_finds_the_form_moved_clears_what_the_first_typed`*). When the sweep finds the
+  value echoed, the sign-in goes on to its outcome with `echoed: true` and a fixed note, and from then
+  on, in every `guardrails` mode and for the service's life, phantab redacts every form of the value
+  (`[redacted]`) from every answer and error the agent gets (snapshots, text, URLs, tab titles, act,
+  wait and status results), holding only keyed digests of them, never a value (SR-38). A screenshot of that tab is refused until the tab closes, a fresh
   attach to it included. With no key to redact by, the page is held as unconfirmed instead. A
   snapshot's text is redacted before it is cut to a part (SR-34), wherever a read-on starts. Not
   covered: the owner's live view, a value cut by another length limit (a control's name at 160

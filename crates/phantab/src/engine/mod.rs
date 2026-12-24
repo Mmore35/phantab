@@ -268,13 +268,14 @@ impl std::fmt::Debug for Engine {
 pub(crate) const STARVED: &str = "Chrome runs a tab in a hidden window at low priority, so a machine with every core busy can hold up its answers that long. Wait a moment and try again; a reload does not change the tab's priority.";
 
 /// Where to look when that keeps happening, after [`STARVED`] and an attach that timed out. Status has no
-/// `quietDebugging` where the owner has it off, and then no start of Chrome gets the flag.
-pub(crate) const STARVED_REMEDY: &str = "If it keeps happening, look at quietDebugging in browser_status: its note says when Chrome runs without the flag that keeps hidden pages at normal priority, and how the owner puts it on. With no quietDebugging there it is off, and the owner turns it on with `phantab install --quiet-debugging on`.";
+/// `quietDebugging` where the owner has it off, and then no start of Chrome gets the flag, and none until
+/// Chrome next connects after the owner turns it on. It has only an `error` where the flags could not be put on.
+pub(crate) const STARVED_REMEDY: &str = "If it keeps happening, look at quietDebugging in browser_status: its note says when Chrome runs without the flag that keeps hidden pages at normal priority, and how the owner puts it on; an error there says why phantab could not put it on. With no quietDebugging there, it is off, or was turned on after Chrome last connected: the owner turns it on with `phantab install --quiet-debugging on`, and it shows once Chrome connects again.";
 
 impl From<CdpError> for EngineError {
     /// The error's text, with a page's own words (a thrown error) cut to [`PAGE_TEXT_LIMIT`] (SR-32), and
-    /// a command that timed out followed by [`STARVED`] and [`STARVED_REMEDY`] (the text still reads "timed out", which callers
-    /// match).
+    /// a command that timed out followed by [`STARVED`] and [`STARVED_REMEDY`] (the text still reads "timed
+    /// out", which callers match).
     fn from(e: CdpError) -> Self {
         match e {
             CdpError::Evaluation { message, .. } => EngineError(cut_thrown(&message)),

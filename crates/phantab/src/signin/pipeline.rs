@@ -895,6 +895,7 @@ async fn fill_and_click(
         return Some(Outcome::of("not-ready"));
     }
     let mut filled = fill(found, &asking, values).await;
+    let mut again = false;
     if matches!(filled, Fill::TimedOut) {
         // Chrome fails the command a moment before it reports the detach.
         let end = Instant::now() + ms(500);
@@ -902,12 +903,14 @@ async fn fill_and_click(
             sleep(ms(25)).await;
         }
         if r.detaches() != *read_at && reread(host, r, found, read_at).await && host.mark_fill(r).await {
+            again = true;
             filled = fill(found, &asking, values).await;
         }
     }
     match filled {
-        Fill::Moved => return Some(Outcome::of("not-ready")),
-        Fill::TimedOut => {
+        // The first go typed nothing. One before it, whose answer the detach took, may have.
+        Fill::Moved if !again => return Some(Outcome::of("not-ready")),
+        Fill::Moved | Fill::TimedOut => {
             blank_all(r, found, values).await;
             return Some(Outcome::of("not-ready"));
         }
@@ -959,8 +962,9 @@ async fn fill_and_click(
 }
 
 /// Step 10's aim, for a click: the control, once `aimAt` has a point (`wall` / `no-clear-submit` when it
-/// never has, `not-ready` when the page is detached) and a child frame's element has a box (`not-ready` when not). Blanks all on either. In a
-/// child frame the pointer goes to the aimed point first ([`hover_first`]).
+/// never has, `not-ready` when the page is detached) and a child frame's element has a box (`not-ready`
+/// when not). Blanks all on either. In a child frame the pointer goes to the aimed point first
+/// ([`hover_first`]).
 async fn aim(r: &dyn SignInRecord, found: &Found, values: &Values) -> Result<JsHandle, Outcome> {
     let stop = Instant::now() + ms(1500);
     let mut point = None;
@@ -978,9 +982,13 @@ async fn aim(r: &dyn SignInRecord, found: &Found, values: &Values) -> Result<JsH
     }
     let Some((x, y)) = point else {
         // A page Chrome detached has no point to give either, and says nothing about its button.
-        let unread = r.detached();
+        let before = r.detached();
         blank_all(r, found, values).await;
-        return Err(if unread { Outcome::of("not-ready") } else { Outcome::with("wall", "no-clear-submit") });
+        return Err(if before || r.detached() {
+            Outcome::of("not-ready")
+        } else {
+            Outcome::with("wall", "no-clear-submit")
+        });
     };
     let page = r.page();
     if page.main_frame().ok().as_ref() != Some(&found.frame) {
@@ -1281,10 +1289,22 @@ pub(super) fn unattached(r: &dyn SignInRecord) -> Outcome {
     }
 }
 
-/// `out`, or [`unattached`]'s answer for a `not-ready` whose page is still detached: Chrome cut phantab off
-/// during the call and a re-attach failed, so waiting for the page, as `not-ready` asks, does not help.
+/// `out`, or [`unattached`]'s answer where the page is still detached and `out` only says it could not be
+/// read: `not-ready`, `failed` / `page-moved` and `failed` / `error`. Chrome cut phantab off during the call
+/// and a re-attach failed, so waiting for the page, as those ask, does not help.
 pub(super) fn unread(r: &dyn SignInRecord, out: Outcome) -> Outcome {
-    if out.status == "not-ready" && r.detached() { unattached(r) } else { out }
+    let blind = match out.status {
+        "not-ready" => true,
+        "failed" => matches!(out.reason, Some("page-moved" | "error")),
+        _ => false,
+    };
+    if blind && r.detached() { unattached(r) } else { out }
+}
+
+/// Whether a saved passkey went unused for what the page did, not the vault or the owner's settings: on a
+/// detached page, each of these is what a page that cannot be read looks like.
+fn page_gave_out(why: &str) -> bool {
+    matches!(why, "no-watch" | "asked-late" | "no-control" | "page-moved" | "reopen-failed")
 }
 
 /// Clears `r.signIn` when the call ends while it is still `running`, however it ends.
@@ -1352,6 +1372,8 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     let outcome = if is_passkey_wall(&outcome) {
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start)).await {
             Ok(Ok(o)) => o,
+            // No wall to hand the owner while phantab is not connected to the page.
+            Ok(Err(why)) if page_gave_out(why) && r.detached() => unattached(r.as_ref()),
             Ok(Err(why)) => outcome.why(why),
             Err(Thrown) => Outcome::FAILED,
         }

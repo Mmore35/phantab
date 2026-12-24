@@ -742,7 +742,7 @@ A sign-up's `failed` has two more reasons: `page-moved` (the page changed betwee
 fill) and `not-taken` (the form did not accept the password). The password is saved before it is
 typed, so after either of these the new login is already in the password manager. It may be there
 too after `owner-has-page`, `provider-failed`, `refused` (a script ran on the page while the login
-was saved), or a `failed` with `page-ended` or `error`.
+was saved), or a `failed` with `page-ended`, `detached` or `error`.
 - After `page-moved`, call again once the page is still, without `regenerate`: the saved password is
   typed in and the answer is `filled-existing`.
 - After `not-taken`, a second call types the same password and will most likely end the same way.
