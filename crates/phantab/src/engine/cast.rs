@@ -350,8 +350,8 @@ impl Engine {
         // The cast picture of what the reader sees now, if known. After a still it is not: the page may
         // have changed around its capture.
         let mut seen: Option<Bytes> = None;
-        // The picture that made the next still due.
-        let mut answer: Option<Arc<CastFrame>> = None;
+        // The picture that made the next still due, and the page's address then.
+        let mut answer: Option<(Arc<CastFrame>, String)> = None;
         loop {
             if !self.view_live(token, remote, &r.id) {
                 return;
@@ -381,13 +381,19 @@ impl Engine {
                 if !self.view_live(token, remote, &r.id) {
                     return;
                 }
-                // With no still to be had, the picture that asked for one is better than none.
-                let c = still.and_then(|f| self.still_chunk(r, token, remote, check, f)).or_else(|| {
-                    answer.as_ref().and_then(|f| self.cast_chunk(r, token, remote, check, f, size, zoom))
-                });
+                let c = match still.and_then(|f| self.still_chunk(r, token, remote, check, f)) {
+                    Some(c) => {
+                        seen = answer.map(|(f, _)| f.jpeg.clone());
+                        Some(c)
+                    }
+                    // With no still to be had, the picture that asked for one is better than none, unless
+                    // the page has left the address it was taken on. The next one asks for a still again.
+                    None => answer
+                        .filter(|(_, url)| *url == r.page().url())
+                        .and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom)),
+                };
                 if let Some(c) = c {
                     permit.send(c);
-                    seen = answer.map(|f| f.jpeg.clone());
                 }
                 told = Some(check);
                 continue;
@@ -407,7 +413,7 @@ impl Engine {
                     last_picture = Instant::now();
                     if asked {
                         if seen.as_ref() != Some(&f.jpeg) {
-                            answer = Some(f);
+                            answer = Some((f, r.page().url()));
                             want_still = true;
                         }
                         continue;
@@ -437,8 +443,8 @@ impl Engine {
         }
     }
 
-    /// A sharp still of the page, as the polled frame gives it. The cast's pictures from its capture on are
-    /// passed over by every view of the tab until it has settled.
+    /// A sharp still of the page, as the polled frame gives it. The cast's pictures that a view has not
+    /// read when its capture starts, and those until it has settled, are passed over by that view.
     async fn capture_still(&self, r: &Rec, view: &View, check: ViewCheck, whole: bool) -> Option<Value> {
         let args = json!({ "whole": whole });
         let page = r.page();
