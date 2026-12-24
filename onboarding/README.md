@@ -14,8 +14,8 @@ Run from the repository root with Node 22 or later. These commands only build lo
   440 × 280 promotional tile and 1280 × 800 screenshot of the shared first-task guide using disposable
   profiles. Check the final screenshot against the actual store build before submitting.
 - `npm --prefix extension test` includes the site, store, task picker and connection tests. The Windows
-  release build tests Setup against a scratch profile and registration. No deployment or store upload
-  runs from CI.
+  release build tests Setup against a scratch profile and registration. No website
+  deployment runs from CI. Store uploads do: `docs/AUTOMATIC-RELEASES.md` § Chrome Web Store.
 
 ## Store compatibility preview
 
@@ -24,7 +24,8 @@ The unlisted listing has ID `pfkhlgghhmahofkhjapdddkjjbfadlak`. Run
 to verify its dashboard public key. The production unpacked ID stays separate. The preview pins the
 0.6.11 draft manifest and file digests in `onboarding/store-package.json`. That is the oldest version
 phantab accepts. Chrome updates Store extensions by itself, on its own day, so phantab also accepts a newer
-version that Google signed. Before uploading one:
+version that Google signed. Each release is uploaded by itself, and stops when one of these does not hold
+(`scripts/store-upload.mjs`). The third it can only check in part: messages are the reviewer's to watch.
 
 - Its manifest must be the one in `store-package.json` but for `version`. For any other change, such as a
   permission, first release a phantab that accepts both manifests: every phantab before it refuses the upload.
