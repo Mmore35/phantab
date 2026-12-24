@@ -487,6 +487,7 @@ impl Engine {
                 message: super::recover::HANDED_BACK.to_owned(),
                 at: tokio::time::Instant::now(),
                 name: None,
+                handoff: true,
                 menu: "frame",
             });
         }

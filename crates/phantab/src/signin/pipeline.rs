@@ -515,10 +515,27 @@ async fn sweep(r: &dyn SignInRecord, found: &Found, values: &Values) -> Result<C
     Ok(cleaned)
 }
 
-/// `blankAll`: nothing went out, so everything filled goes, the username too.
+/// `blankAll`: nothing went out, so everything filled goes, the username too. A page that did not confirm
+/// it, as one Chrome detached during the fill cannot, is held as after a send (THREAT-MODEL SR-45): the
+/// password or the code may still be in it.
 async fn blank_all(r: &dyn SignInRecord, found: &Found, values: &Values) {
     let _ = timeout(ms(3000), found.handle.evaluate(BLANK, vec![])).await;
-    let _ = sweep(r, found, values).await;
+    let cleaned = sweep(r, found, values).await.unwrap_or(Cleaned::UNCONFIRMED);
+    if (!cleaned.confirmed || r.detached()) && !values.secrets().is_empty() && r.is_current() {
+        hold(r, found, values, cleaned.held);
+    }
+}
+
+/// Holds the page until a re-blank confirms that no frame that matters still has the password or the code:
+/// `held`, the filled frame and the main one.
+fn hold(r: &dyn SignInRecord, found: &Found, values: &Values, held: Vec<FrameId>) {
+    // Before the phase, so a re-blank it starts finds what to look for.
+    let mut frames = held;
+    if !frames.contains(&found.frame) {
+        frames.push(found.frame.clone());
+    }
+    r.set_leftover(Some(Arc::new(Leftover::new(&values.secrets(), frames))));
+    r.set_sign_in(Some(Phase::Unblanked));
 }
 
 /// Starts `reblank` unless one is running; `r.signInBlanking` is set before this returns, so
@@ -893,6 +910,7 @@ async fn fill_and_click(
         return Some(Outcome::of("not-ready"));
     }
     let mut filled = fill(found, &asking, values).await;
+    let mut again = false;
     if matches!(filled, Fill::TimedOut) {
         // Chrome fails the command a moment before it reports the detach.
         let end = Instant::now() + ms(500);
@@ -900,12 +918,14 @@ async fn fill_and_click(
             sleep(ms(25)).await;
         }
         if r.detaches() != *read_at && reread(host, r, found, read_at).await && host.mark_fill(r).await {
+            again = true;
             filled = fill(found, &asking, values).await;
         }
     }
     match filled {
-        Fill::Moved => return Some(Outcome::of("not-ready")),
-        Fill::TimedOut => {
+        // The first go typed nothing. One before it, whose answer the detach took, may have.
+        Fill::Moved if !again => return Some(Outcome::of("not-ready")),
+        Fill::Moved | Fill::TimedOut => {
             blank_all(r, found, values).await;
             return Some(Outcome::of("not-ready"));
         }
@@ -957,8 +977,9 @@ async fn fill_and_click(
 }
 
 /// Step 10's aim, for a click: the control, once `aimAt` has a point (`wall` / `no-clear-submit` when it
-/// never has) and a child frame's element has a box (`not-ready` when not). Blanks all on either. In a
-/// child frame the pointer goes to the aimed point first ([`hover_first`]).
+/// never has, `not-ready` when the page is detached) and a child frame's element has a box (`not-ready`
+/// when not). Blanks all on either. In a child frame the pointer goes to the aimed point first
+/// ([`hover_first`]).
 async fn aim(r: &dyn SignInRecord, found: &Found, values: &Values) -> Result<JsHandle, Outcome> {
     let stop = Instant::now() + ms(1500);
     let mut point = None;
@@ -975,8 +996,14 @@ async fn aim(r: &dyn SignInRecord, found: &Found, values: &Values) -> Result<JsH
         sleep(ms(150)).await;
     }
     let Some((x, y)) = point else {
+        // A page Chrome detached has no point to give either, and says nothing about its button.
+        let before = r.detached();
         blank_all(r, found, values).await;
-        return Err(Outcome::with("wall", "no-clear-submit"));
+        return Err(if before || r.detached() {
+            Outcome::of("not-ready")
+        } else {
+            Outcome::with("wall", "no-clear-submit")
+        });
     };
     let page = r.page();
     if page.main_frame().ok().as_ref() != Some(&found.frame) {
@@ -1254,13 +1281,7 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         outcome = outcome.echoed(if cleaned.leak.password { Echoed::Password } else { Echoed::Code });
     }
     if !cleaned.confirmed && !ended {
-        // Before the phase, so a re-blank it starts finds what to look for.
-        let mut frames = cleaned.held;
-        if !frames.contains(&found.frame) {
-            frames.push(found.frame.clone());
-        }
-        r.set_leftover(Some(Arc::new(Leftover::new(&values.secrets(), frames))));
-        r.set_sign_in(Some(Phase::Unblanked));
+        hold(r, &found, &values, cleaned.held);
     }
     match outcome.status {
         "still-asking" => drop(stop_account(&guard_file, &key, &hosts, "rejected").await),
@@ -1268,6 +1289,63 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         _ => {}
     }
     Ok(outcome)
+}
+
+/// What a call answers for a page it could not re-attach: the owner took it, it is gone, or Chrome keeps
+/// phantab off it. `error` alone left an agent nothing to do (owner report 2026-12-23). The recovery's own
+/// text stays out: it names what the page framed (SR-32), and only literals leave (SR-39).
+pub(super) fn unattached(r: &dyn SignInRecord) -> Outcome {
+    if r.paused() {
+        Outcome::of("owner-has-page")
+    } else if !r.is_current() {
+        Outcome::with("failed", "page-ended")
+    } else if r.detached() {
+        Outcome::with("failed", "detached")
+    } else {
+        Outcome::FAILED
+    }
+}
+
+/// [`unattached`]'s answer in place of `earlier`, which may already say that the site showed a value back.
+fn unattached_after(r: &dyn SignInRecord, earlier: Outcome) -> Outcome {
+    unattached(r).keeping_echo(earlier)
+}
+
+/// `out`, or [`unattached`]'s answer where the page is still detached and `out` only says it could not be
+/// read: `not-ready`, `failed` / `page-moved` and `failed` / `error`. Chrome cut phantab off during the call
+/// and has not attached again since, so waiting for the page, as those ask, does not help.
+pub(super) async fn unread(r: &dyn SignInRecord, out: Outcome) -> Outcome {
+    let blind = match out.status {
+        "not-ready" => true,
+        "failed" => matches!(out.reason, Some("page-moved" | "error")),
+        _ => false,
+    };
+    if blind && detach_seen(r).await { unattached_after(r, out) } else { out }
+}
+
+/// Whether the page is detached, given 500 ms to show it: Chrome fails a command at once, and the extension
+/// reports the detach behind it 200 ms later (`background.ts`, `onDetach`).
+async fn detach_seen(r: &dyn SignInRecord) -> bool {
+    let end = Instant::now() + ms(500);
+    while !r.detached() && r.is_current() && Instant::now() < end {
+        sleep(ms(25)).await;
+    }
+    r.detached()
+}
+
+/// Whether a saved passkey went unused for what the page did, not the vault or the owner's settings: on a
+/// detached page, each of these is what a page that cannot be read looks like.
+fn page_gave_out(why: &str) -> bool {
+    matches!(why, "no-watch" | "asked-late" | "no-control" | "page-moved" | "reopen-failed")
+}
+
+/// A passkey wall no saved passkey went into: `wall`, saying why. Where the page was detached meanwhile and a
+/// re-attach fails, [`unattached`]'s answer: there is no page to hand the owner or to go round the wall on.
+async fn passkey_unused(r: &dyn SignInRecord, wall: Outcome, why: &'static str) -> Outcome {
+    if page_gave_out(why) && detach_seen(r).await && r.recover().await.is_err() {
+        return unattached_after(r, wall);
+    }
+    wall.why(why)
 }
 
 /// Clears `r.signIn` when the call ends while it is still `running`, however it ends.
@@ -1327,20 +1405,21 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     let outcome = match r.recover().await {
         // Boxed, as the fill is: the sign-in's state goes on the heap, not into the engine's future.
         Ok(()) => Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED),
-        Err(_) => Outcome::FAILED,
+        Err(_) => unattached(r.as_ref()),
     };
     // Any passkey wall (a login saved with a passkey alone, a page that asks for one on load, a second
     // step after the password): first the saved passkey, where the host allows it (THREAT-MODEL SR-93),
     // as the owner's password manager would answer it. `Err(why)` leaves the wall the owner's, saying why.
     let outcome = if is_passkey_wall(&outcome) {
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start)).await {
-            Ok(Ok(o)) => o,
-            Ok(Err(why)) => outcome.why(why),
+            Ok(Ok(o)) => o.keeping_echo(outcome),
+            Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await,
             Err(Thrown) => Outcome::FAILED,
         }
     } else {
         outcome
     };
+    let outcome = unread(r.as_ref(), outcome).await;
     let mut out = label(&outcome);
     // The caller chose one method. No owner popup, password suggestion or automatic hand-off.
     if args["passkeyOnly"] == true {

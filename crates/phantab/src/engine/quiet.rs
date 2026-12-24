@@ -23,7 +23,9 @@ use crate::engine_api::{EngineError, EngineResult};
 /// The note status adds while the running Chrome lacks the flag.
 pub(crate) const QUIET_PENDING: &str = "Chrome's debugging bar still shows on agent pages: the Chrome now running started without the flag, and the bar's X or Cancel ends an agent page. A new window doesn't change that, as hidden agent windows keep the same Chrome running. To fix it now, the owner runs `phantab chrome restart-quiet`: Chrome closes, saving every window and tab, and reopens them with the flag. Otherwise the next Chrome start picks the flag up.";
 /// The note while the running Chrome has the quiet flag only: an older phantab's start.
-pub(crate) const PRIORITY_PENDING: &str = "Agent pages may answer slowly while other programs keep this computer busy: the Chrome now running started without the flag that keeps hidden pages at normal priority. The next Chrome start picks it up; to have it now, the owner runs `phantab chrome restart-quiet`: Chrome closes, saving every window and tab, and reopens them with it.";
+pub(crate) const PRIORITY_PENDING: &str = "Agent pages may answer slowly, or not at all, while other programs keep this computer busy: the Chrome now running started without the flag that keeps hidden pages at normal priority. The next Chrome start picks it up; to have it now, the owner runs `phantab chrome restart-quiet`: Chrome closes, saving every window and tab, and reopens them with it.";
+/// Added to [`QUIET_PENDING`] when that Chrome lacks [`phantab_window::PRIORITY_FLAG`] too.
+pub(crate) const PRIORITY_TOO: &str = "`phantab chrome restart-quiet` also puts hidden agent pages at normal priority. Until Chrome restarts they may answer slowly, or not at all, while other programs keep this computer busy.";
 /// Added to the note when some shortcut could not be changed.
 const UNWRITABLE: &str = "Some shortcuts that start Chrome could not be changed (`unwritable`): a Chrome started from one of them shows the bar again.";
 /// How long a restarted Chrome has to reconnect the bridge before the answer reports what it found.
@@ -97,9 +99,13 @@ impl Engine {
     pub(crate) fn quiet_status(q: &Map<String, Value>) -> Map<String, Value> {
         let mut q = q.clone();
         let mut note = Vec::new();
+        let slow = q.get("runningPriority") == Some(&Value::Bool(false));
         if q.get("running") == Some(&Value::Bool(false)) {
             note.push(QUIET_PENDING);
-        } else if q.get("runningPriority") == Some(&Value::Bool(false)) {
+            if slow {
+                note.push(PRIORITY_TOO);
+            }
+        } else if slow {
             note.push(PRIORITY_PENDING);
         }
         if q.get("unwritable").and_then(Value::as_array).is_some_and(|u| !u.is_empty()) {

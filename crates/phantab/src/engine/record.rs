@@ -21,9 +21,11 @@ use crate::util::lock;
 pub(crate) struct Detached {
     pub message: String,
     pub at: Instant,
-    /// The other extension's name, or `The other extension`; `None` for a hand-off to the owner
-    /// (`Engine::hand_to_owner`), which no other extension caused.
+    /// The other extension's name, or `The other extension` for one that cannot be named; `None` when no
+    /// other extension's frame was seen, and for a hand-off.
     pub name: Option<String>,
+    /// A hand-off to the owner (`Engine::hand_to_owner`), which Chrome and other extensions had no part in.
+    pub handoff: bool,
     /// `autofill menu` or `frame`.
     pub menu: &'static str,
 }

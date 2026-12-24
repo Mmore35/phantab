@@ -677,7 +677,8 @@ Reasons, by status:
 | `stopped` | `limit` | 2 password sends in an hour, or 6 in a day, for this account. It ends by itself once the sends are older than that. `sign-in-clear <host>` does not lift it; `phantab sign-in-clear all` does, and resets every other stop and count with it. |
 | `stopped` | `guard-file` | The file that keeps these stops is damaged, which stops every account. The owner resets it with `phantab sign-in-clear all`. |
 | `failed` | `page-ended` | The page closed or was replaced during the call. |
-| `failed` | `blank-unconfirmed` | phantab could not confirm that an earlier call's value was cleared from this page. Each call on the page tries the clearing again, and the page is held until it is clear: call again in a moment, or open a new page. |
+| `failed` | `detached` | phantab lost its connection to the page and was not reconnected during the call. Another extension's menu, such as a password manager's, may be open in the tab. `next` says what to do: `browser_snapshot` on the page reads it, or says what is in the way; then call again. |
+| `failed` | `blank-unconfirmed` | phantab could not confirm that an earlier call's value was cleared from this page. Each call on the page tries the clearing again, and the page is held until it is clear: call again in a moment, or open a new page. While phantab is not connected to the page, `browser_snapshot` says so. |
 | `failed` | `debug-logging` | Debug logging is on, which could print a typed value, so phantab fills nothing. |
 | `failed` | `error` | Anything else. |
 
@@ -741,9 +742,10 @@ A sign-up's `failed` has two more reasons: `page-moved` (the page changed betwee
 fill) and `not-taken` (the form did not accept the password). The password is saved before it is
 typed, so after either of these the new login is already in the password manager. It may be there
 too after `owner-has-page`, `provider-failed`, `refused` (a script ran on the page while the login
-was saved), or a `failed` with `page-ended` or `error`.
+was saved), or a `failed` with `page-ended`, `detached` or `error`.
 - After `page-moved`, call again once the page is still, without `regenerate`: the saved password is
-  typed in and the answer is `filled-existing`.
+  typed in and the answer is `filled-existing`. The same goes for `detached` once `browser_snapshot`
+  reads the page; if the login was not saved yet, that call makes it.
 - After `not-taken`, a second call types the same password and will most likely end the same way.
   Call with `regenerate` to make another, or tell the owner.
 
@@ -764,7 +766,7 @@ It has these of its own:
 | `not-a-setup` | The page shows no one key phantab can save. Reasons: `no-key` (no setup QR code or link), `several-keys` (two different ones), `not-time-based` (a counter-based key), `key-shape` (a broken link, or a key or settings phantab does not save) and `not-https`. |
 | `no-provider-update` | No configured password manager can save a key in a login, or one that cannot comes first in the sign-in order: name the one that can in `vault`, here and in `browser_sign_in`. |
 
-Its `failed` reasons are `page-moved`, `page-ended`, `blank-unconfirmed`, `debug-logging` and `error`.
+Its `failed` reasons are `page-moved`, `page-ended`, `detached`, `blank-unconfirmed`, `debug-logging` and `error`.
 After any answer but `saved` and `key-exists`, the login is unchanged, except that `provider-failed`
 may come after the key was written.
 
@@ -791,8 +793,10 @@ to each site's terms. For large crawls of public pages, a headless crawler is a 
 **A call failed because the bridge disconnected. What happened?** The extension brings the link back by
 itself, usually within a minute; until then a call fails at once and says when and why the link
 dropped. `phantab.log` in the runtime folder (`%LOCALAPPDATA%\phantab` on Windows) keeps each link up
-and down with its reason, each new extension worker, and each call that ran out of time. It holds no
-page address or content, and it is cut to the last 256 KB or so, with one older file `phantab.log.1`.
+and down with its reason, each new extension worker, each call that ran out of time, each page Chrome
+cut phantab off from, and each sign-in, sign-up or authenticator save that answered `failed`, with its
+reason. It holds no page address or content, and it is cut to the last 256 KB or so, with one older file
+`phantab.log.1`.
 
 **Which calls are slow?** `timing.log` in the same folder has one line for each piece of work the engine
 did: when it ended, what it was, how many milliseconds it took and whether it failed, nothing else. A

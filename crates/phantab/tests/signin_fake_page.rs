@@ -4,8 +4,9 @@
 //! answers. The provider is the fake provider, the sign-up source one held in memory; no browser, no vault.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -14,7 +15,8 @@ use base64::Engine as _;
 use phantab::engine_api::{EngineError, Serializer};
 use phantab::signin::{
     Echo, Host, Leftover, MemorySource, OnPage, Options, Phase, SECRET_ON_PAGE, SignInRecord,
-    before_screenshot, save_authenticator_with_source_for_test, sign_up_with_source_for_test, sweep_sign_up,
+    before_screenshot, check_call, save_authenticator_with_source_for_test, sign_up_with_source_for_test,
+    sweep_sign_up,
 };
 use phantab_cdp::{Page, PageOptions, RelayTransport, TransportEvent};
 use phantab_testkit::qr::{OTHER_LINK, SETUP_KEY, SETUP_LINK, picture};
@@ -116,19 +118,38 @@ fn silent(id: &'static str, ctx: i64, url: &'static str) -> Doc {
 
 type OnSubmit = Box<dyn FnMut(&mut Vec<Doc>) + Send>;
 
+/// How a fill that does not simply work goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FillGoes {
+    /// The link to the page drops (a detach) before anything is typed: the fill's command errs, and the
+    /// record counts one more detach before the answer comes. The page is then attached again.
+    LinkDrops,
+    /// The same, once the values are typed.
+    LinkDropsAfter,
+    /// The values are typed, and Chrome cuts phantab off for good: the page counts as closed.
+    CutOff,
+    /// The form is no longer the one that was read: nothing is typed.
+    Moved,
+    /// The page is detached under the fill, as Chrome and the extension have it: the command errs at once,
+    /// the detach is reported 200 ms later, and the page is not attached again.
+    ReportedLate,
+}
+
 /// The page: the main frame first, then its children. The report is the main frame's sign-in, until the
-/// submit; after it the form is gone.
+/// submit; after it the form is gone, and the report is `then`.
 struct Script {
     docs: Vec<Doc>,
     report: Value,
+    then: Value,
     submitted: bool,
     on_submit: Option<OnSubmit>,
     /// A frame and the URL Chrome reports it moved to, at the first `location.href` read after the
     /// provider was asked.
     moves_when_asked: Option<(&'static str, &'static str)>,
-    /// The first sign-in fill fails as the link to the page drops (a detach): the fill's command
-    /// errs, and the record counts one more detach before the answer comes.
-    fill_drops_link: bool,
+    /// What each sign-in or sign-up fill does, the first one first; past the end a fill works.
+    fills: VecDeque<FillGoes>,
+    /// The form can be submitted without a click. When not, the page never gives a point to click.
+    by_form: bool,
     shows: Shows,
     setup: Setup,
 }
@@ -158,10 +179,12 @@ impl Script {
         Script {
             docs,
             report,
+            then: json!({}),
             submitted: false,
             on_submit: None,
             moves_when_asked: None,
-            fill_drops_link: false,
+            fills: VecDeque::new(),
+            by_form: true,
             shows: Shows::Yes,
             setup: Setup::default(),
         }
@@ -277,9 +300,9 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
             by_value(Value::Null)
         }
         _ if js == AUTHENTICATOR_LINKS => by_value(json!(s.setup.links)),
-        "o=>o.report" => by_value(if s.submitted { json!({}) } else { s.report.clone() }),
+        "o=>o.report" => by_value(if s.submitted { s.then.clone() } else { s.report.clone() }),
         _ if js == HREF => by_value(json!(s.docs[at].url)),
-        "o=>o.submitByForm" => by_value(json!(true)),
+        "o=>o.submitByForm" => by_value(json!(s.by_form)),
         "o=>o.state()" => by_value(json!({"gone": true})),
         "o=>HTMLFormElement.prototype.requestSubmit.call(o.form)" => {
             s.submitted = true;
@@ -367,11 +390,36 @@ struct RecState {
     paused: bool,
 }
 
+/// What a failed re-attach does to the page's record.
+type Leaves = fn(&Rec);
+
 struct Rec {
     page: Page,
     st: Mutex<RecState>,
     /// The links to the page that dropped, as the transport counts them.
     detaches: Arc<AtomicU64>,
+    /// Chrome cut phantab off the page, and it was not re-attached.
+    detached: Arc<AtomicBool>,
+    /// How many more re-attaches work, the call's own at its start the first; none after them does.
+    recovers: AtomicUsize,
+    /// The page ended.
+    ended: AtomicBool,
+    /// What a re-attach that fails leaves behind; unset, every re-attach works.
+    recover_fails: OnceLock<Leaves>,
+}
+
+impl Rec {
+    fn new(page: Page, detaches: Arc<AtomicU64>, cut_off: Arc<AtomicBool>) -> Rec {
+        Rec {
+            page,
+            st: Mutex::default(),
+            detaches,
+            detached: cut_off,
+            recovers: AtomicUsize::new(usize::MAX),
+            ended: AtomicBool::new(false),
+            recover_fails: OnceLock::new(),
+        }
+    }
 }
 
 #[async_trait]
@@ -381,7 +429,7 @@ impl SignInRecord for Rec {
     }
 
     fn detached(&self) -> bool {
-        false
+        self.detached.load(Ordering::SeqCst)
     }
 
     fn detaches(&self) -> u64 {
@@ -389,11 +437,20 @@ impl SignInRecord for Rec {
     }
 
     async fn recover(&self) -> Result<(), EngineError> {
-        Ok(())
+        if let Some(fails) = self.recover_fails.get() {
+            fails(self);
+        } else {
+            let left = self.recovers.load(Ordering::SeqCst);
+            self.recovers.store(left.saturating_sub(1), Ordering::SeqCst);
+            if left > 0 {
+                return Ok(());
+            }
+        }
+        Err(EngineError("The page is still detached: evil.example's frame".into()))
     }
 
     fn is_current(&self) -> bool {
-        true
+        !self.ended.load(Ordering::SeqCst)
     }
 
     fn paused(&self) -> bool {
@@ -456,6 +513,10 @@ struct Lane {
     unmarkable_from: Option<usize>,
     /// How many times a fill asked to mark the document.
     marks: AtomicUsize,
+    /// Whether a passkey wall may be signed in with a saved passkey (`Host::passkeys`).
+    passkeys: bool,
+    /// Chrome cuts phantab off for good as the call turns to a passkey wall.
+    cut_off_at_the_wall: bool,
     /// How long a picture of a setup page may take to decode.
     decode_ms: u64,
 }
@@ -508,6 +569,55 @@ impl Host for Lane {
         let call = self.marks.fetch_add(1, Ordering::SeqCst) + 1;
         self.unmarkable_from.is_none_or(|from| call < from)
     }
+
+    fn passkeys(&self) -> bool {
+        if self.cut_off_at_the_wall {
+            self.rec.detached.store(true, Ordering::SeqCst);
+            self.rec.recovers.store(0, Ordering::SeqCst);
+        }
+        self.passkeys
+    }
+}
+
+/// A sign-in or sign-up fill that goes as the script has it.
+fn fill(
+    goes: Option<FillGoes>,
+    script: &Mutex<Script>,
+    params: &Value,
+    detaches: &AtomicU64,
+    cut_off: &Arc<AtomicBool>,
+    events: &mpsc::UnboundedSender<TransportEvent>,
+) -> Reply {
+    if goes == Some(FillGoes::Moved) {
+        return by_value(json!("moved"));
+    }
+    if goes == Some(FillGoes::ReportedLate) {
+        let cut_off = Arc::clone(cut_off);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            cut_off.store(true, Ordering::SeqCst);
+        });
+        return command_failed();
+    }
+    let filled = if goes == Some(FillGoes::LinkDrops) { None } else { Some(call(script, params)) };
+    match (goes, filled) {
+        (Some(FillGoes::CutOff), Some(filled)) => {
+            cut_off.store(true, Ordering::SeqCst);
+            let _ = events.send(TransportEvent::Closed("target_closed".into()));
+            filled
+        }
+        (None, Some(filled)) => filled,
+        _ => {
+            detaches.fetch_add(1, Ordering::SeqCst);
+            command_failed()
+        }
+    }
+}
+
+/// Chrome fails the command.
+fn command_failed() -> Reply {
+    Reply::Now(json!({"result": {"type": "object", "subtype": "error"},
+        "exceptionDetails": {"exceptionId": 1, "text": "Uncaught", "lineNumber": 0, "columnNumber": 0}}))
 }
 
 /// The page's size: longer than its window.
@@ -547,11 +657,12 @@ impl Lane {
         let (tx, rx) = mpsc::unbounded_channel();
         let detaches: Arc<AtomicU64> = Arc::default();
         let (page_script, events, page_seen) = (Arc::clone(&script), tx.clone(), Arc::clone(&seen));
-        let page_detaches = Arc::clone(&detaches);
+        let cut_off: Arc<AtomicBool> = Arc::default();
+        let (page_detaches, page_cut_off) = (Arc::clone(&detaches), Arc::clone(&cut_off));
         let transport = RelayTransport::from_fn(move |_session, method: String, params: Value| {
             let (script, events, seen, asked) =
                 (Arc::clone(&page_script), events.clone(), Arc::clone(&page_seen), asked.clone());
-            let detaches = Arc::clone(&page_detaches);
+            let (detaches, cut_off) = (Arc::clone(&page_detaches), Arc::clone(&page_cut_off));
             async move {
                 let reply = match method.as_str() {
                     "Page.getFrameTree" => Reply::Now(frame_tree(&script.lock().unwrap())),
@@ -586,14 +697,12 @@ impl Lane {
                             None => Reply::Now(json!({})),
                         }
                     }
-                    // The first sign-in fill, when the link drops under it: Chrome fails the command.
                     "Runtime.callFunctionOn"
                         if params["functionDeclaration"] == FILL_FIELDS
-                            && std::mem::take(&mut script.lock().unwrap().fill_drops_link) =>
+                            || params["functionDeclaration"] == FILL_SIGN_UP =>
                     {
-                        detaches.fetch_add(1, Ordering::SeqCst);
-                        Reply::Now(json!({"result": {"type": "object", "subtype": "error"},
-                            "exceptionDetails": {"exceptionId": 1, "text": "Uncaught", "lineNumber": 0, "columnNumber": 0}}))
+                        let goes = script.lock().unwrap().fills.pop_front();
+                        fill(goes, &script, &params, &detaches, &cut_off, &events)
                     }
                     "Runtime.callFunctionOn" => {
                         let reply = call(&script, &params);
@@ -627,7 +736,7 @@ impl Lane {
         let page = Page::attach(Arc::new(transport), None, rx, PageOptions::default()).await.unwrap();
         seen.set(page.clone()).ok().unwrap();
         control_provider(dir.path());
-        let rec = Arc::new(Rec { page, st: Mutex::default(), detaches });
+        let rec = Arc::new(Rec::new(page, detaches, cut_off));
         Lane {
             rec,
             script,
@@ -637,6 +746,8 @@ impl Lane {
             script_ran: None,
             unmarkable_from: None,
             marks: AtomicUsize::new(0),
+            passkeys: false,
+            cut_off_at_the_wall: false,
             decode_ms: 15_000,
         }
     }
@@ -884,6 +995,207 @@ async fn a_report_that_disagrees_with_the_frame_tree_gets_nothing() {
         assert_eq!(lane.sign().await, json!({"status": "not-ready"}));
         assert_eq!(lane.requests(), 0);
         assert_eq!(lane.value("F", "password"), "");
+        assert_eq!(lane.phase(), None);
+    }
+}
+
+/// A page Chrome detached during the call reads as `not-ready`, and waiting for it does not help: the answer
+/// names the detach.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_still_detached_after_the_call_is_not_called_not_ready() {
+    let mut elsewhere = report(&["username", "password"]);
+    elsewhere["href"] = json!("https://bank.test/login");
+    let lane = Lane::new(Script::new(vec![doc("F", 1, LOGIN, sign_in_form())], elsewhere)).await;
+    assert_eq!(lane.sign().await, json!({"status": "not-ready"}));
+
+    lane.rec.detached.store(true, Ordering::SeqCst);
+    says_detached(&lane.sign().await);
+    assert_eq!(lane.requests(), 0);
+    assert!(lane.typed_nothing());
+}
+
+fn says_detached(said: &Value) {
+    assert_eq!((&said["status"], &said["reason"]), (&json!("failed"), &json!("detached")), "{said}");
+    assert!(said["next"].as_str().is_some_and(|n| n.contains("browser_snapshot")), "{said}");
+}
+
+/// A re-attach that fails before anything is read: the answer says what became of the page, and repeats
+/// nothing of the re-attach's own error, which can name what the page framed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_re_attach_says_what_became_of_the_page() {
+    let cases: [(Leaves, Value, Value); 4] = [
+        (|r| r.detached.store(true, Ordering::SeqCst), json!("failed"), json!("detached")),
+        (|r| r.ended.store(true, Ordering::SeqCst), json!("failed"), json!("page-ended")),
+        (|r| r.st.lock().unwrap().paused = true, json!("owner-has-page"), Value::Null),
+        (|_| {}, json!("failed"), json!("error")),
+    ];
+    for (left, status, reason) in cases {
+        let docs = vec![doc("F", 1, LOGIN, sign_in_form())];
+        let lane = Lane::new(Script::new(docs, report(&["username", "password"]))).await;
+        lane.rec.recover_fails.set(left).unwrap();
+        let said = lane.sign().await;
+        assert_eq!((&said["status"], &said["reason"]), (&status, &reason), "{said}");
+        assert!(!said.to_string().contains("evil.example"), "{said}");
+        assert_eq!(lane.requests(), 0);
+        assert_eq!(lane.phase(), None);
+    }
+}
+
+/// The page is detached by the time the sign-in looks for its button, and the password stays in it whatever
+/// is tried: the answer names the detach, not a button nobody could find, and the page is held. A held page
+/// that is not connected says so to the agent's other calls; once it is, a re-blank frees it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_detached_with_the_password_in_it_is_held_until_it_is_blank() {
+    let mut main = doc("F", 1, LOGIN, sign_in_form());
+    main.blank = Mode::Ignore;
+    let mut script = Script::new(vec![main], report(&["username", "password"]));
+    script.by_form = false;
+    let lane = Lane::new(script).await;
+    lane.rec.detached.store(true, Ordering::SeqCst);
+
+    says_detached(&lane.sign().await);
+    assert_eq!(lane.requests(), 1);
+    assert!(lane.value("F", "password") == PASSWORD, "the password is still in the page");
+    assert_eq!(lane.phase(), Some(Phase::Unblanked));
+    let rec = Arc::clone(&lane.rec) as Arc<dyn SignInRecord>;
+    let refused = check_call(&rec).unwrap_err().0;
+    assert!(refused.contains("not connected to this page"), "{refused}");
+
+    lane.rec.detached.store(false, Ordering::SeqCst);
+    let refused = check_call(&rec).unwrap_err().0;
+    assert!(refused.ends_with("Retry in a moment."), "{refused}");
+    lane.set("F", |d| d.blank = Mode::Answer);
+    lane.reblank().await;
+    assert_eq!(lane.phase(), None);
+    assert_eq!(lane.value("F", "password"), "");
+}
+
+/// Chrome cuts phantab off right after the fill. A closed page's frames count as gone, which reads as nothing
+/// left to clear; the tab is still there with the password in it, so the page is held all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_that_is_gone_from_phantab_after_the_fill_is_held() {
+    let docs = vec![doc("F", 1, LOGIN, sign_in_form())];
+    let mut script = Script::new(docs, report(&["username", "password"]));
+    script.fills = [FillGoes::CutOff].into();
+    script.by_form = false;
+    let lane = Lane::new(script).await;
+
+    says_detached(&lane.sign().await);
+    assert!(lane.script.lock().unwrap().fills.is_empty(), "the fill went");
+    assert!(lane.rec.page.is_closed());
+    assert_eq!(lane.phase(), Some(Phase::Unblanked));
+    assert!(lane.rec.leftover().is_some(), "a re-blank knows what to look for");
+}
+
+/// The first fill typed the password, and its answer was lost with the link; the second finds the form
+/// changed. What the first typed is cleared, and a page that puts it back is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_fill_that_finds_the_form_moved_clears_what_the_first_typed() {
+    for blank in [Mode::Answer, Mode::Ignore] {
+        let mut main = doc("F", 1, LOGIN, sign_in_form());
+        main.blank = blank;
+        let mut script = Script::new(vec![main], report(&["username", "password"]));
+        script.fills = [FillGoes::LinkDropsAfter, FillGoes::Moved].into();
+        let lane = Lane::new(script).await;
+
+        assert_eq!(lane.sign().await, json!({"status": "not-ready"}));
+        assert!(lane.script.lock().unwrap().fills.is_empty(), "both fills went");
+        let cleared = blank == Mode::Answer;
+        assert!(lane.value("F", "password").is_empty() == cleared, "the password field");
+        assert_eq!(lane.phase(), if cleared { None } else { Some(Phase::Unblanked) });
+    }
+}
+
+/// A saved passkey that went unused because the page could not be read: on a page that stays detached the
+/// answer names the detach, not a wall for the owner. A page that is connected, or is again, keeps its wall
+/// and says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_passkey_wall_on_a_detached_page_names_the_detach() {
+    for (detached, back) in [(true, false), (true, true), (false, true)] {
+        let script = Script::new(vec![doc("F", 1, LOGIN, vec![])], report(&["passkey"]));
+        let mut lane = Lane::new(script).await;
+        lane.passkeys = true;
+        lane.rec.detached.store(detached, Ordering::SeqCst);
+        if !back {
+            lane.rec.recovers.store(1, Ordering::SeqCst);
+        }
+        let said = lane.sign().await;
+        if back {
+            assert_eq!(said, json!({"status": "wall", "reason": "passkey", "passkey": "no-watch"}));
+        } else {
+            says_detached(&said);
+        }
+        assert_eq!(lane.requests(), 0);
+    }
+}
+
+/// The site showed the password back and then asked for a passkey, and the page is detached by then: the
+/// answer names the detach and still says that the password was shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_detach_after_a_value_was_shown_back_still_says_so() {
+    let docs = vec![doc("F", 1, LOGIN, sign_in_form())];
+    let mut script = Script::new(docs, report(&["username", "password"]))
+        .on_submit(|docs| docs[0].text = format!("Your password is {PASSWORD}"));
+    script.then = report(&["passkey"]);
+    let mut lane = Lane::new(script).await;
+    lane.passkeys = true;
+    lane.cut_off_at_the_wall = true;
+
+    let said = lane.sign().await;
+    says_detached(&said);
+    assert_eq!(said["echoed"], json!(true), "{said}");
+    assert!(said["note"].as_str().is_some_and(|n| n.contains("reset")), "{said}");
+    assert!(!said.to_string().contains(PASSWORD));
+}
+
+/// The page is found detached once the vault made the login: the answer names the detach, nothing is typed,
+/// and the login is kept, so the same call, once the page is back, types the saved password.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sign_up_on_a_detached_page_names_the_detach_and_goes_again() {
+    let src = MemorySource::default();
+    let lane = Lane::new(Script::new(vec![doc("F", 1, JOIN, sign_up_form())], sign_up_report()))
+        .await
+        .unmarkable_from(1);
+    lane.rec.detached.store(true, Ordering::SeqCst);
+    says_detached(&lane.sign_up(&src).await);
+    assert_eq!(src.count(), 1, "the login was saved");
+    assert!(lane.typed_nothing());
+
+    lane.rec.detached.store(false, Ordering::SeqCst);
+    let lane = Lane { unmarkable_from: None, ..lane };
+    assert_eq!(lane.sign_up(&src).await["status"], json!("filled-existing"));
+    assert_eq!(src.count(), 1);
+}
+
+/// Chrome detaches the page under a sign-up's fill: the command fails at once and the detach is reported a
+/// moment later. The answer waits for it, and the page still counts as holding the password.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_detach_reported_after_the_sign_up_fill_failed_is_named() {
+    let src = MemorySource::default();
+    let mut script = Script::new(vec![doc("F", 1, JOIN, sign_up_form())], sign_up_report());
+    script.fills = [FillGoes::ReportedLate].into();
+    let lane = Lane::new(script).await;
+    says_detached(&lane.sign_up(&src).await);
+    assert!(lane.script.lock().unwrap().fills.is_empty(), "the fill went");
+    assert!(lane.rec.on_page().is_some(), "the password may have gone in");
+}
+
+/// With only the username typed there is nothing to hold the page for; and with the page connected, a form
+/// with no control to press is still `no-clear-submit`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_detached_username_step_is_not_held_and_a_connected_page_keeps_its_wall() {
+    for detached in [true, false] {
+        let docs = vec![doc("F", 1, LOGIN, vec![input("text", "username")])];
+        let mut script = Script::new(docs, report(&["username"]));
+        script.by_form = false;
+        let lane = Lane::new(script).await;
+        lane.rec.detached.store(detached, Ordering::SeqCst);
+        let said = lane.sign().await;
+        if detached {
+            says_detached(&said);
+        } else {
+            assert_eq!(said, json!({"status": "wall", "reason": "no-clear-submit"}));
+        }
         assert_eq!(lane.phase(), None);
     }
 }
@@ -1172,12 +1484,12 @@ async fn a_fill_that_goes_again_after_a_detach_marks_the_document_first() {
     for markable in [false, true] {
         let mut script =
             Script::new(vec![doc("F", 1, LOGIN, sign_in_form())], report(&["username", "password"]));
-        script.fill_drops_link = true;
+        script.fills = [FillGoes::LinkDrops].into();
         let lane = Lane::new(script).await;
         let lane = if markable { lane } else { lane.unmarkable_from(2) };
 
         let signed = lane.sign().await;
-        assert!(!lane.script.lock().unwrap().fill_drops_link, "the first fill dropped the link");
+        assert!(lane.script.lock().unwrap().fills.is_empty(), "the first fill dropped the link");
         assert_eq!(lane.rec.detaches(), 1);
         assert_eq!(lane.requests(), 1);
         if markable {
