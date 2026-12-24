@@ -1686,8 +1686,9 @@ async fn check_times(cost: Duration, quick: bool) -> Vec<tokio::time::Instant> {
 }
 
 // perf-ops-15: a quick wait checks every 50 ms early on, but a check that costs the page more than
-// 10 ms (a heavy page's layout) keeps the old 150 ms gap from the first check on.
-#[tokio::test]
+// 10 ms (a heavy page's layout) keeps the old 150 ms gap from the first check on. On paused time, as a busy
+// machine makes a light page's check cost more than 10 ms too.
+#[tokio::test(start_paused = true)]
 async fn a_quick_wait_checks_a_light_page_sooner_and_a_heavy_page_no_more_often() {
     let gaps = |t: &[tokio::time::Instant]| t.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
     let heavy = Duration::from_millis(20);

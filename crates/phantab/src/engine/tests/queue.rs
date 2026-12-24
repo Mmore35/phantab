@@ -134,18 +134,20 @@ async fn until_in_line(e: &Engine, n: usize) {
     tokio::time::timeout(Duration::from_secs(5), wait).await.expect("the calls took their places");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+// On paused time: how many snapshots fit in the navigate, and how long each took, is then the queue's doing
+// and not the machine's. On a busy one the real 10 s once held only 9.
+#[tokio::test(start_paused = true)]
 async fn another_agents_snapshots_never_wait_for_a_slow_navigate() {
     let f = fixture(Recording::new());
     let e = &f.engine;
     let a = e.record(slow_page(FIXTURE, SLOW).await, "a", Fields::default()).unwrap();
     let b = rec(e, "b", OTHER, Fields::default()).await;
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let act = call(e, EngineMethod::Act, navigate(&a), "a");
     settle().await;
     let (mut snapshots, mut slowest) = (0, Duration::ZERO);
     while !act.is_finished() {
-        let t = Instant::now();
+        let t = tokio::time::Instant::now();
         let out = call(e, EngineMethod::Snapshot, json!({ "pageId": b.id }), "b").await.unwrap().unwrap();
         assert_eq!(out["pageId"], json!(b.id));
         slowest = slowest.max(t.elapsed());
