@@ -425,6 +425,8 @@ async function play(view,large) {
     if (current()) {
       pause(view);
       view.retry = performance.now()+Math.min(5000,250*2**Math.min(5,view.failures++));
+      // Refused again and again (its agent is busy): the others get their turn.
+      if (view.failures > 2) view.left = performance.now();
       // It usually ends because the agent moved to another page: ask which one.
       refresh();
       schedule();

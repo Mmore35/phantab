@@ -130,6 +130,17 @@ test('with more agents than streams every tile keeps getting its turn', async ()
   assert.ok(refused.length < 100, refused.length + ' refused streams');
 });
 
+test('pages that cannot be streamed do not hold the others up', async () => {
+  const stuck = ['p0', 'p1', 'p2', 'p3'];
+  const { shown, run } = await live({ pages: 8, answer: (action, id) =>
+    action === 'preview' && stuck.includes(id) && { ok: false, status: 403 } });
+  await run(60000);
+  for (const id of ['p4', 'p5', 'p6', 'p7']) {
+    const times = shown[id] ?? [], gaps = times.map((t, i) => t - (times[i - 1] ?? 0));
+    assert.ok(Math.max(...gaps, 60000 - (times.at(-1) ?? 0)) < 15000, id + ' stood still for ' + Math.max(...gaps, 60000 - (times.at(-1) ?? 0)) + ' ms');
+  }
+});
+
 test('four agents or fewer stream without a break', async () => {
   const { calls, run } = await live({ pages: 4 });
   await run(20000);

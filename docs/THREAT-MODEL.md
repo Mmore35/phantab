@@ -2188,8 +2188,9 @@ they apply; these are its own.
   - The computer's own Chrome never gets or uses a device cookie: agents' pages share that profile. A
     request whose `X-Forwarded-For` holds an address of this computer is refused (421) before the cookie or
     link is read. Tailscale Serve sets that header itself. Behind a proxy that does not set it, the owner
-    must not open a connect link in that Chrome.
-  - A failed read or write of the devices file answers 503. It neither uses up a link nor disconnects.
+    must not open a connect link in that Chrome, nor on any other computer in a Chrome that agents use.
+  - A failed read of the devices file, or a failed write of a new device, answers 503 and does not use up
+    the link. A failed write of a renewal is ignored: the device stays connected until its saved deadline.
   - The optional legacy HTTP socket has no Live routes. It checks the previous Host,
     supplied Origin and proxy identity and issues a non-cacheable 302 for exact GET /view
     only. Location uses the configured HTTPS origin alone. The browser inherits any
