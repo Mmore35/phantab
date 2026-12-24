@@ -1113,7 +1113,7 @@ async fn the_phone_view_streams_live_frames() {
 }
 
 /// Whether a second's pictures keep up with the page's own paints: 20 of them, or two thirds of the paints
-/// of a page that paints fewer than 30 times. GitHub's Macs paint this page 16 to 38 times a second, and a
+/// of a page that paints fewer than 30 times. GitHub's Macs paint this page 15 to 38 times a second, and a
 /// stream cannot send what was not painted. Under 12 pictures is never enough, as a
 /// stream can also slow the page itself. Measured there on 2026-12-23: 19 streams kept up in at least 4 of
 /// 5 seconds, 10 slowed to 60 or 100 ms a picture in at most 1.
@@ -2234,23 +2234,30 @@ async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
     // The preview's top corner, which channel of it is full.
-    let shows = async |view: &str, channel: u8| {
+    let shows = async |view: &str, channel: u8, what: &str| {
         let expr = format!(
             "(()=>{{const v=document.querySelector('{view} canvas:not([hidden])');if(!v)return false;\
              const p=v.getContext('2d').getImageData(20,20,1,1).data;return p[{channel}]>200&&p[{}]<50}})()",
             2 - channel
         );
-        lane.until(Duration::from_secs(8), async || lane.ext.eval(tab, &expr).await == true).await
+        if lane.until(Duration::from_secs(8), async || lane.ext.eval(tab, &expr).await == true).await {
+            return;
+        }
+        // Once on a GitHub Mac the first picture never came (2026-12-24, 1 run of 854), and nothing told
+        // whether Chrome, the service or the dashboard lost it.
+        let dashboard = lane.ext.eval(tab, "document.visibilityState+': '+document.body.innerText").await;
+        let page = lane.ext.eval(ta, "document.visibilityState+' '+document.body.style.background").await;
+        panic!("{what}; dashboard {dashboard}, page {page}, {:?}", lane.ext.timeline());
     };
-    assert!(shows("#active", 0).await, "the tile shows the red page");
+    shows("#active", 0, "the tile shows the red page").await;
     lane.ext.lose_cast(ta);
     paint("blue").await;
-    assert!(shows("#active", 2).await, "the tile shows the page after its last change");
+    shows("#active", 2, "the tile shows the page after its last change").await;
     lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
-    assert!(shows("#watch", 2).await, "the enlarged view shows the blue page");
+    shows("#watch", 2, "the enlarged view shows the blue page").await;
     lane.ext.lose_cast(ta);
     paint("red").await;
-    assert!(shows("#watch", 0).await, "the enlarged view shows the page after its last change");
+    shows("#watch", 0, "the enlarged view shows the page after its last change").await;
     // Asked again and again, a still page sends the reader no picture it has: the view says so.
     let still = "document.querySelector('#watchState').textContent==='Still'";
     assert!(
