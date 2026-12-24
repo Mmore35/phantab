@@ -212,7 +212,10 @@ fn a_page_s_url_is_reported_cut() {
 fn a_command_that_timed_out_says_why() {
     let said =
         EngineError::from(phantab_cdp::CdpError::Timeout { method: "Page.createIsolatedWorld".into() });
-    assert_eq!(said.0, format!("Page.createIsolatedWorld timed out. {}", super::STARVED));
+    assert_eq!(
+        said.0,
+        format!("Page.createIsolatedWorld timed out. {} {}", super::STARVED, super::STARVED_REMEDY)
+    );
     assert!(said.0.contains("low priority") && said.0.contains("a reload does not"), "{}", said.0);
     assert!(!said.0.contains("  "), "{}", said.0);
     let waited = EngineError::from(phantab_cdp::CdpError::WaitTimeout { ms: 10, last: None });

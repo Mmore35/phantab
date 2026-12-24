@@ -265,16 +265,20 @@ impl std::fmt::Debug for Engine {
 /// of a hidden window at idle priority (`relay::ATTACH_TIMEOUT` says more), and with every core busy an
 /// agent saw one Amazon page answer nothing for minutes, reloaded it to no effect, and could not tell
 /// why (owner report 2026-12-08).
-pub(crate) const STARVED: &str = "Chrome runs a tab in a hidden window at low priority, so a machine with every core busy can hold up its answers that long. Wait a moment and try again; a reload does not change the tab's priority. If it keeps happening, look at browser_status: its quietDebugging note says when Chrome runs without the flag that keeps hidden pages at normal priority, and how the owner puts it on.";
+pub(crate) const STARVED: &str = "Chrome runs a tab in a hidden window at low priority, so a machine with every core busy can hold up its answers that long. Wait a moment and try again; a reload does not change the tab's priority.";
+
+/// Where to look when that keeps happening, after [`STARVED`] and an attach that timed out. Status has no
+/// `quietDebugging` where the owner has it off, and then no start of Chrome gets the flag.
+pub(crate) const STARVED_REMEDY: &str = "If it keeps happening, look at quietDebugging in browser_status: its note says when Chrome runs without the flag that keeps hidden pages at normal priority, and how the owner puts it on. With no quietDebugging there it is off, and the owner turns it on with `phantab install --quiet-debugging on`.";
 
 impl From<CdpError> for EngineError {
     /// The error's text, with a page's own words (a thrown error) cut to [`PAGE_TEXT_LIMIT`] (SR-32), and
-    /// a command that timed out followed by [`STARVED`] (the text still reads "timed out", which callers
+    /// a command that timed out followed by [`STARVED`] and [`STARVED_REMEDY`] (the text still reads "timed out", which callers
     /// match).
     fn from(e: CdpError) -> Self {
         match e {
             CdpError::Evaluation { message, .. } => EngineError(cut_thrown(&message)),
-            e @ CdpError::Timeout { .. } => EngineError(format!("{e} {STARVED}")),
+            e @ CdpError::Timeout { .. } => EngineError(format!("{e} {STARVED} {STARVED_REMEDY}")),
             other => EngineError(other.to_string()),
         }
     }

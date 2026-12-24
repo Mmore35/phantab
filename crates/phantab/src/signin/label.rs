@@ -226,9 +226,9 @@ impl Outcome {
     pub(crate) const FAILED: Outcome = Outcome::with("failed", "error");
 }
 
-/// The `next` of a call whose page Chrome detached and phantab could not re-attach. A literal: what the page
+/// The `next` of a call whose page is detached and phantab could not re-attach. A literal: what the page
 /// or the other extension said is in `browser_snapshot`'s own error, which tells an agent what to do.
-pub(crate) const DETACHED: &str = "Chrome ended phantab's connection to this page, and phantab could not restore it. Most often another extension's menu, such as a password manager's, is open in the tab. Nothing was sent to the site. Call browser_snapshot on this page: it reads the page if the connection is back, or says what is in the way. Then make this call again.";
+pub(crate) const DETACHED: &str = "phantab is not connected to this page and could not reconnect. Another extension's menu, such as a password manager's, may be open in the tab. Call browser_snapshot on this page: it reads the page if the connection is back, or says what is in the way. Then make this call again.";
 
 /// Adds [`DETACHED`] to a `failed` / `detached` answer.
 fn detached_next(v: &Outcome, out: &mut Map<String, Value>) {

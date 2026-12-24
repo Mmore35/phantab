@@ -677,8 +677,8 @@ Reasons, by status:
 | `stopped` | `limit` | 2 password sends in an hour, or 6 in a day, for this account. It ends by itself once the sends are older than that. `sign-in-clear <host>` does not lift it; `phantab sign-in-clear all` does, and resets every other stop and count with it. |
 | `stopped` | `guard-file` | The file that keeps these stops is damaged, which stops every account. The owner resets it with `phantab sign-in-clear all`. |
 | `failed` | `page-ended` | The page closed or was replaced during the call. |
-| `failed` | `detached` | Chrome ended phantab's connection to the page and phantab could not restore it, most often because another extension's menu, such as a password manager's, is open in the tab. Nothing was sent. `next` says what to do: `browser_snapshot` on the page reads it, or says what is in the way; then call again. |
-| `failed` | `blank-unconfirmed` | phantab could not confirm that an earlier call's value was cleared from this page. Each call on the page tries the clearing again, and the page is held until it is clear: call again in a moment, or open a new page. |
+| `failed` | `detached` | phantab is not connected to the page and could not reconnect. Another extension's menu, such as a password manager's, may be open in the tab. `next` says what to do: `browser_snapshot` on the page reads it, or says what is in the way; then call again. |
+| `failed` | `blank-unconfirmed` | phantab could not confirm that an earlier call's value was cleared from this page. Each call on the page tries the clearing again, and the page is held until it is clear: call again in a moment, or open a new page. While phantab is not connected to the page, `browser_snapshot` says so. |
 | `failed` | `debug-logging` | Debug logging is on, which could print a typed value, so phantab fills nothing. |
 | `failed` | `error` | Anything else. |
 

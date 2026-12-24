@@ -500,10 +500,27 @@ async fn sweep(r: &dyn SignInRecord, found: &Found, values: &Values) -> Result<C
     Ok(cleaned)
 }
 
-/// `blankAll`: nothing went out, so everything filled goes, the username too.
+/// `blankAll`: nothing went out, so everything filled goes, the username too. A page that did not confirm
+/// it, as one Chrome detached during the fill cannot, is held as after a send (THREAT-MODEL SR-45): the
+/// password or the code may still be in it.
 async fn blank_all(r: &dyn SignInRecord, found: &Found, values: &Values) {
     let _ = timeout(ms(3000), found.handle.evaluate(BLANK, vec![])).await;
-    let _ = sweep(r, found, values).await;
+    let cleaned = sweep(r, found, values).await.unwrap_or(Cleaned::UNCONFIRMED);
+    if (!cleaned.confirmed || r.detached()) && !values.secrets().is_empty() && r.is_current() {
+        hold(r, found, values, cleaned.held);
+    }
+}
+
+/// Holds the page until a re-blank confirms that no frame that matters still has the password or the code:
+/// `held`, the filled frame and the main one.
+fn hold(r: &dyn SignInRecord, found: &Found, values: &Values, held: Vec<FrameId>) {
+    // Before the phase, so a re-blank it starts finds what to look for.
+    let mut frames = held;
+    if !frames.contains(&found.frame) {
+        frames.push(found.frame.clone());
+    }
+    r.set_leftover(Some(Arc::new(Leftover::new(&values.secrets(), frames))));
+    r.set_sign_in(Some(Phase::Unblanked));
 }
 
 /// Starts `reblank` unless one is running; `r.signInBlanking` is set before this returns, so
@@ -942,7 +959,7 @@ async fn fill_and_click(
 }
 
 /// Step 10's aim, for a click: the control, once `aimAt` has a point (`wall` / `no-clear-submit` when it
-/// never has) and a child frame's element has a box (`not-ready` when not). Blanks all on either. In a
+/// never has, `not-ready` when the page is detached) and a child frame's element has a box (`not-ready` when not). Blanks all on either. In a
 /// child frame the pointer goes to the aimed point first ([`hover_first`]).
 async fn aim(r: &dyn SignInRecord, found: &Found, values: &Values) -> Result<JsHandle, Outcome> {
     let stop = Instant::now() + ms(1500);
@@ -960,8 +977,10 @@ async fn aim(r: &dyn SignInRecord, found: &Found, values: &Values) -> Result<JsH
         sleep(ms(150)).await;
     }
     let Some((x, y)) = point else {
+        // A page Chrome detached has no point to give either, and says nothing about its button.
+        let unread = r.detached();
         blank_all(r, found, values).await;
-        return Err(Outcome::with("wall", "no-clear-submit"));
+        return Err(if unread { Outcome::of("not-ready") } else { Outcome::with("wall", "no-clear-submit") });
     };
     let page = r.page();
     if page.main_frame().ok().as_ref() != Some(&found.frame) {
@@ -1237,13 +1256,7 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         outcome = outcome.echoed(if cleaned.leak.password { Echoed::Password } else { Echoed::Code });
     }
     if !cleaned.confirmed && !ended {
-        // Before the phase, so a re-blank it starts finds what to look for.
-        let mut frames = cleaned.held;
-        if !frames.contains(&found.frame) {
-            frames.push(found.frame.clone());
-        }
-        r.set_leftover(Some(Arc::new(Leftover::new(&values.secrets(), frames))));
-        r.set_sign_in(Some(Phase::Unblanked));
+        hold(r, &found, &values, cleaned.held);
     }
     match outcome.status {
         "still-asking" => drop(stop_account(&guard_file, &key, &hosts, "rejected").await),
@@ -1270,7 +1283,6 @@ pub(super) fn unattached(r: &dyn SignInRecord) -> Outcome {
 
 /// `out`, or [`unattached`]'s answer for a `not-ready` whose page is still detached: Chrome cut phantab off
 /// during the call and a re-attach failed, so waiting for the page, as `not-ready` asks, does not help.
-/// Nothing was sent either way.
 pub(super) fn unread(r: &dyn SignInRecord, out: Outcome) -> Outcome {
     if out.status == "not-ready" && r.detached() { unattached(r) } else { out }
 }
@@ -1331,10 +1343,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     let _running = Running(Arc::clone(&r));
     let outcome = match r.recover().await {
         // Boxed, as the fill is: the sign-in's state goes on the heap, not into the engine's future.
-        Ok(()) => {
-            let out = Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED);
-            unread(r.as_ref(), out)
-        }
+        Ok(()) => Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED),
         Err(_) => unattached(r.as_ref()),
     };
     // Any passkey wall (a login saved with a passkey alone, a page that asks for one on load, a second
@@ -1349,6 +1358,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     } else {
         outcome
     };
+    let outcome = unread(r.as_ref(), outcome);
     let mut out = label(&outcome);
     // The caller chose one method. No owner popup, password suggestion or automatic hand-off.
     if args["passkeyOnly"] == true {

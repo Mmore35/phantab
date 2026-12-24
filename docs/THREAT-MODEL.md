@@ -1386,7 +1386,8 @@ its anchored words and a test where it must not fire.
   that answers the re-blank holds neither the password nor the code, in an input of any type, and the
   main frame, the sign-in frame and any frame whose value the sweep could not blank have answered (a
   frame other than the main one may instead have gone). Another frame that does not answer is passed
-  over. When the sweep finds the value echoed, the sign-in goes on to its outcome with
+  over. A sign-in that gives up after the fill, a detach during it included, holds the page by the same
+  rule (*L3: `a_page_detached_with_the_password_in_it_is_held_until_it_is_blank`*). When the sweep finds the value echoed, the sign-in goes on to its outcome with
   `echoed: true` and a fixed note, and from then on, in every `guardrails` mode and for the service's
   life, phantab redacts every form of the value (`[redacted]`) from every answer and error the agent
   gets (snapshots, text, URLs, tab titles, act, wait and status results), holding only keyed digests
