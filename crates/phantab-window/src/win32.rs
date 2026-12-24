@@ -1536,7 +1536,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::mpsc;
 
-    use windows::Win32::Foundation::{LRESULT, POINT, RECT};
+    use windows::Win32::Foundation::{LRESULT, POINT, RECT, WAIT_ABANDONED};
+    use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject};
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DestroyWindow, GWLP_WNDPROC, GetMessageW, GetWindowRect, HWND_TOP,
         MINMAXINFO, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNORMAL,
@@ -1804,6 +1805,35 @@ mod tests {
         window
     }
 
+    /// The turn to have windows at `what_covers_a_shown_window`'s place, which every process on this desktop
+    /// shares: another copy of the test (a gate in another worktree) puts its own there, above this one's.
+    struct ShowPlace(HANDLE);
+
+    impl ShowPlace {
+        fn take() -> Self {
+            // SAFETY: a literal name in this session's namespace, no security attributes, not owned yet.
+            let turn = unsafe { CreateMutexW(None, false, w!("Local\\phantab-show-test-place")) }.unwrap();
+            // SAFETY: the handle just made, open until `drop`.
+            let waited = unsafe { WaitForSingleObject(turn, 60_000) };
+            // Abandoned: the copy that had it was killed, and its windows went with it.
+            assert!(
+                waited == WAIT_OBJECT_0 || waited == WAIT_ABANDONED,
+                "another copy of this test held its place for 60 s: {waited:?}"
+            );
+            Self(turn)
+        }
+    }
+
+    impl Drop for ShowPlace {
+        fn drop(&mut self) {
+            // SAFETY: the mutex this thread took in `take`, released and closed once.
+            unsafe {
+                let _ = ReleaseMutex(self.0);
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
     /// What hides a shown window from the owner: a window above it that overlaps it and that the owner
     /// sees. Not one beside it, one it owns (Chrome's bubbles), a topmost one they do not work in, a
     /// click-through one, a minimized or a hidden one. All far off screen, tool windows that never take the
@@ -1811,6 +1841,7 @@ mod tests {
     #[test]
     fn what_covers_a_shown_window() {
         let _serial = serial();
+        let _place = ShowPlace::take();
         let at = -20000;
         let shown = placed_window(at, at, WINDOW_EX_STYLE(0), None);
         let own = frame(shown).expect("its frame");
@@ -1845,6 +1876,30 @@ mod tests {
         for window in [minimized, through, topmost, bubble, beside, over, shown] {
             // SAFETY: this thread's own windows, each destroyed once.
             unsafe { DestroyWindow(window) }.unwrap();
+        }
+    }
+
+    /// Two worktrees' gates on one desktop: copies of the test above in processes of their own, three at a
+    /// time, each with its windows at the same place.
+    #[test]
+    fn what_covers_a_shown_window_beside_other_copies() {
+        for round in 0..10 {
+            let copies: Vec<_> = (0..3)
+                .map(|_| {
+                    Command::new(std::env::current_exe().unwrap())
+                        .args(["--exact", "win32::tests::what_covers_a_shown_window"])
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .unwrap()
+                })
+                .collect();
+            for copy in copies {
+                let copy = copy.wait_with_output().unwrap();
+                let said = String::from_utf8_lossy(&copy.stdout);
+                assert!(copy.status.success(), "a copy failed in round {round}: {said}");
+                assert!(said.contains("1 passed"), "a copy ran no test: {said}");
+            }
         }
     }
 
