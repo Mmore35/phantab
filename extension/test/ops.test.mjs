@@ -100,25 +100,74 @@ test('keepRendering starts a tiny screencast', async () => {
   const fake = await startWorker();
   await fake.op('attach', { tabId: 5 });
   assert.deepEqual(await fake.op('keepRendering', { tabId: 5 }, 1), { id: 1, result: {} });
-  assert.deepEqual(fake.callsOf('debugger.sendCommand'), [[{ tabId: 5 }, 'Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 }]]);
+  assert.deepEqual(fake.state.screencasts.get(5), { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 });
 });
 
 test('liveCast restarts the screencast at view size; its stop puts a hidden tab back on the tiny one', async () => {
   const fake = await startWorker();
   await fake.op('attach', { tabId: 5 });
   await fake.op('keepRendering', { tabId: 5 });
+  const live = { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280, everyNthFrame: 1 };
   assert.deepEqual(await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 1280, maxHeight: 1280 }, 1), { id: 1, result: {} });
+  assert.deepEqual(fake.state.screencasts.get(5), live);
   // Hidden again meanwhile: the live view's screencast keeps it rendering, so it is not shrunk.
   await fake.op('keepRendering', { tabId: 5 });
+  assert.deepEqual(fake.state.screencasts.get(5), live);
+  // Asked again, it restarts: a page that holds still sends its picture once more.
+  assert.deepEqual(await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 1280, maxHeight: 1280 }, 2), { id: 2, result: {} });
   await fake.op('liveCastStop', { tabId: 5 });
   // A second stop has nothing to stop.
   await fake.op('liveCastStop', { tabId: 5 });
   const tiny = { format: 'jpeg', quality: 1, maxWidth: 32, maxHeight: 32, everyNthFrame: 60 };
   assert.deepEqual(fake.callsOf('debugger.sendCommand'), [
+    // Each start after a stop, as Chrome refuses one over a running screencast.
+    [{ tabId: 5 }, 'Page.stopScreencast'],
     [{ tabId: 5 }, 'Page.startScreencast', tiny],
-    [{ tabId: 5 }, 'Page.startScreencast', { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280, everyNthFrame: 1 }],
+    [{ tabId: 5 }, 'Page.stopScreencast'],
+    [{ tabId: 5 }, 'Page.startScreencast', live],
+    [{ tabId: 5 }, 'Page.stopScreencast'],
+    [{ tabId: 5 }, 'Page.startScreencast', live],
+    [{ tabId: 5 }, 'Page.stopScreencast'],
     [{ tabId: 5 }, 'Page.startScreencast', tiny],
   ]);
+});
+
+test('live view starts and stops that arrive together leave the screencast the last one asked for', async () => {
+  const fake = await startWorker();
+  const live = { quality: 60, maxWidth: 1280, maxHeight: 1280 };
+  for (const [tabId, hidden] of [[5, true], [6, false]]) {
+    await fake.op('attach', { tabId });
+    if (hidden) await fake.op('keepRendering', { tabId });
+    const both = await Promise.all([fake.op('liveCast', { tabId, ...live }, 1), fake.op('liveCast', { tabId, ...live }, 2)]);
+    assert.deepEqual(both, [{ id: 1, result: {} }, { id: 2, result: {} }]);
+    assert.equal(fake.state.screencasts.get(tabId).maxWidth, 1280);
+    await Promise.all([fake.op('liveCast', { tabId, ...live }, 3), fake.op('liveCastStop', { tabId }, 4)]);
+    assert.equal(fake.state.screencasts.get(tabId)?.maxWidth, hidden ? 32 : undefined);
+  }
+});
+
+test('a tab hidden while a live view of it comes and goes is kept rendering', async () => {
+  const fake = await startWorker();
+  await fake.op('attach', { tabId: 5 });
+  await Promise.all([
+    fake.op('keepRendering', { tabId: 5 }),
+    fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 800, maxHeight: 600 }),
+    fake.op('liveCastStop', { tabId: 5 }),
+  ]);
+  assert.equal(fake.state.screencasts.get(5)?.maxWidth, 32);
+});
+
+test('a live view that Chrome will not start leaves a hidden tab on its tiny screencast', async () => {
+  const fake = await startWorker();
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('keepRendering', { tabId: 5 });
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Page.startScreencast' && params.maxWidth !== 32) throw Error('Not active');
+    if (method === 'Page.stopScreencast') { fake.state.screencasts.delete(target.tabId); return; }
+    fake.state.screencasts.set(target.tabId, params);
+  };
+  assert.match((await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 800, maxHeight: 600 }, 1)).error, /Not active/);
+  assert.equal(fake.state.screencasts.get(5)?.maxWidth, 32);
 });
 
 test('liveCastStop on a tab not kept rendering stops the screencast', async () => {
@@ -141,8 +190,8 @@ test('liveCast refuses sizes and qualities out of range, and a failed start leav
   assert.match((await fake.op('liveCast', { tabId: 5, quality: 60, maxWidth: 800, maxHeight: 600 }, 1)).error, /not attached/);
   delete fake.overrides['debugger.sendCommand'];
   await fake.op('liveCastStop', { tabId: 5 });
-  // Only the failed start: the stop found no live cast to end.
-  assert.deepEqual(fake.callsOf('debugger.sendCommand').map(c => c[1]), ['Page.startScreencast']);
+  // Only the failed start, with its own stop: liveCastStop found no live cast to end.
+  assert.deepEqual(fake.callsOf('debugger.sendCommand').map(c => c[1]), ['Page.stopScreencast', 'Page.startScreencast']);
 });
 
 test('createWindow opens an unfocused window at the given place and records it as a hidden agent window', async () => {

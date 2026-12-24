@@ -17,19 +17,33 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A hidden page that does not answer, or cannot be opened, on a busy computer: the error now points to
   `browser_status`, which says when Chrome runs without the switch that keeps hidden pages at normal
   priority, also while the debugging bar still shows, and that `phantab chrome restart-quiet` puts it on.
+- `browser_sign_in` answers `wall` with the reason `captcha` on a login page with a human check whose own frames
+  do not answer (seen on Shopify's login), instead of `not-ready` on every call. [171]
 
-## 0.6.22 (2026-12-23)
+## 0.6.23 (2026-12-24)
+
+0.6.22 was never released: its changes are in this version.
 
 ### Changed
 - A newer version of the Chrome Web Store extension works with this phantab: Chrome installs it by itself, and
   phantab checks Google's signature on it. A version that asks for more permissions still needs a phantab update.
 
 ### Fixed
+- The live pictures (Phantab Live's previews, the phone view) work again on Chrome 153 and later, which refuses a
+  second picture stream on a tab: the extension now ends the one that keeps a hidden page painting first. This
+  needs the extension of this version, and on those Chromes so does the next entry.
+- Phantab Live asks Chrome again when a preview's picture does not come, so the preview of a page that holds
+  still no longer stays empty or shows how the page looked before its last change.
+- Tests: the live view's picture rate is held against what the page painted, as GitHub's Macs paint the test
+  page only about 25 times a second.
 - Running an install again after a switch between the two extensions that failed halfway stops the old browser
   service, so the new extension connects.
 - `phantab update` no longer registers phantab again in a client it was uninstalled from.
 - Tests: the test of a page that asks before it is left no longer takes screenshots during the reload,
   which could stall it on macOS.
+- Tests: a test Chrome that hangs at the test's first window is replaced instead of failing the case.
+- Tests: on a busy machine, the test of an authenticator key whose save runs out of time no longer fails, nor does
+  the Windows test of what covers a shown window when another copy of the tests runs on the same desktop.
 
 ## 0.6.21 (2026-12-23)
 
