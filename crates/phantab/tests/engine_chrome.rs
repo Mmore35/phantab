@@ -23,9 +23,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cdp_extension::CdpExtension;
+use cdp_extension::{CdpExtension, TestChrome};
 use common::{Runtime, Service, upgrade};
-use phantab_cdp::Browser;
 use phantab_testkit::FixtureServer;
 use serde_json::{Value, json};
 
@@ -34,7 +33,7 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// One service on a temp runtime, with the CDP-backed extension connected to it.
 struct Lane {
     ext: CdpExtension,
-    browser: Arc<Browser>,
+    browser: Arc<TestChrome>,
     svc: Service,
     rt: Runtime,
     fixtures: FixtureServer,
@@ -262,6 +261,69 @@ fn text(snap: &Value) -> &str {
 
 fn ms(since: Instant) -> u128 {
     since.elapsed().as_millis()
+}
+
+/// A stand-in for Chrome that speaks CDP on the debugging pipe (fds 3 and 4, a NUL after each message).
+/// The first one started answers its first window and nothing from its second on, still reading, as a
+/// real one did (docs/TESTING.md § Traps). Those started after it answer everything.
+#[cfg(unix)]
+const HANGS_AT_ITS_SECOND_WINDOW: &str = r#"#!/bin/bash
+mkdir "$(dirname "$0")/started" 2>/dev/null && first=1
+windows=0
+while IFS= read -r -d '' message <&3; do
+  id=${message#*\"id\":}
+  id=${id%%[!0-9]*}
+  result='{}'
+  case $message in
+    *'"Target.createTarget"'*)
+      windows=$((windows + 1))
+      result="{\"targetId\":\"window-$windows\"}" ;;
+    *'"Browser.getWindowForTarget"'*) result="{\"windowId\":$windows}" ;;
+    *'"Target.attachToTarget"'*) result='{"sessionId":"session"}' ;;
+    *'"Target.getTargets"'*) result='{"targetInfos":[]}' ;;
+  esac
+  [ -n "$first" ] && [ "$windows" -ge 2 ] && continue
+  printf '{"id":%s,"result":%s}\0' "$id" "$result" >&4
+done
+"#;
+
+/// The kit, not phantab: a test Chrome that answered its own first window and then hung took the test's
+/// first `createWindow` with it ("did not answer createWindow in 15 s"). No real Chrome here.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_test_chrome_that_hangs_at_the_tests_first_window_is_replaced() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = phantab_testkit::TempDir::new("stand-in-chrome").unwrap();
+    let chrome = dir.write("chrome", HANGS_AT_ITS_SECOND_WINDOW).unwrap();
+    std::fs::set_permissions(&chrome, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let browser = cdp_extension::launch_chrome(&chrome).await;
+
+    // This test is the service's end of the bridge.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut service, _) = listener.accept().unwrap();
+    let welcome = json!({ "welcome": true, "events": phantab_cdp::EVENTS });
+    service.write_all(&common::frame(&welcome)).unwrap();
+    let ext = tokio::task::block_in_place(|| CdpExtension::connect(stream, "stand-in", Arc::clone(&browser)));
+    assert!(common::read_frame(&mut service).is_some_and(|m| m["hello"].is_object()), "the hello");
+
+    // As long as the service waits for an op (`DEFAULT_OP_TIMEOUT`).
+    service.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    let mut ask = |op: &str, args: Value| {
+        tokio::task::block_in_place(|| {
+            service.write_all(&common::frame(&json!({ "id": 1, "op": op, "args": args }))).unwrap();
+            common::read_frame(&mut service)
+                .unwrap_or_else(|| panic!("the bridge did not answer {op} in 15 s"))
+        })
+    };
+    let window = ask("createWindow", json!({ "url": "about:blank" }));
+    let tab = &window["result"]["tabId"];
+    assert!(tab.is_i64(), "{window}");
+    // The new window is the replacement's, and so is what follows.
+    let attached = ask("attach", json!({ "tabId": tab }));
+    assert_eq!(attached["result"], json!({}), "{attached}");
+    drop(ext);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

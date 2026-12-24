@@ -28,13 +28,14 @@ use std::future::Future;
 use std::net::TcpStream as StdTcpStream;
 use std::path::Path;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use phantab_cdp::{Browser, CdpError, LaunchOptions, SessionId, Transport as _, TransportEvent};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::sync::mpsc;
+use tokio::sync::{OnceCell, mpsc};
 use tokio::task::JoinHandle;
 
 #[derive(Default)]
@@ -78,7 +79,15 @@ const LOOK_QUIET: &str = include_str!("../../../../extension/src/look-quiet.js")
 /// The extension's own in-page read for `lookFor` (a hand-off's wake, SR-94), run here as it is.
 const LOOK_FOR: &str = include_str!("../../../../extension/src/look-for.js");
 
+/// `State::next_tab` until the first tab is given out.
+const NO_TAB_YET: i64 = 100;
+
 impl State {
+    /// Whether the test never had a tab, closed ones included.
+    fn gave_no_tab(&self) -> bool {
+        self.next_tab == NO_TAB_YET
+    }
+
     /// Ends the tab's recordings and forgets its trace's stream (`background.ts`, `stopRecording`).
     fn stop_recording(&mut self, tab: i64) {
         self.recording.remove(&tab);
@@ -123,7 +132,7 @@ fn forwards(s: &State, tab: i64, method: &str, child: bool) -> bool {
 
 /// The fake extension; dropping it hangs up.
 pub struct CdpExtension {
-    pub browser: Arc<Browser>,
+    pub browser: Arc<TestChrome>,
     state: Arc<Mutex<State>>,
     out: mpsc::UnboundedSender<Value>,
     tasks: Vec<JoinHandle<()>>,
@@ -140,8 +149,48 @@ impl Drop for CdpExtension {
     }
 }
 
+/// The test's headless Chrome, and the one that takes its place if it hangs before it gave the test a
+/// tab ([`Ext::create`]). A test uses it as the [`Browser`] it is.
+pub struct TestChrome {
+    options: LaunchOptions,
+    first: Browser,
+    second: OnceCell<Browser>,
+    /// Whether the test used the browser itself: what it did there would be lost with it.
+    used: AtomicBool,
+}
+
+impl std::ops::Deref for TestChrome {
+    type Target = Browser;
+
+    fn deref(&self) -> &Browser {
+        self.used.store(true, Ordering::Relaxed);
+        self.current()
+    }
+}
+
+impl TestChrome {
+    fn current(&self) -> &Browser {
+        self.second.get().unwrap_or(&self.first)
+    }
+
+    fn replaceable(&self) -> bool {
+        !self.used.load(Ordering::Relaxed) && !self.second.initialized()
+    }
+
+    /// Launches the second Chrome, once. The hung one is killed when the test drops both: closing it
+    /// would wait on it.
+    async fn replace(&self) {
+        self.second
+            .get_or_init(|| async {
+                eprintln!("the test Chrome hung at the test's first window; launching another");
+                launch_answering(&self.options).await
+            })
+            .await;
+    }
+}
+
 /// A headless Chrome on a temporary profile (removed by `Browser::close`).
-pub async fn launch_chrome(executable: &Path) -> Arc<Browser> {
+pub async fn launch_chrome(executable: &Path) -> Arc<TestChrome> {
     launch_chrome_with(executable, &[]).await
 }
 
@@ -154,11 +203,20 @@ pub async fn launch_chrome(executable: &Path) -> Arc<Browser> {
 /// own; one that does not answer in [`FIRST_WINDOW_TIMEOUT`], or answers with an error, is killed and
 /// another launched. So is one that aborts as it starts, as one did there too. Any other failure to
 /// launch fails the test.
-pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser> {
+///
+/// One answered all that and hung at the test's own first window, 1.3 s after its launch: that one the
+/// fake extension replaces ([`Ext::create`]).
+pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<TestChrome> {
     let mut args = vec!["--no-first-run".to_owned()];
     args.extend(more.iter().map(|&a| a.to_owned()));
     let options =
         LaunchOptions { executable: executable.to_path_buf(), headless: true, user_data_dir: None, args };
+    let first = launch_answering(&options).await;
+    Arc::new(TestChrome { options, first, second: OnceCell::new(), used: AtomicBool::new(false) })
+}
+
+/// Launches Chromes until one answers its first window.
+async fn launch_answering(options: &LaunchOptions) -> Browser {
     for launch in 1..=3 {
         let browser = match Browser::launch(options.clone()).await {
             Err(CdpError::Launch(e)) if e.contains("(SIGABRT)") => {
@@ -168,7 +226,7 @@ pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser
             launched => launched.expect("headless Chrome starts"),
         };
         match tokio::time::timeout(FIRST_WINDOW_TIMEOUT, first_window(&browser)).await {
-            Ok(Ok(())) => return Arc::new(browser),
+            Ok(Ok(())) => return browser,
             // Dropping it kills the process: `Browser::close` would wait on the hung Chrome.
             Ok(Err(e)) => eprintln!("test Chrome {launch} failed its first window ({e}); launching another"),
             Err(_) => eprintln!("test Chrome {launch} hung at its first window; launching another"),
@@ -182,6 +240,11 @@ pub async fn launch_chrome_with(executable: &Path, more: &[&str]) -> Arc<Browser
 /// seconds on a busy Windows machine (`cost.rs`): this leaves room for that and stays under the
 /// bridge's 15 s, which a hung Chrome would otherwise reach in the test.
 const FIRST_WINDOW_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// How long Chrome may take to open the test's first window. It has just opened one, in 1 s at most on
+/// the macOS runner, and the hung one's launch and first window took 1.3 s together: this leaves most of
+/// the bridge's 15 s for launching another.
+const TEST_WINDOW_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Opens, attaches to and closes a window, as a test's first `createWindow` and `attach` do, and waits
 /// until Chrome no longer lists it, so no test sees it.
@@ -221,7 +284,7 @@ fn relay_error(e: &CdpError) -> String {
 
 impl CdpExtension {
     /// Says hello on an upgraded bridge socket, then serves the bridge ops from `browser`.
-    pub fn connect(mut stream: StdTcpStream, instance: &str, browser: Arc<Browser>) -> Self {
+    pub fn connect(mut stream: StdTcpStream, instance: &str, browser: Arc<TestChrome>) -> Self {
         stream.set_read_timeout(None).unwrap();
         let dev_tools = crate::common::hello_dev_tools(&mut stream, instance);
         stream.set_nonblocking(true).unwrap();
@@ -235,7 +298,7 @@ impl CdpExtension {
                 }
             }
         });
-        let state = Arc::new(Mutex::new(State { next_tab: 100, dev_tools, ..State::default() }));
+        let state = Arc::new(Mutex::new(State { next_tab: NO_TAB_YET, dev_tools, ..State::default() }));
         let ext = Ext { browser: Arc::clone(&browser), state: Arc::clone(&state), out: out.clone() };
         let reader = tokio::spawn(async move {
             let mut replies: HashMap<i64, mpsc::UnboundedSender<(Value, Answer)>> = HashMap::new();
@@ -399,7 +462,7 @@ impl CdpExtension {
         let ext =
             Ext { browser: Arc::clone(&self.browser), state: Arc::clone(&self.state), out: self.out.clone() };
         let target = ext.target(tab).unwrap();
-        let conn = self.browser.connection();
+        let conn = self.browser.current().connection();
         let s = conn
             .send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }))
             .await
@@ -428,14 +491,14 @@ enum Answer {
 
 #[derive(Clone)]
 struct Ext {
-    browser: Arc<Browser>,
+    browser: Arc<TestChrome>,
     state: Arc<Mutex<State>>,
     out: mpsc::UnboundedSender<Value>,
 }
 
 impl Ext {
     async fn cdp(&self, session: Option<&SessionId>, method: &str, params: Value) -> Result<Value, String> {
-        self.browser.connection().send(session, method, params).await.map_err(|e| relay_error(&e))
+        self.browser.current().connection().send(session, method, params).await.map_err(|e| relay_error(&e))
     }
 
     /// The tab's debugger session, while attached.
@@ -485,7 +548,24 @@ impl Ext {
         json!({ "tabId": tab, "windowId": self.window_of(target).await, "title": info["title"], "url": info["url"] })
     }
 
+    /// Opens a tab or window. A Chrome that hangs before it gave out its first tab is replaced, once,
+    /// and the tab opened there: nothing of the test's was in it. One that hangs later fails the test.
     async fn create(&self, url: &str, new_window: Option<&Value>) -> Result<Value, String> {
+        let mut opening = Box::pin(self.open(url, new_window));
+        if !lock(&self.state).gave_no_tab() || !self.browser.replaceable() {
+            return opening.await;
+        }
+        if let Ok(opened) = tokio::time::timeout(TEST_WINDOW_TIMEOUT, &mut opening).await {
+            return opened;
+        }
+        // Of two opens that hang at once, the first here launches the other Chrome and both use it.
+        if lock(&self.state).gave_no_tab() {
+            self.browser.replace().await;
+        }
+        if self.browser.second.initialized() { self.open(url, new_window).await } else { opening.await }
+    }
+
+    async fn open(&self, url: &str, new_window: Option<&Value>) -> Result<Value, String> {
         let mut params = json!({ "url": url });
         if let Some(bounds) = new_window {
             params["newWindow"] = json!(true);
@@ -498,8 +578,9 @@ impl Ext {
         let created = self.cdp(None, "Target.createTarget", params).await?;
         let target =
             created["targetId"].as_str().ok_or("createTarget answered without a targetId")?.to_owned();
-        let tab = self.tab_of(&target);
         let window = self.window_of(&target).await;
+        // The tab is given out only once Chrome has answered all of this.
+        let tab = self.tab_of(&target);
         Ok(json!({ "windowId": window, "tabId": tab }))
     }
 
@@ -527,7 +608,7 @@ impl Ext {
         lock(&self.state).timeline.push((Instant::now(), format!("attach {tab} answered by Chrome")));
         let a = answer?;
         let root = SessionId::new(a["sessionId"].as_str().ok_or("attach answered without a sessionId")?);
-        let mut events = self.browser.connection().take_events(&root);
+        let mut events = self.browser.current().connection().take_events(&root);
         let me = self.clone();
         let root2 = root.clone();
         let forward = tokio::spawn(async move {
@@ -635,8 +716,12 @@ impl Ext {
         let browser = Arc::clone(&self.browser);
         let state = Arc::clone(&self.state);
         Box::pin(async move {
-            let r =
-                browser.connection().send(Some(&session), &method, params).await.map_err(|e| relay_error(&e));
+            let r = browser
+                .current()
+                .connection()
+                .send(Some(&session), &method, params)
+                .await
+                .map_err(|e| relay_error(&e));
             if r.is_err()
                 && let Some(kind) = starts
                 && let Some(on) = lock(&state).recording.get_mut(&tab)
@@ -738,7 +823,7 @@ impl Ext {
         let s =
             self.cdp(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await?;
         let sid = SessionId::new(s["sessionId"].as_str().unwrap_or_default());
-        let _events = self.browser.connection().take_events(&sid);
+        let _events = self.browser.current().connection().take_events(&sid);
         let read = async {
             let tree = self.cdp(Some(&sid), "Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].clone();
