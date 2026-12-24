@@ -1516,6 +1516,11 @@ async fn a_hidden_page_an_extensions_frame_keeps_detached_says_show_hands_the_ow
         (&json!("actual-tab"), &json!(true), &json!(true), &json!(true), &opened["pageId"])
     );
     assert_eq!(err(e.snapshot("a", &id).await), super::recover::HANDED);
+    // Handed back with the frame still there, the error says the same, and showing works again.
+    let back = err(e.resume("a", &id).await);
+    assert!(back.contains("The page was with its owner"), "{back}");
+    assert!(back.ends_with(super::recover::SHOW_IT), "{back}");
+    assert_eq!(e.show("a", &id).await.unwrap()["exactPage"], json!(true));
     // The owner is done, so the frame is gone: the agent has the same page again.
     ext.set_handler(|_, _| None);
     e.resume("a", &id).await.unwrap();
