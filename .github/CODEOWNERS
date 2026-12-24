@@ -7,5 +7,6 @@
 /.gitmodules @Mmore35
 /package.json @Mmore35
 # What the Store upload trusts besides scripts/.
+/extension/store-id.txt @Mmore35
 /onboarding/store.mjs @Mmore35
 /onboarding/store-package.json @Mmore35

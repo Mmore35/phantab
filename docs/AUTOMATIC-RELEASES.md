@@ -120,8 +120,12 @@ It runs when a release is published, once a day, and by hand. Each run reads the
 
 A stop is a failed run whose summary gives the reason. The daily run fails again until it is settled, and
 GitHub tells the person who last changed its schedule. After a rejection, submit the corrected version once in
-the dashboard. Uploads go on from there. If an upload succeeded but its submission did not, submit
-the draft in the dashboard, or let the next release replace it.
+the dashboard. Uploads go on from there. If an upload succeeded but its submission did not, the next run
+sends it again. If that keeps failing, submit the draft in the dashboard.
+
+Merging a change to `store-upload.yml`, `scripts/store-upload.mjs` or a file they read is itself the
+owner's decision: it runs with Store access at the next release or daily run, before any
+`/release-approve`.
 
 To pause uploads, set `STORE_UPLOAD_ENABLED` to anything but `true`. To end them for good, also remove
 the service account in the dashboard.
@@ -158,7 +162,10 @@ gives that one job a token for 15 minutes.
 4. Set the environment's variables: `STORE_SERVICE_ACCOUNT` (its email), `STORE_IDENTITY_PROVIDER`
    (`projects/N/locations/global/workloadIdentityPools/github/providers/phantab`) and `STORE_PUBLISHER`
    (the ID in the dashboard's address).
-5. Run the workflow by hand. It checks and packs, and sends nothing. Then set the **repository** variable
+5. Phantab 0.6.21 and 0.6.22 accept only Store version 0.6.11, and Chrome updates the extension by itself. Go on
+   only when the Store installs in use run phantab 0.6.23 or later, or the owner accepts that the others
+   stop working until they update.
+6. Run the workflow by hand. It checks and packs, and sends nothing. Then set the **repository** variable
    `STORE_UPLOAD_ENABLED` to `true` and run it again.
 
 ## Recovery

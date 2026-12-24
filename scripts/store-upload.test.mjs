@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { check, hold, newer, send } from './store-upload.mjs';
 import { classify } from './release-policy.mjs';
 
@@ -93,14 +97,44 @@ test('nothing is submitted when nothing is due or the upload failed', async () =
   await assert.rejects(refused.go(), /Unexpected state/);
 });
 
+test('the command packs the Store manifest, and a stop is a failed run', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phantab-store-upload-'));
+  const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('store-upload.mjs', import.meta.url)), ...args],
+    { encoding: 'utf8', env: { ...process.env, STORE_TOKEN: '', STORE_PUBLISHER: '', GITHUB_STEP_SUMMARY: '' } });
+  try {
+    const [folder, zip] = [mkdtempSync(join(dir, 'extension-')), join(dir, 'store.zip')];
+    writeFileSync(join(folder, 'manifest.json'), JSON.stringify(source));
+    writeFileSync(join(folder, 'background.js'), background);
+    const wrong = run('pack', folder, 'v99.0.0', zip);
+    assert.equal(wrong.status, 1);
+    assert.match(wrong.stdout, /^Store upload stopped: "The extension is not the version of its release/);
+    const packed = run('pack', folder, tag, zip);
+    assert.equal(packed.status, 0, packed.stdout + packed.stderr);
+    // The archive stores files uncompressed, so its text is readable.
+    const bytes = readFileSync(zip, 'utf8');
+    assert(bytes.includes(JSON.stringify(check(source, background, tag, pinned), null, 2)) && bytes.includes('background.js'));
+    assert(!bytes.includes(source.key));
+    const refused = run('send', zip, tag);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stdout, /^Store upload stopped: "No Store token/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('only main reaches the Store, and never with code from a pull request or npm', () => {
   const workflow = read('.github/workflows/store-upload.yml');
   assert.doesNotMatch(workflow, /pull_request|workflow_run|secrets\.|credentials_json|\bnpm (?:ci|install)/);
   const [before, job] = workflow.split('\n  send:');
   assert.doesNotMatch(before, /id-token: write|environment:/);
-  assert.match(job, /github\.ref == 'refs\/heads\/main'/);
+  assert.equal(job.match(/^    if: >-\n((?:      .*\n)+)/m)[1].replace(/\s+/g, ' ').trim(),
+    "github.repository == 'Mmore35/phantab' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || " +
+    "(github.event_name == 'schedule' && vars.STORE_UPLOAD_ENABLED == 'true'))");
   assert.match(job, /environment: chrome-web-store/);
-  assert.match(job, /gh attestation verify extension\.zip/);
+  // The release workflow signed it, at that tag, on GitHub's own runner.
+  assert(job.replace(/\\\n\s*/g, '').includes('gh attestation verify extension.zip -R "$GITHUB_REPOSITORY" ' +
+    '--deny-self-hosted-runners --source-ref "refs/tags/$tag" ' +
+    '--cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$tag"\n'));
   assert.equal(job.match(/if: vars\.STORE_UPLOAD_ENABLED == 'true'/g).length, 2);
 });
 

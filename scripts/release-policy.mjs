@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 // Only known non-distribution paths can disappear from the release clock.
 // Reconsider this list if packaging changes. README files inside packages may ship.
 const support = /^(?:docs\/(?!INSTALL-(?:MAC|WINDOWS)\.md$)|bench\/|trials\/|crates\/[^/]+\/tests\/|crates\/phantab-testkit\/|crates\/[^/]+\/src\/.*\/tests(?:\.rs$|\/)|extension\/test\/|scripts\/store-test\/|\.github\/workflows\/store-test\.yml$|(?:README|CONTRIBUTING|CHANGELOG|SECURITY|onboarding\/README)\.md$)/;
-// These changes don't ship bytes, but their approval travels with the next batch.
+// These changes don't ship bytes, but their approval travels with the next batch. The Store upload's files
+// act as soon as they are merged, so merging them is the decision (docs/AUTOMATIC-RELEASES.md).
 const controls = /^(?:scripts\/(?:security-tests\.txt|check\.sh|(?:prepare-release|reconcile-release|release-policy|release-github|store-upload)(?:\.test)?\.mjs)|\.github\/(?:CODEOWNERS|workflows\/(?:ci|prepare-release|store-upload)\.yml))$/;
 // Only the narrow routine surface is delegated. Identity, permissions, interfaces,
 // installer, updater and release tooling always need a revision-bound owner decision.
