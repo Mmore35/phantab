@@ -362,19 +362,9 @@ impl Engine {
                 zoom = None;
             }
             if box_read.is_none_or(|t| t.elapsed() >= BOX_EVERY) {
-                // Page reads take the queue's slot, as the polled frame's do.
-                let page = r.page();
-                let (view, check) = self
-                    .setup
-                    .serializer
-                    .run(async {
-                        let view = page.window_size().await.ok();
-                        let check = if zoomable { super::verify::challenge_box(&page).await } else { None };
-                        (view, check)
-                    })
-                    .await;
-                size = view.filter(|(w, h)| *w > 0.0 && *h > 0.0).or(size);
-                zoom = check;
+                let (window, check_box) = self.read_window(r, zoomable).await;
+                size = window.or(size);
+                zoom = check_box;
                 box_read = Some(Instant::now());
             }
             if want_still {
@@ -442,6 +432,18 @@ impl Engine {
                 () = tx.closed() => return,
             }
         }
+    }
+
+    /// The window's CSS size, and the check's box when the view may zoom to it. The page reads take the
+    /// queue's slot, as the polled frame's do.
+    async fn read_window(&self, r: &Rec, zoomable: bool) -> (Option<(f64, f64)>, Option<BoundingBox>) {
+        let page = r.page();
+        let read = async {
+            let window = page.window_size().await.ok().filter(|(w, h)| *w > 0.0 && *h > 0.0);
+            let check = if zoomable { super::verify::challenge_box(&page).await } else { None };
+            (window, check)
+        };
+        self.setup.serializer.run(read).await
     }
 
     /// Room for one picture once the reader makes it, the link still live then. None when the link dies
