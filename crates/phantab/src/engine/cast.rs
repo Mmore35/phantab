@@ -198,33 +198,37 @@ fn shows_window(f: &CastFrame, window: Option<(f64, f64)>) -> bool {
     ((f.width / f.height) / (w / h) - 1.0).abs() < 0.03
 }
 
-/// The cast picture of what a view's reader sees now and the page's address then, if known.
+/// What a view's reader was last sent.
 #[derive(Default)]
 struct Seen {
+    /// The cast picture of it, and the page's address then.
     picture: Option<(Bytes, String)>,
-    /// The newest of the cast's pictures that this takes into account.
-    number: u64,
+    /// Whether the reader surely sees `picture`. A still that it asked for may show something else, if the
+    /// page changed for a moment while it was captured.
+    sure: bool,
+    /// The still, whole as sent, when it was one.
+    still: Option<Bytes>,
 }
 
 impl Seen {
-    fn of(f: &CastFrame, url: String) -> Self {
-        Self { picture: Some((f.jpeg.clone(), url)), number: f.number }
+    /// A cast picture went out.
+    fn sent(&mut self, f: &CastFrame, url: String) {
+        *self = Self { picture: Some((f.jpeg.clone(), url)), sure: true, still: None };
     }
 
-    /// The next picture the view reads. Those from around a still's capture are not sent, and the still may
-    /// show any of them: after another picture, or a gap that may hold one, what the reader sees is not
-    /// known. One of a clip alone tells nothing.
-    fn follow(&mut self, f: &CastFrame, window: Option<(f64, f64)>) {
-        let gap = f.number > self.number + 1;
-        self.number = f.number;
-        if gap || (shows_window(f, window) && self.picture.as_ref().is_some_and(|(j, _)| *j != f.jpeg)) {
-            self.picture = None;
-        }
+    /// A still was captured, for the cast picture `answer` if one asked for it. Whether to send it: not
+    /// when the reader has it already, and `answer` then surely shows the same.
+    fn captured(&mut self, still: &Bytes, answer: Option<(Arc<CastFrame>, String)>) -> bool {
+        let sure = self.still.as_ref() == Some(still);
+        let picture = answer.map(|(f, url)| (f.jpeg.clone(), url));
+        *self = Self { picture, sure, still: Some(still.clone()) };
+        !sure
     }
 
-    /// Whether the reader has this picture. At another address it is news: the view shows the address too.
-    fn is(&self, jpeg: &Bytes, url: &str) -> bool {
-        self.picture.as_ref().is_some_and(|(j, u)| j == jpeg && u == url)
+    /// Whether this is the picture of what was last sent. At another address it is news: the view shows
+    /// the address too.
+    fn is(&self, f: &CastFrame, url: &str) -> bool {
+        self.picture.as_ref().is_some_and(|(j, u)| *j == f.jpeg && u == url)
     }
 }
 
@@ -386,7 +390,6 @@ impl Engine {
         let mut still_sent = false;
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
-        // After a still that no picture asked for, what the reader sees is not known.
         let mut seen = Seen::default();
         // The picture that made the next still due, and the page's address then.
         let mut answer: Option<(Arc<CastFrame>, String)> = None;
@@ -412,26 +415,26 @@ impl Engine {
             if want_still {
                 want_still = false;
                 still_sent = true;
-                seen = Seen::default();
                 let answer = answer.take();
                 let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                 let still = self.capture_still(r, view, check, whole).await;
                 if !self.view_live(token, remote, &r.id) {
                     return;
                 }
-                let c = match still.and_then(|f| self.still_chunk(r, token, remote, check, f)) {
-                    Some(c) => {
-                        seen = answer.map(|(f, url)| Seen::of(&f, url)).unwrap_or_default();
-                        Some(c)
+                if let Some(c) = still.and_then(|f| self.still_chunk(r, token, remote, check, f)) {
+                    if seen.captured(&c, answer) {
+                        permit.send(c);
                     }
+                } else {
                     // With no still to be had, the picture that asked for one is better than none, unless
                     // the page has left the address it was taken on. The next one asks for a still again.
-                    None => answer
-                        .filter(|(_, url)| *url == r.page().url())
-                        .and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom)),
-                };
-                if let Some(c) = c {
-                    permit.send(c);
+                    seen = Seen::default();
+                    let f = answer.filter(|(_, url)| *url == r.page().url());
+                    if let Some(c) =
+                        f.and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom))
+                    {
+                        permit.send(c);
+                    }
                 }
                 told = Some(check);
                 continue;
@@ -444,19 +447,20 @@ impl Engine {
                     let shown = |f: &CastFrame| {
                         shows_window(f, size) && Instant::from_std(f.at) >= *lock(&view.0.settled)
                     };
-                    let Some(mut f) = frames.borrow_and_update().clone() else { continue };
-                    seen.follow(&f, size);
-                    if !shown(&f) {
+                    let Some(mut f) = frames.borrow_and_update().clone().filter(|f| shown(f)) else { continue };
+                    let url = r.page().url();
+                    let asked = *lock(&view.0.armed) > last_picture;
+                    let has = seen.is(&f, &url);
+                    // Drawn again, a page that holds still can send the same picture a second time.
+                    if has && !asked {
                         continue;
                     }
-                    let url = r.page().url();
-                    // The cast was asked for again and the page holds still. Sent, its picture would replace
-                    // a sharp still with a soft one: a fresh still shows any change the last one missed.
-                    let asked = *lock(&view.0.armed) > last_picture;
                     last_picture = Instant::now();
-                    let known = seen.is(&f.jpeg, &url);
-                    if asked || known {
-                        want_still = !known;
+                    // The cast was asked for again and the page holds still. Sent, its picture would replace
+                    // a sharp still with a soft one: a fresh still shows any change the last one missed, and
+                    // goes out only then.
+                    if asked {
+                        want_still = !(has && seen.sure);
                         answer = want_still.then_some((f, url));
                         continue;
                     }
@@ -469,7 +473,7 @@ impl Engine {
                     if let Some(c) = self.cast_chunk(r, token, remote, check, &f, size, zoom) {
                         permit.send(c);
                     }
-                    seen = Seen::of(&f, r.page().url());
+                    seen.sent(&f, r.page().url());
                     told = Some(check);
                 }
                 () = tokio::time::sleep(STILL_AFTER) => {
@@ -623,36 +627,32 @@ pub(crate) type Casts = Mutex<HashMap<(Profile, TabId), Weak<Cast>>>;
 mod tests {
     use super::*;
 
-    /// A page that showed something else while its still was captured, and is back, sends its picture.
+    /// A page that showed something else for a moment while its still was captured is sent as it is, and a
+    /// page that holds still gets one still.
     #[test]
-    fn a_picture_is_left_out_only_when_the_reader_surely_has_it() {
+    fn a_still_is_sent_once_and_one_taken_at_the_wrong_moment_is_replaced() {
         const ONE: &str = "https://one.example/";
         let at = std::time::Instant::now();
-        let picture = |number, jpeg: &'static [u8], height| CastFrame {
-            jpeg: Bytes::from_static(jpeg),
-            ack: 1,
-            number,
-            width: 800.0,
-            height,
-            at,
-        };
-        let window = Some((800.0, 600.0));
-        let a = Bytes::from_static(b"a");
-        let after = |pictures: &[CastFrame]| {
-            let mut seen = Seen::of(&picture(5, b"a", 600.0), ONE.to_owned());
-            for f in pictures {
-                seen.follow(f, window);
-            }
-            seen
-        };
-        assert!(after(&[]).is(&a, ONE));
-        assert!(!after(&[]).is(&Bytes::from_static(b"b"), ONE));
-        assert!(!after(&[]).is(&a, "https://two.example/"), "the view shows the address too");
-        let same = after(&[picture(6, b"a", 600.0), picture(7, b"b", 200.0), picture(8, b"a", 600.0)]);
-        assert!(same.is(&a, ONE), "the same picture, or one of a clip, tells nothing new");
-        let other = after(&[picture(6, b"b", 600.0), picture(7, b"a", 600.0)]);
-        assert!(!other.is(&a, ONE), "the still may show b");
-        assert!(!after(&[picture(7, b"a", 600.0)]).is(&a, ONE), "the still may show the one never read");
+        let a =
+            Arc::new(CastFrame { jpeg: Bytes::from_static(b"a"), ack: 1, width: 800.0, height: 600.0, at });
+        let b = CastFrame { jpeg: Bytes::from_static(b"b"), ack: 1, width: 800.0, height: 600.0, at };
+        let (still_a, still_b) = (Bytes::from_static(b"still a"), Bytes::from_static(b"still b"));
+        let asked_by_a = || Some((Arc::clone(&a), ONE.to_owned()));
+        let mut seen = Seen::default();
+        assert!(seen.captured(&still_b, asked_by_a()), "the page showed b for a moment");
+        assert!(seen.is(&a, ONE) && !seen.sure, "a asks for a still once more");
+        assert!(seen.captured(&still_a, asked_by_a()), "the page as it is");
+        assert!(!seen.sure);
+        assert!(!seen.captured(&still_a, asked_by_a()), "the reader has it");
+        assert!(seen.is(&a, ONE) && seen.sure, "and now that is known");
+        assert!(!seen.is(&b, ONE));
+        assert!(!seen.is(&a, "https://two.example/"), "the view shows the address too");
+        seen.sent(&b, ONE.to_owned());
+        assert!(seen.is(&b, ONE) && seen.sure);
+        assert!(
+            seen.captured(&still_a, None),
+            "a still replaces a soft picture, also one like the last still"
+        );
     }
 
     /// Pictures a second over seconds 2 to 5 of a model Chrome that paints every `paint` once a still
@@ -734,7 +734,6 @@ mod tests {
         let f = CastFrame {
             jpeg: Bytes::new(),
             ack: 1,
-            number: 0,
             width: 390.0,
             height: 844.0,
             at: std::time::Instant::now(),
@@ -756,7 +755,7 @@ mod tests {
     #[test]
     fn a_picture_of_a_clip_alone_does_not_show_the_window() {
         let at = std::time::Instant::now();
-        let frame = |width, height| CastFrame { jpeg: Bytes::new(), ack: 1, number: 0, width, height, at };
+        let frame = |width, height| CastFrame { jpeg: Bytes::new(), ack: 1, width, height, at };
         let window = Some((784.0, 605.0));
         assert!(shows_window(&frame(784.0, 605.0), window));
         // Page zoom at 125 %: the picture is bigger, its shape the window's.
@@ -773,7 +772,6 @@ mod tests {
         let f = CastFrame {
             jpeg: Bytes::new(),
             ack: 1,
-            number: 0,
             width: 984.0,
             height: 700.0,
             at: std::time::Instant::now(),

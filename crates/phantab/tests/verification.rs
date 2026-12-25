@@ -1006,7 +1006,7 @@ async fn the_phone_view_streams_live_frames() {
         .count();
     assert!(stills <= 2, "{stills} stills while the held check stood still");
     // Asked again every two seconds, a page that holds still sends its picture each time. The view that has
-    // it gets nothing more, and a new view keeps its sharp still, renewed once at most.
+    // it gets nothing more, and a new view keeps its sharp still: another is taken, and sent only if it differs.
     let second = open().unwrap_or_else(|r| panic!("{}", r.status));
     tokio::time::sleep(Duration::from_secs(5)).await;
     let asks = || lane.ext.ops().iter().filter(|o| *o == "liveCast").count();
@@ -1034,6 +1034,7 @@ async fn the_phone_view_streams_live_frames() {
     lane.ext.eval(a_tab, "document.body.style.background = 'rgb(255, 250, 205)'; true").await;
     let changed = live.wait_for(before + 1, Duration::from_secs(8));
     assert!(changed.len() > before, "the view stayed on the page before its last change");
+    assert_ne!(changed[before].jpeg, changed[before - 1].jpeg, "the same picture again");
     assert!(!lane.ext.cast_stuck(a_tab));
 
     // While the page moves, pictures keep up with it (`keeps_up`) in most of five seconds, as a busy runner

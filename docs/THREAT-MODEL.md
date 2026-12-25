@@ -2068,10 +2068,11 @@ they apply; these are its own.
     a tab ends its cast, and the extension puts a hidden tab back on its tiny keep-alive screencast
     or stops it; a detach ends the cast too. After two seconds without a picture the cast is
     restarted and the page is asked to draw two frames (`Page::draw_again`: a constant function in
-    phantab's isolated world that changes nothing in the page and, unlike phantab's other calls, is no
-    user gesture, so it opens no way to a pop-up). Without them Chrome can send the picture from before
-    the last change every time. The picture a page that holds still then sends is not sent on, but one
-    the reader may not have seen brings a fresh still.
+    phantab's isolated world that changes nothing in the page). Neither it nor the read of the window's
+    size is a user gesture, as phantab's other calls are, the reads for a check included: with one, a
+    page may open a pop-up. Without the frames Chrome can send the picture from before the last change
+    every time. The picture a page that holds still then sends is not sent on. It brings a fresh still,
+    sent only if it differs from the last, until two in a row are the same.
   - **What it costs.** A start is a viewer action (SR-8: 20 a second, then 429), at most 4 views
     stream one tab at once (the 5th gets 429), the service paces its acks to about 30 pictures a
     second, and a picture or header over 16 MiB is not sent. The page reads (the window's size and the

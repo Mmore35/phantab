@@ -2050,7 +2050,7 @@ impl Page {
     /// screencast picture shows, which the picture itself sizes in device independent pixels. The two
     /// differ by Chrome's page zoom (at 125 %, a picture 984 wide shows a window 787.2 wide).
     pub async fn window_size(&self) -> Result<(f64, f64), CdpError> {
-        let v = self.evaluate(&self.main_frame()?, "()=>[innerWidth,innerHeight]", vec![]).await?;
+        let v = self.watch("()=>[innerWidth,innerHeight]").await?;
         let n = |i: usize| v.get(i).and_then(Value::as_f64).unwrap_or(0.0);
         Ok((n(0), n(1)))
     }
@@ -2058,13 +2058,17 @@ impl Page {
     /// Has the page draw its next two frames, changing nothing in it. Now and then Chrome's screencast keeps
     /// sending the picture from before the page's last change, also when it is started again, until the page
     /// draws. Two, since the first may already be under way. Answers at once, not when they are drawn.
-    ///
-    /// Not a user gesture, as phantab's other calls are: a page that is only watched must not be able to
-    /// open a pop-up or ask before it is left because of it.
     pub async fn draw_again(&self) -> Result<(), CdpError> {
         const TWO_FRAMES: &str = "() => { requestAnimationFrame(() => requestAnimationFrame(() => {})); }";
+        self.watch(TWO_FRAMES).await.map(drop)
+    }
+
+    /// [`Page::evaluate`] in the main frame for a live picture, which comes with no act of the owner or an
+    /// agent: not a user gesture, as phantab's other calls are. A page that is only watched must not be able
+    /// to open a pop-up, or ask before it is left, because of it.
+    async fn watch(&self, js: &str) -> Result<Value, CdpError> {
         let ctx = self.inner.world_for(&self.main_frame()?).await?;
-        call_function_as(&self.inner, &ctx, TWO_FRAMES, &[], true, false).await.map(drop)
+        Ok(value_from_remote(&call_function_as(&self.inner, &ctx, js, &[], true, false).await?))
     }
 
     /// A JPEG of the `clip` rectangle, scaled by `scale`, base64-encoded. `clip` is in viewport
