@@ -136,7 +136,8 @@ Every request starts with `"v":2,"operation":"…"`.
 ### Answers
 
 - A plain answer: `{"status": "none" | "ambiguous" | "refused" | "ask-first" | "locked" | "busy" | "wall" | "provider-failed"}`.
-  `ambiguous` may carry `"count"`; `wall` carries a `"reason"` (e.g. `code-not-saved`).
+  `ambiguous` may carry `"count"` (which logins fit is not in the protocol: only the built-in Bitwarden
+  source tells the agent); `wall` carries a `"reason"` (e.g. `code-not-saved`).
 - A login: `{"status":"ok","sealed":<seal>}`.
   - The seal is an ECDH P-256 and AES-256-GCM box to the public key (`crates/phantab/src/signin/seal.rs`).
   - Its payload is `{"digest","accountKey","values":{…}}` for a sign-in, and `{"digest","saved","values":{"password"}}` for a create.

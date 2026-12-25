@@ -209,7 +209,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T71 | A planted `bw` runs: a `PATH` lookup, a batch file through `cmd.exe`, a shell. | SR-64 | L1 |
 | T72 | The service's environment reaches `bw`, or `bw` floods, hangs, prompts or leaves children behind. | SR-65 | L3 |
 | T73 | A login for a sensitive site is filled without the owner's go-ahead. | SR-66 | L1, L3 |
-| T74 | A login fills another site's form: one saved for `http`, a pattern, a host on a shared suffix (`a.github.io` for `b.github.io`), an IP or `localhost` service, or a lookalike name; or the wrong one of several logins is picked. A subdomain of the saved site is the same site, as in Bitwarden (a deliberate choice, R6). | SR-67 | L1, L3 |
+| T74 | A login fills another site's form: one saved for `http`, a pattern, a host on a shared suffix (`a.github.io` for `b.github.io`), an IP or `localhost` service, or a lookalike name; or the wrong one of several logins is picked; or an answer names logins of another site, or more of a login than picks it out (the usernames of the page's own site are residual R26). A subdomain of the saved site is the same site, as in Bitwarden (a deliberate choice, R6). | SR-67 | L1, L3 |
 | T105 | An agent's opt-in for a site that e-mails a code (`passwordlessSite`) types an address into another site's form, into a password or sign-up form, over a saved login, or reaches for the code itself. | SR-97 | L1, L4 |
 | T106 | Saving a site's authenticator key (`browser_save_authenticator`) shows the key to the agent or a log, saves another site's key or one a script drew, loses the key the login had, or lets a picture from a page break the service. | SR-99 | L1, L3, L4 |
 | T75 | Every candidate's password from `bw list items` stays in service memory. | SR-65; the rest is residual R17 | L1 |
@@ -1355,8 +1355,9 @@ its anchored words and a test where it must not fire.
   sentinel password through every status at `RUST_LOG=trace`, all outputs and files scanned; after
   each status no input in any frame holds it.*
 - **SR-40** Sign-in answers carry only the whitelisted statuses and reasons. Any Rust error becomes
-  `failed`/`error`. No provider text reaches the agent. *L3: fake provider prints a sentinel status
-  and a stack.*
+  `failed`/`error`. No provider text reaches the agent, with one exception: the usernames and item names
+  SR-67 lets the built-in Bitwarden source list. *L3: fake provider prints a sentinel status and a
+  stack.*
 - **SR-41** CDP transport, bridge, host and service log CDP method, id, session, size and timing only.
   No code path passes a CDP params or result body, a header value, or a frame body to a `tracing`
   macro, at any level, in any build. *L1: a lint or grep test over the transport and bridge
@@ -1520,11 +1521,15 @@ its anchored words and a test where it must not fire.
   regular-expression and never entries never fit; `google.com` never fits `script.google.com`. Every
   URL of the request must fit one of the login's entries. More than one fit is `ambiguous` with the
   count; an agent's `account` must be a login's exact item name or its whole username (ASCII case
-  ignored), and no name or username goes back to the agent (SR-40); a held account key must be the
-  chosen login's, else `refused`. A master-password-reprompt item is `refused`. *L1: matching rules,
+  ignored). Where the page's logins leave none or several to pick from, the answer lists the ones that
+  fit every URL of the request: the username, whether a passkey is saved, and the item name only where
+  the username does not pick the login out. So an agent can learn which accounts are saved for a site it
+  opens (approved by the owner on 2026-12-25: without it, agents tried spellings, or handed over
+  sign-ins they could do). Never a password, code, key, note or id, and never that a login for another
+  site exists. A held account key must be the chosen login's, else `refused`. A master-password-reprompt item is `refused`. *L1: matching rules,
   the suffix list's private section, IP and `localhost` hosts, `http` pages; L3: base domain against
-  host, `http`, pattern and never entries, ambiguity, the account pick by name and by username, held
-  keys, a form that posts elsewhere.*
+  host, `http`, pattern and never entries, ambiguity, the account pick by name and by username, what
+  the list of logins holds and leaves out, held keys, a form that posts elsewhere.*
 - **SR-97** `passwordlessSite` (`signin/passwordless.rs`, T105) is the one way a sign-in types a value
   the vault did not give: the e-mail address in `account`, on a site that signs in with an e-mailed
   code and keeps no password, which the owner authorized and the agent names. The site must be a host
@@ -2423,6 +2428,10 @@ These remain after every requirement holds. The README must say them in plain wo
   be pictured, and so can a frame Chrome hands back from before the page drew its current layout
   despite the frames SR-95 waits for (a Chrome bug). Choosing selectors that match every place a value shows is the caller's part; a page
   built against the checks is outside what a mask promises.
+- **R26 Which accounts a site has.** An agent that opens a site can learn the usernames the built-in
+  Bitwarden source holds for it, and which have a passkey (SR-67). An injected agent can pass them on, as
+  it can anything on a page the owner is signed in to. It gets no password, code or key, and must open
+  each site to ask about it.
 
 ## Out of scope
 

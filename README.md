@@ -547,10 +547,10 @@ passkey and no password. Where the agent has something left to try, `next` says 
 | `not-asked` | The key was armed, but the page did not ask for it, or its ask did not settle, in time. |
 | `not-accepted` | The page asked, and the key did not answer it. |
 | `asked-again` | After the key was offered, the site asked for a passkey again (it turned the key down, or moved on to another passkey ask). |
-| `no-login` | No login is saved for this site, or none matches the `account` named. (When this sign-in already used a login, the answer is `other-account`.) |
+| `no-login` | No login is saved for this site, or none matches the `account` named; then `logins` lists the ones it has. (When this sign-in already used a login, the answer is `other-account`.) |
 | `none-saved` | The login holds no passkey. A passkey saved as a login of its own is not in this one. |
 | `several-saved` | The login holds more than one passkey. |
-| `several-logins` | More than one login matches the site: name one with `account`. |
+| `several-logins` | More than one login matches the site: name one from `logins` with `account`. |
 | `key-type` | The passkey is not marked ES256 (P-256), the only kind phantab loads. |
 | `key-counts` | The passkey keeps a count above 0: your vault keeps no count, so the site would see it go back. |
 | `key-shape-counter`, `key-shape-site`, `key-shape-id`, `key-shape-user`, `key-shape-key` | That field of the passkey (its count, the site it is for, its id, the user handle or the key) is missing or written in a way phantab does not take. A missing user handle is fine. |
@@ -639,8 +639,8 @@ a reason. All are fixed words from the lists below: nothing a page or a password
 | `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | For `emailed-code`, follow the permissions and handoff guidance in the reasons table below. With `anotherWay: true` (a passkey ask on a page that offers another way in), take that way with `browser_act` and call again, as its `next` says. For other walls, show the owner the page (`browser_show`) or tell them. |
 | `not-a-sign-in` | The page is not a sign-in form. The reason says why. | With `next: browser_sign_up`, call that. Otherwise carry on by hand or tell the owner. |
 | `not-ready` | The page was still loading or moved during the call. Nothing was sent. | Wait for the page, then call again. |
-| `none` | No saved login matches this site, or none of them has the name or username given in `account`. | Tell the owner. Never guess a password. On a site that signs in with an e-mailed code and keeps no password, where the owner authorized the address, call again with `passwordlessSite` (§ Sites that e-mail a code). |
-| `ambiguous` | More than one saved login matches; `count` says how many. | Call again with `account`: the login's username (the e-mail it signs in with) or its exact name in the vault. Its `next` says so. Ask the owner only when nothing in the task tells which. |
+| `none` | No saved login matches this site, or none of them has the name or username given in `account`; then `logins` lists the ones saved for this site. | With `logins`, call again with the one that is clearly the account asked for, or tell the owner which are saved. Otherwise tell the owner. Never guess a password. On a site that signs in with an e-mailed code and keeps no password, where the owner authorized the address, call again with `passwordlessSite` (§ Sites that e-mail a code). |
+| `ambiguous` | More than one saved login matches; `count` says how many. With the built-in Bitwarden source `logins` lists them: each one's `username`, whether it holds a `passkey`, and its `name` in the vault where the username alone does not tell it apart. Never a password, a key or another site's login. | Call again with `account`: the login's username (the e-mail it signs in with) or its exact name in the vault. Its `next` says so. Ask the owner only when nothing in the task tells which. |
 | `refused` | The page or the login failed a safety check: a page not on HTTPS, a form phantab cannot trace, a login the password manager asks its own password for, a login other than the one this page already used, or a script (`browser_evaluate`) that ran on the page after the provider was asked. | Do not retry. Tell the owner and show them the page for review with `browser_show`. |
 | `ask-first` | The owner listed this site as one to be asked about first. | Ask the owner. |
 | `locked` | The password manager is locked. | Ask the owner to unlock it, then call again. |

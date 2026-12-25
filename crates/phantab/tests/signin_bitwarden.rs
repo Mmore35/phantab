@@ -100,6 +100,12 @@ fn login(id: &str, name: &str, uris: &Value) -> Value {
     })
 }
 
+/// The answer where two logins of one username fit: each with the vault name that picks it out.
+fn two_named(one: &str, two: &str) -> Value {
+    let named = |name: &str| json!({"username": USERNAME, "name": name, "passkey": false});
+    json!({"status": "ambiguous", "count": 2, "logins": [named(one), named(two)]})
+}
+
 fn one_login() -> Value {
     login(ID1, "Site", &json!([{"match": null, "uri": "https://login.site.test"}]))
 }
@@ -336,13 +342,56 @@ async fn each_entry_is_matched_by_its_own_setting() {
         login(ID1, "Parent", &json!([{"uri": "https://site.test"}])),
         login(ID2, "Sibling", &json!([{"uri": "https://www.site.test", "match": 0}])),
     ]}));
-    assert_eq!(f.ask(vec!["password"]).await, json!({"status": "ambiguous", "count": 2}));
+    assert_eq!(f.ask(vec!["password"]).await, two_named("Parent", "Sibling"));
     // Neither another site nor a shared suffix's other tenant.
     f.control(&json!({"items": [
         login(ID1, "Other", &json!([{"uri": "https://othersite.test"}])),
         login(ID2, "Lookalike", &json!([{"uri": "https://login.site.test.evil.test"}])),
     ]}));
     assert_eq!(f.ask(vec!["password"]).await, json!({"status": "none"}));
+}
+
+/// The agent is told which logins the page's site has, and nothing else of the vault (SR-67).
+#[tokio::test]
+async fn an_answer_names_the_sites_logins_and_no_secret() {
+    const KEY: &str = "phantab-fake-passkey-value";
+    let f = Fake::new();
+    let site = json!([{"uri": "https://login.site.test"}]);
+    let mut shop = login(ID1, "Shop item", &site);
+    shop["login"]["username"] = json!("shop@mail.test");
+    shop["login"]["totp"] = json!(SETUP_KEY);
+    shop["login"]["fido2Credentials"] = json!([{"keyValue": KEY}]);
+    shop["notes"] = json!("a private note");
+    let mut home = login(ID2, "Home item", &site);
+    home["login"]["username"] = json!("home@mail.test");
+    let mut bank =
+        login("6c1f2a3b-0003-4d5e-8f90-a1b2c3d4e5f6", "Bank item", &json!([{"uri": "https://bank.test"}]));
+    bank["login"]["username"] = json!("bank@mail.test");
+    f.control(&json!({"items": [shop, home, bank]}));
+    let logins = json!([
+        {"username": "shop@mail.test", "passkey": true},
+        {"username": "home@mail.test", "passkey": false},
+    ]);
+    let both = json!({"status": "ambiguous", "count": 2, "logins": logins});
+    assert_eq!(f.ask(vec!["password"]).await, both);
+    assert_eq!(f.save_key(false).await, both);
+    // A name the agent made up, and another site's login: the same two, and not that there is a third.
+    for account in ["shop", "bank@mail.test", "Bank item"] {
+        let (label, opened) =
+            f.ask_with(&json!({}), &[PAGE], Some(account), None, vec!["password"], 20_000).await;
+        assert_eq!(label, json!({"status": "none", "logins": logins}), "{account}");
+        assert!(opened.is_none());
+        let said = label.to_string();
+        for hidden in [PASSWORD, SETUP_KEY, KEY, ID1, ID2, "item", "note", "bank"] {
+            assert!(!said.contains(hidden), "the answer gives away more than the logins to pick from");
+        }
+    }
+    // Each username it lists picks its login.
+    for (account, id) in [("shop@mail.test", ID1), ("home@mail.test", ID2)] {
+        let (label, opened) =
+            f.ask_with(&json!({}), &[PAGE], Some(account), None, vec!["password"], 20_000).await;
+        assert_eq!((label, opened.unwrap().0), (json!({"status": "ok"}), key_of(id)));
+    }
 }
 
 #[tokio::test]
@@ -352,7 +401,7 @@ async fn two_fits_are_ambiguous_until_the_agent_names_one() {
         login(ID1, "Work", &json!([{"uri": "https://login.site.test"}])),
         login(ID2, "Home", &json!([{"uri": "login.site.test"}])),
     ]}));
-    assert_eq!(f.ask(vec!["password"]).await, json!({"status": "ambiguous", "count": 2}));
+    assert_eq!(f.ask(vec!["password"]).await, two_named("Work", "Home"));
     let (label, opened) = f.ask_with(&json!({}), &[PAGE], Some("Home"), None, vec!["password"], 20_000).await;
     assert_eq!(label, json!({"status": "ok"}));
     assert_eq!(opened.unwrap().0, key_of(ID2));
@@ -1537,7 +1586,7 @@ async fn a_key_is_saved_under_a_sign_in_s_own_refusals() {
     let two = Fake::new();
     let uris = json!([{"uri": "https://login.site.test"}]);
     two.control(&json!({"items": [login(ID1, "One", &uris), login(ID2, "Two", &uris)]}));
-    assert_eq!(two.save_key(false).await["status"], "ambiguous");
+    assert_eq!(two.save_key(false).await, two_named("One", "Two"));
     // No login for the page, an ask-first page, a locked vault.
     let none = Fake::new();
     none.control(&json!({"items": []}));

@@ -214,9 +214,12 @@ impl CredentialSource for Chain {
     }
 }
 
-/// The more telling of two fall-through answers.
+/// The more telling of two fall-through answers. Of two vaults without the login, the one that names
+/// logins to pick from.
 fn better(best: Option<Outcome>, seen: Outcome) -> Outcome {
+    let bare = |o: &Outcome| o.logins.is_empty() && matches!(o.why, None | Some("no-login"));
     match best {
+        Some(b) if b.status == seen.status && bare(&b) && !seen.logins.is_empty() => seen,
         Some(b) if rank(b.status) <= rank(seen.status) => b,
         _ => seen,
     }
@@ -499,6 +502,21 @@ mod tests {
         assert_eq!(origin_of("https://a.test:443/").as_deref(), Some("https://a.test"));
         assert_eq!(origin_of("data:text/html,x"), None);
         assert_eq!(origin_of("not a url"), None);
+    }
+
+    /// Of two vaults without the login, the answer is the one that names logins, in either order; it never
+    /// stands in for a more telling answer.
+    #[test]
+    fn the_vault_that_names_logins_answers() {
+        let login = crate::signin::label::Login { username: Some("a".into()), name: None, passkey: false };
+        let bare = || Outcome::of("none").why("no-login");
+        let named = || bare().naming(vec![login.clone()]);
+        assert_eq!(better(Some(bare()), named()), named());
+        assert_eq!(better(Some(Outcome::of("none")), named()), named());
+        assert_eq!(better(Some(named()), bare()), named());
+        for telling in [Outcome::of("locked"), Outcome::of("none").why("none-saved")] {
+            assert_eq!(better(Some(telling.clone()), named()), telling);
+        }
     }
 
     /// A setup key goes where the next sign-in looks for it: only `none` lets the next vault be asked.

@@ -1312,7 +1312,7 @@ pub(super) fn unattached(r: &dyn SignInRecord) -> Outcome {
 
 /// [`unattached`]'s answer in place of `earlier`, which may already say that the site showed a value back.
 fn unattached_after(r: &dyn SignInRecord, earlier: Outcome) -> Outcome {
-    unattached(r).keeping_echo(earlier)
+    unattached(r).keeping_echo(&earlier)
 }
 
 /// `out`, or [`unattached`]'s answer where the page is still detached and `out` only says it could not be
@@ -1428,9 +1428,10 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     // step after the password): first the saved passkey, where the host allows it (THREAT-MODEL SR-93),
     // as the owner's password manager would answer it. `Err(why)` leaves the wall the owner's, saying why.
     let outcome = if is_passkey_wall(&outcome) {
-        match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start)).await {
-            Ok(Ok(o)) => o.keeping_echo(outcome),
-            Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await,
+        let mut logins = Vec::new();
+        match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start, &mut logins)).await {
+            Ok(Ok(o)) => o.keeping_echo(&outcome),
+            Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await.naming(logins),
             Err(Thrown) => Outcome::FAILED,
         }
     } else {

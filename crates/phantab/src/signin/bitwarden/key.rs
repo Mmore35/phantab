@@ -26,10 +26,10 @@ impl BitwardenSource {
     /// Puts the key in the login's one-time-code field. Both sides are the call's answer.
     pub(super) async fn keep(&self, request: &SaveKeyRequest, deadline: Instant) -> Result<Outcome, Outcome> {
         let c = &self.config;
-        let failed = Outcome::of("provider-failed");
+        let failed = || Outcome::of("provider-failed");
         let (session, mut list, chosen) = self.login(&request.login, deadline).await?;
-        let item = list.0.get_mut(chosen).ok_or(failed)?;
-        let id = item.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or(failed)?;
+        let item = list.0.get_mut(chosen).ok_or_else(failed)?;
+        let id = item.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or_else(failed)?;
         let id = id.to_owned();
         // An organization can hide a login's password and key from a member: the CLI then prints both as
         // null. Such a login may well hold a key, so it is not written to.
@@ -50,38 +50,38 @@ impl BitwardenSource {
         drop(list);
         if let Some(held) = &earlier {
             let field = json!({"name": EARLIER_KEY, "value": held.expose(), "type": HIDDEN});
-            let fields = login.0.as_object_mut().ok_or(failed)?.entry("fields").or_insert(Value::Null);
+            let fields = login.0.as_object_mut().ok_or_else(failed)?.entry("fields").or_insert(Value::Null);
             match fields {
                 Value::Array(fields) => fields.push(field),
                 none => *none = Value::Array(vec![field]),
             }
         }
         let key = request.key.to_save();
-        let values = login.0.get_mut("login").and_then(Value::as_object_mut).ok_or(failed)?;
+        let values = login.0.get_mut("login").and_then(Value::as_object_mut).ok_or_else(failed)?;
         values.entry("totp").or_insert(Value::Null);
-        set_string(&mut login.0, "/login/totp", key.expose()).ok_or(failed)?;
-        let input = encoded(&login.0).ok_or(failed)?;
+        set_string(&mut login.0, "/login/totp", key.expose()).ok_or_else(failed)?;
+        let input = encoded(&login.0).ok_or_else(failed)?;
         drop(login);
         let edit = ["edit", "item", id.as_str()];
         let call = Call { stdin: Some(input.as_bytes()), ..Call::new(&edit, Some(&session)) };
         // From here on the key may be in the vault whatever goes wrong, `bw` running out of time included, so
         // every failure is the one answer that says so. It prints the whole login back: only its id is read.
-        let edited = json_of(c, &call, deadline).await.map_err(|_| failed)?;
+        let edited = json_of(c, &call, deadline).await.map_err(|_| failed())?;
         drop(input);
         let same = edited.0.get("id").and_then(Value::as_str) == Some(id.as_str());
         drop(edited);
         if !same {
-            return Err(failed);
+            return Err(failed());
         }
         let mut back = json_of(c, &Call::new(&["get", "item", &id], Some(&session)), deadline)
             .await
-            .map_err(|_| failed)?;
+            .map_err(|_| failed())?;
         let held = take(&mut back.0, "/login/totp")
             .and_then(|t| SetupKey::saved(t.expose()))
             .is_some_and(|k| k.same(&request.key));
         drop(back);
         if !held {
-            return Err(failed);
+            return Err(failed());
         }
         // Offline or refused, the write already reached the server: the next sign-in's sync picks it up.
         let _ = cli::run(c, &Call::new(&["sync"], Some(&session)), deadline).await;

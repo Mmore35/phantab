@@ -40,6 +40,7 @@ use sha2::{Digest as _, Sha256};
 use url::{Host, Url};
 
 use crate::signin::Outcome;
+use crate::signin::label::Login;
 use crate::signin::web::{excepted, registrable};
 
 /// An `https` origin: lower-case host and port (443 when absent).
@@ -204,9 +205,7 @@ fn fits_site(item: &Value, url: &str) -> bool {
 }
 
 /// Whether the agent's `account` names this item: its exact item name, or its username with ASCII case
-/// ignored (an email address, the one thing about a login an owner can always tell the agent). Nothing
-/// of the item goes back to the agent: an `ambiguous` answer carries only the count (SR-40), so an item's
-/// name, which the agent cannot see, was no way out of one (owner report 2026-12-08).
+/// ignored (an email address, the one thing about a login an owner can always tell the agent).
 fn names(item: &Value, account: &str) -> bool {
     item.get("name").and_then(Value::as_str) == Some(account)
         || item
@@ -215,12 +214,42 @@ fn names(item: &Value, account: &str) -> bool {
             .is_some_and(|u| !u.is_empty() && u.eq_ignore_ascii_case(account))
 }
 
+/// What an answer says of the logins at `listed`, so the agent can name one ([`Login`]; SR-67). A
+/// login's vault name is there only where its username does not pick it out of `all`, the page's logins.
+/// Before 2026-12-25 an answer said only how many fit, and agents tried one spelling after another.
+fn to_pick_from(items: &[Value], listed: &[usize], all: &[usize]) -> Vec<Login> {
+    let text = |item: &Value, at: &str| {
+        item.pointer(at).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+    };
+    listed
+        .iter()
+        .map(|n| {
+            let item = &items[*n];
+            let username = text(item, "/login/username");
+            let alone = username
+                .as_deref()
+                .is_some_and(|u| all.iter().filter(|o| names(&items[**o], u)).count() == 1);
+            Login {
+                name: if alone { None } else { text(item, "/name") },
+                username,
+                passkey: has_passkey(item),
+            }
+        })
+        .collect()
+}
+
+/// Whether a passkey is saved in the login: only whether the list is empty is read.
+pub(crate) fn has_passkey(item: &Value) -> bool {
+    item.pointer("/login/fido2Credentials").and_then(Value::as_array).is_some_and(|c| !c.is_empty())
+}
+
 /// Picks the one login for the call, or the label that says why not. `urls[0]` is the page; the rest are
 /// the frames and the form's target, and the login must have an entry that fits each of them too (else
 /// the form would send it somewhere it was not saved for: `wall`/`form-posts-elsewhere`). Only the page
 /// is held to an entry's path rule. `account` is from the agent: a login's exact item name, or its
 /// username ([`names`]); `held` is the account key this page already used (a later step of the same
-/// sign-in must use the same login).
+/// sign-in must use the same login). `none` and `ambiguous` name the logins there are to pick from, each
+/// one fit for the page and for the rest of `urls`.
 pub(crate) fn choose(
     items: &[Value],
     urls: &[String],
@@ -228,8 +257,10 @@ pub(crate) fn choose(
     held: Option<&str>,
 ) -> Result<usize, Outcome> {
     let Some(page) = urls.first() else { return Err(Outcome::of("refused")) };
-    let mut found: Vec<usize> =
+    let here: Vec<usize> =
         items.iter().enumerate().filter(|(_, i)| login(i) && fits(i, page)).map(|(n, _)| n).collect();
+    let everywhere = |n: &usize| urls[1..].iter().all(|u| fits_site(&items[*n], u));
+    let mut found = here.clone();
     if let Some(name) = account {
         found.retain(|n| names(&items[*n], name));
     }
@@ -241,13 +272,15 @@ pub(crate) fn choose(
         }
     }
     if found.is_empty() {
-        return Err(Outcome::of("none").why("no-login"));
+        let others: Vec<usize> = here.iter().copied().filter(everywhere).collect();
+        return Err(Outcome::of("none").why("no-login").naming(to_pick_from(items, &others, &here)));
     }
-    found.retain(|n| urls[1..].iter().all(|u| fits_site(&items[*n], u)));
+    found.retain(everywhere);
     match found.as_slice() {
         [] => Err(Outcome::with("wall", "form-posts-elsewhere")),
         [one] => Ok(*one),
-        many => Err(Outcome { count: i64::try_from(many.len()).ok(), ..Outcome::of("ambiguous") }),
+        many => Err(Outcome { count: i64::try_from(many.len()).ok(), ..Outcome::of("ambiguous") }
+            .naming(to_pick_from(items, many, &here))),
     }
 }
 
@@ -357,11 +390,64 @@ mod tests {
         }
     }
 
+    /// The logins an answer names are the page's own, fit for its form too, with nothing but what picks
+    /// one out: a username, a vault name where the username does not, and whether a passkey is saved.
+    #[test]
+    fn an_answer_names_the_logins_to_pick_from() {
+        let page = ["https://site.test/login".to_owned()];
+        let saved = |name: &str, uri: &str, user: &str, keys: &Value| {
+            let mut i = item(ID1, name, &json!([{"uri": uri}]));
+            i["login"]["username"] = json!(user);
+            i["login"]["fido2Credentials"] = keys.clone();
+            i
+        };
+        let site = "https://site.test";
+        let items = [
+            saved("Shop", site, "shop@mail.test", &json!([{"keyValue": "k"}])),
+            saved("Old", site, "me@mail.test", &json!([])),
+            saved("New", site, "ME@mail.test", &json!(null)),
+            saved("Bank", "https://bank.test", "bank@mail.test", &json!([{"keyValue": "k"}])),
+        ];
+        let login = |user: &str, name: Option<&str>, passkey: bool| Login {
+            username: Some(user.to_owned()),
+            name: name.map(str::to_owned),
+            passkey,
+        };
+        let all = vec![
+            login("shop@mail.test", None, true),
+            login("me@mail.test", Some("Old"), false),
+            login("ME@mail.test", Some("New"), false),
+        ];
+        let logins =
+            |account: Option<&str>, urls: &[String]| choose(&items, urls, account, None).unwrap_err();
+        assert_eq!((logins(None, &page).count, logins(None, &page).logins), (Some(3), all.clone()));
+        let missed = logins(Some("shop"), &page);
+        assert_eq!((missed.status, missed.why, missed.logins), ("none", Some("no-login"), all.clone()));
+        // Another site's login is not given away by naming it.
+        assert_eq!(logins(Some("bank@mail.test"), &page).logins, all);
+        // Named by what they share: only those two, each with the name that picks it out.
+        assert_eq!(logins(Some("me@mail.test"), &page).logins, all[1..]);
+        for name in ["Old", "New", "shop@mail.test"] {
+            assert!(choose(&items, &page, Some(name), None).is_ok(), "{name} picks one");
+        }
+        // A form that posts where none of them is saved names none.
+        let elsewhere = [page[0].clone(), "https://other.test/form".to_owned()];
+        assert_eq!(logins(Some("nobody"), &elsewhere).logins, []);
+        assert_eq!(logins(None, &elsewhere), Outcome::with("wall", "form-posts-elsewhere"));
+        // A page that holds a login's key and lost it is refused, naming none.
+        let held = choose(&items, &page, None, Some("0".repeat(32).as_str())).unwrap_err();
+        assert_eq!((held.status, held.logins), ("refused", vec![]));
+    }
+
     #[test]
     fn choosing_one_login() {
         let urls = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         let page = urls(&["https://site.test/login"]);
-        let no_login = || Err(Outcome::of("none").why("no-login"));
+        let named = |name: &str| Login { username: None, name: Some(name.to_owned()), passkey: false };
+        let user = |u: &str| Login { username: Some(u.to_owned()), name: None, passkey: false };
+        let no_login = |logins: Vec<Login>| Err(Outcome::of("none").why("no-login").naming(logins));
+        let two_fit =
+            |logins: Vec<Login>| Err(Outcome { count: Some(2), ..Outcome::of("ambiguous") }.naming(logins));
         let one = item(ID1, "Work", &json!([{"uri": "https://site.test", "match": null}]));
         let two = item(ID2, "Home", &json!([{"uri": "site.test"}, {"uri": "https://sso.test"}]));
         let www = item(ID2, "Www", &json!([{"uri": "https://www.site.test"}]));
@@ -377,14 +463,12 @@ mod tests {
             Ok(1),
             "a host entry for another host is not a fit"
         );
-        assert_eq!(choose(std::slice::from_ref(&host), &page, None, None), no_login());
+        assert_eq!(choose(std::slice::from_ref(&host), &page, None, None), no_login(vec![]));
         let both = [one.clone(), two.clone()];
-        assert_eq!(
-            choose(&both, &page, None, None),
-            Err(Outcome { count: Some(2), ..Outcome::of("ambiguous") })
-        );
+        let names_of_both = || vec![named("Work"), named("Home")];
+        assert_eq!(choose(&both, &page, None, None), two_fit(names_of_both()));
         assert_eq!(choose(&both, &page, Some("Home"), None), Ok(1));
-        assert_eq!(choose(&both, &page, Some("home"), None), no_login(), "names are exact");
+        assert_eq!(choose(&both, &page, Some("home"), None), no_login(names_of_both()), "names are exact");
         // A username names its login too, case aside; an empty account or username names nothing.
         let mut one_user = one.clone();
         one_user["login"]["username"] = json!("Owner@Mail.test");
@@ -394,15 +478,18 @@ mod tests {
         assert_eq!(choose(&users, &page, Some("owner@mail.test"), None), Ok(0));
         assert_eq!(choose(&users, &page, Some("Owner@Mail.test"), None), Ok(0));
         assert_eq!(choose(&users, &page, Some("Home"), None), Ok(1));
-        assert_eq!(choose(&users, &page, Some(""), None), no_login());
-        assert_eq!(choose(&users, &page, Some("owner@mail"), None), no_login(), "whole");
+        let users_named = || vec![user("Owner@Mail.test"), named("Home")];
+        assert_eq!(choose(&users, &page, Some(""), None), no_login(users_named()));
+        assert_eq!(choose(&users, &page, Some("owner@mail"), None), no_login(users_named()), "whole");
         // A name of one and a username of another: both, so still ambiguous.
         let mut named_like = users[1].clone();
         named_like["name"] = json!("owner@mail.test");
+        let alike = [users[0].clone(), named_like];
         assert_eq!(
-            choose(&[users[0].clone(), named_like], &page, Some("owner@mail.test"), None),
-            Err(Outcome { count: Some(2), ..Outcome::of("ambiguous") })
+            choose(&alike, &page, Some("owner@mail.test"), None),
+            two_fit(vec![user("Owner@Mail.test"), named("owner@mail.test")])
         );
+        assert_eq!(choose(&alike, &page, Some("Owner@Mail.test"), None), Ok(0), "as the list spells it");
         assert_eq!(choose(&both, &page, None, Some(&account_key(ID1))), Ok(0));
         assert_eq!(
             choose(&both, &page, None, Some("0".repeat(32).as_str())),
@@ -452,7 +539,7 @@ mod tests {
         let mut bad_id = one.clone();
         bad_id["id"] = json!("../etc");
         for i in [trash, card, bad_id, json!("item"), json!({"type": 1})] {
-            assert_eq!(choose(std::slice::from_ref(&i), &page, None, None), no_login(), "{i}");
+            assert_eq!(choose(std::slice::from_ref(&i), &page, None, None), no_login(vec![]), "{i}");
         }
         assert_eq!(choose(&[one], &[], None, None), Err(Outcome::of("refused")));
     }
