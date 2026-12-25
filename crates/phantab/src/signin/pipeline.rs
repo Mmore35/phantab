@@ -1130,7 +1130,11 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         refused.as_ref().is_none_or(|x| x.status == "not-a-sign-in" && x.reason == Some("no-field"));
     // Passkey-only keeps every refusal above. On a mixed form, let the existing passkey path
     // find the one sign-in button before the password provider is asked for anything.
-    if fillable && (args["passkeyOnly"] == true || passkey::waiting(&r.page()).await) {
+    // It presses that button and never the form's own, so a form whose submit is unclear does not stop
+    // it (Shopify's login offered "Sign in with passkey" and answered `no-clear-submit`, 2026-12-25).
+    let passkey_only = args["passkeyOnly"] == true;
+    let unclear = refused.as_ref().is_some_and(|x| x.status == "wall" && x.reason == Some("no-clear-submit"));
+    if (passkey_only && (fillable || unclear)) || (fillable && passkey::waiting(&r.page()).await) {
         return Ok(passkey_wall());
     }
     if let Some(refused) = refused {
@@ -1221,6 +1225,8 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
             &outcome,
         ) {
             Some(address) => address,
+            // The vault's own wall, not the page's: the login has nothing to type here.
+            None if is_passkey_wall(&outcome) => return Ok(outcome.why("passkey-only-login")),
             None => return Ok(outcome),
         },
     };
@@ -1345,7 +1351,18 @@ async fn passkey_unused(r: &dyn SignInRecord, wall: Outcome, why: &'static str) 
     if page_gave_out(why) && detach_seen(r).await && r.recover().await.is_err() {
         return unattached_after(r, wall);
     }
+    // The page never asked for a passkey: `no-control` alone read as the site wanting one, and agents
+    // handed PayPal's password page over as that, again and again (2026-12).
+    if why == "no-control" && passkey_only_login(&wall) {
+        return wall;
+    }
     wall.why(why)
+}
+
+/// Whether the wall is the vault's and not the page's: the page asks for a password, the chosen login
+/// holds a passkey and no password, and the page has no passkey button to press.
+fn passkey_only_login(wall: &Outcome) -> bool {
+    wall.why == Some("passkey-only-login")
 }
 
 /// Clears `r.signIn` when the call ends while it is still `running`, however it ends.
@@ -1438,6 +1455,11 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
             m.insert("anotherWay".into(), true.into());
             m.insert("next".into(), ANOTHER_WAY.into());
         }
+        return Ok(out);
+    }
+    // No passkey was asked for, so there is none to give here: the agent has the page's first step or
+    // another account to try, and the answer says so (`mcp.rs` PASSKEY_ONLY_LOGIN).
+    if passkey_only_login(&outcome) {
         return Ok(out);
     }
     // A passkey is the owner's to give: the tab goes to him, as a verification hand-off of kind

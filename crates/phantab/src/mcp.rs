@@ -1507,6 +1507,17 @@ fn sign_in_next(answer: &mut Value) {
             Some("captcha") => HUMAN_CHECK,
             Some("code-not-saved") => CODE_NOT_SAVED,
             Some("emailed-code") => EMAILED_CODE,
+            // A page already handed to the owner says what next itself (`verification`).
+            Some("passkey") if answer.get("verification").is_none() => {
+                match answer.get("passkey").and_then(Value::as_str) {
+                    Some("passkey-only-login") => PASSKEY_ONLY_LOGIN,
+                    Some("no-control") => NO_PASSKEY_BUTTON,
+                    Some("no-login") => NO_LOGIN,
+                    Some("several-logins") => AMBIGUOUS,
+                    Some("none-saved") => NO_PASSKEY_SAVED,
+                    _ => return,
+                }
+            }
             _ => return,
         },
         _ => return,
@@ -1523,7 +1534,14 @@ const NEXT_STEP: &str = "The sign-in went on to its next step on this page. Call
 /// The `next` of an `ambiguous`. It names no login, only what `account` takes (SR-67): a login's
 /// whole username or its exact name in the vault. The username comes first: the agent often knows the
 /// e-mail the owner signs in with, and never sees an item's name (SR-40).
-const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username (the e-mail it signs in with) or its exact name in the vault.";
+const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username (the e-mail it signs in with) or its exact name in the vault. If nothing you were given says which, ask the owner which account to use. Do not guess, and do not try spellings.";
+
+/// The `next` of a passkey wall, by its `passkey` word. With no more than the word, agents tried one
+/// username after another, or told the owner a passkey was saved nowhere (owner report 2026-12-25).
+const NO_LOGIN: &str = "No saved login for this site has that exact username or name (or, with no account given, none is saved for it). Another spelling of the same address does not help. If the owner named the account, tell them it is not saved for this site; otherwise ask which account to use.";
+const NO_PASSKEY_BUTTON: &str = "This page shows no single passkey button. That says nothing about the saved login. Look for the passkey button on another step, often the site's first login page, and call again there with passkeyOnly true.";
+const NO_PASSKEY_SAVED: &str = "The chosen login holds no saved passkey. Call browser_sign_in without passkeyOnly to use its password, or give account if the owner uses another login here.";
+const PASSKEY_ONLY_LOGIN: &str = "The page asks for a password, and the chosen login holds a passkey and no password. The site did not ask for a passkey here. If the owner may use another account on this site, ask which. Otherwise open the site's login page in a new page, look for its passkey button on the first step or behind \"Try another way\", and call browser_sign_in there with passkeyOnly true. If the site offers none, tell the owner that this login has no password saved, and hand the page over with browser_show.";
 
 // A refusal alone cannot tell us which check stopped sign-in, or whether the page wants a code.
 const SIGN_IN_REFUSED: &str = "The page or saved login failed a safety check. Do not retry. Tell the owner and use browser_show for them to review the page. Only the owner can complete an email or human check here. browser_sign_in cannot read email.";
@@ -2692,10 +2710,42 @@ mod tests {
         let many = next(json!({ "status": "ambiguous", "count": 2 }));
         assert_eq!(many["count"], json!(2));
         assert!(many["next"].as_str().is_some_and(|n| n.contains("account")), "{many}");
+        assert!(many["next"].as_str().is_some_and(|n| n.contains("ask the owner")), "{many}");
         let own = json!({ "status": "not-a-sign-in", "reason": "sign-up", "next": "browser_sign_up" });
         assert_eq!(next(own.clone()), own);
         for status in ["submitted", "wall", "none", "still-asking"] {
             assert_eq!(next(json!({ "status": status })), json!({ "status": status }), "{status}");
+        }
+    }
+
+    /// A passkey wall whose way on is the agent's says it; one the owner already holds, or whose word
+    /// leaves nothing to try, is left as it is.
+    #[test]
+    fn a_passkey_wall_says_what_next() {
+        let wall = |why: &str| json!({ "status": "wall", "reason": "passkey", "passkey": why });
+        for (why, next) in [
+            ("no-control", NO_PASSKEY_BUTTON),
+            ("no-login", NO_LOGIN),
+            ("several-logins", AMBIGUOUS),
+            ("none-saved", NO_PASSKEY_SAVED),
+            ("passkey-only-login", PASSKEY_ONLY_LOGIN),
+        ] {
+            let mut answer = wall(why);
+            assert!(!sign_in_answer(&mut answer));
+            assert_eq!(answer["next"], json!(next), "{why}");
+            let mut handed = wall(why);
+            handed["verification"] = json!({ "state": "with-owner" });
+            sign_in_next(&mut handed);
+            assert_eq!(handed.get("next"), None, "{why}, handed over");
+            let mut own = wall(why);
+            own["next"] = json!("its own");
+            sign_in_next(&mut own);
+            assert_eq!(own["next"], json!("its own"), "{why}");
+        }
+        for why in ["passkeys-off", "asked-again", "vault-locked"] {
+            let mut answer = wall(why);
+            sign_in_next(&mut answer);
+            assert_eq!(answer, wall(why));
         }
     }
 

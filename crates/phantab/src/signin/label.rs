@@ -41,6 +41,7 @@ pub(crate) const PASSKEY_WHY: &[&str] = &[
     "no-watch",
     "asked-late",
     "no-control",
+    "passkey-only-login",
     "not-https",
     "page-moved",
     "no-time",

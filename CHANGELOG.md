@@ -6,6 +6,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## 0.6.24 (2026-12-24)
 
 ### Fixed
+- `browser_sign_in` finds the button of a login page that badges it "Last used" (seen on Shopify's login), where
+  it answered `no-clear-submit`.
+- `browser_sign_in` with `passkeyOnly` presses the page's passkey button also when the form beside it has no clear
+  submit button of its own, where it answered `no-clear-submit`.
+- A page that asks for a password, with a saved login that holds only a passkey, is no longer handed to the owner
+  as a site that wants their passkey: the wall says `passkey-only-login`, and `next` says what to try.
+- The walls `no-control`, `no-login`, `several-logins` and `none-saved` of `passkeyOnly`, and `ambiguous`, say what
+  to do next: ask the owner which account to use, where agents tried one spelling of a username after another.
 - A sign-in, sign-up or authenticator save on a page Chrome cut phantab off from answers `failed` /
   `detached` and says what to do, where it answered only `error`. [174]
 - A sign-in that gave up while the password or code was in the page, and could not confirm it was cleared,

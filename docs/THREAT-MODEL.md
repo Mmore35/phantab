@@ -1240,13 +1240,16 @@ its anchored words and a test where it must not fire.
     The page must be secure, and Chrome's frame tree on the same document as when the provider was asked, checked again
     in the queue just before the key loads. Chrome holds the request's origin to the same `rpId` rule.
     The passkey watch must answer in the main frame before the provider is asked (an owner's tab runs
-    none), and every step before the key is armed that cannot go on hands the wall to the owner.
+    none), and every step before the key is armed that cannot go on hands the wall to the owner. One
+    exception: a page that asked for a password alone, with a login that holds only a passkey
+    (`passkey-only-login`), asked for no passkey, so it stays the agent's to go on from.
   - *The extension bridge.* The key crosses the relay inside that one `send`, as any CDP params do; the
     extension and the service keep and log no params (SR-41). The five `WebAuthn` commands on the list
     (SR-20) add, use and remove a key: none reads one back (`getCredential`, `getCredentials` stay off),
     so a relay client cannot pull a key out of Chrome. One that adds its own authenticator to an agent's
     tab gains what `Runtime` already gives it there: it can answer that page's passkey requests.
-  - *Direct choice.* `passkeyOnly: true` enters this same path after the form refusals
+  - *Direct choice.* `passkeyOnly: true` enters this same path after the form refusals (all but an
+    unclear submit button, `no-clear-submit`, which it never presses)
     and before asking for any password, including on a mixed login form. A wall ends the
     call without an alternative method or automatic hand-off. Both clients use the separate
     `sign_in_passkey` service method so an older service cannot ignore the choice.

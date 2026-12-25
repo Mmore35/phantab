@@ -869,6 +869,23 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
                 ),
                 "Continue with email",
             ));
+            // A login page badges the way in used before, inside that button (Shopify's login, 2026-12-25).
+            // The badge says nothing of what the button does, on this one or on another.
+            let badge = "<span style='display:block'>Last used</span>";
+            for (ours, passkey, go) in
+                [(badge, "", "Continue with email\nLast used"), ("", badge, "Continue with email")]
+            {
+                rows.push((
+                    format!(
+                        "<form action=/s>{user}<button>Continue with email{ours}</button><button type=button>Sign in with passkey{passkey}</button><button type=button>Continue with Google</button></form>"
+                    ),
+                    go,
+                ));
+            }
+            rows.push((
+                format!("<form action=/s>{user}<button>Continue with Google{badge}</button><button type=button>Continue with Apple</button></form>"),
+                "no-clear-submit",
+            ));
             // Beside a plain button to go on, "with" the form's own field is another way in, as on main.
             rows.push((
                 format!("<form action=/s>{user}<button>Continue with email</button><button>Continue</button></form>"),
@@ -1229,6 +1246,51 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         let r = cx.open_watched("one").await;
         assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("no-control"));
         assert_eq!(cx.requests().len(), 0);
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+    });
+
+    // Shopify's login (2026-12-25): a passkey button beside a form with no clear submit.
+    let unclear = r#"() => {
+        document.querySelector('button').insertAdjacentHTML('beforebegin',
+            '<form method="post" action="/post/wrong"><input type="email" name="user" autocomplete="username"><button>Continue with Google</button><button>Continue with phone</button></form>');
+        return true;
+    }"#;
+    case!("direct passkey does not need the form's own submit to be clear", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main(unclear).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status_reason("wall", "no-clear-submit"));
+        assert_eq!(cx.requests().len(), 0, "without passkeyOnly the form's wall stands");
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]));
+        assert_eq!(cx.requests()[0]["want"], json!(["passkey"]));
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+    });
+
+    case!("direct passkey still stops at a form that pays", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main(&unclear.replace("Continue with phone", "Pay now")).await;
+        assert_eq!(
+            cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await,
+            status_reason("not-a-sign-in", "pay-button")
+        );
+        assert_eq!(cx.requests().len(), 0);
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/passkey-site", ""]), "never pressed");
+        cx.lane.close(&r).await;
+    });
+
+    // PayPal's password page (2026-12): the login holds a passkey and no password, and the page has no
+    // passkey button. The site asked for no passkey, so the answer does not say it did.
+    case!("a login with a passkey alone, on a page that asks only for a password, says so", async {
+        cx.fx.reset();
+        cx.control(&json!({"status": "wall", "reason": "passkey"}));
+        let r = cx.open_watched("one").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("passkey-only-login"));
         assert!(cx.posts().is_empty());
         cx.lane.close(&r).await;
     });
