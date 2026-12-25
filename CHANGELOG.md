@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.24 (2026-12-24)
+## Unreleased
 
 ### Changed
 - Phantab Live works at the plain address Tailscale gives, with no HTTPS certificate: `phantab watch --phone`
@@ -33,6 +33,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A picture on Phantab Live, or in a view of a page you were handed, no longer stays one change behind the page
   until it changes again: now and then Chrome kept sending the old one, seen in tests on a Mac.
 - A check the site turned down for good now says so inside Phantab Live, where it said only that it ended.
+
+## 0.6.24 (2026-12-24)
+
+### Fixed
 - A sign-in, sign-up or authenticator save on a page Chrome cut phantab off from answers `failed` /
   `detached` and says what to do, where it answered only `error`. [174]
 - A sign-in that gave up while the password or code was in the page, and could not confirm it was cleared,
