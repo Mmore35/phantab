@@ -170,7 +170,8 @@ impl Engine {
                 // that came by a link to one request learns which of these that is.
                 if !request.is_empty() {
                     list["panel"] = json!(held);
-                    let page = self.viewer_page(request, true);
+                    // A device came by the remote listener, where only a link's token works.
+                    let page = self.viewer_page(request, key.starts_with("device-"));
                     let linked = page.and_then(|id| self.find(&id)).and_then(|r| self.pending_request(&r));
                     list["linked"] = json!(linked.map(|item| item.id));
                 }

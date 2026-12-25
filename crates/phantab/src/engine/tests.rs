@@ -5059,6 +5059,7 @@ async fn a_phone_that_locks_leaves_no_page_and_no_press_halfway() {
     let mouse = |args: &Value, kind: &str| args["params"]["type"] == kind;
     ext.set_handler(move |_, args| mouse(args, "mousePressed").then(|| Err(NO_ANSWER.to_owned())));
     let sent = |kind: &str| ext.calls().iter().filter(|(_, a)| mouse(a, kind)).count();
+    let at = json!({"type":"down","x":10,"y":15});
     for press in 1..=2 {
         // As many views as a device may have, so the one its dropped request opened is not among them.
         let mut views = Vec::new();
@@ -5067,9 +5068,11 @@ async fn a_phone_that_locks_leaves_no_page_and_no_press_halfway() {
             assert_eq!(open["state"], "inline");
             views.push(open["panel"].as_str().unwrap().to_owned());
         }
-        let down = e.viewer(&views[3], Some("pointer"), json!({"type":"down","x":10,"y":15}), false);
-        assert!(tokio::time::timeout(Duration::from_millis(300), down).await.is_err());
-        assert_eq!((sent("mousePressed"), sent("mouseReleased")), (press, press - 1));
+        tokio::select! {
+            _ = e.viewer(&views[3], Some("pointer"), at.clone(), false) => panic!("nothing answers it"),
+            pressed = until_true(Duration::from_secs(10), || sent("mousePressed") == press) => assert!(pressed),
+        }
+        assert_eq!(sent("mouseReleased"), press - 1);
         if press == 1 {
             for view in &views {
                 e.dashboard(&key, "close", view).await.unwrap();
@@ -5077,11 +5080,39 @@ async fn a_phone_that_locks_leaves_no_page_and_no_press_halfway() {
         } else {
             e.hand_back(&r, false).await.unwrap();
         }
-        assert!(until_true(Duration::from_secs(1), || sent("mouseReleased") == press).await, "{press}");
+        assert!(until_true(Duration::from_secs(5), || sent("mouseReleased") == press).await, "{press}");
     }
 }
 
-/// A connected phone that came by a link to one request hears which of the list's that is.
+/// A view can end while its press is still on its way to the page: the press then ends right after it.
+#[tokio::test]
+async fn a_press_whose_view_ended_on_its_way_is_released() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let fields = Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() };
+    let r = rec(e, "a", FIXTURE, fields).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let id = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
+    let here = e.dashboard(&key, "here", id.as_str().unwrap()).await.unwrap();
+    let (panel, at) = (here["panel"].as_str().unwrap(), json!({"type":"down","x":10,"y":15}));
+    let released = || ext.calls().iter().any(|(_, a)| a["params"]["type"] == "mouseReleased");
+    ext.set_handler(|_, a| (a["params"]["type"] == "mousePressed").then(|| Err("Refused.".to_owned())));
+    assert!(e.viewer(panel, Some("pointer"), at.clone(), false).await.is_err());
+    assert!(r.lock().pointer_held.is_none() && !released(), "a press that failed is not held");
+    let page = Arc::clone(&r);
+    ext.set_handler(move |_, a| {
+        if a["params"]["type"] == "mousePressed" {
+            page.lock().pointer_held = None;
+        }
+        None
+    });
+    e.viewer(panel, Some("pointer"), at, false).await.unwrap();
+    assert!(released());
+}
+
+/// Live opened by a link to one request hears which of the list's that is, from a token of its own
+/// listener only.
 #[tokio::test]
 async fn the_list_names_the_request_a_link_opened() {
     let (f, ext) = connected(Recording::new()).await;
@@ -5091,10 +5122,11 @@ async fn the_list_names_the_request_a_link_opened() {
     e.show("a", &json!({"pageId":r.id})).await.unwrap();
     let link = super::Viewer { token: "link".into(), page: r.id.clone(), remote: true, note: None };
     e.st().viewers.push(link);
-    let list = e.dashboard(&key, "list", "link").await.unwrap();
+    let own = r.lock().viewer_token.clone().unwrap();
+    let list = e.dashboard(&key, "list", &own).await.unwrap();
     assert_eq!((&list["linked"], &list["panel"]), (&list["waiting"][0]["id"], &json!(false)));
     assert!(list["linked"].is_string());
-    assert!(e.dashboard(&key, "list", "other").await.unwrap()["linked"].is_null());
+    assert!(e.dashboard(&key, "list", "link").await.unwrap()["linked"].is_null());
 }
 
 /// Two phones can look at one request; only one at a time touches it.

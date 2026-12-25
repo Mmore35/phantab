@@ -293,7 +293,8 @@ its anchored words and a test where it must not fire.
   no hand-off is refused before its body is read, as `/rpc` checks its bearer first. Viewer actions
   are limited to 20 a second per page, and pointer moves apart from them to 30 a second; more get 429.
   A local hand-off's token works only on the local listener, a verification link's (SR-71) only on the
-  remote one. *L3.*
+  remote one. A connected device or the computer's own Live page may also send its listener's token with
+  `list`, which answers which of the waiting requests, already on that list, it views. *L3.*
   The optional `handoffNote` is untrusted agent text. The service keeps it in memory on the
   current viewer and sends it only in that viewer's frames. Observing a frame on another origin
   discards the note. The viewer labels it separately from the site and sets only text content.
