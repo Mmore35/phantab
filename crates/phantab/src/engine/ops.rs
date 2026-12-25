@@ -1220,6 +1220,7 @@ impl Engine {
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
             (s.viewer_token.take(), s.tab_id, s.detached.is_some(), handed, s.page.clone(), viewer_tab)
         };
+        Self::release_held(r);
         // The owner gave the page back: a hand-off's watch ends now, before the re-attach.
         Self::end_wake(r, super::handoff_wake::WakeState::Returned);
         if let Some(token) = token {
@@ -1426,10 +1427,18 @@ impl Engine {
                         // A press whose release was lost on the way ends before the next one.
                         let lost = r.lock().pointer_held.take();
                         if let Some((x, y)) = lost {
-                            page.mouse_up(x, y).await?;
+                            let _ = page.mouse_up(x, y).await;
                         }
-                        page.mouse_down(x, y).await?;
+                        // Kept before it is sent: a view that closes meanwhile finds a press to end.
                         r.lock().pointer_held = Some((x, y));
+                        if let Err(e) = page.mouse_down(x, y).await {
+                            r.lock().pointer_held = None;
+                            return Err(e.into());
+                        }
+                        if r.lock().pointer_held.is_none() {
+                            // Its end may have reached the page before the press did.
+                            let _ = page.mouse_up(x, y).await;
+                        }
                     }
                     Some("move") => {
                         page.mouse_move(x, y).await?;

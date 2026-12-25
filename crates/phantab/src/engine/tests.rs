@@ -5039,6 +5039,64 @@ async fn dashboard_brings_a_page_from_chrome_only_when_the_owner_asks() {
     assert_eq!(e.dashboard(&key, "here", first).await.unwrap()["state"], "ended");
 }
 
+/// A phone that locks drops what it asked for: the page is still brought to Live, never left between
+/// Chrome and Live, and a press that was on its way is still ended.
+#[tokio::test]
+async fn a_phone_that_locks_leaves_no_page_and_no_press_halfway() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let fields = Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() };
+    let r = rec(e, "a", FIXTURE, fields).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let first = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
+    let short = Duration::from_millis(50);
+    let here = tokio::time::timeout(short, e.dashboard(&key, "here", first.as_str().unwrap())).await;
+    assert!(here.is_err() && r.lock().detached.is_some(), "it went while the page was on its way");
+    assert!(until_true(Duration::from_secs(5), || r.lock().detached.is_none()).await);
+    assert!(!r.lock().handed && r.lock().paused);
+    let now = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
+    let mouse = |args: &Value, kind: &str| args["params"]["type"] == kind;
+    ext.set_handler(move |_, args| mouse(args, "mousePressed").then(|| Err(NO_ANSWER.to_owned())));
+    let sent = |kind: &str| ext.calls().iter().filter(|(_, a)| mouse(a, kind)).count();
+    for press in 1..=2 {
+        // As many views as a device may have, so the one its dropped request opened is not among them.
+        let mut views = Vec::new();
+        for _ in 0..4 {
+            let open = e.dashboard(&key, "select", now.as_str().unwrap()).await.unwrap();
+            assert_eq!(open["state"], "inline");
+            views.push(open["panel"].as_str().unwrap().to_owned());
+        }
+        let down = e.viewer(&views[3], Some("pointer"), json!({"type":"down","x":10,"y":15}), false);
+        assert!(tokio::time::timeout(Duration::from_millis(300), down).await.is_err());
+        assert_eq!((sent("mousePressed"), sent("mouseReleased")), (press, press - 1));
+        if press == 1 {
+            for view in &views {
+                e.dashboard(&key, "close", view).await.unwrap();
+            }
+        } else {
+            e.hand_back(&r, false).await.unwrap();
+        }
+        assert!(until_true(Duration::from_secs(1), || sent("mouseReleased") == press).await, "{press}");
+    }
+}
+
+/// A connected phone that came by a link to one request hears which of the list's that is.
+#[tokio::test]
+async fn the_list_names_the_request_a_link_opened() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let r = rec(e, "a", FIXTURE, Fields { mode: "isolated-headless".into(), ..Fields::default() }).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let link = super::Viewer { token: "link".into(), page: r.id.clone(), remote: true, note: None };
+    e.st().viewers.push(link);
+    let list = e.dashboard(&key, "list", "link").await.unwrap();
+    assert_eq!((&list["linked"], &list["panel"]), (&list["waiting"][0]["id"], &json!(false)));
+    assert!(list["linked"].is_string());
+    assert!(e.dashboard(&key, "list", "other").await.unwrap()["linked"].is_null());
+}
+
 /// Two phones can look at one request; only one at a time touches it.
 #[tokio::test]
 async fn a_request_takes_input_from_one_device_at_a_time() {

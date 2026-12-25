@@ -132,7 +132,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     calls.push(id && action !== 'list' ? action + ' ' + id : action);
     const own = answer?.(action, id);
     if (own) return own.status ? own : json(own);
-    if (action === 'list') return json({ ...it.data, ...(id ? { panel: it.held.has(id) } : {}) });
+    if (action === 'list') return json({ ...it.data, ...(id ? { panel: it.held.has(id), linked: it.linked } : {}) });
     if (action === 'select') return json({ state: 'inline', panel: panel() });
     if (action === 'close') { it.held.delete(id); return json({ state: 'closed' }); }
     if (action !== 'preview' && action !== 'expand') return json({});
@@ -259,6 +259,18 @@ test('the next request ignores a finger that was still on the last one', async (
   assert.equal(it.nodes.note.textContent, 'Do r2');
   assert.equal(it.nodes.card.inert, true);
   await it.run(700);
+  assert.equal(it.nodes.card.inert, false);
+});
+
+test('requests that change quickly each ignore that finger for as long', async () => {
+  const it = await live({ waiting: [request('r1'), request('r2'), request('r3')] });
+  await it.run(700);
+  it.nodes.rest.children[0].onclick();
+  await it.run(400);
+  it.nodes.rest.children[1].onclick();
+  await it.run(400);
+  assert.equal(it.nodes.card.inert, true);
+  await it.run(300);
   assert.equal(it.nodes.card.inert, false);
 });
 
@@ -448,6 +460,23 @@ test('a link to one request opens it on the same page, and its end ends it', asy
   await it.run(1500);
   assert.equal(it.nodes.needs.hidden, true);
   assert.equal(it.nodes.message.textContent, 'This request has ended.');
+});
+
+test('on a connected phone a link\'s request is not also a row, and does not open again once done', async () => {
+  let over = false;
+  const it = await live({ hash: '#linkkey', reply: ({ key }) =>
+    over && key === 'linkkey' ? { error: 'This handoff has ended.' } : undefined });
+  it.linked = 'r1';
+  it.data.waiting = [request('r1'), request('r2', { site: 'https://shop.example' })];
+  await it.run(1500);
+  assert.deepEqual(it.rows(), ['shop.example'], 'another request from the same site still shows');
+  await it.nodes.done.onclick();
+  over = true;
+  for (const p of [...it.streams]) p.end();
+  await it.run(1500);
+  assert.equal(it.nodes.message.textContent, 'Done. Your agent has it back.');
+  assert.equal(it.nodes.note.textContent, 'Do r2');
+  assert.equal(it.calls.includes('select r1'), false);
 });
 
 test('without a link or a connection nothing is asked for or shown', async () => {

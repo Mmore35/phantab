@@ -166,24 +166,35 @@ impl Engine {
                     held.map(|p| p.seen = Instant::now()).is_some()
                 };
                 let mut list = self.dashboard_list();
-                // A phone that was away longer than the lease learns to open its request again.
+                // A phone that was away longer than the lease learns to open its request again, and one
+                // that came by a link to one request learns which of these that is.
                 if !request.is_empty() {
                     list["panel"] = json!(held);
+                    let page = self.viewer_page(request, true);
+                    let linked = page.and_then(|id| self.find(&id)).and_then(|r| self.pending_request(&r));
+                    list["linked"] = json!(linked.map(|item| item.id));
                 }
                 Ok(list)
             }
             "take" => self.take_control(key, request).await,
             // Each moves a window or a debugger, as `take` does.
             "focus" | "here" => {
+                // Finished even when the phone locks and drops its request: a page brought here halfway
+                // would be neither in Chrome with the owner nor in Live.
+                let engine = self.arc().ok_or_else(denied)?;
                 let page = self.requested(request).map(|(r, _)| r.id.clone()).unwrap_or_default();
-                let act = async {
-                    if action == "here" {
-                        self.bring_here(key, request).await
-                    } else {
-                        self.focus_request(key, request).await
-                    }
+                let (here, key, request) = (action == "here", key.to_owned(), request.to_owned());
+                let act = async move {
+                    let act = async {
+                        if here {
+                            engine.bring_here(&key, &request).await
+                        } else {
+                            engine.focus_request(&key, &request).await
+                        }
+                    };
+                    engine.setup.serializer.owner(&page, act).await
                 };
-                self.setup.serializer.owner(&page, act).await
+                tokio::spawn(act).await.map_err(|_| denied())?
             }
             "select" => self.select_request(key, request),
             "close" => {

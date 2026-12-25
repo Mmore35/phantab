@@ -297,7 +297,7 @@ ordinary tab and leaves the agent's list.
 **Phantab Live** in Chrome. It is one page. When an agent needs you, its page opens by itself at the
 top, live, under **Needs you**: a human check, a passkey or a page it handed over. Do your part there and
 press **Done**, and it goes away. A check also goes away by itself once the site accepts it. **Skip** turns
-a check or passkey down. With more than one waiting, the oldest is open and the others are rows under it:
+a check down. With more than one waiting, the oldest is open and the others are rows under it:
 press a row to do that one first. With nothing waiting, the page shows only the agents at work.
 
 A page your agent handed over in Chrome stays an ordinary tab, with nothing of Phantab attached to it.

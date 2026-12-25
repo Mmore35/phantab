@@ -202,7 +202,7 @@ function words(item) {
   return item.note || kinds[item.kind] || '';
 }
 // Until when the page is on its way to the top, where nothing may hold it back.
-let rising = 0;
+let rising = 0, settling;
 // Something above the part being read came or went: the part being read stays where it is.
 function inPlace(change) {
   const mark = $('recent'), read = scrollY > 80 && $('needs').getBoundingClientRect().bottom < 54;
@@ -215,7 +215,7 @@ function requests() {
   for (const [id,at] of gone) if (now-at > 6000) gone.delete(id);
   const list = waiting.filter(item => !gone.has(item.id));
   if (!current && list.length) return pick(list[0]);
-  const others = list.filter(item => item.id !== current?.id && (!current?.linked || site(item) !== current.site));
+  const others = list.filter(item => item.id !== current?.id);
   inPlace(() => {
     $('needs').hidden = !current;
     const ids = new Set(others.map(item => item.id));
@@ -267,7 +267,8 @@ function pick(item,extra={}) {
   arrange();
   // It takes the place of whatever was under the finger a moment ago.
   $('card').inert = true;
-  setTimeout(() => { $('card').inert = !!current?.finishing; },600);
+  clearTimeout(settling);
+  settling = setTimeout(() => { $('card').inert = !!current?.finishing; },600);
   requests();
   if (!still.matches) $('card').animate?.([{opacity:0,transform:'translateY(-14px)'},{}],{duration:280,easing:'ease-out'});
   schedule();
@@ -1097,6 +1098,8 @@ async function takeOver(g) {
 function draw(data,asked,key) {
   waiting = data.waiting;
   const mine = current;
+  // Which of these the link opened, so that it is not also a row, nor opened again once done.
+  if (mine?.linked && key === mine.key && data.linked) mine.id = data.linked;
   if (mine && !mine.linked) {
     const item = everyone().find(w => w.id === mine.id);
     if (item) {
@@ -1163,7 +1166,7 @@ async function refresh() {
   try {
     // A page left open renews its device too, or it would lapse while in use.
     if (!session || (!computer && Date.now()-renewed > DAY)) await connect();
-    const key = current && !current.linked ? current.key : '';
+    const key = current?.key || '';
     let data, asked = performance.now();
     try { data = await call('list',key); }
     catch (error) {
