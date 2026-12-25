@@ -168,7 +168,7 @@ impl EngineMethod {
     /// - `open` arms the OS hook that hides the first Chrome window to appear at the workspace's
     ///   position, which a click on another page could open; `attach` checks a tab is unassigned, then
     ///   records it; `show` and `resume` change the owner's windows and foreground; `close` ends a
-    ///   page. All exclusive.
+    ///   page. All alone among the agents' calls, about the page they name or a new one.
     #[must_use]
     pub fn turn(self, args: &Value, client: &str) -> Option<Turn> {
         match self {
@@ -184,7 +184,8 @@ impl EngineMethod {
             | Self::Emulate
             | Self::Trace => Some(Turn::page(client, page_id(args))),
             Self::Pages | Self::Connect | Self::Tabs => Some(Turn::shared(client)),
-            Self::Open | Self::Attach | Self::Show | Self::Resume | Self::Close => Some(Turn::Exclusive),
+            Self::Open | Self::Attach => Some(Turn::Alone { page: String::new() }),
+            Self::Show | Self::Resume | Self::Close => Some(Turn::Alone { page: page_id(args) }),
         }
     }
 
@@ -286,8 +287,22 @@ pub type EngineResult<T = Value> = Result<T, EngineError>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Turn {
     /// Alone: it waits for every call before it, and every call after it waits for it. Windows, the
-    /// owner's view, records coming and going, the sign-in fill, and any call with no client.
+    /// records coming and going, the sign-in fill, and any call with no client.
     Exclusive,
+    /// As [`Turn::Exclusive`] to every agent's call, but about this one page, or about a page that does
+    /// not exist yet (empty): the owner's view of another page runs beside it. Opening a page can take
+    /// as long as its site does.
+    Alone { page: String },
+    /// The owner's live view of one page (its pictures and their input), never held up by what an agent
+    /// does elsewhere: a person is waiting on it. It waits for the calls on its page that run, and for
+    /// its page's earlier views. A call still waiting for other agents is passed: it has done nothing yet,
+    /// and what it may change (the check over, the page given back) is read again inside this turn.
+    View { page: String },
+    /// What moves a page's window or debugger for the owner: their click in Phantab Live, a check shown to
+    /// them, its page given back once they answered. As a view it passes the calls other agents keep waiting
+    /// and runs beside their page calls, however slow; as those window calls it runs alone among themselves
+    /// ([`Turn::Alone`]: a window shown while a page opens would be hidden as the new one).
+    Owner { page: String },
     /// A client's call that reads only what page calls never change: it waits for an exclusive call
     /// and the client's earlier calls.
     Shared { client: String },
@@ -311,12 +326,29 @@ impl Turn {
 
     fn client(&self) -> Option<&str> {
         match self {
-            Self::Exclusive => None,
+            Self::Exclusive | Self::Alone { .. } | Self::View { .. } | Self::Owner { .. } => None,
             Self::Shared { client } | Self::Page { client, .. } => Some(client),
         }
     }
 
     fn conflicts(&self, other: &Self) -> bool {
+        if let (Self::View { page }, turn) | (turn, Self::View { page }) = (self, other) {
+            return match turn {
+                Self::Exclusive => true,
+                Self::Shared { .. } => false,
+                Self::Alone { page: p }
+                | Self::View { page: p }
+                | Self::Owner { page: p }
+                | Self::Page { page: p, .. } => p == page,
+            };
+        }
+        if let (Self::Owner { page }, turn) | (turn, Self::Owner { page }) = (self, other) {
+            return match turn {
+                Self::Shared { .. } => false,
+                Self::Page { page: p, .. } => p == page,
+                _ => true,
+            };
+        }
         let (Some(a), Some(b)) = (self.client(), other.client()) else { return true };
         let same_page =
             matches!((self, other), (Self::Page { page: p, .. }, Self::Page { page: q, .. }) if p == q);
@@ -335,7 +367,9 @@ impl Turn {
 ///   plus a mutex per page does not: readers woken together when a writer leaves can
 ///   be polled in either order on the multi-thread runtime and reach the page mutex swapped.
 /// - **No starvation.** A waiting exclusive call holds back every call that came after it, so a stream
-///   of page calls cannot keep it waiting.
+///   of page calls cannot keep it waiting. Only the owner ([`Turn::View`], [`Turn::Owner`]) passes one,
+///   and only while an agent's call keeps it waiting: once nothing but the owner does, the owner's later
+///   calls wait behind it.
 /// - **No deadlock.** This is the only lock a call takes for its turn, taken once, with nothing held
 ///   while it waits; the line's own mutex is a std mutex never held across an await. Lock order is
 ///   this queue, then the engine's `State`, then a `Rec` (both std mutexes, never held across an
@@ -359,19 +393,46 @@ struct Place {
     go: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
+impl Place {
+    fn started(&self) -> bool {
+        self.go.is_none()
+    }
+
+    fn is_owners(&self) -> bool {
+        matches!(self.turn, Turn::View { .. } | Turn::Owner { .. })
+    }
+}
+
 impl Line {
-    /// Starts every waiting call that no earlier unsettled call conflicts with.
+    /// Starts every waiting call that nothing it conflicts with holds back.
     fn admit(&mut self) {
         for i in 0..self.places.len() {
-            let (before, rest) = self.places.split_at_mut(i);
-            let place = &mut rest[0];
-            if place.go.is_none() || before.iter().any(|p| p.turn.conflicts(&place.turn)) {
+            if self.places[i].started() || self.held(i) {
                 continue;
             }
-            if let Some(go) = place.go.take() {
+            if let Some(go) = self.places[i].go.take() {
                 let _ = go.send(());
             }
         }
+    }
+
+    /// A call waits for every earlier one it conflicts with, and for a later one of the owner's that
+    /// passed it and still runs. The owner's pass the calls an agent's call keeps waiting.
+    fn held(&self, i: usize) -> bool {
+        let place = &self.places[i];
+        self.places.iter().enumerate().any(|(k, p)| {
+            if k == i || !p.turn.conflicts(&place.turn) {
+                false
+            } else if k > i {
+                p.is_owners() && p.started()
+            } else {
+                !place.is_owners() || p.started() || p.is_owners() || !self.held_by_work(k)
+            }
+        })
+    }
+
+    fn held_by_work(&self, i: usize) -> bool {
+        self.places[..i].iter().any(|p| !p.is_owners() && p.turn.conflicts(&self.places[i].turn))
     }
 }
 
@@ -419,6 +480,21 @@ impl Serializer {
     /// Runs `f` alone ([`Turn::Exclusive`]), in line from its first poll.
     pub async fn run<F: Future>(&self, f: F) -> F::Output {
         self.enter(Turn::Exclusive).run(f).await
+    }
+
+    /// Runs `f` as the owner's live view of `page` ([`Turn::View`]).
+    pub async fn view<F: Future>(&self, page: &str, f: F) -> F::Output {
+        self.enter(Turn::View { page: page.to_owned() }).run(f).await
+    }
+
+    /// Runs `f` as window work on `page` that the owner waits for ([`Turn::Owner`]).
+    pub async fn owner<F: Future>(&self, page: &str, f: F) -> F::Output {
+        self.enter(Turn::Owner { page: page.to_owned() }).run(f).await
+    }
+
+    /// Runs `f` alone among the agents' calls, about `page` only ([`Turn::Alone`]).
+    pub async fn alone<F: Future>(&self, page: &str, f: F) -> F::Output {
+        self.enter(Turn::Alone { page: page.to_owned() }).run(f).await
     }
 
     /// How many calls hold or wait for a place, so a test can wait for one to take its place.
@@ -504,6 +580,11 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     /// constant time (SR-8). The service asks before it reads a `/viewer` body, so an unknown caller gets
     /// no body read; [`Self::viewer`] still decides the call.
     fn viewer_known(&self, token: &str, remote: bool) -> bool;
+    /// The page `token` views, for its place in the queue ([`Turn::View`]). [`Self::viewer`] checks the
+    /// token again in its turn.
+    fn viewed_page(&self, _token: &str, _remote: bool) -> Option<String> {
+        None
+    }
     /// `stream` (THREAT-MODEL SR-101): the hand-off's page as it changes, one length-prefixed picture per
     /// item, until the view's link dies. The same tokens as [`Self::viewer`]. An error when the page
     /// cannot stream; the viewer then polls `frame`.
@@ -1020,6 +1101,92 @@ mod tests {
         let panicked = tokio::time::timeout(Duration::from_secs(2), panicked).await;
         assert!(panicked.expect("the call after the given-up places ran").is_err());
         tokio::time::timeout(Duration::from_secs(2), next).await.expect("the line moved").unwrap();
+        assert!(lock(&s.0).places.is_empty());
+    }
+
+    fn view(id: &str) -> Turn {
+        Turn::View { page: id.to_owned() }
+    }
+
+    // The owner answers a check while an agent loads a slow page and a third agent waits to open one:
+    // the view's every picture and touch used to take a place behind both.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_owners_view_never_waits_for_an_agents_other_page_or_a_call_still_in_line() {
+        let s = Serializer::default();
+        let log: Log = Arc::default();
+        let (release_slow, slow) = gate();
+        let agent = job(&s, page("slow"), &log, "slow", slow);
+        until_logged(&log, 1).await;
+        let waiting = job(&s, Turn::Exclusive, &log, "waiting", async {});
+        let after = job(&s, page("later"), &log, "later", async {});
+        for i in 0..3 {
+            let name = format!("touch {i}");
+            let touch = job(&s, view("check"), &log, &name, async {});
+            tokio::time::timeout(Duration::from_secs(5), touch).await.expect("the view runs").unwrap();
+        }
+        assert_eq!(logged(&log).len(), 7, "only the views ran: {:?}", logged(&log));
+        release_slow.send(()).unwrap();
+        for t in [agent, waiting, after] {
+            t.await.unwrap();
+        }
+        // A page being opened runs alone among the agents, and the view of another page beside it.
+        let (release_open, open) = gate();
+        let opening = job(&s, Turn::Alone { page: String::new() }, &log, "open", open);
+        let touch = job(&s, view("check"), &log, "touch", async {});
+        tokio::time::timeout(Duration::from_secs(5), touch).await.expect("beside an open").unwrap();
+        release_open.send(()).unwrap();
+        opening.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_owners_window_click_waits_for_a_page_being_opened_but_not_for_a_slow_page() {
+        let s = Serializer::default();
+        let log: Log = Arc::default();
+        let click = || Turn::Owner { page: "check".into() };
+        let (release_slow, slow) = gate();
+        let agent = job(&s, page("slow"), &log, "slow", slow);
+        until_logged(&log, 1).await;
+        let (release_open, open) = gate();
+        let opening = job(&s, Turn::Alone { page: String::new() }, &log, "open", open);
+        // The slow page holds the open back, so the click passes both.
+        let first = job(&s, click(), &log, "first", async {});
+        tokio::time::timeout(Duration::from_secs(5), first).await.expect("beside a slow page").unwrap();
+        release_slow.send(()).unwrap();
+        agent.await.unwrap();
+        until_logged(&log, 5).await;
+        // The open runs now, and its new window must be the only one to appear.
+        let second = job(&s, click(), &log, "second", async {});
+        settle().await;
+        let ran = ["start slow", "start first", "end first", "end slow", "start open"];
+        assert_eq!(logged(&log), ran);
+        release_open.send(()).unwrap();
+        opening.await.unwrap();
+        second.await.unwrap();
+        assert_eq!(logged(&log)[5..], ["end open", "start second", "end second"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_view_keeps_its_pages_order_and_what_ends_it_waits_for_it() {
+        let s = Serializer::default();
+        let log: Log = Arc::default();
+        let (release_slow, slow) = gate();
+        let agent = job(&s, page("slow"), &log, "slow", slow);
+        until_logged(&log, 1).await;
+        let give_back = job(&s, Turn::Alone { page: "check".into() }, &log, "give back", async {});
+        let (release_down, down) = gate();
+        let down = job(&s, view("check"), &log, "down", down);
+        until_logged(&log, 2).await;
+        release_slow.send(()).unwrap();
+        agent.await.unwrap();
+        // Nothing but the view holds the page's return now: a later touch no longer passes it.
+        let up = job(&s, view("check"), &log, "up", async {});
+        settle().await;
+        assert_eq!(logged(&log), ["start slow", "start down", "end slow"]);
+        release_down.send(()).unwrap();
+        for t in [down, give_back, up] {
+            t.await.unwrap();
+        }
+        assert_eq!(logged(&log)[3..], ["end down", "start give back", "end give back", "start up", "end up"]);
         assert!(lock(&s.0).places.is_empty());
     }
 

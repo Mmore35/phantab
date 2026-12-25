@@ -30,6 +30,12 @@ pub(super) struct Access {
 // Only the selected request gets a short-lived local alias. The original viewer
 // credential never enters the dashboard. A delayed close can only close its own panel.
 const LEASE: Duration = Duration::from_secs(20);
+/// How long after one device's last touch another may not touch the same request: two people, or one with
+/// two devices, never answer it at the same moment. Watching it takes nothing from anyone.
+const TOUCHING: Duration = Duration::from_secs(4);
+/// Requests one session or device has open at once, its tabs and its reloads counted. One more ends the
+/// oldest, which a browser that went away can leave open for [`LEASE`].
+const PANELS: usize = 4;
 
 struct Panel {
     owner: String,
@@ -37,7 +43,6 @@ struct Panel {
     request: String,
     page: String,
     seen: Instant,
-    holding: bool,
 }
 
 impl Panel {
@@ -65,6 +70,9 @@ fn new_key() -> Result<String, EngineError> {
 fn devices_file() -> std::path::PathBuf {
     crate::paths::runtime_dir().join("live-devices.json")
 }
+
+/// Another device touched the request a moment ago ([`TOUCHING`]).
+const ELSEWHERE: &str = "Another device is using this page. Try again in a moment.";
 
 fn denied() -> EngineError {
     EngineError(crate::engine_api::LIVE_AGAIN.into())
@@ -131,15 +139,9 @@ impl Engine {
             if !valid(self.st().dashboard.launch.as_ref(), key, Duration::from_secs(60)) {
                 return Err(denied());
             }
-            return self
-                .setup
-                .serializer
-                .run(async {
-                    let reply = self.st().dashboard.exchange(key)?;
-                    self.close_panels(|p| !p.owner.starts_with("device-"));
-                    Ok(reply)
-                })
-                .await;
+            let reply = self.st().dashboard.exchange(key)?;
+            self.close_panels(|p| !p.owner.starts_with("device-"));
+            return Ok(reply);
         }
         // Only the remote HTTP adapter constructs a device key, after checking
         // the route, identity and exact Origin.
@@ -171,8 +173,22 @@ impl Engine {
                 Ok(list)
             }
             "take" => self.take_control(key, request).await,
-            "focus" | "select" | "close" => {
-                self.setup.serializer.run(self.select_request(key, action, request)).await
+            // Each moves a window or a debugger, as `take` does.
+            "focus" | "here" => {
+                let page = self.requested(request).map(|(r, _)| r.id.clone()).unwrap_or_default();
+                let act = async {
+                    if action == "here" {
+                        self.bring_here(key, request).await
+                    } else {
+                        self.focus_request(key, request).await
+                    }
+                };
+                self.setup.serializer.owner(&page, act).await
+            }
+            "select" => self.select_request(key, request),
+            "close" => {
+                self.close_panels(|p| p.owner == key && p.matches(request));
+                Ok(json!({"state":"closed"}))
             }
             _ => Err(denied()),
         }
@@ -186,15 +202,10 @@ impl Engine {
     }
 
     /// Disconnects every phone, and ends what each holds.
-    pub(super) async fn forget_devices(&self) -> EngineResult {
-        self.setup
-            .serializer
-            .run(async {
-                self.st().dashboard.devices.forget(&devices_file())?;
-                self.close_panels(|p| p.owner.starts_with("device-"));
-                Ok(json!({"forgotten":true}))
-            })
-            .await
+    pub(super) fn forget_devices(&self) -> EngineResult {
+        self.st().dashboard.devices.forget(&devices_file())?;
+        self.close_panels(|p| p.owner.starts_with("device-"));
+        Ok(json!({"forgotten":true}))
     }
 
     fn dashboard_list(&self) -> Value {
@@ -351,12 +362,25 @@ impl Engine {
     fn close_panels(&self, remove: impl Fn(&Panel) -> bool) {
         let old: Vec<_> = self.st().dashboard.panels.extract_if(.., |p| remove(p)).collect();
         for p in old {
-            if p.holding
-                && let Some(r) = self.find(&p.page)
-            {
-                Self::release_held(&r);
+            // Another tab of the same device may still hold it.
+            let kept = self.st().dashboard.panels.iter().any(|q| q.page == p.page && q.owner == p.owner);
+            if !kept && let Some(r) = self.find(&p.page) {
+                self.let_go_of(&r, &p.owner);
             }
         }
+    }
+
+    /// Ends the press `owner` left down on the page, if it is the one touching it, and its claim.
+    fn let_go_of(&self, r: &Rec, owner: &str) {
+        let id = self.st().dashboard.labels.hash_one(owner);
+        {
+            let mut s = r.lock();
+            if s.viewer_controller.is_none_or(|(by, _)| by != id) {
+                return;
+            }
+            s.viewer_controller = None;
+        }
+        Self::release_held(r);
     }
 
     fn expire_panel(&self, key: String) {
@@ -366,31 +390,20 @@ impl Engine {
             loop {
                 tokio::time::sleep(LEASE).await;
                 let Some(e) = weak.upgrade() else { return };
-                let done = e
-                    .setup
-                    .serializer
-                    .run(async {
-                        let stale = {
-                            let st = e.st();
-                            let Some(p) = st.dashboard.panels.iter().find(|p| p.matches(&key)) else {
-                                return true;
-                            };
-                            p.seen.elapsed() >= LEASE
-                        };
-                        if stale {
-                            e.close_panels(|p| p.matches(&key));
-                        }
-                        stale
-                    })
-                    .await;
-                if done {
-                    return;
+                let seen = e.st().dashboard.panels.iter().find(|p| p.matches(&key)).map(|p| p.seen);
+                match seen {
+                    None => return,
+                    Some(seen) if seen.elapsed() >= LEASE => {
+                        e.close_panels(|p| p.matches(&key));
+                        return;
+                    }
+                    Some(_) => {}
                 }
             }
         });
     }
 
-    // Called before reading a body and again in the viewer serializer. A click
+    // Called before reading a body and again in the view's turn. A click
     // queued before a switch must never land in the next handoff.
     pub(super) fn panel_viewer(&self, key: &str) -> Option<String> {
         let (page, request) = {
@@ -410,24 +423,36 @@ impl Engine {
         r.lock().viewer_token.clone()
     }
 
-    // An old link can also be open in several browsers. Reading a frame
-    // never claims control. Only input renews the individual viewer lease.
+    /// Input from one device at a time. A request can be open on several, and in several tabs: reading a
+    /// picture claims nothing, and a touch claims the request for [`TOUCHING`], or for as long as its
+    /// finger is down. A device is told apart by its key, the browsers behind one check link by what each
+    /// calls itself.
     pub(super) fn claim_viewer(&self, r: &Rec, token: &str, args: &Value) -> EngineResult<()> {
         let id = {
-            let st = self.st();
-            if st.dashboard.panels.iter().any(|p| p.page == r.id && p.seen.elapsed() < LEASE) {
-                return Err(EngineError("This handoff is open in Phantab Live.".into()));
+            let live = &self.st().dashboard;
+            match live.panels.iter().find(|p| p.matches(token)) {
+                Some(p) => live.labels.hash_one(&p.owner),
+                None => live.labels.hash_one((token, args["controller"].as_str())),
             }
-            st.dashboard.labels.hash_one((token, args["controller"].as_str()))
         };
-        let mut s = r.lock();
-        if s.handback {
-            return Err(EngineError("Control has been returned to the agent.".into()));
+        let moved = {
+            let mut s = r.lock();
+            if s.handback {
+                return Err(EngineError("Control has been returned to the agent.".into()));
+            }
+            let other = s.viewer_controller.filter(|(by, _)| *by != id);
+            if let Some((_, seen)) = other {
+                let quiet = if s.pointer_held.is_some() { LEASE } else { TOUCHING };
+                if seen.elapsed() < quiet {
+                    return Err(EngineError(ELSEWHERE.into()));
+                }
+            }
+            s.viewer_controller = Some((id, Instant::now()));
+            other.is_some()
+        };
+        if moved {
+            Self::release_held(r);
         }
-        if s.viewer_controller.is_some_and(|(owner, seen)| owner != id && seen.elapsed() < LEASE) {
-            return Err(EngineError("Another browser is handling this request.".into()));
-        }
-        s.viewer_controller = Some((id, Instant::now()));
         Ok(())
     }
 
@@ -441,80 +466,94 @@ impl Engine {
         })
     }
 
-    pub(super) fn other_pointer(&self, page: &str) {
-        if let Some(p) = self.st().dashboard.panels.iter_mut().find(|p| p.page == page) {
-            p.holding = false;
-        }
-    }
-
-    pub(super) fn track_panel_press(&self, token: &str, args: &Value) {
-        if let Some(p) = self.st().dashboard.panels.iter_mut().find(|p| p.matches(token)) {
-            match args["type"].as_str() {
-                Some("down") => p.holding = true,
-                Some("up") => p.holding = false,
-                _ => {}
-            }
-        }
-    }
-
-    pub(super) async fn taken_panel(&self, key: &str, r: &Rec) -> EngineResult {
+    pub(super) fn taken_panel(&self, key: &str, r: &Rec) -> EngineResult {
         let item = self.pending_request(r).ok_or_else(denied)?;
-        let mut result = self.select_request(key, "select", &item.id).await?;
+        let mut result = self.select_request(key, &item.id)?;
         result["request"] = json!(item.id);
         Ok(result)
     }
 
-    async fn select_request(&self, key: &str, action: &str, request: &str) -> EngineResult {
-        // The check can end or be replaced while this click waits in the window queue.
+    /// The page and the request `id` names, while it still waits for its owner.
+    fn requested(&self, id: &str) -> Option<(std::sync::Arc<Rec>, Request)> {
+        let records = self.st().records.clone();
+        records.into_iter().find_map(|r| self.pending_request(&r).filter(|p| p.id == id).map(|p| (r, p)))
+    }
+
+    /// Opens a request inside Phantab Live, or says it is `elsewhere`: in its Chrome window. It moves no
+    /// window and attaches nothing, so Live may ask it by itself and as often as it needs.
+    fn select_request(&self, key: &str, request: &str) -> EngineResult {
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
         }
-        if action == "close" {
-            self.close_panels(|p| p.owner == key && p.matches(request));
-            return Ok(json!({"state":"closed"}));
-        }
-        let records = self.st().records.clone();
-        let Some((r, item)) =
-            records.iter().find_map(|r| self.pending_request(r).filter(|p| p.id == request).map(|p| (r, p)))
-        else {
+        let Some((r, item)) = self.requested(request) else {
             return Ok(json!({"state":"ended"}));
         };
-        let linked = r.lock().viewer_controller.is_some_and(|(_, seen)| seen.elapsed() < LEASE);
-        if linked
-            || self
-                .st()
-                .dashboard
-                .panels
-                .iter()
-                .any(|p| p.request == request && p.owner != key && p.seen.elapsed() < LEASE)
-        {
-            return Ok(json!({"state":"busy"}));
-        }
-        self.close_panels(|p| p.owner == key || p.page == r.id);
-        let inline = {
+        let (inline, handed) = {
             let s = r.lock();
-            (s.mode == "isolated-headless" && s.viewer_token.is_some())
-                || (key.starts_with("device-") && s.tab_id.is_some() && !s.handed && s.detached.is_none())
+            let isolated = s.mode == "isolated-headless" && s.viewer_token.is_some();
+            let attached = s.isolated.is_none() && s.tab_id.is_some() && s.detached.is_none();
+            (isolated || attached && !s.handed, s.isolated.is_none() && s.handed && s.tab_id.is_some())
         };
-        if action == "select" && inline && item.kind != "passkey" {
-            // Shared handoffs normally have only a desktop tab. Create a
-            // private viewer for the alias without sending its token over HTTP.
-            self.local_viewer(r)?;
-            let token = format!("panel-{}", new_key()?);
-            self.st().dashboard.panels.push(Panel {
+        if item.kind == "passkey" || !inline {
+            // Only a page that is with the owner as an ordinary tab can be brought here.
+            return Ok(json!({"state":"elsewhere", "here": handed && item.kind != "passkey"}));
+        }
+        // Shared handoffs normally have only a desktop tab. Create a
+        // private viewer for the alias without sending its token over HTTP.
+        self.local_viewer(&r)?;
+        // A tab that reloaded in the middle of a press never sends its release.
+        self.let_go_of(&r, key);
+        let token = format!("panel-{}", new_key()?);
+        let oldest = {
+            let panels = &mut self.st().dashboard.panels;
+            panels.push(Panel {
                 owner: key.to_owned(),
                 key: token.clone(),
                 request: item.id,
                 page: r.id.clone(),
                 seen: Instant::now(),
-                holding: false,
             });
-            self.expire_panel(token.clone());
-            return Ok(json!({"state":"inline", "panel":token}));
+            let mine: Vec<_> = panels.iter().filter(|p| p.owner == key).map(|p| p.key.clone()).collect();
+            mine[..mine.len().saturating_sub(PANELS)].to_vec()
+        };
+        self.close_panels(|p| oldest.contains(&p.key));
+        self.expire_panel(token.clone());
+        Ok(json!({"state":"inline", "panel":token}))
+    }
+
+    /// The owner asks for a page that is with them as an ordinary Chrome tab (SR-69) inside Phantab Live
+    /// instead: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs.
+    async fn bring_here(&self, key: &str, request: &str) -> EngineResult {
+        // The request can end or be replaced while this waits in the queue.
+        if !self.st().dashboard.accepts(key) {
+            return Err(denied());
         }
+        let Some((r, item)) = self.requested(request) else {
+            return Ok(json!({"state":"ended"}));
+        };
+        if item.kind != "passkey" && r.lock().isolated.is_none() {
+            let handed = std::mem::take(&mut r.lock().handed);
+            if handed && self.recover(&r).await.is_err() {
+                r.lock().handed = true;
+                return Ok(json!({"state":"unavailable"}));
+            }
+        }
+        // Attached again, the request has a new id.
+        self.taken_panel(key, &r).or_else(|_| Ok(json!({"state":"ended"})))
+    }
+
+    /// Brings a request's own Chrome window to the front on this computer.
+    async fn focus_request(&self, key: &str, request: &str) -> EngineResult {
+        // The check can end or be replaced while this click waits in the window queue.
+        if !self.st().dashboard.accepts(key) {
+            return Err(denied());
+        }
+        let Some((r, _)) = self.requested(request) else {
+            return Ok(json!({"state":"ended"}));
+        };
         let queued = r.lock().verification.as_ref().filter(|v| v.queued).map(|v| v.id);
         if let Some(id) = queued {
-            let opened = self.reveal_queued(r, id).await;
+            let opened = self.reveal_queued(&r, id).await;
             return Ok(json!({"state": if opened { "opened" } else { "unavailable" }}));
         }
         let (isolated, tab) = {
@@ -525,7 +564,7 @@ impl Engine {
             self.bridge().op_in(&r.profile, "focus", json!({"tabId":tab})).await.is_ok()
         } else if isolated {
             // Chrome closed the viewer tab while its handoff was still alive.
-            self.show_inner(r, false).await.is_ok()
+            self.show_inner(&r, false).await.is_ok()
         } else {
             false
         };

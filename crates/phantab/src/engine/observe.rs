@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use super::cast::{REARM_AFTER, View, chunk};
@@ -14,7 +14,6 @@ use super::handoff_wake::website_origin;
 use super::record::Rec;
 use super::{Engine, EngineError, EngineResult};
 use crate::bridge::TabId;
-use crate::engine_api::Turn;
 
 pub(super) struct Active {
     id: String,
@@ -40,8 +39,12 @@ const RECENT: Duration = Duration::from_mins(5);
 pub(super) struct Subscription {
     owner: String,
     id: String,
-    expanded: bool,
+    over: Notify,
 }
+
+/// Previews one session or device reads at once. One more ends its oldest: a phone that reloads or loses
+/// its network can leave the old ones open unread, and they must not keep the new ones out.
+const PREVIEWS: usize = 8;
 
 /// The longest a preview of a page that holds still goes without asking for its picture again.
 const ASK_AT_LEAST_EVERY: Duration = Duration::from_secs(30);
@@ -124,12 +127,15 @@ impl Engine {
     pub(super) async fn take_control(&self, key: &str, id: &str) -> EngineResult {
         // Finish the transition even when a browser cancels its HTTP request.
         let engine = self.arc().ok_or_else(ended)?;
+        let Some(page) = self.lookup_work(key, id).map(|r| r.id.clone()) else {
+            return Ok(json!({"state":"ended"}));
+        };
         let (key, id) = (key.to_owned(), id.to_owned());
         tokio::spawn(async move {
             engine
                 .setup
                 .serializer
-                .run(async {
+                .owner(&page, async {
                     let Some(r) = engine.lookup_work(&key, &id) else { return json!({"state":"ended"}) };
                     let paired = key.starts_with("device-");
                     let owner = r.lock().owner.clone();
@@ -137,7 +143,6 @@ impl Engine {
                     if shown.is_ok() && paired {
                         return engine
                             .taken_panel(&key, &r)
-                            .await
                             .unwrap_or_else(|_| json!({"state":"unavailable"}));
                     }
                     json!({"state": if shown.is_ok() { "opened" } else { "unavailable" }})
@@ -155,48 +160,42 @@ impl Engine {
         expanded: bool,
     ) -> EngineResult<mpsc::Receiver<Bytes>> {
         let r = self.lookup_work(key, id).ok_or_else(ended)?;
-        let sub = Arc::new(Subscription { owner: key.to_owned(), id: id.to_owned(), expanded });
-        let ticket = self.setup.serializer.enter(Turn::page(&r.lock().owner, r.id.clone()));
-        let view = ticket
-            .run(async {
-                let labels = {
-                    let mut st = self.st();
-                    let live = &mut st.dashboard;
-                    if !live.accepts(key) {
-                        return Err(ended());
-                    }
-                    live.previews.retain(|w| w.strong_count() > 0);
-                    if live
-                        .previews
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .filter(|p| p.owner == key)
-                        .any(|p| p.id == id || p.expanded || expanded)
-                        || live.previews.iter().filter_map(Weak::upgrade).filter(|p| p.owner == key).count()
-                            >= 4
-                    {
-                        return Err(ended());
-                    }
-                    live.previews.push(Arc::downgrade(&sub));
-                    live.labels.clone()
-                };
-                let tab = self
-                    .active_page(&r, &labels)
-                    .filter(|p| p.id == id)
-                    .and_then(|p| p.tab)
-                    .ok_or_else(ended)?;
-                tokio::time::timeout(
-                    Duration::from_secs(2),
-                    self.preview_cast(&r.profile, tab, !expanded, labels.hash_one(id)),
-                )
-                .await
-                .map_err(|_| ended())?
-            })
-            .await?;
+        let sub = Arc::new(Subscription { owner: key.to_owned(), id: id.to_owned(), over: Notify::new() });
+        let labels = {
+            let mut st = self.st();
+            let live = &mut st.dashboard;
+            if !live.accepts(key) {
+                return Err(ended());
+            }
+            live.previews.retain(|w| w.strong_count() > 0);
+            let mine: Vec<_> =
+                live.previews.iter().filter_map(Weak::upgrade).filter(|p| p.owner == key).collect();
+            for old in mine.iter().take((mine.len() + 1).saturating_sub(PREVIEWS)) {
+                old.over.notify_one();
+            }
+            live.previews.push(Arc::downgrade(&sub));
+            live.labels.clone()
+        };
+        let tab =
+            self.active_page(&r, &labels).filter(|p| p.id == id).and_then(|p| p.tab).ok_or_else(ended)?;
+        // Outside the queue: a preview changes nothing in the page, and the agent's call it would wait for
+        // is often the very page load the owner wants to see. Each picture is checked again as it goes out.
+        let view = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.preview_cast(&r.profile, tab, !expanded, labels.hash_one(id)),
+        )
+        .await
+        .map_err(|_| ended())??;
         let (tx, rx) = mpsc::channel(1);
         let engine = self.arc().ok_or_else(ended)?;
         let key = key.to_owned();
-        tokio::spawn(async move { engine.preview_loop(&key, &r, &sub, view, tx).await });
+        tokio::spawn(async move {
+            tokio::select! {
+                () = sub.over.notified() => {}
+                () = view.over() => {}
+                () = engine.preview_loop(&key, &r, &sub, &view, tx) => {}
+            }
+        });
         Ok(rx)
     }
 
@@ -205,7 +204,7 @@ impl Engine {
         key: &str,
         r: &Arc<Rec>,
         sub: &Subscription,
-        view: View,
+        view: &View,
         tx: mpsc::Sender<Bytes>,
     ) {
         let mut frames = view.frames();
@@ -252,7 +251,7 @@ impl Engine {
                 ask_after = (ask_after * 2).min(ASK_AT_LEAST_EVERY);
                 tokio::select! {
                     () = tx.closed() => return,
-                    () = self.ask_again(r, &view, || {
+                    () = self.ask_again(r, view, || {
                         self.active_page(r, &labels).is_some_and(|a| a.id == sub.id)
                     }) => {}
                 }

@@ -5,10 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#00362f">
 <title>Phantab Live</title>
+<link rel="icon" type="image/png" sizes="32x32" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAEYklEQVR4nO2Wb0yVVRzHvwfblD8L8oU2XihJlJsRD1PAnMu7adp0DTLbmG5wqa0Fq4FRi81SsDlt/oFWyWpt4Pr7RuK+qGnZdnFmyHXr3qCtCdaFLQJscO92uUBzPH1/z3Ov9z8XccobP9t57u+c5zznfH/n9zvnXIVF5r6A+QvYpGm4iVJaQArcALrQ7XTjDkkuoFgrg9KboSMH0SgKUaqKQuxYIIolMRs1K2b1NlpYviITG57JN36H/xzFQO8Qf8f4hijVglQ0we70sHZbJBYgnkP/lhZKX9mKp8uKaEXS98s1fHPqO0xNzshIbixRz+Oy08lX8ya+AIuWpabg1nU9s3z/LhTR80RM+abR9l4HrnNFDJSqwxXnB7TmRXwBxVo7va8s2paP8jd2YT6c//ISfmAxUMrOkZsS5oYk9Cw8fO+OFUDv4dcnlqUt1d9pr1YS54kxLzZQTDKu/zZkhGSc/QN4KCYyJLpugYkHPa6HYgUUa43sdUi8l3K64SsINcf2IvfJVbSAqxd6+URCUY4fe3HR5gglaTyUsjFUZbECSgr+ki13oK0atk8uoK+7n43A9n2bsYPlYqcDtk9/YgtQ/2EVsnNX0oqP5Ee4iL+5e+RbpZRXV9BiQyCxuan/mr1mBeo/egn1O4+x0SQo4EhVK8ZHzSVOlqDhiJhTr7eZ3yq1n963sBmRAkq0FsaoNjhZuADxVjjJQYKEh2UuZPLWhq+NFeCUXehxWhBAsYQo1uyM/xaZTJb2iJXeMqFy81eh5v29RpIFc0KQMC1fmUkrMfKNLHtgchfSYAk/sKIEFOh84uT3DXyaHzuYcHIQpWYsM5ZPQiA8sTEPVQdfoBWL9JPY93VfMxLSJHZyISQgEP+gt4mQAeXQCYqKRgSKgBDKy1kagzGPJiSgRKtj/JtXr83G2vVr2BCLTLiOnocvu0z2O3eKucSmQAPZZoCdd0R7tNfhhAQUF/zD58MsScl/6jFY391tnHxyAsZFqbfo9Qlac2IKCNx6melpsO6wICsjjY2xeHx+dP7swODoDeQVrEa/axCp6UsZjm23VkVuya6OHsxM/Qc8oAqTXU6mgMDpV7t7J1pqKjEXHt8kcva9Bu+kn7X4OyF0WKkz3HJWzEGEgEMVe9BY8SKS4Rxwo/DVt2kBJ7hjJr1+ZGSmYXZWN/Z8+oOpOLCnWZ/2z4xiSUo5u3F4fVBOPkSxIAFCXkUtBoZHcLSjHserPzNWQhLy86OdqG2pRNvhs9yG/ewZgQcp/M8QdksuWEDZweOwXb6Kzc+tN86KN0+/jKE/hnH24/PMia0498Ul+MZ92LTucfYG3CM3jNzhjG5ccT3CJgPFsiABMqClvgmDY/+yRnSdo5nDGTaJHi+rtMrMnR5XoCM/YbklQHaAdfsW3A6SDyMTHpxzuFgDni0qwMi4B1puDrRHcxBOXesZo39CAbhXxAgwj+HDrBWy5mPxQlfT/L0b2Lk1GxHAFLCI3Bew6AL+ByBc9TAlfHkqAAAAAElFTkSuQmCC">
 <style>
 *{box-sizing:border-box}
 [hidden]{display:none!important}
-:root{color-scheme:light;--ink:#00362f;--line:#cbdad2;--mint:#8deca7;--sub:#46655d}
+/* The page keeps its own place when a request comes in above (Safari has no scroll anchoring). */
+:root{color-scheme:light;overflow-anchor:none;--ink:#00362f;--line:#cbdad2;--mint:#8deca7;--sub:#46655d}
 body{margin:0;background:#e8efe9;color:var(--ink);font:16px/1.4 "Segoe UI",system-ui,sans-serif;-webkit-text-size-adjust:100%}
 header{position:sticky;top:0;z-index:5;background:var(--ink);color:white;padding-top:env(safe-area-inset-top)}
 nav{display:flex;align-items:center;gap:12px;height:54px}
@@ -16,26 +18,58 @@ nav,main{width:min(1100px,100% - 28px);margin:auto}
 .brand{display:flex;align-items:center;gap:6px;font-weight:720;font-size:20px;letter-spacing:-.8px;margin-right:auto}
 .brand img{width:29px;height:29px}
 #status{font-size:14px;color:#ffe0a3}
-main{padding:20px 0 calc(40px + env(safe-area-inset-bottom))}
+main{padding:18px 0 calc(40px + env(safe-area-inset-bottom))}
 h1,h2{font-size:21px;letter-spacing:-.4px;line-height:1.25;margin:0 0 12px}
 section{margin-bottom:30px}
 button{font:inherit;font-weight:650;color:white;background:var(--ink);border:0;border-radius:12px;min-height:46px;padding:9px 20px;cursor:pointer;touch-action:manipulation}
-button:disabled{cursor:wait;opacity:.65}
+button:disabled{cursor:wait;opacity:.6}
 :focus-visible{outline:3px solid #147dcb;outline-offset:3px}
-#count,.waiting{background:#ffd479;color:#4d3000;font-size:14px;min-height:36px;padding:5px 13px;border-radius:20px}
+#count{background:#ffd479;color:#4d3000;font-size:14px;min-height:36px;padding:5px 13px;border-radius:20px}
 #message{position:fixed;z-index:9;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:calc(100% - 28px);margin:0;padding:12px 18px;border-radius:14px;background:#052b25;color:white;box-shadow:0 6px 30px #00191155;overflow-wrap:anywhere}
 #message:empty{display:none}
-#list{display:grid;gap:10px}
-article{background:white;border-radius:16px;border-left:6px solid #ffc04a;padding:15px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 16px}
-.site{font-weight:660;font-size:18px;overflow-wrap:anywhere}
-.what{color:var(--sub);margin:2px 0 0;overflow-wrap:anywhere;white-space:pre-wrap}
-.others{grid-column:1/-1}
-.others summary{cursor:pointer;color:#08724b;font-weight:600;padding:6px 0}
-.alternate{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;overflow-wrap:anywhere}
-.alternate button{background:#e0f3e9;color:#075039;flex:none}
+.quiet{background:#e3eee7;color:#075039}
+
+#card{background:white;border-radius:18px;box-shadow:0 0 0 2px #ffc04a,0 10px 34px #00362f26;overflow:hidden}
+.ask{padding:12px 16px}
+.site{font-weight:680;font-size:18px;overflow-wrap:anywhere}
+.what{color:var(--sub);margin:1px 0 0;overflow-wrap:anywhere;white-space:pre-wrap;max-height:8.4em;overflow:auto}
+#stage{position:relative;box-sizing:content-box;border:solid var(--line);border-width:1px 0;height:240px;overflow:hidden;background:#dde8e1;transition:height .2s;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#stage.typing{transition:none}
+#screen{position:absolute;left:0;top:0;transform-origin:0 0;touch-action:none;outline-offset:-3px;transition:opacity .2s}
+#stage.away #screen{opacity:.45;transition-delay:.6s}
+#cover{position:absolute;inset:0;display:grid;place-items:center;padding:16px;text-align:center;font-weight:600;pointer-events:none;opacity:0}
+#cover span{padding:7px 15px;border-radius:12px;background:#05291fdd;color:white}
+#stage.away #cover{opacity:1;transition:opacity .2s .6s}
+#stage.told #cover{opacity:1;transition:none}
+#fit{position:absolute;right:8px;bottom:8px;min-height:38px;padding:5px 14px;border-radius:10px;background:#05291fdd;font-size:14px}
+.tap{position:absolute;width:38px;height:38px;margin:-19px;border-radius:50%;background:#0cde7566;pointer-events:none;animation:tap .45s ease-out forwards}
+@keyframes tap{from{transform:scale(.3)}to{opacity:0}}
+#typing{display:flex;gap:8px;padding:10px 12px 0}
+#typing input{flex:1;min-width:0;height:46px;padding:0 14px;font:inherit;color:inherit;border:2px solid var(--line);border-radius:12px;background:white}
+#typing button{padding:9px 15px}
+#hint{margin:0;padding:10px 16px 0;color:#7a4a00;font-weight:600;overflow-wrap:anywhere}
+#hint.calm{color:var(--sub);font-weight:400}
+#hint:empty{display:none}
+.acts{display:flex;align-items:center;gap:8px;padding:10px 12px 12px}
+.acts .main{flex:1;max-width:320px}
+@media(max-width:480px){.acts .main{max-width:none}}
+#keys{padding:8px 13px;line-height:0}
+#keys svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.link{background:none;color:var(--sub);padding:9px 12px}
+#chrome{margin-left:auto}
+#more{margin:0;padding:0 16px 12px;color:var(--sub);font-size:14px}
+
+#rest{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-top:12px}
+.row{display:flex;align-items:baseline;gap:10px;width:100%;padding:11px 16px;text-align:left;background:white;color:var(--ink);box-shadow:inset 4px 0 #ffc04a;font-weight:400}
+.row b{font-weight:660;flex:none;max-width:60%}
+.row span{flex:1;color:var(--sub)}
+.row b,.row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
 #active{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr))}
-.preview{position:relative;display:block;width:100%;min-height:0;padding:0;overflow:hidden;border-radius:14px;background:#d5e2da;color:var(--sub)}
-button.preview{aspect-ratio:1.6;box-shadow:0 3px 18px #00362f1c}
+.tile{scroll-margin-top:66px;border-radius:14px;box-shadow:0 3px 18px #00362f1c;overflow:hidden;background:white}
+.tile.big{grid-column:1/-1}
+.preview{position:relative;display:block;width:100%;aspect-ratio:1.43;min-height:0;padding:0;overflow:hidden;border-radius:0;background:#d5e2da;color:var(--sub);outline-offset:-3px}
+.big .preview{max-height:76vh}
 .preview canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .words{position:absolute;inset:0;display:grid;place-items:center;padding:16px;text-align:center;font-weight:500}
 .label{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);padding:4px 11px;border-radius:9px;background:#05291fdd;color:white;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -43,50 +77,43 @@ button.preview{aspect-ratio:1.6;box-shadow:0 3px 18px #00362f1c}
 .plain{text-align:center;color:var(--sub);padding:56px 12px}
 .plain b{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
 code{color:var(--ink);font-size:15px;white-space:nowrap}
-body:has(dialog[open]){overflow:hidden}
-dialog{padding:0;border:0;border-radius:18px;color:var(--ink);background:var(--ink);width:min(1320px,96vw);max-width:none;height:94dvh;max-height:none;overflow:hidden}
-dialog[open]{display:grid;grid-template-rows:auto minmax(0,1fr)}
-dialog::backdrop{background:#002e27a6}
-.tools{display:flex;align-items:center;gap:8px;padding:calc(6px + env(safe-area-inset-top)) 10px 6px;color:white}
-.tools button{background:var(--mint);color:var(--ink);padding:8px 15px;flex:none}
-.tools .back{background:none;color:white;font-size:26px;line-height:1;padding:4px 14px}
-.tools .waiting{background:#ffd479;color:#4d3000}
-.tools span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
-#watch .preview{border-radius:0;background:var(--ink);color:#d3eade}
-#surface{background:white}
-#surface iframe{display:block;border:0;width:100%;height:100%}
-@media(max-width:620px){
- dialog{width:100vw;height:100dvh;border-radius:0}
- #watchSite{font-size:14px}
-}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition-duration:0s!important}}
 </style>
 </head>
 <body>
 <header><nav><div class="brand"><img id="logo" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iLTEgLTEgNjYgNjYiIGZpbGw9IiMwMDM2MkYiIHJvbGU9ImltZyIgYXJpYS1sYWJlbD0icGhhbnRhYiBwZXJjaCBQNCI+CjxwYXRoIGZpbGw9IiM4REVDQTciIHN0cm9rZT0iIzAwMzYyRiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNNSA0NUM3IDI2IDEyIDggMjUgOEMzOCA4IDM4IDI1IDYxIDE5UTUzIDM0IDQyIDM0UTQ2IDQ0IDMzIDQ3TDYgNTRaIi8+CjxlbGxpcHNlIGN4PSIxNyIgY3k9IjI1IiByeD0iMy41IiByeT0iNi41IiB0cmFuc2Zvcm09InJvdGF0ZSgxMiAxNyAyNSkiLz48ZWxsaXBzZSBjeD0iMjciIGN5PSIyNyIgcng9IjMuNiIgcnk9IjYuNiIgdHJhbnNmb3JtPSJyb3RhdGUoMTIgMjcgMjcpIi8+CjxwYXRoIGZpbGw9IiNGRkYyRDgiIHN0cm9rZT0iIzAwMzYyRiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNNCA1M1Y0MlE0IDM3IDkgMzdIMjJRMjYgMzcgMjkgNDJMMzIgNDZINTNRNTcgNDYgNTcgNTBWNTRINFoiLz4KPHBhdGggZmlsbD0iIzhERUNBNyIgc3Ryb2tlPSIjMDAzNjJGIiBzdHJva2Utd2lkdGg9IjMuNyIgZD0iTTMwIDQ1QzI4IDM1IDQ0IDM0IDQ2IDQyQzQ5IDQ4IDQ1IDUxIDQxIDQ5UTM4IDUyIDM1IDQ5UTMwIDUwIDMwIDQ1WiIvPgo8cGF0aCBmaWxsPSJub25lIiBzdHJva2U9IiMwMDM2MkYiIHN0cm9rZS13aWR0aD0iMS45IiBzdHJva2UtbGluZWNhcD0icm91bmQiIGQ9Ik0zNSA0OUwzNSA0NU00MSA0OUw0MSA0NSIvPgo8L3N2Zz4K" width="32" height="32" alt="">phantab</div><span id="status" role="status"></span><button id="count" hidden></button></nav></header>
 <main>
-<section id="needs" hidden><h1 tabindex="-1">Needs you</h1><div id="list"></div></section>
+<section id="needs" hidden>
+  <h1>Needs you</h1>
+  <article id="card">
+    <div class="ask" aria-live="polite"><div class="site" id="site"></div><p class="what" id="note"></p></div>
+    <div id="stage" class="away">
+      <canvas id="screen" width="0" height="0" tabindex="0" role="img" aria-label="Live browser page. Click a field to type. Shift plus Tab leaves it."></canvas>
+      <div id="cover"><span id="told"></span></div>
+      <button id="fit" hidden>Whole page</button>
+    </div>
+    <form id="typing" autocomplete="off" hidden>
+      <input id="entry" aria-label="Type into the page" placeholder="Type into the page" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" enterkeyhint="go">
+      <button type="button" id="mask" class="quiet" aria-pressed="false" aria-label="Hide what I type">Hide</button>
+      <button>Enter</button>
+    </form>
+    <p id="hint" role="status"></p>
+    <div class="acts">
+      <button id="here" class="main" hidden>Do it here</button>
+      <button id="done" class="main">Done</button>
+      <button id="keys" class="quiet" aria-label="Keyboard" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8"/></svg></button>
+      <button id="skip" class="link">Skip</button>
+      <button id="chrome" class="link">Open in Chrome</button>
+    </div>
+    <p id="more" hidden></p>
+  </article>
+  <div id="rest"></div>
+</section>
 <section id="recent" hidden><h2>Working now</h2><div id="active"></div></section>
 <div class="plain" id="empty" hidden><b>All quiet</b>New requests and working agents show up here.</div>
 <div class="plain" id="connect" hidden></div>
 </main>
 <p id="message" role="status"></p>
-<dialog id="watch" aria-labelledby="watchSite">
-  <div class="tools">
-    <button id="workBack" class="back" aria-label="Back" autofocus>‹</button>
-    <span id="watchSite"></span>
-    <button id="watchNeeds" class="waiting" hidden></button>
-    <button id="watchTake">Take control</button>
-  </div>
-</dialog>
-<dialog id="panel" aria-labelledby="panelSite">
-  <div class="tools">
-    <button id="queue" class="back" aria-label="Back" autofocus>‹</button>
-    <span id="panelSite"></span>
-    <button id="panelNeeds" class="waiting" hidden></button>
-    <button id="separate">Open in Chrome</button>
-  </div>
-  <div id="surface"></div>
-</dialog>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -98,6 +125,7 @@ const local = location.pathname === '/view/live';
 const hash = location.hash.slice(1);
 let launch = local ? hash : '';
 let code = !local && hash.startsWith('connect-') ? hash.slice(8) : '';
+// A link to one request, which needs no connected device.
 let linked = !local && !code ? hash : '';
 history.replaceState(null,'',location.pathname);
 const DAY = 24*3600*1000;
@@ -112,203 +140,743 @@ function el(tag,cls,text) {
 }
 const site = item => item.site.replace(/^https?:\/\//,'');
 let sayTimer;
-// An open dialog hides everything outside it, so the message goes along.
-function place() {
-  (document.querySelector('dialog[open]') || document.body).append($('message'));
-}
 function say(text='') {
   clearTimeout(sayTimer);
-  place();
   $('message').textContent = text;
-  if (text) sayTimer = setTimeout(say,8000);
+  if (text) sayTimer = setTimeout(say,6000);
 }
 function headers(id) {
   return {...(local ? {Authorization:'Bearer '+(session || launch)} : {}),...(id ? {'X-Phantab-Request':id} : {})};
 }
-async function call(action,id) {
-  const response = await fetch('/view/live/'+action,{method:'POST',headers:headers(id),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+async function call(action,id,wait=10000) {
+  const response = await fetch('/view/live/'+action,{method:'POST',headers:headers(id),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(wait)});
   if (response.status === 403) throw Error('refused');
   if (response.status === 421) throw Error('here');
   if (!response.ok) throw Error('offline');
   return response.json();
 }
-
-// The phone's Back gesture closes what is open over the page, and never leaves the page for it.
-let layer = null, leaving = false;
-function enter(close) {
-  if (!layer && !leaving) history.pushState(1,'');
-  layer = close;
-}
-function leave() {
-  if (layer && !leaving) { leaving = true; history.back(); }
-  layer = null;
-}
-window.addEventListener('popstate',() => {
-  if (leaving) {
-    leaving = false;
-    if (layer) history.pushState(1,'');
-    return;
-  }
-  const close = layer;
-  layer = null;
-  close?.();
-});
 // A link opened in the tab that already shows this page changes only the hash.
 window.addEventListener('hashchange',() => { if (location.hash) location.reload(); });
 
-// ---- What waits for the owner
-const cards = new Map();
-function words(item) {
-  return item.note || kinds[item.kind];
-}
-function openButton(item,text) {
-  const button = el('button','',text);
-  button.onclick = () => focusRequest(item.id,button);
-  return button;
-}
-function card(item) {
-  const row = el('article',''), info = el('div',''), title = el('div','site'), what = el('p','what');
-  const button = openButton(item,'Open'), more = el('details','others'), summary = el('summary',''), pages = el('div','');
-  info.append(title,what);
-  more.append(summary,pages);
-  row.append(info,button,more);
-  return {row,title,what,button,more,summary,pages,alternates:new Map()};
-}
-function alternatives(c,items=[]) {
-  c.more.hidden = !items.length;
-  c.summary.textContent = items.length+' more like this';
-  const ids = new Set(items.map(item => item.id));
-  for (const [id,a] of c.alternates) if (!ids.has(id)) { a.row.remove(); c.alternates.delete(id); }
-  for (const item of items) {
-    let a = c.alternates.get(item.id);
-    if (!a) {
-      a = {row:el('div','alternate'),text:el('span','')};
-      a.row.append(a.text,openButton(item,'Open'));
-      c.pages.append(a.row);
-      c.alternates.set(item.id,a);
+// Live pictures come as packets, each two length-prefixed parts: a JSON header, then a JPEG or nothing.
+function packets(body) {
+  const reader = body.getReader(), utf = new TextDecoder();
+  let buf = new Uint8Array();
+  const read = async size => {
+    const copy = new Uint8Array(size);
+    for (let offset = 0; offset < size;) {
+      if (!buf.length) {
+        const packet = await reader.read();
+        if (packet.done) return null;
+        buf = packet.value;
+      }
+      const n = Math.min(size-offset,buf.length);
+      copy.set(buf.subarray(0,n),offset);
+      buf = buf.subarray(n);
+      offset += n;
     }
-    a.text.textContent = words(item);
-  }
+    return copy;
+  };
+  const part = async limit => {
+    const size = await read(4);
+    if (!size) return null;
+    const n = new DataView(size.buffer).getUint32(0);
+    if (n > limit) throw Error('That is no picture.');
+    return read(n);
+  };
+  return async () => {
+    const head = await part(65536), jpeg = head && await part(16*1024*1024);
+    return jpeg ? {header:JSON.parse(utf.decode(head)),jpeg} : null;
+  };
 }
-const holds = (item,id) => item.id === id || item.more?.some(other => other.id === id);
-function requests() {
-  const ids = new Set(waiting.map(item => item.id));
-  for (const [id,c] of cards) if (!ids.has(id)) { c.row.remove(); cards.delete(id); }
-  waiting.forEach((item,i) => {
-    const c = cards.get(item.id) || card(item);
-    cards.set(item.id,c);
-    alternatives(c,item.more);
-    c.title.textContent = site(item);
-    c.what.textContent = words(item);
-    c.button.setAttribute('aria-label','Open '+site(item));
-    if ($('list').children[i] !== c.row) $('list').insertBefore(c.row,$('list').children[i] || null);
-  });
-  const n = waiting.length, text = n+' waiting';
-  $('needs').hidden = $('count').hidden = $('watchNeeds').hidden = !n;
-  $('count').textContent = $('watchNeeds').textContent = text;
-  document.title = (n ? '('+n+') ' : '')+'Phantab Live';
-  const others = waiting.filter(item => !selected || !holds(item,selected.id)).length;
-  $('panelNeeds').hidden = !others;
-  $('panelNeeds').textContent = others+' more';
-}
-$('count').onclick = () => scrollTo({top:0,behavior:'smooth'});
-$('watchNeeds').onclick = () => { shrink(); scrollTo({top:0}); };
+const decode = bytes => createImageBitmap(new Blob([bytes],{type:'image/jpeg'}));
+// Phantab sends something at least every 2 s, so a longer silence is a dead connection.
+const SILENCE = 6500;
 
-// ---- One request, open over the page
-let selected, opening = false;
-const outcomes = new Map([
-  ['handback','Control returned. Your agent can resume.'],
-  ['done','Check finished.'],
-  ['decline','Skipped.'],
-  ['rejected','The site turned the check down 4 times. Your agent will ask you before trying again.']
-]);
-function showFrame(key) {
-  const frame = el('iframe','');
-  frame.title = 'Live browser page';
-  selected.key = key;
-  selected.frame = frame;
-  selected.opened = performance.now();
-  $('surface').replaceChildren(frame);
-  // Navigate the empty child directly. A src attribute would retain the private fragment.
-  frame.contentWindow.location.replace('/view/live/panel#'+key);
+// ---- What waits for the owner. One request is open at the top, live, and the rest wait in rows under
+// it. The list says what still waits: whatever fails in between, a request on it opens again by itself.
+let current = null;
+const rows = new Map(), gone = new Map();
+const everyone = () => waiting.flatMap(item => [item,...(item.more || [])]);
+function words(item) {
+  return item.note || kinds[item.kind] || '';
 }
-function openPanel(item,key,button) {
-  selected = {id:item?.id,key,button};
-  schedule();
-  $('panelSite').textContent = item?.site ? site(item) : '';
-  $('separate').hidden = !local;
-  $('panel').showModal();
-  place();
-  requests();
-  enter(dismiss);
-  showFrame(key);
+// Until when the page is on its way to the top, where nothing may hold it back.
+let rising = 0;
+// Something above the part being read came or went: the part being read stays where it is.
+function inPlace(change) {
+  const mark = $('recent'), read = scrollY > 80 && $('needs').getBoundingClientRect().bottom < 54;
+  const before = mark.getBoundingClientRect().top;
+  change();
+  if (read && !mark.hidden && performance.now() > rising) scrollBy(0,mark.getBoundingClientRect().top-before);
 }
-function dismiss(message='') {
-  if (!selected) return;
-  const {key,button} = selected, wasLink = linked;
-  selected = null;
-  linked = '';
-  $('surface').replaceChildren();
-  $('panel').close();
+function requests() {
+  const now = performance.now();
+  for (const [id,at] of gone) if (now-at > 6000) gone.delete(id);
+  const list = waiting.filter(item => !gone.has(item.id));
+  if (!current && list.length) return pick(list[0]);
+  const others = list.filter(item => item.id !== current?.id && (!current?.linked || site(item) !== current.site));
+  inPlace(() => {
+    $('needs').hidden = !current;
+    const ids = new Set(others.map(item => item.id));
+    for (const [id,row] of rows) if (!ids.has(id)) { row.remove(); rows.delete(id); }
+    others.forEach((item,i) => {
+      let row = rows.get(item.id);
+      if (!row) {
+        row = el('button','row');
+        row.append(el('b',''),el('span',''));
+        rows.set(item.id,row);
+      }
+      row.onclick = () => { pick(item); toTop(); };
+      row.children[0].textContent = site(item);
+      row.children[1].textContent = words(item);
+      if ($('rest').children[i] !== row) $('rest').insertBefore(row,$('rest').children[i] || null);
+    });
+  });
+  const n = others.length+(current ? 1 : 0), like = current?.item?.more?.length;
+  $('more').hidden = !like;
+  $('more').textContent = like+' more like this';
+  $('count').textContent = n+' waiting';
+  document.title = (n ? '('+n+') ' : '')+'Phantab Live';
+  if (current?.item) {
+    // The page itself says where it is once it is on screen.
+    if (!current.site) $('site').textContent = site(current.item);
+    if (!current.note) $('note').textContent = words(current.item);
+  }
+  pill();
+}
+const still = matchMedia('(prefers-reduced-motion:reduce)');
+function toTop(at) {
+  rising = performance.now()+800;
+  scrollTo({top:0,behavior:at === 'now' || still.matches ? 'auto' : 'smooth'});
+}
+let inView = true;
+function pill() { $('count').hidden = !current || inView; }
+new IntersectionObserver(entries => {
+  inView = entries.at(-1).isIntersecting;
+  pill();
+},{rootMargin:'-54px 0px 0px 0px',threshold:.1}).observe($('card'));
+$('count').onclick = () => toTop();
+
+function pick(item,extra={}) {
   leave();
-  say(message);
-  const heading = $('needs').querySelector('h1');
-  (button?.isConnected ? button : $('needs').hidden ? document.body : heading).focus({preventScroll:true});
-  if (!wasLink) call('close',key).catch(() => {});
+  current = {id:item?.id,item,key:'',mode:'',clip:null,site:'',note:'',whole:false,high:0,generation:0,
+    queue:[],streamAfter:0,tries:0,acted:false,opened:performance.now(),...extra};
+  const mine = current;
+  clean();
+  arrange();
+  // It takes the place of whatever was under the finger a moment ago.
+  $('card').inert = true;
+  setTimeout(() => { $('card').inert = !!current?.finishing; },600);
+  requests();
+  if (!still.matches) $('card').animate?.([{opacity:0,transform:'translateY(-14px)'},{}],{duration:280,easing:'ease-out'});
+  schedule();
+  run(mine);
+}
+// Stops showing the request on the card. The request itself is untouched.
+function leave() {
+  const old = current;
+  if (!old) return;
+  release();
+  current = null;
+  old.control?.abort();
+  old.wake?.();
+  if (old.key && !old.linked) call('close',old.key).catch(() => {});
+}
+function finished(text) {
+  const old = current;
+  if (!old) return;
+  leave();
+  if (old.id) gone.set(old.id,performance.now());
+  if (old.linked) linked = '';
+  if ($('card').contains(document.activeElement)) document.activeElement.blur();
+  say(text);
+  requests();
   schedule();
   refresh();
 }
-// The phone was away, the connection dropped or Phantab restarted: the request is still the
-// owner's, so its view opens again in place.
-async function reopen() {
-  const mine = selected;
-  if (!mine || mine.reopening) return;
-  if (linked || performance.now()-mine.opened < 4000) return dismiss('This request has ended.');
-  mine.reopening = true;
-  try {
-    const {state,panel} = await call('select',mine.id);
-    if (selected !== mine) { if (panel) call('close',panel).catch(() => {}); }
-    else if (state === 'inline') showFrame(panel);
-    else dismiss(state === 'busy' ? 'Another device has this request open.' : 'This request has ended.');
-  } catch { /* Still offline: the next answered poll tries again. */ }
-  finally { mine.reopening = false; }
+function clean() {
+  $('screen').width = $('screen').height = 0;
+  $('site').textContent = $('note').textContent = '';
+  typing(false);
+  hint();
+  cover();
+  $('stage').className = 'away';
+  $('stage').style.height = '';
+  view.tapped = -1;
 }
-$('queue').onclick = $('panelNeeds').onclick = () => dismiss();
-$('panel').oncancel = e => { e.preventDefault(); dismiss(); };
-$('separate').onclick = () => {
-  const {id,button} = selected;
-  dismiss();
-  focusRequest(id,button || $('count'),'focus');
-};
-window.addEventListener('message',e => {
-  if (!selected || e.origin !== location.origin || e.source !== selected.frame.contentWindow) return;
-  if (e.data?.handoff === 'ended') reopen();
-  else if (outcomes.has(e.data?.handoff)) dismiss(outcomes.get(e.data.handoff));
-});
-async function focusRequest(id,button,action='select') {
-  if (opening || !session) return;
-  opening = button.disabled = true;
-  say();
-  try {
-    const {state,panel} = await call(action,id);
-    const item = waiting.flatMap(w => [w,...(w.more || [])]).find(w => w.id === id);
-    if (state === 'inline') {
-      if (item) openPanel(item,panel,button);
-      else call('close',panel).catch(() => {});
-    }
-    if (state === 'opened' && !local) say('Finish this one on the computer.');
-    if (state === 'busy') say('Another device has this request open.');
-    if (state === 'ended') say('This request has ended.');
-    if (state === 'unavailable') say('Chrome could not open this request. Try again.');
-  } catch { say('Could not reach Phantab. Try again.'); }
-  finally { button.disabled = opening = false; refresh(); }
+let hintTimer;
+function hint(text='',stay=false) {
+  clearTimeout(hintTimer);
+  $('hint').textContent = text;
+  $('hint').classList.toggle('calm',stay);
+  if (text && !stay) hintTimer = setTimeout(hint,8000);
+}
+// `text` shows at once; without one, a wait longer than a moment says so.
+function cover(text='') {
+  $('told').textContent = text || (current?.mode ? 'Reconnecting…' : 'Opening…');
+  $('stage').classList.toggle('told',!!text);
+}
+const coarse = matchMedia('(pointer:coarse)');
+function arrange() {
+  const mine = current;
+  if (!mine) return;
+  const away = !!mine.elsewhere;
+  $('stage').hidden = $('done').hidden = away;
+  $('done').disabled = !mine.key || !mine.mode;
+  $('keys').hidden = away || !coarse.matches;
+  $('skip').hidden = away || !mine.mode || mine.mode === 'page';
+  $('skip').disabled = !mine.key;
+  $('here').hidden = !away || !mine.elsewhere.here;
+  $('here').classList.toggle('quiet',local);
+  $('chrome').hidden = !mine.id || !(local || away && !mine.elsewhere.here);
+  $('chrome').textContent = local ? 'Open in Chrome' : 'Show it on the computer';
+  $('chrome').className = away && (local || !mine.elsewhere.here) ? 'main' : 'link';
 }
 
-// ---- The agents' pages. One reader and one decoded picture per visible surface, each packet two
-// length-prefixed parts: a header, then a JPEG. An empty JPEG moves only the pointer.
+const ENDED = ['This handoff has ended.','Control has been returned to the agent.'];
+const controller = crypto.getRandomValues(new Uint32Array(4)).join('-');
+function viewer(mine,action,args,signal) {
+  return fetch('/viewer',{method:'POST',cache:'no-store',redirect:'error',signal,
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+mine.key},
+    body:JSON.stringify({action,args:{...args,controller}})});
+}
+async function answer(response) {
+  const data = await response.json().catch(() => ({}));
+  if (response.ok && data.result && !data.error) return data.result;
+  const error = Error(data.error || 'Phantab did not answer.');
+  error.ended = response.status === 403 || ENDED.includes(data.error);
+  error.said = !!data.error;
+  throw error;
+}
+const rpc = async (mine,action,args={}) => answer(await viewer(mine,action,args,AbortSignal.timeout(action === 'frame' ? 10000 : 30000)));
+const nap = (mine,ms) => new Promise(done => {
+  const t = setTimeout(done,ms);
+  mine.wake = () => { clearTimeout(t); done(); };
+});
+function restart(mine) {
+  mine.restarting = true;
+  mine.control?.abort();
+  mine.wake?.();
+}
+// Keeps the request on the card live for as long as it is there.
+async function run(mine) {
+  while (mine === current) {
+    let pause = 100;
+    mine.restarting = false;
+    try {
+      if (document.hidden || mine.finishing || !mine.key && !session) { await nap(mine,1000); continue; }
+      if (!mine.key) {
+        const {state,panel,here} = await call('select',mine.id);
+        if (mine !== current) { if (panel) call('close',panel).catch(() => {}); return; }
+        const was = JSON.stringify(mine.elsewhere);
+        mine.elsewhere = state === 'elsewhere' ? {here} : null;
+        if (panel) mine.key = panel;
+        arrange();
+        if (!panel) {
+          if (mine.elsewhere && was !== JSON.stringify(mine.elsewhere)) elsewhere(mine);
+          // Ended or gone: the list says so next.
+          await nap(mine,mine.elsewhere ? 4000 : 1000);
+          continue;
+        }
+        hint();
+      }
+      await (performance.now() < mine.streamAfter ? poll(mine) : stream(mine));
+    } catch (error) {
+      if (mine !== current) return;
+      if (error.ended) {
+        if (mine.linked) return finished(mine.acted ? 'Done. Your agent has it back.' : 'This request has ended.');
+        // It ended, or only this view of it did: the list knows.
+        mine.key = '';
+        lost(mine);
+        refresh();
+      } else if (!mine.restarting) {
+        lost(mine);
+        pause = Math.min(4000,250*2**mine.tries++);
+      }
+    }
+    if (mine.restarting) pause = 0;
+    if (mine === current) await nap(mine,pause);
+  }
+}
+function elsewhere(mine) {
+  mine.mode = '';
+  hint(mine.item?.kind === 'passkey' ? 'Approve this one on the computer, in its Chrome window.' :
+    mine.elsewhere.here ? 'This page is open in Chrome on the computer.' : 'Finish this one in Chrome on the computer.',true);
+}
+// The last picture stays, dimmed, and takes no input until a fresh one arrives.
+function lost(mine) {
+  forget(mine);
+  release();
+  drop();
+  mine.live = false;
+  cover();
+  $('stage').classList.add('away');
+  arrange();
+}
+async function stream(mine) {
+  const {whole} = mine, control = mine.control = new AbortController();
+  let silence;
+  const heard = () => { clearTimeout(silence); silence = setTimeout(() => control.abort(),SILENCE); };
+  heard();
+  try {
+    const response = await viewer(mine,'stream',{whole},control.signal);
+    if (response.headers.get('Content-Type') !== 'application/octet-stream') {
+      try { await answer(response); }
+      catch (error) {
+        if (error.ended || !error.said) throw error;
+        // Only a page in this browser streams; a busy page streams again after a while.
+        mine.streamAfter = performance.now()+(error.message.startsWith('This view cannot stream') ? Infinity : 10000);
+      }
+      return;
+    }
+    const next = packets(response.body);
+    for (let packet; (packet = await next());) {
+      if (mine !== current || control.signal.aborted) return;
+      heard();
+      if (!packet.jpeg.length) continue;
+      const picture = await decode(packet.jpeg);
+      if (mine !== current || control.signal.aborted) return picture.close();
+      if (whole === mine.whole) show(mine,packet.header,picture,packet.header.image);
+      else picture.close();
+    }
+  } finally {
+    clearTimeout(silence);
+    control.abort();
+    if (mine.control === control) mine.control = null;
+  }
+}
+async function poll(mine) {
+  const {whole} = mine, view = await rpc(mine,'frame',{whole});
+  const picture = await decode(Uint8Array.from(atob(view.image),c => c.charCodeAt(0)));
+  if (mine === current && whole === mine.whole) show(mine,view,picture,view.clip);
+  else picture.close();
+}
+
+// Only the origin belongs on the card: paths, user info, queries and fragments may contain secrets.
+function origin(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:') return url.host;
+    if (url.protocol === 'http:') return url.origin.slice(7);
+  } catch {}
+  return 'Browser page';
+}
+// `part` is the part of the page the picture shows, `frame.clip` the part to look at and touch.
+function show(mine,frame,picture,part) {
+  if (frame.rejected) {
+    picture.close();
+    return finished('The site turned the check down 4 times. Your agent will ask you before trying again.');
+  }
+  // A drag keeps the map it began with: the newest picture waits for it to end.
+  if (pointer && mine.clip && ['x','y','width','height'].some(k => frame.clip[k] !== mine.clip[k])) {
+    mine.parked?.picture.close();
+    mine.parked = {frame,picture,part};
+    return;
+  }
+  const mode = frame.passkey ? 'passkey' : frame.checking ? 'check' : 'page', at = origin(frame.url);
+  const changed = mine.mode !== mode || mine.site !== at;
+  if (changed) {
+    // Input still queued for the page before this one is never sent to it.
+    forget(mine);
+    Object.assign(mine,{mode,site:at,high:0});
+    if (mode !== 'check') mine.whole = false;
+    $('site').textContent = at;
+    if (!$('typing').hidden) { sent = $('entry').value = ''; }
+    hint(mode === 'passkey' ? 'Answer the pop-up on your computer. Away from it? Pick another way to sign in on the page.' : '',true);
+  }
+  const note = typeof frame.handoffNote === 'string' ? frame.handoffNote : '';
+  if (note && mine.note !== note) $('note').textContent = mine.note = note;
+  const resized = changed || !mine.clip || ['width','height','scale'].some(k => frame.clip[k] !== mine.clip[k]) || mine.zoomed !== !!frame.zoomed;
+  mine.clip = frame.clip;
+  mine.zoomed = !!frame.zoomed;
+  mine.tries = 0;
+  mine.live = true;
+  const {canvas} = view, crop = frame.clip, kx = picture.width/part.width, ky = picture.height/part.height;
+  const w = Math.max(1,Math.round(crop.width*kx)), h = Math.max(1,Math.round(crop.height*ky));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  view.paint.drawImage(picture,(crop.x-part.x)*kx,(crop.y-part.y)*ky,crop.width*kx,crop.height*ky,0,0,w,h);
+  picture.close();
+  if (resized) layout(changed);
+  $('stage').classList.remove('away');
+  if (mine.resetting !== !!frame.resetting) {
+    mine.resetting = !!frame.resetting;
+    cover(mine.resetting ? 'That didn’t go through. Setting it up again…' : '');
+  }
+  if (changed) arrange();
+}
+
+// ---- How the picture sits on the stage. Zooming never resizes the agent's browser or scrolls the site.
+const view = {canvas:$('screen'),paint:$('screen').getContext('2d',{alpha:false}),scale:1,start:1,x:0,y:0,w:0,h:0};
+const clamp = (n,low,high) => Math.max(low,Math.min(high,n));
+function room() {
+  const seen = window.visualViewport?.height || innerHeight;
+  // An on-screen keyboard leaves this much, under the header and over the field.
+  if (!$('typing').hidden && document.activeElement === $('entry')) return clamp(seen-150,150,innerHeight*.56);
+  return innerWidth < 700 ? clamp(innerHeight*.56,200,innerHeight-250) : Math.max(220,Math.min(innerHeight*.66,innerHeight-370));
+}
+function layout(fresh=false) {
+  const mine = current, clip = mine?.clip;
+  if (!clip) return;
+  const width = $('stage').clientWidth, most = room();
+  if (!width) return;
+  const fit = Math.min(width/clip.width,most/clip.height,clip.scale || 1);
+  // A desktop page on an upright phone starts close enough to read, filling the stage.
+  const tall = mine.mode !== 'check' && most/clip.height > 1.25*width/clip.width;
+  // The stage only grows while a request is open, so the buttons under it hold still.
+  mine.high = Math.max(tall ? most : Math.min(most,clip.height*fit),mine.high && Math.min(mine.high,most),170);
+  $('stage').style.transitionDuration = inView ? '' : '0s';
+  inPlace(() => { $('stage').style.height = mine.high+'px'; });
+  // Phantab did not find the check on this page: the owner may still want it closer.
+  const far = mine.mode === 'check' && !mine.zoomed && !mine.whole && view.canvas.width > 1.5*width;
+  view.start = tall ? clamp(Math.max(2,mine.high/(clip.height*fit)),1,4) : far ? 2.5 : 1;
+  const middle = fresh || !view.w ? [.5,.5] : [(width/2-view.x)/(view.w*view.scale),(mine.high/2-view.y)/(view.h*view.scale)];
+  if (fresh || view.scale < 1) view.scale = tall ? view.start : 1;
+  view.w = clip.width*fit;
+  view.h = clip.height*fit;
+  view.canvas.style.width = view.w+'px';
+  view.canvas.style.height = view.h+'px';
+  view.x = width/2-middle[0]*view.w*view.scale;
+  view.y = mine.high/2-middle[1]*view.h*view.scale;
+  place();
+}
+// Whether Phantab found the check on its page, and can show just that.
+const framed = mine => mine?.mode === 'check' && (mine.zoomed || mine.whole);
+function place() {
+  const width = $('stage').clientWidth, high = current?.high || 0;
+  const hold = (at,size,space) => size <= space ? (space-size)/2 : clamp(at,space-size,0);
+  view.x = hold(view.x,view.w*view.scale,width);
+  view.y = hold(view.y,view.h*view.scale,high);
+  view.canvas.style.transform = 'translate('+view.x+'px,'+view.y+'px) scale('+view.scale+')';
+  const found = framed(current);
+  $('fit').hidden = !found && view.start === 1 && view.scale === 1;
+  $('fit').textContent = (found ? current.whole : view.scale === 1) ? 'Closer' : 'Whole page';
+}
+// `x` and `y`, from the stage's corner, stay over the same spot of the page.
+function magnify(scale,x,y) {
+  scale = clamp(scale,1,4);
+  view.x = x-(x-view.x)*scale/view.scale;
+  view.y = y-(y-view.y)*scale/view.scale;
+  view.scale = scale;
+  place();
+}
+$('fit').onclick = () => {
+  const mine = current;
+  if (!mine?.clip) return;
+  if (framed(mine)) {
+    mine.whole = !mine.whole;
+    restart(mine);
+  } else magnify(view.scale === 1 ? Math.max(2,view.start) : 1,$('stage').clientWidth/2,mine.high/2);
+};
+let wide = innerWidth, high = innerHeight;
+window.addEventListener('resize',() => {
+  // A phone's own bars slide in and out while scrolling: the stage holds still for those.
+  if (innerWidth === wide && Math.abs(innerHeight-high) < 130) return;
+  wide = innerWidth;
+  high = innerHeight;
+  if (current) current.high = 0;
+  layout();
+});
+
+// ---- The owner's input: one thing at a time, in order, at the pace Phantab takes it, and never sent
+// twice. What waits behind the one on its way joins up, so a slow connection never falls behind.
+const PACE = 55;
+let lastSent = 0;
+function act(action,args={}) {
+  const mine = current;
+  if (!mine?.live || mine.finishing) return;
+  mine.acted = true;
+  const last = mine.queue.at(-1);
+  if (last?.action === action && action === 'type') last.args.text += args.text;
+  else if (last?.action === action && action === 'scroll') last.args.deltaY += args.deltaY;
+  else if (args.type === 'move' && last?.args.type === 'move') last.args = args;
+  else mine.queue.push({action,args});
+  pump(mine);
+}
+// Drops what has not been sent yet, except the end of a press.
+function forget(mine) {
+  mine.generation++;
+  mine.queue = mine.queue.filter(next => next.args.type === 'up');
+}
+function pump(mine) {
+  if (!mine.queue.length) return;
+  mine.pumping ||= (async () => {
+    while (mine.queue.length) {
+      const soon = lastSent+PACE-performance.now();
+      if (soon > 0) { await new Promise(done => setTimeout(done,soon)); continue; }
+      const {action,args} = mine.queue.shift();
+      lastSent = performance.now();
+      try { await rpc(mine,action,args); }
+      catch (error) {
+        // What followed was meant for the page as this would have left it.
+        forget(mine);
+        if (mine !== current) continue;
+        sent = $('entry').value = '';
+        if (error.ended) { if (!mine.linked) mine.key = ''; restart(mine); }
+        else hint(error.said ? error.message : 'That may not have reached the page. Take a look before you go on.');
+      }
+    }
+    mine.pumping = null;
+  })();
+  return mine.pumping;
+}
+async function finish(action) {
+  const mine = current;
+  if (!mine?.key || !mine.mode || mine.finishing) return;
+  release();
+  const {generation} = mine;
+  mine.finishing = $('card').inert = true;
+  cover('Handing it back…');
+  let error;
+  try {
+    await mine.pumping;
+    // Something before it did not get through: the owner looks again first.
+    if (generation === mine.generation) await rpc(mine,action);
+    else error = Object.assign(Error('The page just changed. Take a look, then try again.'),{said:true});
+  } catch (failed) { error = failed; }
+  if (mine !== current) return;
+  mine.acted = true;
+  if (!error || error.ended) return finished(action === 'decline' ? 'Skipped.' : 'Done. Your agent has it back.');
+  mine.finishing = $('card').inert = false;
+  cover();
+  hint(error.said ? error.message : 'Phantab did not answer. Try again.');
+  mine.wake?.();
+}
+$('done').onclick = () => finish(current?.mode === 'page' ? 'handback' : 'done');
+$('skip').onclick = () => finish('decline');
+async function ask(button,action,then) {
+  const mine = current;
+  button.disabled = true;
+  try {
+    const reply = await call(action,mine.id,30000);
+    if (mine === current) then(mine,reply);
+    else if (reply.panel) call('close',reply.panel).catch(() => {});
+  } catch { if (mine === current) hint('Could not reach Phantab. Try again.'); }
+  finally { button.disabled = false; refresh(); }
+}
+$('here').onclick = () => ask($('here'),'here',(mine,{state,panel,request}) => {
+  if (state !== 'inline') return hint(state === 'ended' ? '' : 'Chrome would not bring it here. Finish it on the computer.');
+  // On this page it is a new request, with its own id.
+  gone.set(mine.id,performance.now());
+  Object.assign(mine,{id:request || mine.id,key:panel,elsewhere:null,taken:true,opened:performance.now()});
+  hint();
+  arrange();
+  requests();
+  mine.wake?.();
+});
+$('chrome').onclick = () => ask($('chrome'),'focus',(mine,{state}) => {
+  if (state === 'unavailable') hint('Chrome could not open it. Try again.');
+  else if (state === 'opened' && !local) hint('It is in front on the computer.',true);
+});
+
+function point(e) {
+  const b = view.canvas.getBoundingClientRect(), {clip} = current;
+  return {x:clip.x+clamp((e.clientX-b.left)/b.width,0,1)*clip.width,
+          y:clip.y+clamp((e.clientY-b.top)/b.height,0,1)*clip.height};
+}
+function ripple(e) {
+  const b = $('stage').getBoundingClientRect(), dot = el('i','tap');
+  dot.style.left = e.clientX-b.left+'px';
+  dot.style.top = e.clientY-b.top+'px';
+  dot.onanimationend = () => dot.remove();
+  setTimeout(() => dot.remove(),600);
+  $('stage').append(dot);
+  // The next words are for whatever was touched.
+  view.tapped = (e.clientY-view.canvas.getBoundingClientRect().top)/(view.h*view.scale);
+  sent = $('entry').value = '';
+}
+// On a phone one finger scrolls, as in any app: first what is out of sight, then the site. A tap clicks, a
+// press held still picks up what is under it, and two fingers zoom. A check gets every touch as it is,
+// because dragging can be the check: one Phantab did not find waits only for a second finger. A touch belongs to the page it began on (`generation`), never to one
+// that took its place under the finger.
+let pointer = null, touch = null, pinch = null, lastMove = 0;
+function drop() {
+  clearTimeout(touch?.timer);
+  touch = pinch = null;
+}
+const spread = () => Math.max(1,Math.hypot(pinch.a.x-pinch.b.x,pinch.a.y-pinch.b.y));
+function touched(e) {
+  if (touch && !pinch && !touch.held) {
+    clearTimeout(touch.timer);
+    pinch = {a:touch,b:{id:e.pointerId,x:e.clientX,y:e.clientY},scale:view.scale};
+    pinch.from = spread();
+    const b = $('stage').getBoundingClientRect();
+    pinch.x = (pinch.a.x+pinch.b.x)/2-b.left;
+    pinch.y = (pinch.a.y+pinch.b.y)/2-b.top;
+    return;
+  }
+  if (touch) return;
+  const check = current.mode === 'check';
+  const mine = touch = {id:e.pointerId,x:e.clientX,y:e.clientY,at:point(e),page:current,batch:current.generation,moved:false,held:false};
+  mine.timer = setTimeout(() => {
+    if (touch !== mine || mine.moved || mine.page !== current || mine.batch !== current.generation) return;
+    mine.held = true;
+    if (!check) navigator.vibrate?.(15);
+    press(mine.id,mine.at);
+  },check ? 120 : 450);
+}
+function slid(e) {
+  const b = $('stage').getBoundingClientRect();
+  if (pinch) {
+    const finger = [pinch.a,pinch.b].find(f => f.id === e.pointerId);
+    if (!finger) return;
+    finger.x = e.clientX;
+    finger.y = e.clientY;
+    const x = (pinch.a.x+pinch.b.x)/2-b.left, y = (pinch.a.y+pinch.b.y)/2-b.top;
+    view.x += x-pinch.x;
+    view.y += y-pinch.y;
+    Object.assign(pinch,{x,y});
+    return magnify(pinch.scale*spread()/pinch.from,x,y);
+  }
+  if (touch?.id !== e.pointerId || touch.held) return;
+  const dx = e.clientX-touch.x, dy = e.clientY-touch.y;
+  if (current.mode === 'check') {
+    if (Math.hypot(dx,dy) < 4) return;
+    clearTimeout(touch.timer);
+    touch.held = true;
+    return press(touch.id,touch.at);
+  }
+  if (!touch.moved && Math.hypot(dx,dy) < 9) return;
+  touch.moved = true;
+  touch.x = e.clientX;
+  touch.y = e.clientY;
+  const y = view.y;
+  view.x += dx;
+  view.y += dy;
+  place();
+  const rest = view.y-y-dy;
+  if (Math.abs(rest) >= 1) act('scroll',{deltaY:rest*current.clip.height/(view.h*view.scale)});
+}
+function lifted(e) {
+  if (pinch) {
+    // The finger left behind neither scrolls nor taps.
+    if (e.pointerId === pinch.a.id || e.pointerId === pinch.b.id) pinch = touch = null;
+    return;
+  }
+  if (touch?.id !== e.pointerId) return;
+  const {moved,held,at,page,batch,timer} = touch;
+  clearTimeout(timer);
+  touch = null;
+  if (moved || held || page !== current || batch !== current.generation || e.type !== 'pointerup') return;
+  ripple(e);
+  act('pointer',{type:'down',...at});
+  act('pointer',{type:'up',...at});
+}
+function press(id,at) {
+  if (!current?.live || current.finishing) return;
+  pointer = {id,at,page:current};
+  act('pointer',{type:'down',...at});
+}
+// A press that began always ends, whatever happened to the page or the connection since.
+function release(e) {
+  if (!pointer || e && e.pointerId !== pointer.id) return;
+  const {page,at} = pointer, end = e?.type === 'pointerup' && page === current ? point(e) : at;
+  pointer = null;
+  page.queue.push({action:'pointer',args:{type:'up',...end}});
+  pump(page);
+  const {parked} = page;
+  page.parked = null;
+  if (!parked) return;
+  if (page === current) show(page,parked.frame,parked.picture,parked.part);
+  else parked.picture.close();
+}
+const byTouch = e => e.pointerType === 'touch' && !framed(current);
+view.canvas.onpointerdown = e => {
+  if (!current?.live || e.button !== 0) return;
+  e.preventDefault();
+  view.canvas.setPointerCapture(e.pointerId);
+  if (byTouch(e)) return touched(e);
+  if (pointer) return;
+  if (e.pointerType !== 'touch') view.canvas.focus({preventScroll:true});
+  press(e.pointerId,point(e));
+  if (e.pointerType === 'touch') ripple(e);
+};
+view.canvas.onpointermove = e => {
+  if (!current?.clip) return;
+  if (byTouch(e)) slid(e);
+  if (pointer?.id !== e.pointerId || pointer.page !== current) return;
+  pointer.at = point(e);
+  const now = performance.now();
+  if (now-lastMove < 30) return;
+  lastMove = now;
+  act('pointer',{type:'move',...pointer.at});
+};
+view.canvas.onpointerup = view.canvas.onpointercancel = view.canvas.onlostpointercapture = e => {
+  release(e);
+  lifted(e);
+};
+window.addEventListener('blur',() => release());
+// Touching the picture leaves the keyboard open, so the next field is one tap and more typing.
+for (const kind of ['touchstart','touchend']) view.canvas.addEventListener(kind,e => { if (e.cancelable) e.preventDefault(); },{passive:false});
+view.canvas.onwheel = e => {
+  const mine = current;
+  // A close-up of a check has nothing to scroll: the wheel moves this page.
+  if (!mine?.live || e.ctrlKey || mine.mode === 'check' && !mine.whole) return;
+  e.preventDefault();
+  act('scroll',{deltaY:e.deltaY*(e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? mine.clip.height : 1)});
+};
+view.canvas.onkeydown = e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.key === 'Tab' && e.shiftKey) return;
+  if (['Shift','CapsLock','Dead','Unidentified'].includes(e.key)) return;
+  e.preventDefault();
+  if ([...e.key].length === 1) act('type',{text:e.key});
+  else act('press',{key:e.key});
+};
+document.addEventListener('paste',e => {
+  const text = document.activeElement === view.canvas && e.clipboardData?.getData('text');
+  if (text) { e.preventDefault(); act('type',{text}); }
+});
+
+// ---- Typing from a phone: what is in the field is what the page gets, as it is typed.
+const entry = $('entry');
+let sent = '';
+function typing(on) {
+  $('typing').hidden = !on;
+  $('stage').classList.toggle('typing',on);
+  $('keys').setAttribute('aria-pressed',on);
+  sent = entry.value = '';
+  if (entry.type === 'password') $('mask').onclick();
+  if (on) entry.focus({preventScroll:true});
+  layout();
+}
+function level() {
+  if (!current || $('typing').hidden) return;
+  layout();
+  // The field last touched shows over the keyboard, with the stage right under the header.
+  if (view.tapped >= 0) { view.y = current.high/2-view.tapped*view.h*view.scale; place(); }
+  if (document.activeElement === entry) scrollTo(0,scrollY+$('stage').getBoundingClientRect().top-62);
+}
+window.visualViewport?.addEventListener('resize',level);
+$('keys').onclick = () => typing($('typing').hidden);
+$('mask').onclick = () => {
+  const hide = entry.type !== 'password';
+  entry.type = hide ? 'password' : 'text';
+  $('mask').textContent = hide ? 'Show' : 'Hide';
+  $('mask').setAttribute('aria-pressed',hide);
+};
+function sync() {
+  if (!current?.live) { entry.value = sent; return; }
+  const was = [...sent], now = [...entry.value];
+  let same = 0;
+  while (same < was.length && was[same] === now[same]) same++;
+  for (let n = was.length; n > same; n--) act('press',{key:'Backspace'});
+  if (now.length > same) act('type',{text:now.slice(same).join('')});
+  sent = entry.value;
+}
+entry.oninput = sync;
+entry.onkeydown = e => { if (e.key === 'Backspace' && !entry.value && !e.isComposing) act('press',{key:'Backspace'}); };
+$('typing').onsubmit = e => {
+  e.preventDefault();
+  sync();
+  act('press',{key:'Enter'});
+  sent = entry.value = '';
+};
+
+// ---- The agents' pages. One reader and one decoded picture per visible tile. A packet without a picture
+// moves only the pointer.
 const groups = new Map();
 const STREAMS = 4, TURN = 3000, GRACE = 8000;
-let expanded, transferring = false, scheduleTimer;
+let expanded = null, scheduleTimer;
 function displayPointer(view) {
   const {point,canvas,cursor} = view;
   cursor.hidden = !point || canvas.hidden;
@@ -360,6 +928,8 @@ function paint(view,picture) {
   const {canvas} = view;
   if (canvas.width !== picture.width) canvas.width = picture.width;
   if (canvas.height !== picture.height) canvas.height = picture.height;
+  // A tile takes its page's shape, within reason.
+  view.box.style.aspectRatio = clamp(picture.width/picture.height,1.2,2);
   canvas.getContext('2d',{alpha:false}).drawImage(picture,0,0);
   canvas.hidden = false;
   view.message.textContent = '';
@@ -367,52 +937,35 @@ function paint(view,picture) {
 async function play(view,large) {
   const token = new AbortController(), id = view.item.id;
   view.reader = token;
-  const current = () => view.reader === token;
-  const deadline = () => {
+  view.large = large;
+  view.tried = true;
+  const on = () => view.reader === token && !token.signal.aborted;
+  const heard = () => {
     clearTimeout(view.timeout);
-    view.timeout = setTimeout(() => token.abort(),6500);
+    view.timeout = setTimeout(() => token.abort(),SILENCE);
   };
-  deadline();
+  heard();
   try {
     const res = await fetch('/view/live/'+(large ? 'expand' : 'preview'),{
       method:'POST',cache:'no-store',redirect:'error',signal:token.signal,headers:headers(id)
     });
     if (!res.ok || !res.body) throw Error();
-    const reader = res.body.getReader(), utf = new TextDecoder();
-    let buf = new Uint8Array();
-    const read = async size => {
-      const copy = new Uint8Array(size);
-      for (let offset = 0; offset < size;) {
-        if (!buf.length) {
-          const packet = await reader.read();
-          if (packet.done) throw Error();
-          buf = packet.value;
-        }
-        const n = Math.min(size-offset,buf.length);
-        copy.set(buf.subarray(0,n),offset);
-        buf = buf.subarray(n);
-        offset += n;
-      }
-      return copy;
-    };
-    const part = async limit => {
-      const n = new DataView((await read(4)).buffer).getUint32(0);
-      if (n > limit) throw Error();
-      return read(n);
-    };
-    while (current()) {
-      const header = JSON.parse(utf.decode(await part(4096)));
+    const next = packets(res.body);
+    while (on()) {
+      const {header,jpeg} = await next();
       if (header.kind !== 'preview' || header.id !== id) throw Error();
-      const jpeg = await part(4*1024*1024);
-      if (!current() || token.signal.aborted) return;
-      deadline();
+      if (!on()) return;
+      heard();
       view.began ||= performance.now();
       if (jpeg.length) {
-        const picture = await createImageBitmap(new Blob([jpeg],{type:'image/jpeg'}));
+        const picture = await decode(jpeg);
         try {
-          if (!current() || token.signal.aborted) return;
+          if (!on()) return;
+          const first = view.canvas.hidden;
           paint(view,picture);
           view.failures = 0;
+          // It has something to show: the next empty tile need not wait for the clock.
+          if (first) schedule();
         } finally { picture.close(); }
       }
       view.point = header.pointer;
@@ -422,7 +975,7 @@ async function play(view,large) {
     // pause() drops this reader first, so only an unexpected end schedules a retry.
   } finally {
     token.abort();
-    if (current()) {
+    if (view.reader === token) {
       pause(view);
       view.retry = performance.now()+Math.min(5000,250*2**Math.min(5,view.failures++));
       // Refused again and again (its agent is busy): the others get their turn.
@@ -435,41 +988,52 @@ async function play(view,large) {
 }
 function schedule() {
   clearTimeout(scheduleTimer);
-  const now = performance.now(), canPlay = session && !document.hidden && !selected && !transferring;
-  const tiles = [...groups.values()].map(g => g.view);
-  const ready = tiles.filter(v => v.visible > .1 && v.item.preview);
-  let wanted = !canPlay ? [] : expanded ? (expanded.item.preview ? [expanded] : []) : ready, delay = Infinity;
-  if (wanted.length > STREAMS) {
+  const now = performance.now(), tiles = [...groups.values()].map(g => g.view);
+  let wanted = session && !document.hidden ? tiles.filter(v => v.visible > .1 && v.item.preview) : [], delay = Infinity;
+  // A browser keeps few connections to one address, and the request on the card comes first.
+  const most = current && !current.elsewhere ? 2 : STREAMS;
+  if (wanted.length > most) {
     // More agents than streams: each tile keeps its picture and gets its turn, the one that waited
-    // longest first. A turn starts with its first picture: Phantab can refuse the stream until it
-    // notices that the one before it ended.
-    const turn = v => !v.reader ? -v.left : !v.began || now-v.began < TURN ? 1 : v.began-2*now;
-    wanted = wanted.sort((a,b) => turn(b)-turn(a)).slice(0,STREAMS);
+    // longest first, beside the one watched large. A turn starts with its first picture. One that never
+    // showed anything comes before all of them.
+    const turn = v => {
+      if (v === expanded?.view) return Infinity;
+      const empty = v.canvas.hidden;
+      if (!v.reader) return empty && !v.tried ? 2 : -v.left;
+      return !v.began || now-v.began < TURN ? empty ? 3 : 1 : v.began-2*now;
+    };
+    wanted = wanted.sort((a,b) => turn(b)-turn(a)).slice(0,most);
     delay = TURN/STREAMS;
   }
-  for (const v of expanded ? [...tiles,expanded] : tiles) if (v.reader && !wanted.includes(v)) pause(v);
+  for (const v of tiles) if (v.reader && (!wanted.includes(v) || v.large !== (v === expanded?.view))) pause(v);
   for (const v of wanted) {
     if (v.reader) continue;
     if (v.retry > now) delay = Math.min(delay,v.retry-now);
-    else play(v,v === expanded);
+    else play(v,v === expanded?.view);
   }
   if (isFinite(delay)) scheduleTimer = setTimeout(schedule,Math.max(10,delay));
 }
-function show(view,item) {
+function follow(view,item) {
   if (view.item?.id !== item.id) {
     pause(view);
     view.retry = view.failures = 0;
   }
   view.item = item;
   if (!item.preview) blank(view,secrets[item.private] || 'No live picture');
-  else if (view.canvas.hidden) view.message.textContent = '';
+  else if (view.canvas.hidden) view.message.textContent = 'Loading…';
 }
-function makeGroup(item) {
-  const box = el('button','preview'), view = surface(box), label = el('span','label');
+function makeGroup() {
+  const tile = el('div','tile'), box = el('button','preview'), view = surface(box), label = el('span','label');
+  const acts = el('div','acts'), take = el('button','main','Take control'), close = el('button','link','Close');
   box.append(label);
-  const g = {box,view,label};
-  box.onclick = () => expand(g);
-  $('active').append(box);
+  acts.append(take,close);
+  acts.hidden = true;
+  tile.append(box,acts);
+  const g = {tile,box,view,label,acts,take};
+  box.setAttribute('aria-expanded','false');
+  box.onclick = close.onclick = () => expand(expanded === g ? null : g);
+  take.onclick = () => takeOver(g);
+  $('active').append(tile);
   seen.observe(box);
   return g;
 }
@@ -477,116 +1041,96 @@ function gallery(items) {
   const now = performance.now(), agents = new Map();
   for (const item of items) agents.set(item.group,[...(agents.get(item.group) || []),item]);
   for (const [id,pages] of agents) {
-    const g = groups.get(id) || makeGroup(pages[0]);
+    const g = groups.get(id) || makeGroup();
     groups.set(id,g);
     g.last = now;
     // Follow the agent to the page it works on, without hopping between two it uses at once.
     const newest = pages.reduce((a,b) => b.seconds < a.seconds ? b : a);
     const same = pages.find(p => p.id === g.view.item?.id);
     const item = same && same.seconds-newest.seconds < 8 ? same : newest;
-    show(g.view,item);
+    follow(g.view,item);
     g.label.textContent = site(item);
     g.box.setAttribute('aria-label','Watch '+site(item)+', agent '+item.agent);
-    if (expanded?.group === g) {
-      show(expanded,item);
-      status($('status').textContent);
-      $('watchTake').hidden = !!item.private;
-    }
+    g.take.hidden = !!item.private;
   }
   for (const [id,g] of groups) {
     // Between two pages an agent has none for a moment.
     if (agents.has(id) || now-g.last < GRACE) continue;
-    if (expanded?.group === g) { shrink(); say('This agent has finished or needs you.'); }
+    if (expanded === g) expand(null);
     removeView(g.view);
-    g.box.remove();
+    g.tile.remove();
     groups.delete(id);
   }
   $('recent').hidden = !groups.size;
   schedule();
 }
+// A tile grows where it is, and shrinks where it is.
 function expand(g) {
-  if (expanded || transferring || !session) return;
-  const box = el('div','preview');
-  expanded = surface(box);
-  expanded.group = g;
-  if (!g.view.canvas.hidden) paint(expanded,g.view.canvas);
-  show(expanded,g.view.item);
-  status($('status').textContent);
-  $('watchTake').hidden = !!g.view.item.private;
-  $('watch').append(box);
-  $('watch').showModal();
-  place();
-  enter(shrink);
+  for (const [other,on] of [[expanded,false],[g,true]]) {
+    if (!other) continue;
+    other.tile.classList.toggle('big',on);
+    other.acts.hidden = !on;
+    other.box.setAttribute('aria-expanded',on);
+  }
+  expanded = g;
+  g?.tile.scrollIntoView({block:'nearest'});
   schedule();
 }
-function shrink(keep=false) {
-  if (!expanded) return;
-  const v = expanded;
-  expanded = null;
-  removeView(v);
-  v.box.remove();
-  $('watch').close();
-  place();
-  if (keep !== true) leave();
-  if (v.group.box.isConnected) v.group.box.focus({preventScroll:true});
-  schedule();
-}
-$('workBack').onclick = () => shrink();
-$('watch').oncancel = e => { e.preventDefault(); shrink(); };
-$('watchTake').onclick = async () => {
-  if (transferring || !expanded) return;
-  const {item,group} = expanded, button = $('watchTake');
-  transferring = button.disabled = true;
+async function takeOver(g) {
+  const {item} = g.view;
+  g.take.disabled = true;
   try {
-    const {state,panel,request} = await call('take',item.id);
-    if (state === 'inline') {
-      if (expanded) {
-        shrink(true);
-        openPanel({id:request,site:item.site},panel,group.box);
-      } else call('close',panel).catch(() => {});
-    } else {
-      shrink();
-      say(state === 'opened' ? 'The agent is paused. Finish in Chrome.' :
-        state === 'ended' ? 'The agent moved on. Try again.' : 'Could not open this page. Try again.');
-    }
+    const {state,panel,request} = await call('take',item.id,30000);
+    if (request) {
+      expand(null);
+      pick({id:request,site:item.site,kind:'handoff',note:'You have control. Its agent is paused.'},{key:panel || '',taken:true});
+      toTop('now');
+    } else if (state === 'opened') {
+      expand(null);
+      say('It’s yours, in Chrome on this computer.');
+    } else say(state === 'ended' ? 'The agent moved on. Try again.' : 'Could not open this page. Try again.');
   } catch { say('Could not reach Phantab. Try again.'); }
-  finally { transferring = button.disabled = false; schedule(); refresh(); }
-};
+  finally { g.take.disabled = false; refresh(); }
+}
 
 // ---- Keeping it all current
-function draw(data) {
+function draw(data,asked,key) {
   waiting = data.waiting;
+  const mine = current;
+  if (mine && !mine.linked) {
+    const item = everyone().find(w => w.id === mine.id);
+    if (item) {
+      mine.item = item;
+      // Its view lapsed while this page was away.
+      if (data.panel === false && key && mine.key === key && !mine.finishing) { mine.key = ''; restart(mine); }
+    } else if (asked > mine.opened+(mine.taken ? 3000 : 0)) {
+      const {acted} = mine, name = mine.site || site(mine.item);
+      finished(acted ? 'Done. Your agent has it back.' : name+' no longer needs you.');
+    }
+  }
   requests();
   gallery(data.active);
   drawn = true;
   $('connect').hidden = true;
-  $('empty').hidden = !!waiting.length || !!groups.size;
-  if (!selected || linked || selected.reopening) return;
-  // A taken page can lag a moment behind its own request.
-  if (!waiting.some(item => holds(item,selected.id)) && performance.now()-selected.opened > 4000) dismiss('This request has ended.');
-  else if (data.panel === false) reopen();
+  $('empty').hidden = !!current || !!groups.size;
 }
 function disconnected(text,here=computer) {
   session = null;
   drawn = false;
   waiting = [];
-  if (!linked) dismiss();
-  shrink();
+  if (!linked) leave();
+  expand(null);
   requests();
-  for (const g of groups.values()) { removeView(g.view); g.box.remove(); }
+  for (const g of groups.values()) { removeView(g.view); g.tile.remove(); }
   groups.clear();
   $('recent').hidden = $('empty').hidden = true;
   const box = $('connect');
   box.replaceChildren(el('b','',text));
   box.append(here ? 'Run ' : 'On the computer, run ',el('code','',here ? 'phantab watch' : 'phantab watch --phone'),
     here ? ' to open Phantab Live.' : ' and open its link here once.');
-  box.hidden = false;
-  status('');
-}
-// A page watched large covers the header, so its title says it too.
-function status(text) {
-  $('status').textContent = text;
-  if (expanded) $('watchSite').textContent = text || site(expanded.item);
+  // The one request a link opens needs none of that.
+  box.hidden = !!linked;
+  $('status').textContent = '';
 }
 async function connect() {
   if (computer) {
@@ -615,23 +1159,24 @@ async function refresh() {
   loading = true;
   again = false;
   const hadCode = !!code;
-  let delay = 1500;
+  let delay = 1000;
   try {
     // A page left open renews its device too, or it would lapse while in use.
     if (!session || (!computer && Date.now()-renewed > DAY)) await connect();
-    const key = selected && !linked ? selected.key : '';
-    let data;
+    const key = current && !current.linked ? current.key : '';
+    let data, asked = performance.now();
     try { data = await call('list',key); }
     catch (error) {
       if (error.message !== 'refused' || computer) throw error;
       await connect();
+      asked = performance.now();
       data = await call('list',key);
     }
-    // The answer is about the view that was open when it was asked.
-    if (key !== selected?.key) delete data.panel;
+    // It was away: whatever waited for the connection goes on now.
+    if (misses) current?.wake?.();
     misses = 0;
-    status('');
-    draw(data);
+    $('status').textContent = '';
+    draw(data,asked,key);
   } catch (error) {
     if (error.message === 'refused') {
       disconnected(computer ? 'This page has ended' : hadCode ? 'This link was used or is too old' : 'This device is not connected');
@@ -641,7 +1186,7 @@ async function refresh() {
       delay = Infinity;
     } else {
       // Everything stays as it was: one lost answer on a phone is ordinary.
-      if (++misses > 1 || !drawn) status('Reconnecting…');
+      if (++misses > 1 || !drawn) $('status').textContent = 'Reconnecting…';
       delay = Math.min(5000,800*misses);
     }
   } finally {
@@ -650,12 +1195,26 @@ async function refresh() {
     if (isFinite(delay) && !document.hidden) timer = setTimeout(refresh,again ? 250 : delay);
   }
 }
-document.addEventListener('visibilitychange',() => { schedule(); refresh(); });
-window.addEventListener('online',refresh);
+function back() {
+  if (document.hidden) {
+    if (current) {
+      lost(current);
+      restart(current);
+    }
+  } else if (current) {
+    current.tries = 0;
+    current.wake?.();
+  }
+  schedule();
+  refresh();
+}
+document.addEventListener('visibilitychange',back);
+window.addEventListener('pageshow',e => { if (e.persisted) back(); });
+window.addEventListener('online',back);
 window.addEventListener('pagehide',() => {
-  if (selected && !linked) fetch('/view/live/close',{method:'POST',keepalive:true,headers:headers(selected.key)}).catch(() => {});
+  if (current?.key && !current.linked) fetch('/view/live/close',{method:'POST',keepalive:true,headers:headers(current.key)}).catch(() => {});
 });
-if (linked) openPanel(null,linked);
+if (linked) pick(null,{key:linked,linked:true});
 refresh();
 </script>
 </body>

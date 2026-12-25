@@ -10,14 +10,23 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   prints a link that connects a phone with one tap, and `phantab watch --forget-phones` disconnects them all. It
   replaces the typed pairing code and the **Paired browsers** panel; browsers paired before stay connected,
   except on the computer Phantab runs on, where `phantab watch` opens the same page.
-- Phantab Live is simpler: what waits for you, and one moving picture per agent underneath. The settings, page
-  pickers, labels and explanations around them are gone. On a phone a finger scrolls the page you control, a held
-  press drags, two fingers zoom, and Back closes what is open.
+- Phantab Live is one page. A request opens by itself at the top, live and ready to use, and goes away when it
+  is done; others wait in rows under it, and the agents' moving pictures are below. There is no second page to
+  open, reload or go back from, and a link to one check opens the same page. **Done** hands a page back,
+  **Skip** turns a check down (they were **Return to agent** and **Not now**), and the settings, page pickers,
+  labels and explanations are gone.
+- On a phone a finger scrolls the page you control, a held press drags, two fingers zoom, and what you type
+  in the field goes into the page as you type it. Input goes out in order and joins up on a slow connection.
+- A page your agent handed over in Chrome can be brought into Phantab Live with **Do it here**. It stays an
+  ordinary tab until you ask.
 
 ### Performance
 - The agents' pictures on Phantab Live move at up to 20 a second, from about 6.
 
 ### Fixed
+- A request on Phantab Live no longer sticks at "Connecting…". Each picture, press and reload waited for every
+  agent's running call to end; now it waits only for calls on its own page. The views a reload or a lost
+  network left open no longer lock the phone out either.
 - Phantab Live keeps its place: a lost answer, a phone that was locked or in another app, an agent that thinks
   for a few minutes or signs in no longer empties the page or closes the request you have open. A connected
   phone also comes back by itself after a service restart; the computer's own page is opened again.

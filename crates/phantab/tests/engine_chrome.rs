@@ -783,47 +783,31 @@ async fn dashboard_opens_an_existing_isolated_request_and_keeps_its_key_private(
     assert!(lane.err("watch", json!({"phone":"connect"}), "operator").await.contains("docs/REMOTE.md"));
     assert_eq!(lane.ok("watch", json!({}), "operator").await, json!({"opened":true}));
     let tab = lane.ext.last_created_tab();
-    let ready = "location.hash === '' && document.querySelectorAll('article').length === 1";
-    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
+    // The request opens by itself, at the top of the page.
+    let live = "location.hash === '' && !document.querySelector('#needs').hidden && !document.querySelector('#stage').classList.contains('away') && document.querySelector('#screen').width > 0";
+    let opened =
+        async || lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, live).await == true).await;
+    assert!(opened().await);
+    assert_eq!(lane.ext.eval(tab, "document.querySelector('#note').textContent").await, note);
     let body = lane.ext.eval(tab, "document.body.innerText").await;
-    assert!(body.as_str().unwrap().contains(note));
     assert!(!body.as_str().unwrap().contains("/engine/handoff"));
+    let html = lane.ext.eval(tab, "document.documentElement.outerHTML").await;
+    assert!(!html.as_str().unwrap().contains(&viewer), "the page never holds the request's own key");
     assert!(!lane.ok("tabs", json!({}), "a").await.to_string().contains("/view/live"));
+    assert!(lane.err("resume", json!({"pageId":page}), "a").await.contains("Done in Phantab Live"));
     let tabs = lane.ext.created_tabs().len();
     let focuses = || lane.ext.ops().iter().filter(|op| *op == "focus").count();
     let before = focuses();
-    let open = "document.querySelector('article button').click()";
-    // The dashboard also has a separate read-only watch dialog.
-    let ready = "document.querySelector('#panel').open && document.querySelector('iframe')?.contentDocument?.querySelector('#status')?.textContent === 'Live'";
-    lane.ext.eval(tab, open).await;
-    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
-    assert_eq!(focuses(), before);
-    assert_eq!(
-        lane.ext
-            .eval(tab, "document.querySelector('iframe').contentDocument.querySelector('#note').textContent")
-            .await,
-        note
-    );
-    assert_eq!(lane.ext.eval(tab, "document.querySelector('iframe').contentWindow.location.hash === '' && !document.querySelector('iframe').hasAttribute('src')").await, true);
-    lane.ext.eval(tab, "document.querySelector('#queue').click()").await;
-    assert_eq!(lane.ext.eval(tab, "!document.querySelector('iframe') && document.activeElement === document.querySelector('article button')").await, true);
-    assert!(lane.err("resume", json!({"pageId":page}), "a").await.contains("Return to agent"));
-    lane.ext.eval(tab, open).await;
-    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
-    lane.ext.eval(tab, "document.querySelector('#separate').click()").await;
+    lane.ext.eval(tab, "document.querySelector('#chrome').click()").await;
     assert!(lane.until(Duration::from_secs(5), async || focuses() > before).await);
     assert_eq!(lane.ext.created_tabs().len(), tabs);
-    assert!(lane.err("resume", json!({"pageId":page}), "a").await.contains("Return to agent"));
+    assert!(lane.err("resume", json!({"pageId":page}), "a").await.contains("Done in Phantab Live"));
     assert!(lane.viewer(&viewer, "frame", json!({})).await.is_ok());
+    // Back on Live, it is still there.
     lane.ext.activate_tab(tab).await;
-    let visible = "!document.hidden && !!document.querySelector('article button:not(:disabled)')";
-    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, visible).await == true).await);
-    lane.ext.eval(tab, open).await;
-    assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
-    lane.ext
-        .eval(tab, "document.querySelector('iframe').contentDocument.querySelector('#back').click()")
-        .await;
-    let returned = "!document.querySelector('dialog[open]') && document.querySelectorAll('article').length === 0 && document.querySelector('#message').textContent.includes('returned')";
+    assert!(opened().await);
+    lane.ext.eval(tab, "document.querySelector('#done').click()").await;
+    let returned = "document.querySelector('#needs').hidden && document.querySelector('#message').textContent.includes('Your agent has it back')";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, returned).await == true).await);
     lane.ok("resume", json!({"pageId":page}), "a").await;
     lane.ok("close", json!({"pageId":page}), "a").await;
@@ -860,7 +844,7 @@ async fn an_isolated_headless_page_is_handed_over_through_the_live_view() {
         lane.viewer("not-the-token", "frame", json!({})).await.unwrap_err(),
         "This handoff has ended."
     );
-    assert!(lane.err("resume", json!({ "pageId": g }), "g").await.contains("Return to agent"));
+    assert!(lane.err("resume", json!({ "pageId": g }), "g").await.contains("Done in Phantab Live"));
     assert_eq!(lane.viewer(&token, "handback", json!({})).await.unwrap(), json!({ "ready": true }));
     assert!(lane.viewer(&token, "frame", json!({})).await.unwrap().get("handoffNote").is_none());
     assert_eq!(

@@ -10,8 +10,8 @@ The remote view is off unless the runtime config turns it on.
 ## One address for every device
 
 Phantab Live has one address on your private network, `/view` on the host you set up
-[below](#setup-with-tailscale). What waits for you is on top, the agents' pages move underneath, and both
-change by themselves. See the [phone view](images/live-phone.png) and the
+[below](#setup-with-tailscale). What needs you opens at the top, ready to use, and goes away when it is done.
+The agents' pages move underneath. Both change by themselves, and there is no second page. See the [phone view](images/live-phone.png) and the
 [computer view](images/live-desktop.png), both with example data.
 
 1. On the computer run `phantab watch --phone`. It prints a link that works once, within an hour.
@@ -20,9 +20,10 @@ change by themselves. See the [phone view](images/live-phone.png) and the
    is refused here, because agents' pages share its Chrome. This needs the proxy to set `X-Forwarded-For`, as
    Tailscale Serve does; behind one that does not, never open the link in that Chrome. Nor on another
    computer in a Chrome that agents use.
-3. **Open** a card to act on it and choose **‹**, or go Back, to leave it waiting. Tap an
-   agent's page to watch it larger and **Take control** to pause that agent. A passkey, and a page Chrome
-   shows in its own window, are finished on the computer.
+3. A request opens by itself at the top: do it there and press **Done**, or **Skip** a check. Others wait in
+   rows under it; tap one to do it first. A page that is open in Chrome on the computer has **Do it here**.
+   Tap an agent's page to watch it larger and **Take control** to use it yourself. A passkey is approved on
+   the computer.
 
 Up to eight browsers stay connected; a ninth replaces the one unused longest. A connected browser sees
 what the agents see and can control what waits for you, so when a device is lost run
@@ -69,17 +70,17 @@ The first HTTP hop cannot authenticate its destination on its own.
    on both routes (expect 302 on the old one). Open the old bookmark, verify the HTTPS
    address and connect each browser as above. Subsequent opens go straight to Live.
 
-Only exact `GET /view` redirects. No query, panel, API or connect request is forwarded.
+Only exact `GET /view` redirects. No query, API or connect request is forwarded.
 The browser carries an old `#token` to the HTTPS page, which clears it and opens only
 that handoff. Newly issued links already use HTTPS. To retire the redirect, remove the
 old proxy rule and `legacyBookmark`, then restart. Keep the HTTPS route; connected browsers stay connected.
 
 ## Links to one check
 
-The loopback listener serves Live, its panel and restricted actions. It rejects RPC,
+The loopback listener serves Live and its restricted actions. It rejects RPC,
 health and bridge requests. The exact host, any supplied Origin and configured identity
-must match. A link to one check works in a browser that is not connected. It opens that check and
-nothing else.
+must match. A link to one check works in a browser that is not connected. It opens the same page
+with that check and nothing else.
 
 A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it,
 and the page drops it from the address bar at once. It dies when the check ends, the owner declines it,
@@ -91,7 +92,7 @@ screencast of the tab, about 30 pictures a second, and a sharp still of a check 
 Through Tailscale Serve the picture is as live as the route allows. A page the view cannot stream (an
 isolated page, or an extension older than the service) is polled one picture after another instead;
 one whose stream did not start this time is polled and streams again 10 seconds later.
-At most 4 views stream one page at once.
+At most 4 views stream one page at once: a fifth ends the oldest, which starts again if it is still open.
 
 ## When the site says no
 A site can swap its check for an error like "Couldn't verify your browser" with a "Try again" button.

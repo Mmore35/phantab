@@ -740,8 +740,9 @@ Test files, by the short names used above:
   promoting it when the first ends. Both MCP tool lists include the optional opening hint.
 - The local dashboard (SR-103) has engine tests for duplicate and concurrent requests, stale
   selection, expiry, personal tabs and key separation. Lane 3 opens the dashboard in headless
-  Chrome, checks literal agent text, opens and dismisses a panel, switches to the
-  existing isolated viewer, returns to Live and hands the page back. The daemon tests
+  Chrome, checks literal agent text, sees the request open by itself at the top, clicks inside it
+  and hands the page back. `extension/test/live.test.mjs` runs the page's own script against a pretend
+  service and clock: what opens and leaves, lost answers, reloads, touch, zoom, typing and the tiles' turns. The daemon tests
   check the local headers and authentication. The remote verification tests (SR-105) exercise the
   proxy contract over HTTPS and HTTP with a disposable service and synthetic headers, including forged
   identity without a cookie, replay, concurrent takeovers, late input and revocation.
@@ -761,14 +762,14 @@ Test files, by the short names used above:
   CDP extension and `PHANTAB_TEST_WINDOWS=none` (pop-up and hide are the logged `markShown true` and
   `markShown false`). It proves the grace, the pop-up, the hide, a check that clears by itself never
   popping up, a page the owner holds staying with them, a widget waiting for the agent to ask, the
-  viewer's Done and Not now, and the remote listener: only the live view, only through the owner's route, and only with a live link. In
+  viewer's Done and Skip, and the remote listener: only the live view, only through the owner's route, and only with a live link. In
   every case the only input the page gets is the owner's own (relayed) input; Phantab sends none.
 - Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
   The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
   then at least 20 pictures a second (about 30, paced), or two thirds of the paints of a page that paints fewer
   than 30 times (never under 12), in three of five seconds while the page moves.
-  The owner's press shows within 500 ms (about 20 ms measured), a fifth view of one page gets 429, a closed
-  view frees its place, and the stream and the cast end with the check, also the window's size in each
+  The owner's press shows within 500 ms (about 20 ms measured), a fifth view of one page ends the
+  oldest, and the stream and the cast end with the check, also the window's size in each
   picture's header.
   `a_stalled_phone_view_ends_with_its_link`: a reader that stops reading while the page paints noise
   (so the connection fills) still has its view and the cast ended with the check (about 120 ms

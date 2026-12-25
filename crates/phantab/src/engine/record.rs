@@ -152,7 +152,7 @@ pub(crate) enum CheckState {
     /// The site rejected the check: Phantab reloads the page for a fresh one, on the same link (SR-102).
     Resetting,
     Cleared,
-    /// The owner chose Not now.
+    /// The owner chose Skip.
     Declined,
     Expired,
     /// More checks than a real site shows; nothing popped up.
@@ -209,7 +209,7 @@ pub(crate) struct Verification {
     pub watch_token: Option<String>,
     /// The owner pressed Done and Phantab saw the page clear.
     pub owner_done: bool,
-    /// The owner pressed Not now.
+    /// The owner pressed Skip.
     pub declined: bool,
     /// For [`CheckKind::Passkey`]: where it started.
     pub passkey: Option<PasskeyFrom>,

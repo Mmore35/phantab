@@ -767,7 +767,7 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
 
     // The remote listener cannot serve or query the local request list, even to the owner.
     assert_eq!(lane.remote("GET", "/view/live", &[], b"").status, 404);
-    assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 200);
+    assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 404);
     for route in [
         "/view/live/start",
         "/view/live/list",
@@ -777,6 +777,7 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
         "/view/live/preview",
         "/view/live/expand",
         "/view/live/take",
+        "/view/live/here",
         "/view/live/connect",
         "/view/live/resume",
     ] {
@@ -967,23 +968,18 @@ async fn the_phone_view_streams_live_frames() {
     assert!(first.jpeg.starts_with(&[0xFF, 0xD8]), "a JPEG");
     assert!(first.header["image"]["width"].as_f64().is_some_and(|w| w > 100.0), "{}", first.header);
 
-    // Four views of one page at most; a fifth is refused as too many, and a closed one frees its place.
+    // Four views of one page at most. A phone that lost its connection asks again before Phantab notices,
+    // so a fifth is never refused: the oldest view gives way to it.
     let more: Vec<_> = (0..3).map(|_| open().unwrap_or_else(|r| panic!("{}", r.status))).collect();
-    let fifth = open().err().expect("a fifth view is refused");
-    assert_eq!(fifth.status, 429, "{}", String::from_utf8_lossy(&fifth.body));
+    let fifth = open().unwrap_or_else(|r| panic!("{} {}", r.status, String::from_utf8_lossy(&r.body)));
+    assert!(
+        lane.until(Duration::from_secs(3), async || live.ended().is_some()).await,
+        "the oldest view ends"
+    );
+    assert!(more.iter().all(|view| view.ended().is_none()), "only the oldest");
+    let live = fifth;
+    assert_eq!(live.wait_for(1, Duration::from_secs(5)).len(), 1);
     drop(more);
-    let end = Instant::now() + Duration::from_secs(3);
-    let again = loop {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        match open() {
-            Ok(view) => break view,
-            Err(r) if r.status == 429 && Instant::now() < end => {}
-            Err(r) => {
-                panic!("a closed view keeps its place: {} {}", r.status, String::from_utf8_lossy(&r.body))
-            }
-        }
-    };
-    drop(again);
 
     // The owner's press, seen on the stream: the button turns green and the next picture shows it.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1544,11 +1540,10 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
     let sent = lane.input_sent(tab, began, Instant::now());
     assert!(sent.is_empty(), "Phantab sent the page input: {sent:?}");
     assert_eq!(frame()["error"], "This handoff has ended.");
-    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view/live/panel", &[], b"").body).into_owned();
+    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view", &[], b"").body).into_owned();
     for line in [
         "That didn’t go through. Setting it up again…",
-        "The site turned the check down 4 times. Return to chat: your agent will ask you before trying again.",
-        "This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page.",
+        "The site turned the check down 4 times. Your agent will ask you before trying again.",
     ] {
         assert!(viewer.contains(line), "{line}");
     }
@@ -1556,7 +1551,7 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
 }
 
 /// The viewer's own buttons, from the owner's device: Done while the site still shows its check is refused
-/// (Phantab looks for itself), and Not now ends the check as declined, hides the page and kills the link.
+/// (Phantab looks for itself), and Skip ends the check as declined, hides the page and kills the link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -1606,7 +1601,7 @@ async fn done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back()
         })
         .await;
     assert!(let_go, "the held press was released: {:?}", lane.input_sent(a_tab, pressed, Instant::now()));
-    assert!(!lane.input_sent(a_tab, declined_at, Instant::now()).is_empty(), "released after Not now");
+    assert!(!lane.input_sent(a_tab, declined_at, Instant::now()).is_empty(), "released after Skip");
     let basic = lane.fixtures.url("/engine/basic");
     lane.act("a", &a, json!({ "action": "navigate", "url": basic })).await.unwrap();
     lane.act("a", &a, json!({ "action": "click", "selector": "#go" })).await.unwrap();
@@ -1898,16 +1893,17 @@ async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
     }
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
-    let grouped = "document.querySelectorAll('article').length===2 && document.querySelectorAll('.alternate').length===1";
+    // The one that waited longest is on the card, and says how many more came from the same task. With no
+    // remote view set up a check is an ordinary Chrome tab, so the card offers to bring it here.
+    let grouped = "!document.querySelector('#here').hidden && document.querySelectorAll('.row').length===1 && document.querySelector('#more').innerText==='1 more like this'";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
-    lane.ext.eval(tab, "document.querySelector('.others summary').click()").await;
     let text = lane.ext.eval(tab, "document.body.innerText").await;
-    for note in ["Original", "Retry", "Independent"] {
+    for note in ["Original", "Independent"] {
         assert!(text.as_str().unwrap().contains(note));
     }
     assert!(!text.as_str().unwrap().contains("task-A"));
     lane.ok("close", json!({"pageId":pages[0]}), "a").await;
-    let promoted = "document.querySelectorAll('article').length===2 && !document.querySelector('.alternate') && document.querySelector('article').innerText.includes('Retry')";
+    let promoted = "document.querySelectorAll('.row').length===1 && document.querySelector('#more').hidden && ['Retry','Independent'].every(note => document.querySelector('#needs').innerText.includes(note)) && !document.querySelector('#here').hidden";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, promoted).await == true).await);
     for page in &pages[1..] {
         lane.ok("close", json!({"pageId":page}), "a").await;
@@ -1935,11 +1931,11 @@ async fn dashboard_closing_restores_the_queued_verification_window() {
     lane.wait_logged("markShown true", began, Duration::from_secs(5)).await;
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
-    let ready = "document.querySelectorAll('article').length === 1";
+    let ready = "!document.querySelector('#here').hidden";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
     let again = Instant::now();
     lane.ok("show", json!({"pageId":retry,"verification":true}), "a").await;
-    let grouped = "document.querySelectorAll('.alternate').length === 1";
+    let grouped = "!document.querySelector('#more').hidden";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
     assert!(lane.logged("markShown true", again).is_none());
     lane.ext.close_tab_by_hand(tab).await;
@@ -2112,14 +2108,15 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
     }
     assert!(seen, "the agent's pointer never showed on its own tile alone");
     lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
-    see("document.querySelector('#watch canvas')?.width>384 && !document.querySelector('#watch canvas').hidden").await;
+    see("document.querySelector('.big canvas')?.width>384 && !document.querySelector('.big canvas').hidden")
+        .await;
     assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
-    lane.ext.eval(tab, "document.querySelector('#watchTake').click()").await;
+    lane.ext.eval(tab, "document.querySelector('.big .main').click()").await;
     lane.wait_logged("markShown true", start, Duration::from_secs(6)).await;
     assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_err());
     assert!(lane.act("b", &b, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
     lane.ext.activate_tab(tab).await;
-    see("!document.querySelector('#watch').open && document.querySelectorAll('article').length===1").await;
+    see("!document.querySelector('.big') && !document.querySelector('#needs').hidden && document.querySelector('#hint').innerText.includes('open in Chrome')").await;
     lane.ok("resume", json!({"pageId":a,"ownerConfirmed":true}), "a").await;
     for (client, page) in [("a", a), ("b", b)] {
         lane.ok("close", json!({"pageId":page}), client).await;
@@ -2246,7 +2243,8 @@ async fn phone_connects(scheme: &str) {
     assert_eq!(take["state"], "inline");
     assert_eq!(live("take", &desktop, id).json()["state"], "ended");
     let request = take["request"].as_str().unwrap();
-    assert_eq!(live("select", &desktop, request).json()["state"], "busy");
+    // Another device may look at it too, by a key of its own.
+    assert_eq!(live("select", &desktop, request).json()["state"], "inline");
     let auth = format!("Bearer {}", take["panel"].as_str().unwrap());
     let input = |cookie: &str| {
         lane.remote(
@@ -2320,10 +2318,10 @@ async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
     lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
     // It opens with the tile's blue picture. A new color can only come over its own stream.
     paint("red").await;
-    shows("#watch", 0, "the enlarged view shows the red page").await;
+    shows(".big", 0, "the enlarged view shows the red page").await;
     lane.ext.lose_cast(ta);
     paint("blue").await;
-    shows("#watch", 2, "the enlarged view shows the page after its last change").await;
+    shows(".big", 2, "the enlarged view shows the page after its last change").await;
     // Asking for a frame is no user gesture: a page that is only watched stays barred from pop-ups.
     let asked = lane.ext.timeline().iter().filter(|(_, op)| op == "liveCast").count();
     assert!(asked >= 4, "the cast was asked for {asked} times");

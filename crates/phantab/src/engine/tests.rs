@@ -3086,7 +3086,7 @@ async fn a_rejected_page_that_comes_back_is_not_reloaded() {
     assert!(end.get("resets").is_none(), "{end}");
 }
 
-/// Done and Not now hold during a reset: before the reload there is none, a reload that hangs is not waited
+/// Done and Skip hold during a reset: before the reload there is none, a reload that hangs is not waited
 /// for, and Done on a page that still reads as a rejection is not called passed (SR-102).
 #[tokio::test(start_paused = true)]
 async fn the_owners_answer_during_a_reset_ends_it() {
@@ -3290,7 +3290,7 @@ async fn a_write_during_a_check_says_why_and_how_to_wait() {
     assert!(e.verification_refusal(&r).is_none());
 }
 
-/// A hand-off nobody finishes ends by itself and gives the page back; Not now does too, and a page the
+/// A hand-off nobody finishes ends by itself and gives the page back; Skip does too, and a page the
 /// owner already held stays with him either way.
 #[tokio::test]
 async fn a_check_ends_by_expiry_or_not_now_and_leaves_an_owners_page_with_him() {
@@ -4838,11 +4838,14 @@ async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session
     let down = json!({"type":"down","x":10,"y":15});
     e.viewer(&a, Some("pointer"), down, false).await.unwrap();
     assert!(first.lock().pointer_held.is_some());
+    // Another tab opens the next request beside it: each view stays on its own page.
     let b = select(1).await;
-    assert!(first.lock().pointer_held.is_none());
+    assert_eq!(e.viewer_page(&b, false).as_deref(), Some(second.id.as_str()));
+    assert!(e.viewer_known(&a, false) && first.lock().pointer_held.is_some());
+    e.dashboard(&key, "close", &a).await.unwrap();
+    assert!(first.lock().pointer_held.is_none(), "closing the view ends the press it left down");
     assert!(!e.viewer_known(&a, false));
     assert!(e.viewer(&a, Some("handback"), json!({}), false).await.is_err());
-    e.dashboard(&key, "close", &a).await.unwrap();
     assert!(e.viewer_known(&b, false));
     assert!(!first.lock().handback && !second.lock().handback);
     second.lock().generation += 1;
@@ -4899,7 +4902,11 @@ async fn dashboard_only_defers_another_window_for_the_same_waiting_initiative() 
     assert!(retry.lock().verification.as_ref().unwrap().queued);
     let list = e.dashboard(&key, "list", "").await.unwrap();
     let id = list["waiting"][0]["more"][0]["id"].as_str().unwrap();
-    assert_eq!(e.dashboard(&key, "select", id).await.unwrap()["state"], "opened");
+    // Solving it in Live needs no window; the owner can still ask for the one it has.
+    assert_eq!(e.dashboard(&key, "select", id).await.unwrap()["state"], "inline");
+    assert_eq!(reveals(), 1);
+    assert!(retry.lock().verification.as_ref().unwrap().queued);
+    assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "opened");
     assert_eq!(reveals(), 2);
     assert!(!retry.lock().verification.as_ref().unwrap().queued);
     assert!(!e.reveal_queued(&retry, 1).await);
@@ -4926,26 +4933,30 @@ async fn dashboard_caps_live_tiles_and_revokes_them_on_a_new_session() {
     let e = &f.engine;
     let session = dashboard_session(e, &ext).await;
     let first = rec(e, "a", FIXTURE, hidden(51)).await;
-    for tab in 52..56 {
+    for tab in 52..60 {
         rec(e, "b", FIXTURE, hidden(tab)).await;
     }
     let list = e.dashboard(&session, "list", "").await.unwrap();
     let ids: Vec<_> =
         list["active"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 5);
+    assert_eq!(ids.len(), 9);
     let mut streams = Vec::new();
-    for id in &ids[..4] {
+    for id in &ids[..8] {
         streams.push(e.preview(&session, id, false).await.unwrap());
     }
-    assert!(e.preview(&session, ids[4], false).await.is_err());
+    // A phone that lost its connection asks again before Phantab notices: the oldest stream gives way.
+    streams.push(e.preview(&session, ids[8], false).await.unwrap());
+    let mut oldest = streams.remove(0);
+    let ended = async { while oldest.recv().await.is_some() {} };
+    tokio::time::timeout(Duration::from_secs(2), ended).await.expect("the oldest stream ends");
     e.add_echo(&first, Arc::new(crate::signin::echo_for_test("example-private-value", None)));
-    assert!(tokio::time::timeout(Duration::from_secs(2), streams[0].recv()).await.unwrap().is_none());
     assert!(e.preview(&session, ids[0], false).await.is_err());
     assert_eq!(e.dashboard(&session, "take", ids[0]).await.unwrap()["state"], "ended");
     let next = dashboard_session(e, &ext).await;
     assert!(e.dashboard(&session, "take", ids[1]).await.is_err());
-    for stream in &mut streams[1..] {
-        assert!(tokio::time::timeout(Duration::from_secs(2), stream.recv()).await.unwrap().is_none());
+    for stream in &mut streams {
+        let ended = async { while stream.recv().await.is_some() {} };
+        tokio::time::timeout(Duration::from_secs(2), ended).await.expect("every stream ends");
     }
     assert!(e.preview(&session, ids[4], true).await.is_err());
     assert!(e.preview(&next, ids[4], true).await.is_ok());
@@ -4982,8 +4993,6 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
     assert!(e.preview("wrong", first, false).await.is_err());
     assert!(e.preview(&session, &personal.id, false).await.is_err());
     let mut stream = e.preview(&session, first, false).await.unwrap();
-    assert!(e.preview(&session, first, false).await.is_err());
-    assert!(e.preview(&session, second, true).await.is_err());
     assert!(ext.calls().iter().any(|(op, a)| op == "liveCast" && a["maxWidth"] == 384));
     assert!(!page.lock().paused && !other.lock().paused);
     page.lock().sign_in_blanking = true;
@@ -4994,10 +5003,64 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
     assert_eq!(e.dashboard(&session, "take", first).await.unwrap()["state"], "ended");
     let _preview = e.preview(&session, second, true).await.unwrap();
     assert!(ext.calls().iter().any(|(op, a)| op == "liveCast" && a["maxWidth"] == 1280));
-    assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "opened");
+    let taken = e.dashboard(&session, "take", second).await.unwrap();
+    assert_eq!(taken["state"], "opened", "on this computer its own window opens");
     assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "ended");
     assert!(other.lock().paused);
     assert!(e.get(&other.id, "b", true).is_err());
     assert!(e.get(&page.id, "a", true).is_ok());
     assert!(e.preview(&session, second, false).await.is_err());
+}
+
+/// A page that is with the owner in Chrome stays there: Live shows it only when they ask (SR-69).
+#[tokio::test]
+async fn dashboard_brings_a_page_from_chrome_only_when_the_owner_asks() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let fields = Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() };
+    let r = rec(e, "a", FIXTURE, fields).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let id = async || e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
+    let first = id().await;
+    let first = first.as_str().unwrap();
+    for _ in 0..2 {
+        let state = e.dashboard(&key, "select", first).await.unwrap();
+        assert_eq!(state, json!({"state":"elsewhere","here":true}));
+    }
+    assert!(r.lock().handed, "looking at it takes nothing");
+    let here = e.dashboard(&key, "here", first).await.unwrap();
+    assert_eq!(here["state"], "inline");
+    assert!(!r.lock().handed && r.lock().paused, "it stays the owner's");
+    assert_eq!(id().await, here["request"], "the row it has now is the one that opened");
+    let panel = here["panel"].as_str().unwrap();
+    e.viewer(panel, Some("handback"), json!({}), false).await.unwrap();
+    assert!(r.lock().handback, "its agent has it back");
+    assert_eq!(e.dashboard(&key, "here", first).await.unwrap()["state"], "ended");
+}
+
+/// Two phones can look at one request; only one at a time touches it.
+#[tokio::test]
+async fn a_request_takes_input_from_one_device_at_a_time() {
+    let (f, _ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, Fields { mode: "isolated-headless".into(), ..Fields::default() }).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let token = r.lock().viewer_token.clone().unwrap();
+    let touch = async |kind: &str, device: &str| {
+        let args = json!({"type":kind,"x":10,"y":15,"controller":device});
+        e.viewer(&token, Some("pointer"), args, false).await
+    };
+    tokio::time::pause();
+    touch("down", "one").await.unwrap();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    assert!(err(touch("down", "two").await).contains("Another device"), "a finger that is down keeps it");
+    touch("up", "one").await.unwrap();
+    assert!(touch("down", "two").await.is_err());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    touch("down", "two").await.unwrap();
+    assert!(touch("up", "one").await.is_err());
+    // The first device went away with its finger down: the other gets it, and the press ends.
+    tokio::time::advance(Duration::from_secs(21)).await;
+    touch("down", "one").await.unwrap();
 }

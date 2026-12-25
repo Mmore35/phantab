@@ -4,7 +4,7 @@
 //! view that cannot stream: an isolated page, or an extension from before `liveCast`.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -12,7 +12,7 @@ use base64::Engine as _;
 use bytes::{BufMut, Bytes, BytesMut};
 use phantab_cdp::BoundingBox;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -52,7 +52,11 @@ const STILL_SETTLE: Duration = Duration::from_millis(300);
 const CAPTURE_HOLD: Duration = Duration::from_secs(2);
 /// A reader that makes no room for a picture this long is dropped: it holds the tab's cast and its place.
 const STALLED: Duration = Duration::from_secs(10);
-/// Live views of one tab at once. Each is a stream and a loop; a view that opens more is refused (429).
+/// A hand-off's stream says it is alive this often on a page that holds still, so its reader can tell a
+/// still page from a dead connection.
+const BEAT: Duration = Duration::from_secs(2);
+/// Live views of one tab at once. Each is a stream and a loop; one more ends the oldest. The newest is the
+/// one a person looks at: a phone that reloads or loses its network can leave its old ones open unread.
 pub(crate) const VIEWS_PER_TAB: usize = 4;
 /// What the viewer hears when it cannot stream; it polls `frame` instead.
 pub(crate) const NO_STREAM: &str = "This view cannot stream; poll frame instead.";
@@ -70,7 +74,8 @@ pub(crate) struct Cast {
     id: u64,
     frames: CastSink,
     acks: AbortHandle,
-    views: AtomicUsize,
+    /// The views that stream it, oldest first, and what ends each.
+    views: Mutex<Vec<(u64, Arc<Notify>)>>,
     purpose: Purpose,
     /// When the screencast was last asked for, by any view.
     armed: Mutex<Instant>,
@@ -105,26 +110,40 @@ impl Drop for Cast {
     }
 }
 
-/// A view's place in its cast: counted while the view streams.
-pub(super) struct View(Arc<Cast>);
+/// A view's place in its cast, kept while the view streams.
+pub(super) struct View {
+    cast: Arc<Cast>,
+    id: u64,
+    over: Arc<Notify>,
+}
 
 impl View {
     pub(super) fn frames(&self) -> CastSink {
-        self.0.frames.clone()
+        self.cast.frames.clone()
     }
 
-    fn take(cast: Arc<Cast>) -> EngineResult<Self> {
-        if cast.views.fetch_add(1, Ordering::SeqCst) >= VIEWS_PER_TAB {
-            cast.views.fetch_sub(1, Ordering::SeqCst);
-            return Err(EngineError(format!("Too many live views: at most {VIEWS_PER_TAB} of one page.")));
+    /// A place for the newest view, the oldest's when the tab has [`VIEWS_PER_TAB`].
+    fn take(cast: Arc<Cast>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let (id, over) = (NEXT.fetch_add(1, Ordering::Relaxed), Arc::new(Notify::new()));
+        let mut views = lock(&cast.views);
+        while views.len() >= VIEWS_PER_TAB {
+            views.remove(0).1.notify_one();
         }
-        Ok(Self(cast))
+        views.push((id, Arc::clone(&over)));
+        drop(views);
+        Self { cast, id, over }
+    }
+
+    /// Once a newer view has taken this one's place.
+    pub(super) async fn over(&self) {
+        self.over.notified().await;
     }
 }
 
 impl Drop for View {
     fn drop(&mut self) {
-        self.0.views.fetch_sub(1, Ordering::SeqCst);
+        lock(&self.cast.views).retain(|(id, _)| *id != self.id);
     }
 }
 
@@ -232,6 +251,37 @@ impl Seen {
     }
 }
 
+/// A packet with no picture: the stream is alive and the page as it was.
+fn alive() -> Bytes {
+    chunk(&json!({ "kind": "alive" }), &[]).unwrap_or_default()
+}
+
+/// Sends [`alive`] unless a picture is still on its way, which says the same.
+fn beat(tx: &mpsc::Sender<Bytes>, sent: &mut Instant) {
+    let _ = tx.try_send(alive());
+    *sent = Instant::now();
+}
+
+/// The cast's latest picture, if it is of the window as it is and not from around a still's capture.
+fn newest(frames: &mut CastSink, view: &View, size: Option<(f64, f64)>) -> Option<Arc<CastFrame>> {
+    let f = frames.borrow_and_update().clone()?;
+    (shows_window(&f, size) && Instant::from_std(f.at) >= *lock(&view.cast.settled)).then_some(f)
+}
+
+/// Waits for `f`, a read of a page that may be too busy to answer, and keeps the reader meanwhile.
+async fn beating<T>(
+    tx: &mpsc::Sender<Bytes>,
+    sent: &mut Instant,
+    mut f: impl Future<Output = T> + Unpin,
+) -> T {
+    loop {
+        tokio::select! {
+            done = &mut f => return done,
+            () = tokio::time::sleep(BEAT) => beat(tx, sent),
+        }
+    }
+}
+
 /// What a view is told of the hand-off's check.
 #[allow(clippy::struct_excessive_bools, reason = "what one picture tells the view, one field each")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -293,7 +343,7 @@ impl Engine {
                 id,
                 frames,
                 acks: acks.abort_handle(),
-                views: AtomicUsize::new(0),
+                views: Mutex::default(),
                 purpose,
                 armed: Mutex::new(Instant::now()),
                 settled: Mutex::new(Instant::now()),
@@ -322,14 +372,14 @@ impl Engine {
         generation: u64,
     ) -> EngineResult<View> {
         let purpose = if tile { Purpose::Tile(generation) } else { Purpose::Expanded(generation) };
-        View::take(self.cast_for(profile, tab, purpose).await?)
+        Ok(View::take(self.cast_for(profile, tab, purpose).await?))
     }
 
     /// Asks again for the cast of `view`, whose pictures stopped ([`REARM_AFTER`]), and has its page `r`
     /// draw, if it `may` still be watched then: asked alone, Chrome can send the picture from before the
     /// last change every time ([`phantab_cdp::Page::draw_again`]).
     pub(super) async fn ask_again(&self, r: &Rec, view: &View, may: impl Fn() -> bool) {
-        let _ = tokio::time::timeout(ASK_WAIT, self.arm(&view.0)).await;
+        let _ = tokio::time::timeout(ASK_WAIT, self.arm(&view.cast)).await;
         if may() {
             let page = r.page();
             let _ = tokio::time::timeout(ASK_WAIT, page.draw_again()).await;
@@ -361,11 +411,16 @@ impl Engine {
         };
         let tab = tab.ok_or_else(|| EngineError(NO_STREAM.to_owned()))?;
         let me = self.me.upgrade().ok_or_else(ended)?;
-        let view = View::take(self.cast_for(&r.profile, tab, Purpose::Handoff).await?)?;
+        let view = View::take(self.cast_for(&r.profile, tab, Purpose::Handoff).await?);
         let (tx, rx) = mpsc::channel(1);
         let whole = args.get("whole").is_some_and(truthy);
         let token = token.to_owned();
-        tokio::spawn(async move { me.stream_pictures(&r, &view, &token, remote, whole, &tx).await });
+        tokio::spawn(async move {
+            tokio::select! {
+                () = view.over() => {}
+                () = me.stream_pictures(&r, &view, &token, remote, whole, &tx) => {}
+            }
+        });
         Ok(rx)
     }
 
@@ -381,13 +436,12 @@ impl Engine {
         whole: bool,
         tx: &mpsc::Sender<Bytes>,
     ) {
-        let mut frames = view.0.frames.clone();
+        let mut frames = view.frames();
         let mut zoom: Option<BoundingBox> = None;
         let mut size: Option<(f64, f64)> = None;
         let mut box_read: Option<Instant> = None;
-        let mut last_picture = Instant::now();
-        let mut want_still = true;
-        let mut still_sent = false;
+        let (mut last_picture, mut sent) = (Instant::now(), Instant::now());
+        let (mut want_still, mut still_sent) = (true, false);
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
         let mut seen = Seen::default();
@@ -409,7 +463,8 @@ impl Engine {
                 zoom = None;
             }
             if box_read.is_none_or(|t| t.elapsed() >= BOX_EVERY) {
-                let (window, check_box) = self.read_window(r, zoomable).await;
+                let (window, check_box) =
+                    beating(tx, &mut sent, Box::pin(self.read_window(r, zoomable))).await;
                 size = window.or(size);
                 zoom = check_box;
                 box_read = Some(Instant::now());
@@ -418,24 +473,25 @@ impl Engine {
                 want_still = false;
                 still_sent = true;
                 let answer = answer.take();
-                let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
-                let still = self.capture_still(r, view, check, whole).await;
-                if !self.view_live(token, remote, &r.id) {
+                // The still is taken once the reader has room, and nothing but a beat goes out meanwhile.
+                if self.room(tx, token, remote, &r.id).await.is_none() {
                     return;
                 }
-                if let Some(c) = still.and_then(|f| self.still_chunk(r, token, remote, check, f)) {
-                    if seen.captured(&c, answer) {
-                        permit.send(c);
-                    }
+                let still = Box::pin(self.capture_still(r, view, check, whole));
+                let still = beating(tx, &mut sent, still).await;
+                let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
+                let c = if let Some(c) = still.and_then(|f| self.still_chunk(r, token, remote, check, f)) {
+                    seen.captured(&c, answer).then_some(c)
                 } else {
                     // With no still to be had, the picture that asked for one is better than none, unless
                     // the page has left the address it was taken on. The next one asks for a still again.
                     seen = Seen::default();
                     let f = answer.filter(|(_, url)| *url == r.page().url());
-                    let c = f.and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom));
-                    if let Some(c) = c {
-                        permit.send(c);
-                    }
+                    f.and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom))
+                };
+                if let Some(c) = c {
+                    permit.send(c);
+                    sent = Instant::now();
                 }
                 told = Some(check);
                 continue;
@@ -445,12 +501,9 @@ impl Engine {
                     if changed.is_err() {
                         return;
                     }
-                    let shown = |f: &CastFrame| {
-                        shows_window(f, size) && Instant::from_std(f.at) >= *lock(&view.0.settled)
-                    };
-                    let Some(mut f) = frames.borrow_and_update().clone().filter(|f| shown(f)) else { continue };
+                    let Some(f) = newest(&mut frames, view, size) else { continue };
                     let url = r.page().url();
-                    let asked = *lock(&view.0.armed) > last_picture;
+                    let asked = *lock(&view.cast.armed) > last_picture;
                     let has = seen.is(&f, &url);
                     // Drawn again, a page that holds still can send the same picture a second time.
                     if has && !asked {
@@ -468,11 +521,10 @@ impl Engine {
                     still_sent = false;
                     let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                     // The newest by the time the reader had room.
-                    if let Some(newer) = frames.borrow_and_update().clone().filter(|f| shown(f)) {
-                        f = newer;
-                    }
+                    let f = newest(&mut frames, view, size).unwrap_or(f);
                     if let Some(c) = self.cast_chunk(r, token, remote, check, &f, size, zoom) {
                         permit.send(c);
+                        sent = Instant::now();
                     }
                     seen.sent(&f, r.page().url());
                     // However long the reader took: the page still moves, and gets no still yet.
@@ -480,10 +532,13 @@ impl Engine {
                     told = Some(check);
                 }
                 _ = look.tick() => {
+                    if sent.elapsed() >= BEAT {
+                        beat(tx, &mut sent);
+                    }
                     if zoom.is_some() && !still_sent && last_picture.elapsed() >= STILL_AFTER {
                         want_still = true;
                     }
-                    if last_picture.elapsed() >= REARM_AFTER && lock(&view.0.armed).elapsed() >= REARM_AFTER {
+                    if last_picture.elapsed() >= REARM_AFTER && lock(&view.cast.armed).elapsed() >= REARM_AFTER {
                         self.ask_again(r, view, || self.view_live(token, remote, &r.id)).await;
                     }
                 }
@@ -498,16 +553,16 @@ impl Engine {
         let args = json!({ "whole": whole });
         let page = r.page();
         let capture = async {
-            *lock(&view.0.settled) = Instant::now() + CAPTURE_HOLD;
+            *lock(&view.cast.settled) = Instant::now() + CAPTURE_HOLD;
             let frame = viewer_frame(&page, check.checking, check.passkey, &args).await;
-            *lock(&view.0.settled) = Instant::now() + STILL_SETTLE;
+            *lock(&view.cast.settled) = Instant::now() + STILL_SETTLE;
             frame
         };
-        self.setup.serializer.run(capture).await.ok()
+        self.setup.serializer.view(&r.id, capture).await.ok()
     }
 
     /// The window's CSS size, and the check's box when the view may zoom to it. The page reads take the
-    /// queue's slot, as the polled frame's do.
+    /// page's turn, as the polled frame's do.
     async fn read_window(&self, r: &Rec, zoomable: bool) -> (Option<(f64, f64)>, Option<BoundingBox>) {
         let page = r.page();
         let read = async {
@@ -515,7 +570,7 @@ impl Engine {
             let check = if zoomable { super::verify::challenge_box(&page).await } else { None };
             (window, check)
         };
-        self.setup.serializer.run(read).await
+        self.setup.serializer.view(&r.id, read).await
     }
 
     /// Room for one picture once the reader makes it, the link still live then. None when the link dies

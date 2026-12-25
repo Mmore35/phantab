@@ -1173,7 +1173,7 @@ impl Engine {
         // (`docs/GUARDRAILS.md`).
         if paused && !handback && self.guardrails().full() {
             return Err(EngineError(
-                "Wait for owner handback: Return to agent in the isolated live view, or ownerConfirmed after explicit handback for shared tabs."
+                "Wait for owner handback: Done in Phantab Live, or ownerConfirmed after explicit handback for shared tabs."
                     .to_owned(),
             ));
         }
@@ -1374,8 +1374,7 @@ impl Engine {
         let ended = || EngineError("This handoff has ended.".to_owned());
         let id = self.viewer_page(token, remote);
         let r = id.and_then(|id| self.find(&id)).filter(|r| r.lock().paused).ok_or_else(ended)?;
-        let alias = token.starts_with("panel-");
-        if !alias && action != Some("frame") {
+        if action != Some("frame") {
             self.claim_viewer(&r, token, args)?;
         }
         let page: Page = r.page();
@@ -1424,8 +1423,12 @@ impl Engine {
                 let (x, y) = (num("x"), num("y"));
                 match args.get("type").and_then(Value::as_str) {
                     Some("down") => {
+                        // A press whose release was lost on the way ends before the next one.
+                        let lost = r.lock().pointer_held.take();
+                        if let Some((x, y)) = lost {
+                            page.mouse_up(x, y).await?;
+                        }
                         page.mouse_down(x, y).await?;
-                        self.other_pointer(&r.id);
                         r.lock().pointer_held = Some((x, y));
                     }
                     Some("move") => {

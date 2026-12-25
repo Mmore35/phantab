@@ -248,12 +248,9 @@ fn check_live_routes(port: u16, auth: &str) {
     let live = request(port, "GET", "/view/live", &[], b"").unwrap();
     assert_eq!(live.status, 200);
     let policy = live.header("content-security-policy").unwrap();
-    assert!(policy.contains("frame-ancestors 'none'") && policy.contains("frame-src 'self'"));
-    let panel = request(port, "GET", "/view/live/panel", &[], b"").unwrap();
-    assert_eq!(panel.status, 200);
-    assert!(panel.header("content-security-policy").unwrap().contains("frame-ancestors 'self'"));
-    assert_eq!(live.body, view.body);
-    assert!(String::from_utf8_lossy(&panel.body).contains("Return to agent"));
+    assert!(policy.contains("frame-ancestors 'none'") && !policy.contains("frame-src"));
+    assert_eq!(live.body, view.body, "one page, wherever it is opened");
+    assert_eq!(request(port, "GET", "/view/live/panel", &[], b"").unwrap().status, 404);
     assert_eq!(live.header("cache-control").as_deref(), Some("no-store"));
     for route in [
         "/view/live/start",
@@ -264,6 +261,7 @@ fn check_live_routes(port: u16, auth: &str) {
         "/view/live/preview",
         "/view/live/expand",
         "/view/live/take",
+        "/view/live/here",
     ] {
         for key in ["", auth, &format!("Bearer {}", "x".repeat(48))] {
             let res = request(port, "POST", route, &[("Authorization", key)], b"").unwrap();

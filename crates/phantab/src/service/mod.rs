@@ -804,8 +804,11 @@ mod tests {
         for m in ["pages", "connect", "tabs", "disconnect"] {
             assert_eq!(turn(m), Some(Turn::Shared { client: "mcp:a".into() }), "{m}");
         }
-        for m in ["open", "attach", "show", "resume", "close", "release", "shutdown", "restart_quiet"] {
+        for m in ["release", "shutdown", "restart_quiet"] {
             assert_eq!(turn(m), Some(Turn::Exclusive), "{m}");
+        }
+        for (m, page) in [("open", ""), ("attach", ""), ("show", "p1"), ("resume", "p1"), ("close", "p1")] {
+            assert_eq!(turn(m), Some(Turn::Alone { page: page.into() }), "{m}");
         }
         // The engine's `String(args.pageId)`: an absent id is one page, "undefined", that no record has.
         assert_eq!(Method::from_name("act").unwrap().turn(&json!({}), "mcp:a"), on("undefined"));
