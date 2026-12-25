@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.24 (2026-12-24)
 
 ### Fixed
 - A sign-in, sign-up or authenticator save on a page Chrome cut phantab off from answers `failed` /
