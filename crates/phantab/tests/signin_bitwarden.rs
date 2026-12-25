@@ -594,6 +594,7 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
     };
     for (credentials, want) in [
         (json!([saved("3")]), wall("key-counts")),
+        (with("counter", json!(3)), wall("key-counts")),
         (json!([saved("0"), saved("0")]), wall("several-saved")),
         (json!([rsa]), wall("key-type")),
         (with("counter", json!("")), wall("key-shape-counter")),

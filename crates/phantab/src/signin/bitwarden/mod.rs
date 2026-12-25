@@ -307,6 +307,7 @@ fn passkey_of(item: &mut Value) -> Result<Passkey, Outcome> {
         Some(Value::String(c)) if c == "0" => 0,
         Some(Value::Number(n)) if n.as_u64() == Some(0) => 0,
         Some(Value::String(c)) if c.parse::<u64>().is_ok() => return Err(wall("key-counts")),
+        Some(Value::Number(n)) if n.is_u64() => return Err(wall("key-counts")),
         _ => return Err(wall("key-shape-counter")),
     };
     // A host name reads the same in either case; Chrome compares it in lower case.

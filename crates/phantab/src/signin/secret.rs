@@ -101,8 +101,16 @@ const LENIENT: GeneralPurpose = GeneralPurpose::new(
 /// A base64 field, of either alphabet and padded or not, as standard base64, in a [`Secret`]; `None`
 /// unless it decodes to 1 to `max` bytes. The decoded bytes are zeroized.
 fn rebase(text: &str, max: usize) -> Option<(Secret, Zeroizing<Vec<u8>>)> {
-    let url_safe = Zeroizing::new(text.trim_end_matches('=').replace('+', "-").replace('/', "_"));
-    let bytes = Zeroizing::new(LENIENT.decode(url_safe.as_bytes()).ok()?);
+    // One wiped copy, changed in place: `str::replace` would leave the key in an unwiped one (SR-38).
+    let mut url_safe = Zeroizing::new(text.trim_end_matches('=').as_bytes().to_vec());
+    for b in url_safe.iter_mut() {
+        match *b {
+            b'+' => *b = b'-',
+            b'/' => *b = b'_',
+            _ => {}
+        }
+    }
+    let bytes = Zeroizing::new(LENIENT.decode(&*url_safe).ok()?);
     if bytes.is_empty() || bytes.len() > max {
         return None;
     }

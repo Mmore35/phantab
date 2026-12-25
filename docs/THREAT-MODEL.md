@@ -1243,9 +1243,9 @@ its anchored words and a test where it must not fire.
     The passkey watch must answer in the main frame before the provider is asked (an owner's tab runs
     none), and every step before the key is armed that cannot go on hands the wall to the owner. One
     exception: a page that asked for a password alone, with a Bitwarden login that holds only a passkey
-    (`passkey-only-login`), asked for no passkey, so it stays the agent's to go on from, on an owner's tab
-    too. With saved passkeys off (`passkeys-off`) the wall goes to the owner as before, and so does one a
-    command provider answers.
+    (`passkey-only-login`), where phantab saw no passkey request and no single button for one, stays the
+    agent's to go on from, on an owner's tab too (there phantab cannot look). With saved passkeys off
+    (`passkeys-off`) the wall goes to the owner as before, and so does one a command provider answers.
   - *The extension bridge.* The key crosses the relay inside that one `send`, as any CDP params do; the
     extension and the service keep and log no params (SR-41). The five `WebAuthn` commands on the list
     (SR-20) add, use and remove a key: none reads one back (`getCredential`, `getCredentials` stay off),

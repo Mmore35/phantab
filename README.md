@@ -532,7 +532,7 @@ passkey and no password. Where the agent has something left to try, `next` says 
 | `no-watch` | The tab runs no passkey watch (a tab you opened yourself), or the page did not answer it. |
 | `asked-late` | A frame of the page is waiting on the request, or the request could not be asked again: two at once, one to make a passkey, or a page that asks in a way the passkey watch passes through untouched. |
 | `no-control` | Nothing waiting, and no single passkey button phantab can press: none, more than one, or one inside an embedded frame. It says nothing about the saved login. |
-| `passkey-only-login` | The page asks for a password, and the login in your Bitwarden holds a passkey and no password. The site asked for no passkey and shows no button for one, so the page is not handed to you: the agent looks for the passkey button on the site's first login page, or asks you which account to use. |
+| `passkey-only-login` | The page asks for a password, and the login in your Bitwarden holds a passkey and no password. Phantab saw no passkey request and no single passkey button it can press (on a tab you opened yourself it cannot look), so the page is not handed to you at once: the agent looks for the button on the site's first login page, or asks you which account to use. |
 | `not-https` | The page is not on HTTPS. |
 | `page-moved` | The page changed while the sign-in was getting the key. |
 | `no-time` | The call ran out of time first. |
@@ -553,7 +553,7 @@ passkey and no password. Where the agent has something left to try, `next` says 
 | `several-logins` | More than one login matches the site: name one with `account`. |
 | `key-type` | The passkey is not marked ES256 (P-256), the only kind phantab loads. |
 | `key-counts` | The passkey keeps a count above 0: your vault keeps no count, so the site would see it go back. |
-| `key-shape-counter`, `key-shape-site`, `key-shape-id`, `key-shape-user`, `key-shape-key` | That field of the passkey (its count, the site it is for, its id, the user handle or the key) is missing or written in a way phantab does not take. |
+| `key-shape-counter`, `key-shape-site`, `key-shape-id`, `key-shape-user`, `key-shape-key` | That field of the passkey (its count, the site it is for, its id, the user handle or the key) is missing or written in a way phantab does not take. A missing user handle is fine. |
 | `other-site` | The passkey is for another site. |
 | `other-account` | The login this sign-in already used is not saved for this page, or `account` names another login, or the passkey is another account's. |
 | `vault-cannot-release` | No provider this site may use releases passkeys (a command provider never does). |
