@@ -1225,8 +1225,6 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
             &outcome,
         ) {
             Some(address) => address,
-            // The vault's own wall, not the page's: the login has nothing to type here.
-            None if is_passkey_wall(&outcome) => return Ok(outcome.why("passkey-only-login")),
             None => return Ok(outcome),
         },
     };
@@ -1352,15 +1350,17 @@ async fn passkey_unused(r: &dyn SignInRecord, wall: Outcome, why: &'static str) 
         return unattached_after(r, wall);
     }
     // The page never asked for a passkey: `no-control` alone read as the site wanting one, and agents
-    // handed PayPal's password page over as that, again and again (2026-12).
-    if why == "no-control" && passkey_only_login(&wall) {
+    // handed PayPal's password page over as that, again and again (2026-12). `no-watch` is a tab the owner
+    // opened: a page the agent opens has the watch, which is what the answer sends it to.
+    if matches!(why, "no-control" | "no-watch") && passkey_only_login(&wall) {
         return wall;
     }
     wall.why(why)
 }
 
-/// Whether the wall is the vault's and not the page's: the page asks for a password, the chosen login
-/// holds a passkey and no password, and the page has no passkey button to press.
+/// Whether the wall is still the Bitwarden source's own and not the page's: the page asks for a password,
+/// and the chosen login holds a passkey and no password. A command provider's wall says no word, and stays
+/// the owner's (docs/VAULTS.md).
 fn passkey_only_login(wall: &Outcome) -> bool {
     wall.why == Some("passkey-only-login")
 }

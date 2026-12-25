@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -266,6 +266,8 @@ pub struct Lane {
     serializer: Serializer,
     /// What `Host::echoed` was handed: the engine's redaction, which these lanes leave to the test.
     pub echoes: Arc<Mutex<Vec<Arc<Echo>>>>,
+    /// How many times [`Host::passkey_hand_off`] was asked to give the page to the owner.
+    pub hand_offs: Arc<AtomicUsize>,
     /// [`Host::passkeys`]: on, as the engine at its default `parity`.
     passkeys: bool,
 }
@@ -299,6 +301,11 @@ impl Host for Lane {
 
     fn echoed(&self, _record: &dyn SignInRecord, echo: Arc<Echo>) {
         self.echoes.lock().unwrap().push(echo);
+    }
+
+    async fn passkey_hand_off(&self, _record: &dyn SignInRecord) -> Option<Value> {
+        self.hand_offs.fetch_add(1, Ordering::SeqCst);
+        None
     }
 
     fn passkeys(&self) -> bool {
@@ -355,6 +362,7 @@ impl Lane {
             options: Self::test_options(),
             serializer: Serializer::default(),
             echoes: Arc::default(),
+            hand_offs: Arc::default(),
             passkeys: true,
         }
     }

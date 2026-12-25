@@ -34,7 +34,7 @@ const ECHOED_PASSWORD: &str = "The site showed the password back on the page aft
 const ECHOED_CODE: &str = "The site showed the one-time code back on the page after it was typed. phantab redacts it from everything it returns, and refuses screenshots of that tab until the tab closes.";
 
 /// Why a passkey wall's saved passkey was not used (`passkey` beside `wall` / `passkey`): a fixed word,
-/// never page text or anything from the vault. README § When a site wants your passkey lists them.
+/// never page text or a value from the vault, though some state a fact about the login. README § When a site wants your passkey lists them.
 pub(crate) const PASSKEY_WHY: &[&str] = &[
     // The page or the browser.
     "passkeys-off",
@@ -62,7 +62,11 @@ pub(crate) const PASSKEY_WHY: &[&str] = &[
     "several-saved",
     "key-counts",
     "key-type",
-    "key-shape",
+    "key-shape-counter",
+    "key-shape-site",
+    "key-shape-id",
+    "key-shape-user",
+    "key-shape-key",
     "several-logins",
     "other-site",
     "other-account",

@@ -10,6 +10,7 @@ mod signin_support;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use futures_util::FutureExt as _;
@@ -872,9 +873,12 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             // A login page badges the way in used before, inside that button (Shopify's login, 2026-12-25).
             // The badge says nothing of what the button does, on this one or on another.
             let badge = "<span style='display:block'>Last used</span>";
-            for (ours, passkey, go) in
-                [(badge, "", "Continue with email\nLast used"), ("", badge, "Continue with email")]
-            {
+            let inline = "<span>Last used</span>";
+            for (ours, passkey, go) in [
+                (badge, "", "Continue with email\nLast used"),
+                (inline, "", "Continue with emailLast used"),
+                ("", badge, "Continue with email"),
+            ] {
                 rows.push((
                     format!(
                         "<form action=/s>{user}<button>Continue with email{ours}</button><button type=button>Sign in with passkey{passkey}</button><button type=button>Continue with Google</button></form>"
@@ -1288,10 +1292,29 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     // passkey button. The site asked for no passkey, so the answer does not say it did.
     case!("a login with a passkey alone, on a page that asks only for a password, says so", async {
         cx.fx.reset();
-        cx.control(&json!({"status": "wall", "reason": "passkey"}));
+        let only = json!({"answer": {"status": "wall", "reason": "passkey"}});
+        let handed = || cx.lane.hand_offs.load(Ordering::SeqCst);
+        let before = handed();
+        // On a page the agent opened, and on a tab of the owner's, which runs no passkey watch.
+        for watched in [true, false] {
+            cx.control(&only);
+            let r = if watched { cx.open_watched("one").await } else { cx.open("one").await };
+            assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("passkey-only-login"));
+            assert!(cx.posts().is_empty());
+            assert_eq!(handed(), before, "not handed over as a site that wants a passkey");
+            cx.lane.close(&r).await;
+        }
+        // A command provider's wall stays the owner's (docs/VAULTS.md): phantab knows no more of its login.
+        cx.control(&only);
         let r = cx.open_watched("one").await;
-        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, passkey_wall("passkey-only-login"));
-        assert!(cx.posts().is_empty());
+        assert_eq!(cx.sign(&r).await, passkey_wall("no-control"));
+        assert_eq!(handed(), before + 1);
+        cx.lane.close(&r).await;
+        // So does a page that asks for a passkey itself.
+        cx.fx.reset();
+        let r = cx.open_watched("passkey-onload").await;
+        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
+        assert_eq!(handed(), before + 2);
         cx.lane.close(&r).await;
     });
 

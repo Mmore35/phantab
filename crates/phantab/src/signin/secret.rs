@@ -5,7 +5,8 @@
 use std::fmt;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::alphabet::URL_SAFE;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use hmac::{KeyInit as _, Mac as _};
 use phantab_cdp::FrameId;
 use serde_json::Value;
@@ -67,23 +68,41 @@ impl fmt::Debug for Passkey {
     }
 }
 
-/// Why a provider's `values.passkey` is not taken.
+/// Why a provider's `values.passkey` is not taken: the first field that is missing or not in the one
+/// shape a passkey is taken in (THREAT-MODEL SR-93). It names the field and never what it held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NotTaken {
-    /// Not the one shape a passkey is taken in (THREAT-MODEL SR-93): the provider failed.
-    Shape,
+    /// A counter that is no number.
+    Counter,
     /// A counter other than 0: the key is the owner's to give (`wall` / `passkey`).
     Counts,
+    /// The `rpId` is no host name.
+    Site,
+    /// The credential id.
+    Id,
+    /// The user handle.
+    User,
+    /// The private key, or no object at all.
+    Key,
 }
 
 /// The DER of the two object identifiers a P-256 PKCS#8 key holds: `id-ecPublicKey` and `prime256v1`.
 const EC_PUBLIC_KEY: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const PRIME256V1: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 
-/// A base64url field (padded or not) as standard base64, in a [`Secret`]; `None` unless it decodes to
-/// 1 to `max` bytes. The decoded bytes are zeroized.
+/// Reads base64 as Bitwarden's own clients do (`atob`): the unused last bits may be anything.
+const LENIENT: GeneralPurpose = GeneralPurpose::new(
+    &URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_decode_allow_trailing_bits(true)
+        .with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone),
+);
+
+/// A base64 field, of either alphabet and padded or not, as standard base64, in a [`Secret`]; `None`
+/// unless it decodes to 1 to `max` bytes. The decoded bytes are zeroized.
 fn rebase(text: &str, max: usize) -> Option<(Secret, Zeroizing<Vec<u8>>)> {
-    let bytes = Zeroizing::new(URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()?);
+    let url_safe = Zeroizing::new(text.trim_end_matches('=').replace('+', "-").replace('/', "_"));
+    let bytes = Zeroizing::new(LENIENT.decode(url_safe.as_bytes()).ok()?);
     if bytes.is_empty() || bytes.len() > max {
         return None;
     }
@@ -106,25 +125,25 @@ fn host_name(text: &str) -> bool {
 
 impl Passkey {
     /// `values.passkey` as the protocol gives it (`credentialId`, `rpId`, `userHandle`, `privateKey`
-    /// in base64url, `counter` a number). The strings stay in `value`, which the caller scrubs.
+    /// in base64, `counter` a number). The strings stay in `value`, which the caller scrubs.
     pub(crate) fn take(value: &Value) -> Result<Passkey, NotTaken> {
-        let Value::Object(m) = value else { return Err(NotTaken::Shape) };
+        let Value::Object(m) = value else { return Err(NotTaken::Key) };
         let text = |name: &str| m.get(name).and_then(Value::as_str);
         match m.get("counter").and_then(Value::as_f64) {
-            None => return Err(NotTaken::Shape),
+            None => return Err(NotTaken::Counter),
             Some(n) if n != 0.0 => return Err(NotTaken::Counts),
             Some(_) => {}
         }
-        let rp_id = text("rpId").filter(|r| host_name(r)).ok_or(NotTaken::Shape)?.to_owned();
-        let (credential_id, _) = text("credentialId").and_then(|t| rebase(t, 1023)).ok_or(NotTaken::Shape)?;
+        let rp_id = text("rpId").filter(|r| host_name(r)).ok_or(NotTaken::Site)?.to_owned();
+        let (credential_id, _) = text("credentialId").and_then(|t| rebase(t, 1023)).ok_or(NotTaken::Id)?;
         let user_handle = match m.get("userHandle") {
             None | Some(Value::Null) => None,
-            Some(Value::String(t)) => Some(rebase(t, 64).ok_or(NotTaken::Shape)?.0),
-            Some(_) => return Err(NotTaken::Shape),
+            Some(Value::String(t)) => Some(rebase(t, 64).ok_or(NotTaken::User)?.0),
+            Some(_) => return Err(NotTaken::User),
         };
-        let (private_key, der) = text("privateKey").and_then(|t| rebase(t, 512)).ok_or(NotTaken::Shape)?;
+        let (private_key, der) = text("privateKey").and_then(|t| rebase(t, 512)).ok_or(NotTaken::Key)?;
         if !holds(&der, EC_PUBLIC_KEY) || !holds(&der, PRIME256V1) {
-            return Err(NotTaken::Shape);
+            return Err(NotTaken::Key);
         }
         Ok(Passkey { credential_id, rp_id, user_handle, private_key })
     }
@@ -648,7 +667,7 @@ mod tests {
     fn passkeys_take_only_the_protocol_shape() {
         // A fixture-shaped key: the two OIDs inside a few other bytes, no key a site would take.
         let der = [&[0x30, 0x13][..], EC_PUBLIC_KEY, PRIME256V1].concat();
-        let key = URL_SAFE_NO_PAD.encode(&der);
+        let key = STANDARD.encode(&der);
         let good = serde_json::json!({ "credentialId": "AQID-_8", "rpId": "a.test", "userHandle": "BAU",
             "privateKey": key, "counter": 0 });
         let k = Passkey::take(&good).unwrap();
@@ -666,20 +685,31 @@ mod tests {
         };
         assert_eq!(with("counter", serde_json::json!(3)), Err(NotTaken::Counts));
         assert_eq!(with("userHandle", Value::Null), Ok(()));
-        for (name, v) in [
-            ("counter", serde_json::json!("0")),
-            ("rpId", serde_json::json!("A.test")),
-            ("rpId", serde_json::json!("a.test/x")),
-            ("rpId", serde_json::json!(".test")),
-            ("credentialId", serde_json::json!("")),
-            ("credentialId", serde_json::json!("no spaces")),
-            ("userHandle", serde_json::json!(7)),
-            ("userHandle", serde_json::json!("")),
-            ("privateKey", serde_json::json!(URL_SAFE_NO_PAD.encode([1, 2, 3]))),
+        // The refusal names the field.
+        for (name, v, why) in [
+            ("counter", serde_json::json!("0"), NotTaken::Counter),
+            ("rpId", serde_json::json!("A.test"), NotTaken::Site),
+            ("rpId", serde_json::json!("a.test/x"), NotTaken::Site),
+            ("rpId", serde_json::json!(".test"), NotTaken::Site),
+            ("credentialId", serde_json::json!(""), NotTaken::Id),
+            ("credentialId", serde_json::json!("no spaces"), NotTaken::Id),
+            ("userHandle", serde_json::json!(7), NotTaken::User),
+            ("userHandle", serde_json::json!(""), NotTaken::User),
+            ("userHandle", serde_json::json!(STANDARD.encode([7; 65])), NotTaken::User),
+            ("privateKey", serde_json::json!(STANDARD.encode([1, 2, 3])), NotTaken::Key),
         ] {
-            assert_eq!(with(name, v.clone()), Err(NotTaken::Shape), "{name}: {v}");
+            assert_eq!(with(name, v.clone()), Err(why), "{name}: {v}");
         }
-        assert_eq!(Passkey::take(&serde_json::json!("key")).map(|_| ()), Err(NotTaken::Shape));
+        assert_eq!(Passkey::take(&serde_json::json!("key")).map(|_| ()), Err(NotTaken::Key));
+        // The same bytes written another way: either alphabet, padded, or with the unused last bits set.
+        for (written, same) in [("-_8", "+/8="), ("+/8", "+/8="), ("+/8=", "+/8="), ("BAV", "BAU=")] {
+            let mut x = good.clone();
+            x["userHandle"] = written.into();
+            x["credentialId"] = written.into();
+            let k = Passkey::take(&x).unwrap();
+            assert_eq!(k.user_handle.as_ref().unwrap().expose(), same, "{written}");
+            assert_eq!(k.credential_id.expose(), same, "{written}");
+        }
     }
 
     #[test]

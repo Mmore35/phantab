@@ -533,9 +533,10 @@ async fn refusals_before_and_after_the_list() {
 #[tokio::test]
 async fn a_passkey_with_no_password_is_a_passkey_wall() {
     let passkey = json!([{"credentialId": "c", "rpId": "example.test", "keyValue": "k"}]);
+    let only = json!({"status": "wall", "reason": "passkey", "passkey": "passkey-only-login"});
     for (password, credentials, want) in [
-        (Value::Null, passkey.clone(), json!({"status": "wall", "reason": "passkey"})),
-        (json!(""), passkey.clone(), json!({"status": "wall", "reason": "passkey"})),
+        (Value::Null, passkey.clone(), only.clone()),
+        (json!(""), passkey.clone(), only),
         (Value::Null, json!([]), json!({"status": "none"})),
         (Value::Null, Value::Null, json!({"status": "none"})),
     ] {
@@ -586,16 +587,22 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
     let wall = |why: &str| json!({"status": "wall", "reason": "passkey", "passkey": why});
     let mut rsa = saved("0");
     rsa["keyAlgorithm"] = json!("RSA");
-    let mut bad_id = saved("0");
-    bad_id["credentialId"] = json!("not-a-guid");
-    let mut no_key = saved("0");
-    no_key["keyValue"] = Value::Null;
+    let with = |name: &str, v: Value| {
+        let mut one = saved("0");
+        one[name] = v;
+        json!([one])
+    };
     for (credentials, want) in [
         (json!([saved("3")]), wall("key-counts")),
         (json!([saved("0"), saved("0")]), wall("several-saved")),
         (json!([rsa]), wall("key-type")),
-        (json!([bad_id]), wall("key-shape")),
-        (json!([no_key]), wall("key-shape")),
+        (with("counter", json!("")), wall("key-shape-counter")),
+        (with("rpId", json!("site.test/x")), wall("key-shape-site")),
+        (with("credentialId", json!("not-a-guid")), wall("key-shape-id")),
+        (with("credentialId", json!("b64.no spaces")), wall("key-shape-id")),
+        (with("credentialId", json!("b64.")), wall("key-shape-id")),
+        (with("userHandle", json!("no spaces")), wall("key-shape-user")),
+        (with("keyValue", Value::Null), wall("key-shape-key")),
         (json!([]), json!({"status": "none"})),
         (Value::Null, json!({"status": "none"})),
     ] {
@@ -604,6 +611,21 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
         item["login"]["fido2Credentials"] = credentials.clone();
         f.control(&json!({"items": [item]}));
         assert_eq!(f.ask(vec!["passkey"]).await, want, "{credentials}");
+    }
+
+    // The same key with a field written another way still loads.
+    for credentials in [
+        with("counter", json!(0)),
+        with("rpId", json!("Site.Test")),
+        with("credentialId", json!("b64.+/8=")),
+        with("userHandle", json!("+/8=")),
+        with("userHandle", Value::Null),
+    ] {
+        let f = Fake::new();
+        let mut item = one_login();
+        item["login"]["fido2Credentials"] = credentials.clone();
+        f.control(&json!({"items": [item]}));
+        assert_eq!(f.ask(vec!["passkey"]).await, json!({"status": "ok"}), "{credentials}");
     }
 }
 
