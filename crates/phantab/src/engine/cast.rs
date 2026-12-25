@@ -432,9 +432,8 @@ impl Engine {
                     // the page has left the address it was taken on. The next one asks for a still again.
                     seen = Seen::default();
                     let f = answer.filter(|(_, url)| *url == r.page().url());
-                    if let Some(c) =
-                        f.and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom))
-                    {
+                    let c = f.and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom));
+                    if let Some(c) = c {
                         permit.send(c);
                     }
                 }
@@ -476,6 +475,8 @@ impl Engine {
                         permit.send(c);
                     }
                     seen.sent(&f, r.page().url());
+                    // However long the reader took: the page still moves, and gets no still yet.
+                    look.reset();
                     told = Some(check);
                 }
                 _ = look.tick() => {
