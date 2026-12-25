@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.25 (2026-12-25)
 
 ### Fixed
 - `browser_sign_in` finds the button of a login page that badges it "Last used" (seen on Shopify's login), where
