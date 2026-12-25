@@ -1233,9 +1233,10 @@ its anchored words and a test where it must not fire.
   owner's (SR-75). Every way the wall stays the owner's adds `passkey`, one word of a fixed list
   (`PASSKEY_WHY`, label.rs; the label drops any other), never the page's words or a vault field
   (SR-39): it names which check stopped the key. Some words state a fact about the login (no passkey, two,
-  a key of another type or one that counts), never a value from it.
-  - *The key.* It comes as a password does (SR-38) and is taken only in one shape: a P-256 PKCS#8 key
-    and a counter of 0 (a key that counts is the owner's to give: the vault keeps no count, so a site
+  a passkey and no password, a key of another type or one that counts, which field of the key is not in
+  the shape below), never a value from it.
+  - *The key.* It comes as a password does (SR-38) and is taken only in one shape: a P-256 PKCS#8 key,
+    base64 fields of either alphabet, a host name as its site, and a counter of 0 (a key that counts is the owner's to give: the vault keeps no count, so a site
     would see it go back). It lives in `Secret`s from the seal to the
     command (SR-38), zeroized on drop, and is in no result, log, error or file (SR-39, SR-41). It never
     enters the page: it reaches Chrome only as `WebAuthn.addCredential`'s parameters. The JSON text of
@@ -1245,13 +1246,18 @@ its anchored words and a test where it must not fire.
     The page must be secure, and Chrome's frame tree on the same document as when the provider was asked, checked again
     in the queue just before the key loads. Chrome holds the request's origin to the same `rpId` rule.
     The passkey watch must answer in the main frame before the provider is asked (an owner's tab runs
-    none), and every step before the key is armed that cannot go on hands the wall to the owner.
+    none), and every step before the key is armed that cannot go on hands the wall to the owner. One
+    exception: a page that asked for a password alone, with a Bitwarden login that holds only a passkey
+    (`passkey-only-login`), where phantab saw no passkey request and no single button for one, stays the
+    agent's to go on from, on an owner's tab too (there phantab cannot look). With saved passkeys off
+    (`passkeys-off`) the wall goes to the owner as before, and so does one a command provider answers.
   - *The extension bridge.* The key crosses the relay inside that one `send`, as any CDP params do; the
     extension and the service keep and log no params (SR-41). The five `WebAuthn` commands on the list
     (SR-20) add, use and remove a key: none reads one back (`getCredential`, `getCredentials` stay off),
     so a relay client cannot pull a key out of Chrome. One that adds its own authenticator to an agent's
     tab gains what `Runtime` already gives it there: it can answer that page's passkey requests.
-  - *Direct choice.* `passkeyOnly: true` enters this same path after the form refusals
+  - *Direct choice.* `passkeyOnly: true` enters this same path after the form refusals (all but an
+    unclear submit button, `no-clear-submit`, which it never presses)
     and before asking for any password, including on a mixed login form. A wall ends the
     call without an alternative method or automatic hand-off. Both clients use the separate
     `sign_in_passkey` service method so an older service cannot ignore the choice.

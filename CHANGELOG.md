@@ -9,30 +9,43 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - Phantab Live works at the plain address Tailscale gives, with no HTTPS certificate: `phantab watch --phone`
   prints a link that connects a phone with one tap, and `phantab watch --forget-phones` disconnects them all. It
   replaces the typed pairing code and the **Paired browsers** panel; browsers paired before stay connected,
-  except on the computer Phantab runs on, where `phantab watch` opens the same page.
+  except on the computer Phantab runs on, where `phantab watch` opens the same page. [179]
 - Phantab Live is one page. A request opens by itself at the top, live and ready to use, and goes away when it
   is done; others wait in rows under it, and the agents' moving pictures are below. There is no second page to
   open, reload or go back from, and a link to one check opens the same page. **Done** hands a page back,
   **Skip** turns a check down (they were **Return to agent** and **Not now**), and the settings, page pickers,
-  labels and explanations are gone.
+  labels and explanations are gone. [179]
 - On a phone a finger scrolls the page you control, a held press drags, two fingers zoom, and what you type
-  in the field goes into the page as you type it. Input goes out in order and joins up on a slow connection.
+  in the field goes into the page as you type it. Input goes out in order and joins up on a slow
+  connection. [179]
 - A page your agent handed over in Chrome can be brought into Phantab Live with **Do it here**. It stays an
-  ordinary tab until you ask.
+  ordinary tab until you ask. [179]
 
 ### Performance
-- The agents' pictures on Phantab Live move at up to 20 a second, from about 6.
+- The agents' pictures on Phantab Live move at up to 20 a second, from about 6. [179]
 
 ### Fixed
 - A request on Phantab Live no longer sticks at "Connecting…". Each picture, press and reload waited for every
   agent's running call to end; now it waits only for calls on its own page. The views a reload or a lost
-  network left open no longer lock the phone out either.
+  network left open no longer lock the phone out either. [179]
 - Phantab Live keeps its place: a lost answer, a phone that was locked or in another app, an agent that thinks
   for a few minutes or signs in no longer empties the page or closes the request you have open. A connected
-  phone also comes back by itself after a service restart; the computer's own page is opened again.
+  phone also comes back by itself after a service restart; the computer's own page is opened again. [179]
 - A picture on Phantab Live, or in a view of a page you were handed, no longer stays one change behind the page
-  until it changes again: now and then Chrome kept sending the old one, seen in tests on a Mac.
-- A check the site turned down for good now says so inside Phantab Live, where it said only that it ended.
+  until it changes again: now and then Chrome kept sending the old one, seen in tests on a Mac. [179]
+- A check the site turned down for good now says so inside Phantab Live, where it said only that it ended. [179]
+- `browser_sign_in` finds the button of a login page that badges it "Last used" (seen on Shopify's login), where
+  it answered `no-clear-submit`. [182]
+- `browser_sign_in` with `passkeyOnly` presses the page's passkey button also when the form beside it has no clear
+  submit button of its own, where it answered `no-clear-submit`. [182]
+- A page that asks for a password, with a saved login that holds only a passkey, is no longer handed to the owner
+  as a site that wants their passkey: the wall says `passkey-only-login`, and `next` says what to try. With
+  `guardrails` at `light` or `full` it is handed over as before. [182]
+- A saved passkey phantab does not take says which field is at fault (`key-shape-counter`, `-site`, `-id`,
+  `-user` or `-key`, in place of `key-shape`). A key Bitwarden holds with standard base64, a site name in
+  capitals or a plain 0 as its count now loads. [182]
+- The walls `no-control`, `no-login`, `several-logins` and `none-saved` of `passkeyOnly`, and `ambiguous`, say what
+  to do next: ask the owner which account to use, where agents tried one spelling of a username after another. [182]
 
 ## 0.6.24 (2026-12-24)
 

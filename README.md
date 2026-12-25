@@ -493,7 +493,7 @@ page, so once its own response field is filled the sign-in goes on.
 ## When a site wants your passkey
 For a direct passkey login, call `browser_sign_in` with `passkeyOnly: true` on the login page
 **before** clicking “Sign in with a passkey”. Phantab uses the saved passkey even when the page
-also has a password field. It checks for one unambiguous passkey control or a pending request.
+also has a password field, or a form whose own submit button is unclear. It checks for one unambiguous passkey control or a pending request.
 A failed passkey attempt stops there without filling a password or opening a hand-off. A service
 too old to support this option refuses the call. For the CLI, use `sign_in_passkey`.
 
@@ -522,14 +522,16 @@ skips it. An older bridge extension refuses the new `WebAuthn` commands until it
 does so on its own once it holds no page). On Windows, wait for the reload before opening a hidden tab.
 
 A passkey wall says why no saved passkey was used, in `passkey`: one fixed word, never the page's text
-or anything from your vault.
+or a value from your vault. Some words say something about the login: that it holds no passkey, two, or a
+passkey and no password. Where the agent has something left to try, `next` says what.
 
 | `passkey` | Why |
 |---|---|
 | `passkeys-off` | `guardrails` is `light` or `full`. |
 | `no-watch` | The tab runs no passkey watch (a tab you opened yourself), or the page did not answer it. |
 | `asked-late` | A frame of the page is waiting on the request, or the request could not be asked again: two at once, one to make a passkey, or a page that asks in a way the passkey watch passes through untouched. |
-| `no-control` | Nothing waiting, and not one passkey button to press. |
+| `no-control` | Nothing waiting, and no single passkey button phantab can press: none, more than one, or one inside an embedded frame. It says nothing about the saved login. |
+| `passkey-only-login` | The page asks for a password, and the login in your Bitwarden holds a passkey and no password. Phantab saw no passkey request and no single passkey button it can press (on a tab you opened yourself it cannot look), so the page is not handed to you at once: the agent looks for the button on the site's first login page, or asks you which account to use. |
 | `not-https` | The page is not on HTTPS. |
 | `page-moved` | The page changed while the sign-in was getting the key. |
 | `no-time` | The call ran out of time first. |
@@ -550,7 +552,7 @@ or anything from your vault.
 | `several-logins` | More than one login matches the site: name one with `account`. |
 | `key-type` | The passkey is not marked ES256 (P-256), the only kind phantab loads. |
 | `key-counts` | The passkey keeps a count above 0: your vault keeps no count, so the site would see it go back. |
-| `key-shape` | A field of the passkey is missing or written another way. |
+| `key-shape-counter`, `key-shape-site`, `key-shape-id`, `key-shape-user`, `key-shape-key` | That field of the passkey (its count, the site it is for, its id, the user handle or the key) is missing or written in a way phantab does not take. A missing user handle is fine. |
 | `other-site` | The passkey is for another site. |
 | `other-account` | The login this sign-in already used is not saved for this page, or `account` names another login, or the passkey is another account's. |
 | `vault-cannot-release` | No provider this site may use releases passkeys (a command provider never does). |
@@ -656,13 +658,13 @@ Reasons, by status:
 
 | Status | Reason | What it means |
 |---|---|---|
-| `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
+| `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault, or the login holds only a passkey (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. Use `browser_show` for the owner to complete it. |
 | `wall` | `code-not-saved` | The saved login cannot supply the one-time code. `browser_sign_in` cannot read email. Use `browser_show` for the owner to enter the code. |
 | `wall` | `emailed-code` | After an opted-in call (`passwordlessSite`) typed the address, the form accepts a sign-in code. `browser_sign_in` cannot read email or confirm what arrived. For an existing account, the client may use the site's newest code or a fresh sign-in link to the site itself only with the owner's prior permission for that method and mail access for this sign-in. If access or permission is missing or anything is uncertain, use `browser_show` so the owner can finish. |
 | `wall` | `code-boxes` | The code goes into several one-character boxes, which phantab does not fill. |
 | `wall` | `not-taken` | The page did not accept what was typed, or asked for the same thing again. |
-| `wall` | `no-clear-submit` | phantab could not tell which one button sends the form. |
+| `wall` | `no-clear-submit` | phantab could not tell which one button sends the form. `passkeyOnly` does not need that button and goes on. |
 | `wall` | `form-posts-elsewhere` | The form sends to a site the saved login is not for. |
 | `wall` | `form-posts-in-the-clear` | The form would put the login in the address (a GET form). |
 | `wall` | `field-not-editable` | The password field cannot be typed into. |
