@@ -195,8 +195,12 @@ impl BitwardenSource {
                     values.username = Some(take(item, "/login/username").ok_or(Outcome::of("none"))?);
                 }
                 "password" => {
-                    let none =
-                        if has_passkey { Outcome::with("wall", "passkey") } else { Outcome::of("none") };
+                    // The vault's own wall, not the page's: the page asks for a password.
+                    let none = if has_passkey {
+                        Outcome::with("wall", "passkey").why("passkey-only-login")
+                    } else {
+                        Outcome::of("none")
+                    };
                     values.password = Some(take(item, "/login/password").ok_or(none)?);
                 }
                 "passkey" => values.passkey = Some(passkey_of(item)?),
@@ -280,7 +284,8 @@ fn no_reprompt(value: Option<&Value>) -> bool {
 /// The login's one saved passkey, as [`super::secret::Passkey`] holds it, then
 /// checked as a command provider's is ([`Passkey::take`]). None saved is `none`. Two, a key that is not
 /// ES256 on P-256, a counter that is not `"0"` or a field Bitwarden wrote another way is `wall` /
-/// `passkey`: the owner can still give it. Each says which ([`Outcome::why`]). The strings move out of
+/// `passkey`: the owner can still give it. Each says which ([`Outcome::why`]), a field written another
+/// way by its name: `key-shape` alone left no one able to tell what to fix. The strings move out of
 /// the item into a scrubbed object.
 fn passkey_of(item: &mut Value) -> Result<Passkey, Outcome> {
     let wall = |why| Outcome::with("wall", "passkey").why(why);
@@ -300,42 +305,41 @@ fn passkey_of(item: &mut Value) -> Result<Passkey, Outcome> {
     }
     let counter = match one.get("counter") {
         Some(Value::String(c)) if c == "0" => 0,
+        Some(Value::Number(n)) if n.as_u64() == Some(0) => 0,
         Some(Value::String(c)) if c.parse::<u64>().is_ok() => return Err(wall("key-counts")),
-        _ => return Err(wall("key-shape")),
+        Some(Value::Number(n)) if n.is_u64() => return Err(wall("key-counts")),
+        _ => return Err(wall("key-shape-counter")),
     };
-    let rp_id = one.get("rpId").and_then(Value::as_str).unwrap_or_default().to_owned();
+    // A host name reads the same in either case; Chrome compares it in lower case.
+    let rp_id = one.get("rpId").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
     let mut moved = |name: &str| match one.get_mut(name) {
         Some(Value::String(s)) if !s.is_empty() => Some(std::mem::take(s)),
         _ => None,
     };
-    let id = Secret::new(moved("credentialId").ok_or(wall("key-shape"))?);
-    let credential_id = Secret::new(raw_id(id.expose()).ok_or(wall("key-shape"))?);
+    let id = Secret::new(moved("credentialId").ok_or(wall("key-shape-id"))?);
+    let credential_id = Secret::new(raw_id(id.expose()).ok_or(wall("key-shape-id"))?);
     let key = Scrubbed(json!({
         "credentialId": credential_id.expose(), "rpId": rp_id, "userHandle": moved("userHandle"),
         "privateKey": moved("keyValue"), "counter": counter,
     }));
     Passkey::take(&key.0).map_err(|e| match e {
-        NotTaken::Shape => wall("key-shape"),
+        NotTaken::Counter => wall("key-shape-counter"),
         NotTaken::Counts => wall("key-counts"),
+        NotTaken::Site => wall("key-shape-site"),
+        NotTaken::Id => wall("key-shape-id"),
+        NotTaken::User => wall("key-shape-user"),
+        NotTaken::Key => wall("key-shape-key"),
     })
 }
 
-/// Bitwarden's credential id as the protocol's base64url: a GUID is its sixteen bytes in the order
-/// written (its `guidToRawFormat`), and `b64.` marks any other id's bytes in base64url.
+/// Bitwarden's credential id as the protocol's base64: a GUID is its sixteen bytes in the order
+/// written (its `guidToRawFormat`), and `b64.` marks any other id's bytes in base64
+/// ([`Passkey::take`] checks them).
 fn raw_id(id: &str) -> Option<String> {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     if let Some(b64) = id.strip_prefix("b64.") {
-        let normal: String = b64
-            .trim_end_matches('=')
-            .chars()
-            .map(|c| match c {
-                '+' => '-',
-                '/' => '_',
-                c => c,
-            })
-            .collect();
-        return URL_SAFE_NO_PAD.decode(&normal).ok().filter(|b| !b.is_empty()).map(|_| normal);
+        return Some(b64.to_owned());
     }
     let hex: Vec<u8> = id.bytes().filter(|b| *b != b'-').collect();
     let dashes = id.bytes().filter(|b| *b == b'-').count();
@@ -391,8 +395,8 @@ mod tests {
         assert_eq!(raw_id("00010203-0405-0607-0809-0a0b0c0d0e0f").as_deref(), Some("AAECAwQFBgcICQoLDA0ODw"));
         assert_eq!(raw_id("000102030405060708090A0B0C0D0E0F").as_deref(), Some("AAECAwQFBgcICQoLDA0ODw"));
         assert_eq!(raw_id("b64.AQID-_8").as_deref(), Some("AQID-_8"));
-        assert_eq!(raw_id("b64.AQID+/8=").as_deref(), Some("AQID-_8"));
-        for bad in ["", "b64.", "b64.!!", "0001-0203", "00010203-0405-0607-0809-0a0b0c0d0e0g", "c"] {
+        assert_eq!(raw_id("b64.AQID+/8=").as_deref(), Some("AQID+/8="), "checked by Passkey::take");
+        for bad in ["", "0001-0203", "00010203-0405-0607-0809-0a0b0c0d0e0g", "c"] {
             assert_eq!(raw_id(bad), None, "{bad}");
         }
     }

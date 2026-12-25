@@ -92,11 +92,13 @@ deadline: the provider budget (45 s) or what is left of the fill budget, whichev
    An item with any URI on an ask-first site is `ask-first`.
 9. Only the wanted fields of the chosen item are moved into `Secret`s; a missing one is `none`. A
    missing password on a login with a saved passkey (`login.fido2Credentials` not empty; only its
-   emptiness is read) is `wall`/`passkey` instead (README § When a site wants your passkey; THREAT-MODEL SR-93). `want: ["passkey"]` (asked alone,
+   emptiness is read) is `wall`/`passkey` with the word `passkey-only-login` instead (README § When a site wants your passkey; THREAT-MODEL SR-93). `want: ["passkey"]` (asked alone,
    under `guardrails: parity`) takes the login's one saved passkey instead: none is `none`; more than
-   one, a key that is not `public-key` / `ECDSA` / `P-256`, a `counter` other than `"0"`, or a
-   `credentialId` or `keyValue` that does not read is `wall`/`passkey`. `credentialId` is a GUID (its
-   16 bytes in order) or `b64.` and base64url, as Bitwarden writes it; `keyValue` is the PKCS#8 key.
+   one, a key that is not `public-key` / `ECDSA` / `P-256`, a `counter` other than `"0"` (or the
+   number 0), or a field that does not read is `wall`/`passkey`, with the word that says which
+   (`key-shape-id` and so on, README's table). `credentialId` is a GUID (its 16 bytes in order) or
+   `b64.` and base64; `keyValue` is the PKCS#8 key. Base64 is taken in either alphabet, padded or not;
+   Bitwarden writes base64url without padding. `rpId` is read in lower case.
    The strings are moved out of the parsed item into `Secret`s, and no `bw get` runs.
 10. A code only when the page wants one: no authenticator key saved is `wall`/`code-not-saved`, else
     `bw get totp <id>`. A failure is `code-not-saved`; the code must be 4 to 10 letters or digits.

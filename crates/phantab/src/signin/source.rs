@@ -140,7 +140,19 @@ impl CredentialSource for CommandSource {
         if request.want.contains(&"passkey") && !self.caps().has(Caps::PASSKEY_RELEASE) {
             return Answer::Not(Outcome::with("wall", "passkey").why("vault-cannot-release"));
         }
-        ask_command(&self.command, self.pin.as_deref(), self.caps.is_some(), request, budget).await
+        let answer =
+            ask_command(&self.command, self.pin.as_deref(), self.caps.is_some(), request, budget).await;
+        match answer {
+            // Standing in for the Bitwarden source, whose login holds a passkey and no password.
+            Answer::Not(wall)
+                if self.releases_passkeys
+                    && request.want.contains(&"password")
+                    && wall == Outcome::with("wall", "passkey") =>
+            {
+                Answer::Not(wall.why("passkey-only-login"))
+            }
+            answer => answer,
+        }
     }
 
     async fn create(&self, request: &CreateRequest, budget: Duration) -> Created {

@@ -3,6 +3,22 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- `browser_sign_in` finds the button of a login page that badges it "Last used" (seen on Shopify's login), where
+  it answered `no-clear-submit`. [182]
+- `browser_sign_in` with `passkeyOnly` presses the page's passkey button also when the form beside it has no clear
+  submit button of its own, where it answered `no-clear-submit`. [182]
+- A page that asks for a password, with a saved login that holds only a passkey, is no longer handed to the owner
+  as a site that wants their passkey: the wall says `passkey-only-login`, and `next` says what to try. With
+  `guardrails` at `light` or `full` it is handed over as before. [182]
+- A saved passkey phantab does not take says which field is at fault (`key-shape-counter`, `-site`, `-id`,
+  `-user` or `-key`, in place of `key-shape`). A key Bitwarden holds with standard base64, a site name in
+  capitals or a plain 0 as its count now loads. [182]
+- The walls `no-control`, `no-login`, `several-logins` and `none-saved` of `passkeyOnly`, and `ambiguous`, say what
+  to do next: ask the owner which account to use, where agents tried one spelling of a username after another. [182]
+
 ## 0.6.24 (2026-12-24)
 
 ### Fixed
