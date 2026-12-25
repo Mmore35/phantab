@@ -391,6 +391,8 @@ impl Engine {
         // The check state the last picture told: a change sends a picture though the page paints none.
         let mut told = None;
         let mut seen = Seen::default();
+        // Not a sleep, which would start over with each picture: a page can draw the same one all the time.
+        let mut look = tokio::time::interval(STILL_AFTER);
         // The picture that made the next still due, and the page's address then.
         let mut answer: Option<(Arc<CastFrame>, String)> = None;
         loop {
@@ -476,7 +478,7 @@ impl Engine {
                     seen.sent(&f, r.page().url());
                     told = Some(check);
                 }
-                () = tokio::time::sleep(STILL_AFTER) => {
+                _ = look.tick() => {
                     if zoom.is_some() && !still_sent && last_picture.elapsed() >= STILL_AFTER {
                         want_still = true;
                     }

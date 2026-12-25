@@ -1036,6 +1036,18 @@ async fn the_phone_view_streams_live_frames() {
     assert!(changed.len() > before, "the view stayed on the page before its last change");
     assert_ne!(changed[before].jpeg, changed[before - 1].jpeg, "the same picture again");
     assert!(!lane.ext.cast_stuck(a_tab));
+    // A page that draws all the time, but nothing anyone can see, is still asked again.
+    let hidden = "const d=document.createElement('div');d.id='hidden-draw';\
+        d.innerHTML='<i style=\"position:absolute;inset:4px\"></i><b style=\"position:absolute;inset:0;background:#123\"></b>';\
+        d.style='position:fixed;left:0;bottom:0;width:40px;height:40px';document.body.append(d);let n=0;\
+        (function draw(){if(!d.isConnected)return;d.firstChild.style.background=n++%2?'red':'blue';\
+        requestAnimationFrame(draw)})();true";
+    lane.ext.eval(a_tab, hidden).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let asked = asks();
+    let again = lane.until(Duration::from_secs(8), async || asks() >= asked + 2).await;
+    assert!(again, "a page that draws the same picture all the time was not asked again");
+    lane.ext.eval(a_tab, "document.getElementById('hidden-draw').remove();true").await;
 
     // While the page moves, pictures keep up with it (`keeps_up`) in most of five seconds, as a busy runner
     // can stall for part of one.
