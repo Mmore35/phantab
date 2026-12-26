@@ -1328,6 +1328,35 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    // PayPal (2026-12-25): a saved user handle phantab cannot use refused the whole key. The key loads
+    // without it: a site that names the key signs in, and one that does not says which field it was.
+    case!("a saved passkey with an unusable user handle signs in where the site names the key", async {
+        let long = "A".repeat(88);
+        for (handle, why) in [("not base64!", "key-shape-user"), (long.as_str(), "key-shape-user-long")] {
+            cx.fx.reset();
+            cx.control(&saved(handle, 0));
+            let r = cx.lane.open_counted("a", &format!("{key_site}?named=1")).await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, status("submitted"));
+            assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]), "{why}");
+            cx.lane.close(&r).await;
+            let r = cx.lane.open_counted("a", &key_site).await;
+            assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall(why));
+            assert_eq!(r.eval_main("()=>location.pathname").await, json!("/sign-in/passkey-site"));
+            cx.lane.close(&r).await;
+        }
+        // A site that took the key and then wants another, and a page that never asked, keep their words.
+        cx.fx.reset();
+        cx.control(&saved("not base64!", 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?named=1&after=key")).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("asked-again"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/securitykey", null]));
+        cx.lane.close(&r).await;
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main("()=>{ document.querySelector('button').onclick = null; return true; }").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("not-asked"));
+        cx.lane.close(&r).await;
+    });
+
     case!("a saved passkey for another site never loads", async {
         // 127.0.0.1 is not under `localhost`: the wall goes to the owner before anything is armed or
         // pressed.
