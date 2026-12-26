@@ -171,6 +171,8 @@ struct Prepared {
     /// Whether an install that was there changed between the Store and the unpacked bridge. A running
     /// service serves only the one it started with.
     bridge_switched: bool,
+    /// The usual profile is the folder and its parent. The service reads both only at startup.
+    binding_changed: bool,
     /// Whether `otherProfiles` changed. A running service read the list at its start (SR-76).
     profiles_changed: bool,
     /// Whether `--dev-tools` turned `devTools` on. A running service read it at its start (SR-90).
@@ -320,9 +322,9 @@ fn execute(
         write_host(site.as_ref(), registered.as_deref(), &host_value, &manifest_path, &manifest)?;
     }
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
-    if !args.uninstall {
+    if let Some(prepared) = &prepared {
         // Before the last step that can fail: nothing else would stop the old service after it.
-        restart_stale(&runtime, switched, out)?;
+        restart_stale(&runtime, switched, prepared.binding_changed, out)?;
         install_quiet(args, &runtime, &places, out, terminal)?;
     }
     Ok(())
@@ -330,25 +332,44 @@ fn execute(
 
 /// After an install: a service that runs another build is stopped, so its next start runs the one just
 /// installed (`runtime::stop_stale_service` says why the swap alone is not enough). So is one of the same
-/// build when the install `switched` bridges, as it refuses the new one until it restarts. One that still
-/// has pages stays, and the owner is told when to stop it.
-fn restart_stale(runtime: &Path, switched: bool, out: &mut dyn Write) -> Result<()> {
+/// build when the bridge or the usual Chrome profile changed. One that still has pages stays, and the
+/// owner is told when to stop it.
+fn restart_stale(runtime: &Path, switched: bool, binding_changed: bool, out: &mut dyn Write) -> Result<()> {
     let ours = env!("CARGO_PKG_VERSION");
     let endpoint = runtime.join("endpoint.json");
+    let any_build = switched || binding_changed;
     // On a runtime of its own thread, as `quiet::apply`, so it works from any caller.
     let found = std::thread::scope(|scope| {
         scope
             .spawn(|| -> Result<_> {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours, switched)))
+                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours, any_build)))
             })
             .join()
             .map_err(|_| anyhow!("the check of the running service stopped unexpectedly"))?
     })?;
     if let Some(found) = found {
-        writeln!(out, "{}", stale_line(&found, ours, switched))?;
+        let line = if binding_changed && !switched {
+            profile_change_line(&found)
+        } else {
+            stale_line(&found, ours, switched)
+        };
+        writeln!(out, "{line}")?;
     }
     Ok(())
+}
+
+fn profile_change_line(found: &StaleService) -> String {
+    match found {
+        StaleService::Stopped { .. } => {
+            "The Chrome profile changed; the browser service was stopped, so its next start uses the new one."
+                .to_owned()
+        }
+        StaleService::Kept { why, .. } => format!(
+            "The Chrome profile changed, but the browser service still uses the old one ({why}): run phantab \
+             shutdown once its pages are drained; never close Chrome."
+        ),
+    }
 }
 
 /// What the install says of a service it had to stop: stopped, or kept with its reason.
@@ -729,6 +750,9 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     let first_choice = existing.is_none().then_some(
         args.extension_dir.is_none() && args.add_profiles.is_empty() && args.all_profiles != Some(true),
     );
+    let binding =
+        |config: &Map<String, Value>| ["profileDirectory", "userDataDir"].map(|key| config.get(key).cloned());
+    let old_binding = existing.as_ref().map(binding);
     let mut config = existing.unwrap_or_default();
     let on_store = |config: &Map<String, Value>| config.get("storeBridge") == Some(&Value::Bool(true));
     let used_store = on_store(&config);
@@ -758,6 +782,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         config.insert("userDataDir".to_owned(), path_text(&found));
     }
     let user_data_dir = check_binding(&config)?;
+    let binding_changed = old_binding.is_some_and(|old| old != binding(&config));
     let profiles = other_profiles(args, &mut config, &user_data_dir)?;
     config.insert("installedSource".to_owned(), Value::String(binary.to_owned()));
     set_sign_in_providers(&mut config, args)?;
@@ -812,6 +837,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         other_profiles: profiles.allowed,
         removed_profiles: profiles.removed,
         bridge_switched,
+        binding_changed,
         profiles_changed: profiles.changed,
         dev_tools_turned_on,
         all_profiles: profiles.all,
@@ -1389,6 +1415,17 @@ fn pretty(value: &Value) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_profile_change_explains_why_the_service_stayed() {
+        let kept =
+            StaleService::Kept { was: Some(VERSION.to_owned()), why: "2 agent pages are open".to_owned() };
+        assert_eq!(
+            profile_change_line(&kept),
+            "The Chrome profile changed, but the browser service still uses the old one (2 agent pages are \
+             open): run phantab shutdown once its pages are drained; never close Chrome."
+        );
+    }
+
     /// Each line about a service of another build is one sentence, without a gap.
     #[test]
     fn a_stale_service_is_named_in_one_sentence() {
@@ -1556,6 +1593,7 @@ mod tests {
             other_profiles: Vec::new(),
             removed_profiles: Vec::new(),
             bridge_switched: false,
+            binding_changed: false,
             profiles_changed: false,
             dev_tools_turned_on: false,
             all_profiles: true,

@@ -697,6 +697,50 @@ fn a_switched_bridge_stops_the_service_before_the_quiet_step() {
     assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "the service exits");
 }
 
+#[test]
+fn changing_the_store_profile_stops_the_same_build() {
+    let mut world = Fixture::new("store-profile");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let mut service = rt.serve();
+
+    let same = world.run(&world.argv(&["--profile", "Default"])).unwrap();
+    assert!(!same.contains("browser service was stopped"), "{same}");
+    assert_eq!(service.rpc("status", &json!({}), "test")["result"]["version"], env!("CARGO_PKG_VERSION"));
+
+    let out = world.run(&world.argv(&["--profile", "Profile 1"])).unwrap();
+    assert_eq!(world.config()["profileDirectory"], "Profile 1");
+    assert!(
+        service.wait_exit(std::time::Duration::from_secs(10)).is_some(),
+        "old service still running: {out}"
+    );
+    let stopped =
+        "The Chrome profile changed; the browser service was stopped, so its next start uses the new one.";
+    assert!(out.lines().any(|line| line == stopped), "{out}");
+}
+
+#[test]
+fn changing_only_the_user_data_dir_stops_the_same_build() {
+    let mut world = Fixture::new("user-data-change");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    let other = world.root.join("other");
+    std::fs::create_dir_all(other.join("Default")).unwrap();
+    std::fs::write(other.join("Default/Preferences"), "{}").unwrap();
+    let mut service = rt.serve();
+    let out = world.run(&world.argv(&["--user-data-dir", &other.display().to_string()])).unwrap();
+    assert_eq!(world.config()["userDataDir"], json!(other));
+    assert!(
+        service.wait_exit(std::time::Duration::from_secs(10)).is_some(),
+        "old service still running: {out}"
+    );
+}
+
 /// The command the docs and the engine give a Store user who wants more profiles names no client.
 #[test]
 fn an_install_naming_no_client_keeps_the_recorded_ones() {
