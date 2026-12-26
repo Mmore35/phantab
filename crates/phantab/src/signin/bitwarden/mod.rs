@@ -186,8 +186,7 @@ impl BitwardenSource {
         // A login saved with a passkey and no password: a password call is the passkey's wall
         // (README § When a site wants your passkey), and only whether the list is empty is read for it.
         // Only a `passkey` call reads more.
-        let has_passkey =
-            item.pointer("/login/fido2Credentials").and_then(Value::as_array).is_some_and(|c| !c.is_empty());
+        let has_passkey = matching::has_passkey(item);
         let mut values = Values::default();
         for name in &request.want {
             match *name {

@@ -1344,6 +1344,26 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    case!("a passkey wall names the logins to pick from", async {
+        for (answer, args, why) in [
+            (json!({"status": "ambiguous", "count": 2}), json!({"passkeyOnly": true}), "several-logins"),
+            (json!({"status": "none"}), json!({"passkeyOnly": true, "account": "b@mail.test"}), "no-login"),
+        ] {
+            cx.fx.reset();
+            cx.control(&json!({ "answer": answer }));
+            let r = cx.lane.open_counted("a", &key_site).await;
+            let mut want = passkey_wall(why);
+            want["logins"] = json!([{"username": "a@mail.test", "passkey": true}]);
+            assert_eq!(cx.sign_on(&keyed, &r, args).await, want);
+            assert_eq!(
+                r.eval_main(said).await,
+                json!(["/sign-in/passkey-site", ""]),
+                "the page was never pressed"
+            );
+            cx.lane.close(&r).await;
+        }
+    });
+
     case!("a saved passkey that counts is the owner's to give", async {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 3));

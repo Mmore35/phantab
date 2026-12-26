@@ -1481,7 +1481,8 @@ fn name_next(method: &str, answer: &mut Value) -> bool {
 fn save_authenticator_next(answer: &mut Value) {
     let next = match answer.get("status").and_then(Value::as_str) {
         Some("saved") => KEY_SAVED,
-        Some("ambiguous") => AMBIGUOUS,
+        Some("ambiguous") => several_logins(answer),
+        Some("none") if names_logins(answer) => NOT_THAT_LOGIN,
         Some("key-exists") => KEY_EXISTS,
         Some("not-a-setup") if answer.get("reason") == Some(&json!("no-key")) => NO_KEY,
         _ => return,
@@ -1501,7 +1502,8 @@ const NO_KEY: &str = "The page shows no authenticator QR code or link phantab ca
 fn sign_in_next(answer: &mut Value) {
     let next = match answer.get("status").and_then(Value::as_str) {
         Some("next-step") => NEXT_STEP,
-        Some("ambiguous") => AMBIGUOUS,
+        Some("ambiguous") => several_logins(answer),
+        Some("none") if names_logins(answer) => NOT_THAT_LOGIN,
         Some("refused") => SIGN_IN_REFUSED,
         Some("wall") => match answer.get("reason").and_then(Value::as_str) {
             Some("captcha") => HUMAN_CHECK,
@@ -1512,8 +1514,9 @@ fn sign_in_next(answer: &mut Value) {
                 match answer.get("passkey").and_then(Value::as_str) {
                     Some("passkey-only-login") => PASSKEY_ONLY_LOGIN,
                     Some("no-control") => NO_PASSKEY_BUTTON,
+                    Some("no-login") if names_logins(answer) => NOT_THAT_LOGIN,
                     Some("no-login") => NO_LOGIN,
-                    Some("several-logins") => AMBIGUOUS,
+                    Some("several-logins") => several_logins(answer),
                     Some("none-saved") => NO_PASSKEY_SAVED,
                     Some(why) if why.starts_with("key-shape-") => PASSKEY_SHAPE,
                     _ => return,
@@ -1532,9 +1535,21 @@ fn sign_in_next(answer: &mut Value) {
 
 /// The `next` of a `next-step`.
 const NEXT_STEP: &str = "The sign-in went on to its next step on this page. Call browser_sign_in on this page again to go on: it fills what it can and says what the step needs.";
-/// The `next` of an `ambiguous`. It names no login, only what `account` takes (SR-67): a login's
-/// whole username or its exact name in the vault. The username comes first: the agent often knows the
-/// e-mail the owner signs in with, and never sees an item's name (SR-40).
+/// Whether an answer lists the logins to pick from (SR-67).
+fn names_logins(answer: &Value) -> bool {
+    answer.get("logins").and_then(Value::as_array).is_some_and(|l| !l.is_empty())
+}
+
+/// The `next` where several logins fit: with the list, how to pick from it.
+fn several_logins(answer: &Value) -> &'static str {
+    if names_logins(answer) { PICK_A_LOGIN } else { AMBIGUOUS }
+}
+
+const PICK_A_LOGIN: &str = "More than one saved login fits this site; logins lists them. Call again with account set to the username of the one the task is for (or to its name, where the list gives one), and keep passkeyOnly if you gave it: passkey true marks a login that holds a passkey. If nothing you were given says which, ask the owner, naming the choices. If the same list comes back for a value taken from it, that value fits more than one of them: stop, and ask the owner to rename one in the vault.";
+/// The `next` where `account` named none of the logins saved for the site.
+const NOT_THAT_LOGIN: &str = "No saved login for this site has that username or name; logins lists the ones it has. If one is clearly the account you were asked to use, call again with account set to its username (or to its name, where the list gives one), and keep passkeyOnly if you gave it. On a site that signs in with an e-mailed code, where the owner authorized the address you gave, call again with passwordlessSite too. Otherwise tell the owner which ones are saved and ask which to use.";
+/// The `next` of an `ambiguous` from a provider that lists no logins, only their count: what `account`
+/// takes. The username comes first: the agent often knows the e-mail the owner signs in with.
 const AMBIGUOUS: &str = "More than one saved login fits this site. Call again with account: the login's username (the e-mail it signs in with) or its exact name in the vault, and keep passkeyOnly if you gave it. If nothing you were given says which, ask the owner which account to use. Do not guess, and do not try spellings.";
 
 /// The `next` of a passkey wall, by its `passkey` word. With no more than the word, agents tried one
@@ -2673,6 +2688,9 @@ mod tests {
             (json!({"status": "saved"}), Some(KEY_SAVED)),
             (json!({"status": "key-exists"}), Some(KEY_EXISTS)),
             (json!({"status": "ambiguous"}), Some(AMBIGUOUS)),
+            (json!({"status": "ambiguous", "logins": [{"passkey": false}]}), Some(PICK_A_LOGIN)),
+            (json!({"status": "none", "logins": [{"passkey": false}]}), Some(NOT_THAT_LOGIN)),
+            (json!({"status": "none"}), None),
             (json!({"status": "not-a-setup", "reason": "no-key"}), Some(NO_KEY)),
             (json!({"status": "not-a-setup", "reason": "several-keys"}), None),
             (json!({"status": "ask-first"}), None),
@@ -2713,6 +2731,22 @@ mod tests {
         assert_eq!(many["count"], json!(2));
         assert!(many["next"].as_str().is_some_and(|n| n.contains("account")), "{many}");
         assert!(many["next"].as_str().is_some_and(|n| n.contains("ask the owner")), "{many}");
+        let logins = json!([{ "username": "a@mail.test", "passkey": true }]);
+        for (answer, text) in [
+            (json!({ "status": "ambiguous", "logins": logins }), PICK_A_LOGIN),
+            (json!({ "status": "none", "logins": logins }), NOT_THAT_LOGIN),
+            (
+                json!({ "status": "wall", "reason": "passkey", "passkey": "several-logins", "logins": logins }),
+                PICK_A_LOGIN,
+            ),
+            (
+                json!({ "status": "wall", "reason": "passkey", "passkey": "no-login", "logins": logins }),
+                NOT_THAT_LOGIN,
+            ),
+        ] {
+            let said = next(answer.clone());
+            assert_eq!((&said["next"], &said["logins"]), (&json!(text), &logins), "{answer}");
+        }
         let own = json!({ "status": "not-a-sign-in", "reason": "sign-up", "next": "browser_sign_up" });
         assert_eq!(next(own.clone()), own);
         for status in ["submitted", "wall", "none", "still-asking"] {

@@ -198,8 +198,21 @@ const SAVE_KEY_REASONS: &[&str] = &[
     "error",
 ];
 
-/// One answer before it is labelled. Every field is a literal: nothing a page or provider wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A saved login as an answer names it, for the agent to pick one with `account`: never a password, a
+/// code or a key, and only a login that fits the page the call is on (THREAT-MODEL SR-67).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Login {
+    /// Its username, where it has one.
+    pub(crate) username: Option<String>,
+    /// Its name in the vault, only where the username does not pick it out.
+    pub(crate) name: Option<String>,
+    /// Whether a passkey is saved in it.
+    pub(crate) passkey: bool,
+}
+
+/// One answer before it is labelled. Every field but `logins` is a literal: nothing a page or provider
+/// wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Outcome {
     pub(crate) status: &'static str,
     pub(crate) reason: Option<&'static str>,
@@ -208,29 +221,36 @@ pub(crate) struct Outcome {
     pub(crate) echoed: Option<Echoed>,
     /// On a passkey wall: why the saved passkey was not used ([`PASSKEY_WHY`]).
     pub(crate) why: Option<&'static str>,
+    /// The logins saved for this page, where the call named none or more than one of them.
+    pub(crate) logins: Vec<Login>,
 }
 
 impl Outcome {
     pub(crate) const fn of(status: &'static str) -> Self {
-        Outcome { status, reason: None, count: None, echoed: None, why: None }
+        Outcome { status, reason: None, count: None, echoed: None, why: None, logins: Vec::new() }
     }
 
     pub(crate) const fn with(status: &'static str, reason: &'static str) -> Self {
-        Outcome { status, reason: Some(reason), count: None, echoed: None, why: None }
+        Outcome { status, reason: Some(reason), count: None, echoed: None, why: None, logins: Vec::new() }
     }
 
-    pub(crate) const fn echoed(self, echoed: Echoed) -> Self {
+    pub(crate) fn echoed(self, echoed: Echoed) -> Self {
         Outcome { echoed: Some(echoed), ..self }
     }
 
     /// This answer, saying that the site showed a value back where `earlier`, the same call's, says so.
-    pub(crate) const fn keeping_echo(self, earlier: Outcome) -> Self {
+    pub(crate) fn keeping_echo(self, earlier: &Outcome) -> Self {
         if self.echoed.is_some() { self } else { Outcome { echoed: earlier.echoed, ..self } }
     }
 
     /// The same answer, saying why a saved passkey was not used ([`PASSKEY_WHY`]).
-    pub(crate) const fn why(self, why: &'static str) -> Self {
+    pub(crate) fn why(self, why: &'static str) -> Self {
         Outcome { why: Some(why), ..self }
+    }
+
+    /// The same answer, naming the logins the agent can pick from.
+    pub(crate) fn naming(self, logins: Vec<Login>) -> Self {
+        Outcome { logins, ..self }
     }
 
     pub(crate) const FAILED: Outcome = Outcome::with("failed", "error");
@@ -247,8 +267,27 @@ fn detached_next(v: &Outcome, out: &mut Map<String, Value>) {
     }
 }
 
-/// `label(v)`: the status when it is one, the reason when it is one, the count of an `ambiguous`; then
-/// `echoed: true` and its note when the site showed a value back.
+/// Adds the logins to pick from, to an answer that did not find the one login.
+fn name_logins(v: &Outcome, out: &mut Map<String, Value>) {
+    if v.logins.is_empty() || !["ambiguous", "none", "wall"].contains(&v.status) {
+        return;
+    }
+    let one = |l: &Login| {
+        let mut m = Map::new();
+        if let Some(u) = &l.username {
+            m.insert("username".into(), u.as_str().into());
+        }
+        if let Some(n) = &l.name {
+            m.insert("name".into(), n.as_str().into());
+        }
+        m.insert("passkey".into(), l.passkey.into());
+        Value::Object(m)
+    };
+    out.insert("logins".into(), v.logins.iter().map(one).collect());
+}
+
+/// `label(v)`: the status when it is one, the reason when it is one, the count of an `ambiguous`, the
+/// logins to pick from; then `echoed: true` and its note when the site showed a value back.
 pub(crate) fn label(v: &Outcome) -> Value {
     if !STATUS.contains(&v.status) {
         return label(&Outcome { echoed: v.echoed, ..Outcome::FAILED });
@@ -273,6 +312,7 @@ pub(crate) fn label(v: &Outcome) -> Value {
     {
         out.insert("passkey".into(), why.into());
     }
+    name_logins(v, &mut out);
     if let Some(echoed) = v.echoed {
         out.insert("echoed".into(), true.into());
         let note = match echoed {
@@ -326,6 +366,7 @@ pub(crate) fn label_save_key(v: &Outcome) -> Value {
     {
         out.insert("count".into(), n.into());
     }
+    name_logins(v, &mut out);
     detached_next(v, &mut out);
     Value::Object(out)
 }
@@ -335,6 +376,30 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// Only an answer that did not find the one login lists logins, and never for a sign-up.
+    #[test]
+    fn logins_are_listed_where_the_agent_must_pick_one() {
+        let logins = vec![
+            Login { username: Some("a@mail.test".into()), name: None, passkey: true },
+            Login { username: None, name: Some("Work".into()), passkey: false },
+        ];
+        let listed =
+            json!([{"username": "a@mail.test", "passkey": true}, {"name": "Work", "passkey": false}]);
+        let many = Outcome { count: Some(2), ..Outcome::of("ambiguous") }.naming(logins.clone());
+        let answer = json!({"status": "ambiguous", "count": 2, "logins": listed});
+        assert_eq!(label(&many), answer);
+        assert_eq!(label_save_key(&many), answer);
+        assert_eq!(label_sign_up(&many), json!({"status": "ambiguous", "count": 2}));
+        let none = Outcome::of("none").why("no-login").naming(logins.clone());
+        assert_eq!(label(&none), json!({"status": "none", "logins": listed}));
+        let wall = Outcome::with("wall", "passkey").why("several-logins").naming(logins.clone());
+        assert_eq!(label(&wall)["logins"], listed);
+        for status in STATUS.iter().filter(|s| !["ambiguous", "none", "wall"].contains(s)) {
+            assert_eq!(label(&Outcome::of(status).naming(logins.clone())).get("logins"), None, "{status}");
+        }
+        assert_eq!(label(&Outcome::of("none")).get("logins"), None);
+    }
 
     #[test]
     fn only_literals_leave() {
@@ -350,12 +415,12 @@ mod tests {
         );
         assert_eq!(label(&Outcome::with("wall", "made-up")), json!({"status": "wall"}));
         // A passkey wall says why its saved passkey was not used, as one of the fixed words only.
-        let wall = Outcome::with("wall", "passkey");
+        let wall = || Outcome::with("wall", "passkey");
         assert_eq!(
-            label(&wall.why("none-saved")).to_string(),
+            label(&wall().why("none-saved")).to_string(),
             r#"{"status":"wall","reason":"passkey","passkey":"none-saved"}"#
         );
-        assert_eq!(label(&wall.why("made-up")), json!({"status": "wall", "reason": "passkey"}));
+        assert_eq!(label(&wall().why("made-up")), json!({"status": "wall", "reason": "passkey"}));
         assert_eq!(
             label(&Outcome::with("wall", "captcha").why("none-saved")),
             json!({"status": "wall", "reason": "captcha"})
@@ -367,8 +432,12 @@ mod tests {
         let stray = Outcome { count: Some(4), ..Outcome::of("none") };
         assert_eq!(label(&stray), json!({"status": "none"}));
         // Key order: status, reason, count.
-        let both =
-            Outcome { status: "ambiguous", reason: Some("error"), count: Some(2), echoed: None, why: None };
+        let both = Outcome {
+            status: "ambiguous",
+            reason: Some("error"),
+            count: Some(2),
+            ..Outcome::of("ambiguous")
+        };
         assert_eq!(label(&both).to_string(), r#"{"status":"ambiguous","reason":"error","count":2}"#);
         // An echo adds `echoed` and its note, after the rest; the status stays the call's own.
         let shown = label(&Outcome::of("submitted").echoed(Echoed::Password));
@@ -379,9 +448,9 @@ mod tests {
         assert_eq!(keys, ["status", "echoed", "note"]);
         // A later answer of the same call keeps the notice, and its own where it has one.
         let shown = Outcome::with("wall", "passkey").echoed(Echoed::Password);
-        assert_eq!(Outcome::FAILED.keeping_echo(shown).echoed, Some(Echoed::Password));
-        assert_eq!(Outcome::FAILED.echoed(Echoed::Code).keeping_echo(shown).echoed, Some(Echoed::Code));
-        assert_eq!(Outcome::FAILED.keeping_echo(Outcome::FAILED), Outcome::FAILED);
+        assert_eq!(Outcome::FAILED.keeping_echo(&shown).echoed, Some(Echoed::Password));
+        assert_eq!(Outcome::FAILED.echoed(Echoed::Code).keeping_echo(&shown).echoed, Some(Echoed::Code));
+        assert_eq!(Outcome::FAILED.keeping_echo(&Outcome::FAILED), Outcome::FAILED);
         let code = label(&Outcome::with("stopped", "rejected").echoed(Echoed::Code));
         assert_eq!((&code["reason"], &code["echoed"]), (&json!("rejected"), &json!(true)));
         assert!(code["note"].as_str().is_some_and(|n| n.contains("code") && !n.contains("reset")));

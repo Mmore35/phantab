@@ -1311,7 +1311,7 @@ pub(super) fn unattached(r: &dyn SignInRecord) -> Outcome {
 }
 
 /// [`unattached`]'s answer in place of `earlier`, which may already say that the site showed a value back.
-fn unattached_after(r: &dyn SignInRecord, earlier: Outcome) -> Outcome {
+fn unattached_after(r: &dyn SignInRecord, earlier: &Outcome) -> Outcome {
     unattached(r).keeping_echo(earlier)
 }
 
@@ -1324,7 +1324,7 @@ pub(super) async fn unread(r: &dyn SignInRecord, out: Outcome) -> Outcome {
         "failed" => matches!(out.reason, Some("page-moved" | "error")),
         _ => false,
     };
-    if blind && detach_seen(r).await { unattached_after(r, out) } else { out }
+    if blind && detach_seen(r).await { unattached_after(r, &out) } else { out }
 }
 
 /// Whether the page is detached, given 500 ms to show it: Chrome fails a command at once, and the extension
@@ -1347,7 +1347,7 @@ fn page_gave_out(why: &str) -> bool {
 /// re-attach fails, [`unattached`]'s answer: there is no page to hand the owner or to go round the wall on.
 async fn passkey_unused(r: &dyn SignInRecord, wall: Outcome, why: &'static str) -> Outcome {
     if page_gave_out(why) && detach_seen(r).await && r.recover().await.is_err() {
-        return unattached_after(r, wall);
+        return unattached_after(r, &wall);
     }
     // The page never asked for a passkey: `no-control` alone read as the site wanting one, and agents
     // handed PayPal's password page over as that, again and again (2026-12). `no-watch` is a tab the owner
@@ -1428,9 +1428,10 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     // step after the password): first the saved passkey, where the host allows it (THREAT-MODEL SR-93),
     // as the owner's password manager would answer it. `Err(why)` leaves the wall the owner's, saying why.
     let outcome = if is_passkey_wall(&outcome) {
-        match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start)).await {
-            Ok(Ok(o)) => o.keeping_echo(outcome),
-            Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await,
+        let mut logins = Vec::new();
+        match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start, &mut logins)).await {
+            Ok(Ok(o)) => o.keeping_echo(&outcome),
+            Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await.naming(logins),
             Err(Thrown) => Outcome::FAILED,
         }
     } else {

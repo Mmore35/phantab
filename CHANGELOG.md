@@ -20,6 +20,11 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   connection. [179]
 - A page your agent handed over in Chrome can be brought into Phantab Live with **Do it here**. It stays an
   ordinary tab until you ask. [179]
+- When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
+  `browser_save_authenticator` list the site's logins in `logins`: each one's username, whether it holds a
+  passkey, and its name in the vault where the username alone does not tell it apart. Before, agents got only a
+  count and tried one spelling after another. Passwords, codes, keys and other sites' logins stay hidden. Only
+  the built-in Bitwarden source lists them. [184]
 
 ### Performance
 - The agents' pictures on Phantab Live move at up to 20 a second, from about 6. [179]
@@ -34,6 +39,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A picture on Phantab Live, or in a view of a page you were handed, no longer stays one change behind the page
   until it changes again: now and then Chrome kept sending the old one, seen in tests on a Mac. [179]
 - A check the site turned down for good now says so inside Phantab Live, where it said only that it ended. [179]
+
+## 0.6.25 (2026-12-25)
+
+### Fixed
 - `browser_sign_in` finds the button of a login page that badges it "Last used" (seen on Shopify's login), where
   it answered `no-clear-submit`. [182]
 - `browser_sign_in` with `passkeyOnly` presses the page's passkey button also when the form beside it has no clear
