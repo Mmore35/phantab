@@ -64,7 +64,7 @@ fn verify(root: &Path, folder: &str, pinned: &str) -> std::io::Result<ProfileChe
     // Any folder name install takes: Chrome's own `Default` and `Profile <n>` are not the only ones.
     if !paths::usual_profile_dir(folder) {
         return Ok(failed(
-            "agents cannot use the configured profile. Choose another with phantab install --profile.",
+            "agents cannot use the configured profile. Choose another with phantab install --profile, then run phantab shutdown so the service reads it; never close Chrome.",
         ));
     }
     let (mut found, mut others) = (false, Vec::new());
@@ -81,7 +81,7 @@ fn verify(root: &Path, folder: &str, pinned: &str) -> std::io::Result<ProfileChe
     if !found {
         // Also a folder that is there under another spelling, which install corrects.
         return Ok(failed(&format!(
-            "Chrome has no profile folder spelled {}. Run phantab install again, with --profile and another folder if that profile is gone.",
+            "Chrome has no profile folder spelled {}. Run phantab install again (add --profile and another folder if that profile is gone), then phantab shutdown so the service reads it; never close Chrome.",
             quoted(folder)
         )));
     }
@@ -344,7 +344,7 @@ mod tests {
         // Another spelling of the folder is refused, never answered with advice to remove the right copy.
         let spelled = error("work stuff");
         assert!(spelled.contains(r#"no profile folder spelled "work stuff""#), "{spelled}");
-        assert!(!spelled.contains("Remove"), "{spelled}");
+        assert!(!spelled.contains("Remove") && spelled.contains("then phantab shutdown"), "{spelled}");
         // The bridge in the wrong profile only.
         fs::create_dir(root.join("Zoe\u{308} \u{2764}\u{fe0f}")).unwrap();
         let wrong = error("Zoe\u{308} \u{2764}\u{fe0f}");

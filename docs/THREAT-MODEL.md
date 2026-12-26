@@ -400,13 +400,14 @@ its anchored words and a test where it must not fire.
 - **SR-18** The extension manifest has no `content_scripts`, no `externally_connectable`, no
   `web_accessible_resources`, and the worker registers no `onMessageExternal` or `onConnectExternal`
   listener. The only channel is `connectNative`. *L1: manifest and source check in `npm test`; L4.*
-- **SR-19** The profile check accepts the bridge only when the configured profile lists the phantab
-  ID and no other profile does, subject to SR-76 for unpacked copies. In store mode the usual profile
+- **SR-19** The profile check accepts the bridge only when the configured profile lists the phantab ID
+  and no other profile does, subject to SR-76 for unpacked copies. In store mode the usual profile
   alone may list the configured store ID. That profile may have any plain folder name install takes
-  (`paths::usual_profile_dir`), spelled as on disk, never a path or Chrome's Guest or System profile. Every entry must be
-  an internal store installation whose relative path is exactly that ID and the pinned version or a
-  newer one, with a numeric installation suffix. The host checks the installed public key, manifest and
-  package files of the pinned version against the reviewed draft. A newer version must have the reviewed manifest but for its version, so it
+  (`paths::usual_profile_dir`), spelled as on disk, never a path or Chrome's Guest or System profile.
+  Every entry must be an internal store installation whose relative path is exactly that ID and the
+  pinned version or a newer one, with a numeric installation suffix. The host checks the installed
+  public key, manifest and package files of the pinned version against the reviewed draft. A newer
+  version must have the reviewed manifest but for its version, so it
   cannot ask for more, and Google's own signature (`_metadata/verified_contents.json`, checked with the
   key in `onboarding/webstore-signing-key.txt`) over this ID, this version and every file. So whoever can
   upload to the listing decides what a newer version does, once Google has reviewed it. Chrome can
