@@ -284,8 +284,9 @@ fn no_reprompt(value: Option<&Value>) -> bool {
 /// checked as a command provider's is ([`Passkey::take`]). None saved is `none`. Two, a key that is not
 /// ES256 on P-256, a counter that is not `"0"` or a field Bitwarden wrote another way is `wall` /
 /// `passkey`: the owner can still give it. Each says which ([`Outcome::why`]), a field written another
-/// way by its name: `key-shape` alone left no one able to tell what to fix. The strings move out of
-/// the item into a scrubbed object.
+/// way by its name: `key-shape` alone left no one able to tell what to fix. A user handle that cannot be
+/// used is left out instead ([`Passkey::no_handle`]). The strings move out of the item into a scrubbed
+/// object.
 fn passkey_of(item: &mut Value) -> Result<Passkey, Outcome> {
     let wall = |why| Outcome::with("wall", "passkey").why(why);
     let Some(Value::Array(saved)) = item.pointer_mut("/login/fido2Credentials") else {
@@ -326,7 +327,6 @@ fn passkey_of(item: &mut Value) -> Result<Passkey, Outcome> {
         NotTaken::Counts => wall("key-counts"),
         NotTaken::Site => wall("key-shape-site"),
         NotTaken::Id => wall("key-shape-id"),
-        NotTaken::User => wall("key-shape-user"),
         NotTaken::Key => wall("key-shape-key"),
     })
 }

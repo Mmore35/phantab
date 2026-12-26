@@ -59,6 +59,9 @@ pub struct Passkey {
     /// The site the key is for: a host name, not a secret, and never written anywhere.
     pub(crate) rp_id: String,
     pub(crate) user_handle: Option<Secret>,
+    /// Why the saved user handle was left out: a word of [`super::label::PASSKEY_WHY`]. The key still
+    /// answers a request that names it, and the word is said only if the sign-in then fails.
+    pub(crate) no_handle: Option<&'static str>,
     pub(crate) private_key: Secret,
 }
 
@@ -80,8 +83,6 @@ pub(crate) enum NotTaken {
     Site,
     /// The credential id.
     Id,
-    /// The user handle.
-    User,
     /// The private key, or no object at all.
     Key,
 }
@@ -90,7 +91,8 @@ pub(crate) enum NotTaken {
 const EC_PUBLIC_KEY: &[u8] = &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const PRIME256V1: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
 
-/// Reads base64 as Bitwarden's own clients do (`atob`): the unused last bits may be anything.
+/// Reads base64 as Bitwarden's own clients do (`atob`): the unused last bits may be anything, and
+/// [`decode`] drops white space.
 const LENIENT: GeneralPurpose = GeneralPurpose::new(
     &URL_SAFE,
     GeneralPurposeConfig::new()
@@ -98,11 +100,15 @@ const LENIENT: GeneralPurpose = GeneralPurpose::new(
         .with_decode_padding_mode(base64::engine::DecodePaddingMode::RequireNone),
 );
 
-/// A base64 field, of either alphabet and padded or not, as standard base64, in a [`Secret`]; `None`
-/// unless it decodes to 1 to `max` bytes. The decoded bytes are zeroized.
-fn rebase(text: &str, max: usize) -> Option<(Secret, Zeroizing<Vec<u8>>)> {
+/// The bytes of a base64 field, of either alphabet and padded or not; `None` where it is no base64 or
+/// empty. Zeroized on drop.
+fn decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
     // One wiped copy, changed in place: `str::replace` would leave the key in an unwiped one (SR-38).
-    let mut url_safe = Zeroizing::new(text.trim_end_matches('=').as_bytes().to_vec());
+    let mut url_safe = Zeroizing::new(text.as_bytes().to_vec());
+    url_safe.retain(|b| !b.is_ascii_whitespace());
+    while url_safe.last() == Some(&b'=') {
+        url_safe.pop();
+    }
     for b in url_safe.iter_mut() {
         match *b {
             b'+' => *b = b'-',
@@ -110,11 +116,31 @@ fn rebase(text: &str, max: usize) -> Option<(Secret, Zeroizing<Vec<u8>>)> {
             _ => {}
         }
     }
-    let bytes = Zeroizing::new(LENIENT.decode(&*url_safe).ok()?);
-    if bytes.is_empty() || bytes.len() > max {
-        return None;
-    }
+    // Into a buffer wiped on every way out: `decode` frees a half-decoded one unwiped when it fails.
+    let mut bytes = Zeroizing::new(vec![0; base64::decoded_len_estimate(url_safe.len())]);
+    let len = LENIENT.decode_slice(&*url_safe, &mut bytes).ok()?;
+    bytes.truncate(len);
+    Some(bytes).filter(|bytes| !bytes.is_empty())
+}
+
+/// A base64 field as standard base64, in a [`Secret`], with its bytes; `None` unless it decodes to 1 to
+/// `max` bytes.
+fn rebase(text: &str, max: usize) -> Option<(Secret, Zeroizing<Vec<u8>>)> {
+    let bytes = decode(text).filter(|bytes| bytes.len() <= max)?;
     Some((Secret::new(STANDARD.encode(&*bytes)), bytes))
+}
+
+/// The user handle, or why it is left out: Chrome takes at most 64 bytes, as `WebAuthn` allows.
+fn handle(value: Option<&Value>) -> Result<Option<Secret>, &'static str> {
+    let text = match value {
+        None | Some(Value::Null) => return Ok(None),
+        Some(value) => value.as_str().ok_or("key-shape-user")?,
+    };
+    let bytes = decode(text).ok_or("key-shape-user")?;
+    if bytes.len() > 64 {
+        return Err("key-shape-user-long");
+    }
+    Ok(Some(Secret::new(STANDARD.encode(&*bytes))))
 }
 
 fn holds(bytes: &[u8], part: &[u8]) -> bool {
@@ -133,7 +159,9 @@ fn host_name(text: &str) -> bool {
 
 impl Passkey {
     /// `values.passkey` as the protocol gives it (`credentialId`, `rpId`, `userHandle`, `privateKey`
-    /// in base64, `counter` a number). The strings stay in `value`, which the caller scrubs.
+    /// in base64, `counter` a number). The strings stay in `value`, which the caller scrubs. A user
+    /// handle that cannot be used does not cost the sign-in: the key loads without it, as one saved with
+    /// none does, and answers a site that names the key it wants.
     pub(crate) fn take(value: &Value) -> Result<Passkey, NotTaken> {
         let Value::Object(m) = value else { return Err(NotTaken::Key) };
         let text = |name: &str| m.get(name).and_then(Value::as_str);
@@ -144,16 +172,15 @@ impl Passkey {
         }
         let rp_id = text("rpId").filter(|r| host_name(r)).ok_or(NotTaken::Site)?.to_owned();
         let (credential_id, _) = text("credentialId").and_then(|t| rebase(t, 1023)).ok_or(NotTaken::Id)?;
-        let user_handle = match m.get("userHandle") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(t)) => Some(rebase(t, 64).ok_or(NotTaken::User)?.0),
-            Some(_) => return Err(NotTaken::User),
+        let (user_handle, no_handle) = match handle(m.get("userHandle")) {
+            Ok(user_handle) => (user_handle, None),
+            Err(why) => (None, Some(why)),
         };
         let (private_key, der) = text("privateKey").and_then(|t| rebase(t, 512)).ok_or(NotTaken::Key)?;
         if !holds(&der, EC_PUBLIC_KEY) || !holds(&der, PRIME256V1) {
             return Err(NotTaken::Key);
         }
-        Ok(Passkey { credential_id, rp_id, user_handle, private_key })
+        Ok(Passkey { credential_id, rp_id, user_handle, no_handle, private_key })
     }
 
     /// Whether the key is for `host`: its own `rpId`, or a site under it. A key for a site the page is
@@ -700,17 +727,35 @@ mod tests {
             ("rpId", serde_json::json!("a.test/x"), NotTaken::Site),
             ("rpId", serde_json::json!(".test"), NotTaken::Site),
             ("credentialId", serde_json::json!(""), NotTaken::Id),
-            ("credentialId", serde_json::json!("no spaces"), NotTaken::Id),
-            ("userHandle", serde_json::json!(7), NotTaken::User),
-            ("userHandle", serde_json::json!(""), NotTaken::User),
-            ("userHandle", serde_json::json!(STANDARD.encode([7; 65])), NotTaken::User),
+            ("credentialId", serde_json::json!("not base64!"), NotTaken::Id),
             ("privateKey", serde_json::json!(STANDARD.encode([1, 2, 3])), NotTaken::Key),
         ] {
             assert_eq!(with(name, v.clone()), Err(why), "{name}: {v}");
         }
         assert_eq!(Passkey::take(&serde_json::json!("key")).map(|_| ()), Err(NotTaken::Key));
-        // The same bytes written another way: either alphabet, padded, or with the unused last bits set.
-        for (written, same) in [("-_8", "+/8="), ("+/8", "+/8="), ("+/8=", "+/8="), ("BAV", "BAU=")] {
+        // A user handle that cannot be used is left out, with the word for why; the key still loads.
+        for (v, why) in [
+            (serde_json::json!(7), "key-shape-user"),
+            (serde_json::json!(""), "key-shape-user"),
+            (serde_json::json!("not base64!"), "key-shape-user"),
+            (serde_json::json!(STANDARD.encode([7; 65])), "key-shape-user-long"),
+        ] {
+            let mut x = good.clone();
+            x["userHandle"] = v.clone();
+            let k = Passkey::take(&x).unwrap();
+            assert!(k.user_handle.is_none(), "{v}");
+            assert_eq!(k.no_handle, Some(why), "{v}");
+        }
+        for v in [Value::Null, serde_json::json!(STANDARD.encode([7; 64]))] {
+            let mut x = good.clone();
+            x["userHandle"] = v.clone();
+            assert_eq!(Passkey::take(&x).unwrap().no_handle, None, "{v}");
+        }
+        // The same bytes written another way: either alphabet, padded, with the unused last bits set, or
+        // with white space in it.
+        for (written, same) in
+            [("-_8", "+/8="), ("+/8", "+/8="), ("+/8=", "+/8="), ("BAV", "BAU="), (" BA\nU=\r\n", "BAU=")]
+        {
             let mut x = good.clone();
             x["userHandle"] = written.into();
             x["credentialId"] = written.into();

@@ -66,6 +66,7 @@ pub(crate) const PASSKEY_WHY: &[&str] = &[
     "key-shape-site",
     "key-shape-id",
     "key-shape-user",
+    "key-shape-user-long",
     "key-shape-key",
     "several-logins",
     "other-site",
@@ -573,6 +574,12 @@ mod tests {
         let body = &with_passkey[from..from + with_passkey[from..].find("\n}\n").unwrap()];
         used.extend(words(body, "=> \""));
         used.extend(words(body, "return \""));
+        // Why a user handle is left out, which a sign-in that then fails says.
+        let secret = include_str!("secret.rs");
+        let from = secret.find("fn handle(").unwrap();
+        let body = &secret[from..from + secret[from..].find("\n}\n").unwrap()];
+        used.extend(words(body, "ok_or(\""));
+        used.extend(words(body, "Err(\""));
         used.remove("made-up");
         let listed: std::collections::BTreeSet<_> = PASSKEY_WHY.iter().copied().collect();
         assert_eq!(used, listed, "the words the code gives, and PASSKEY_WHY");
