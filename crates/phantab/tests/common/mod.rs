@@ -4,7 +4,7 @@
 
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -28,6 +28,22 @@ const SCRUB: &[&str] = &[
 #[derive(Debug)]
 pub struct Runtime {
     pub dir: tempfile::TempDir,
+}
+
+#[derive(Clone, Copy)]
+pub struct ViewerPorts {
+    pub live: u16,
+    pub bookmark: Option<u16>,
+}
+
+impl ViewerPorts {
+    pub fn pick(with_bookmark: bool) -> Self {
+        // Keep the first port reserved while picking the second.
+        let bind = || TcpListener::bind("127.0.0.1:0").unwrap();
+        let live = bind();
+        let bookmark = with_bookmark.then(|| bind().local_addr().unwrap().port());
+        Self { live: live.local_addr().unwrap().port(), bookmark }
+    }
 }
 
 impl Runtime {
@@ -107,6 +123,41 @@ impl Runtime {
             std::thread::sleep(Duration::from_millis(50));
         }
         panic!("no service endpoint in {}", self.path().display());
+    }
+
+    /// The local service stays healthy even if another process took a viewer port after we
+    /// picked it. Only its authenticated status confirms it bound both configured listeners.
+    pub fn serve_viewer(
+        &self,
+        config: &mut Value,
+        mut ports: ViewerPorts,
+        start: impl Fn() -> Service,
+    ) -> (Service, ViewerPorts) {
+        let mut retries = 4;
+        loop {
+            let viewer = &mut config["remoteViewer"];
+            viewer["listen"] = json!(format!("127.0.0.1:{}", ports.live));
+            if let Some(old) = ports.bookmark {
+                viewer["legacyBookmark"]["listen"] = json!(format!("127.0.0.1:{old}"));
+            }
+            self.write_config(config);
+            let svc = start();
+            let status = svc.rpc("status", &json!({}), "test");
+            let remote = &status["result"]["remoteViewer"];
+            if remote["listening"] == true {
+                return (svc, ports);
+            }
+            let error = remote["error"].as_str().unwrap_or_default();
+            assert!(
+                retries > 0
+                    && (error.starts_with("remoteViewer.listen 127.0.0.1:")
+                        || error.starts_with("remoteViewer.legacyBookmark.listen 127.0.0.1:")),
+                "remote viewer did not start: {remote}"
+            );
+            drop(svc);
+            retries -= 1;
+            ports = ViewerPorts::pick(ports.bookmark.is_some());
+        }
     }
 
     /// Starts `phantab serve` as a child this test owns.
