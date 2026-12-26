@@ -16,8 +16,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A saved passkey whose user handle phantab cannot use (seen with PayPal, `key-shape-user`) is no longer refused:
   white space in it is dropped, and one that still does not read or is over 64 bytes is left out. The passkey
   then signs in wherever the site names the passkey it wants. If the site does not take it, the wall says
-  `key-shape-user` or `key-shape-user-long`. [PRNUM]
-- The wall `no-control` says that some sites show their passkey button only once they remember the account. [PRNUM]
+  `key-shape-user` or `key-shape-user-long`. [185]
+- The wall `no-control` says that some sites show their passkey button only once they remember the account. [185]
 
 ## 0.6.25 (2026-12-25)
 
