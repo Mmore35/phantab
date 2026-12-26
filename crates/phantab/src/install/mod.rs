@@ -43,6 +43,8 @@ const BINARY_RECORD: &str = "binary";
 /// This build's version: what an install installs, recorded beside the binary for `phantab update`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const CONFIG: &str = "config.json";
+/// Written atomically with a new profile so only a saved change needs a retry after an interruption.
+const PROFILE_PENDING: &str = "profileRestartPending";
 pub(crate) const QUIET_MARKER: &str = "quiet-debugging.on";
 /// The owner answered no to the quiet-debugging question, so later installs neither ask nor change it.
 pub(crate) const QUIET_OFF_MARKER: &str = "quiet-debugging.off";
@@ -171,6 +173,8 @@ struct Prepared {
     /// Whether an install that was there changed between the Store and the unpacked bridge. A running
     /// service serves only the one it started with.
     bridge_switched: bool,
+    /// The usual profile is the folder and its parent. The service reads both only at startup.
+    binding_changed: bool,
     /// Whether `otherProfiles` changed. A running service read the list at its start (SR-76).
     profiles_changed: bool,
     /// Whether `--dev-tools` turned `devTools` on. A running service read it at its start (SR-90).
@@ -320,35 +324,64 @@ fn execute(
         write_host(site.as_ref(), registered.as_deref(), &host_value, &manifest_path, &manifest)?;
     }
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
-    if !args.uninstall {
-        // Before the last step that can fail: nothing else would stop the old service after it.
-        restart_stale(&runtime, switched, out)?;
+    if let Some(prepared) = &prepared {
+        // Handle the service before the quiet step, which can fail independently.
+        restart_stale(&runtime, switched, prepared.binding_changed, out)?;
+        if prepared.binding_changed {
+            clear_profile_restart(&runtime, &prepared.recorded_config_bytes)?;
+        }
         install_quiet(args, &runtime, &places, out, terminal)?;
     }
     Ok(())
 }
 
+/// Only clear the pending restart for the exact config we checked.
+fn clear_profile_restart(runtime: &Path, written: &[u8]) -> Result<()> {
+    let mut config: Map<String, Value> = serde_json::from_slice(written)?;
+    config.remove(PROFILE_PENDING);
+    fsops::atomic(&runtime.join(CONFIG), &pretty(&Value::Object(config))?, Some(written))
+}
+
 /// After an install: a service that runs another build is stopped, so its next start runs the one just
 /// installed (`runtime::stop_stale_service` says why the swap alone is not enough). So is one of the same
-/// build when the install `switched` bridges, as it refuses the new one until it restarts. One that still
-/// has pages stays, and the owner is told when to stop it.
-fn restart_stale(runtime: &Path, switched: bool, out: &mut dyn Write) -> Result<()> {
+/// build when the bridge or the usual Chrome profile changed. One that still has pages stays, and the
+/// owner is told when to stop it.
+fn restart_stale(runtime: &Path, switched: bool, binding_changed: bool, out: &mut dyn Write) -> Result<()> {
     let ours = env!("CARGO_PKG_VERSION");
     let endpoint = runtime.join("endpoint.json");
+    let any_build = switched || binding_changed;
     // On a runtime of its own thread, as `quiet::apply`, so it works from any caller.
     let found = std::thread::scope(|scope| {
         scope
             .spawn(|| -> Result<_> {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours, switched)))
+                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours, any_build)))
             })
             .join()
             .map_err(|_| anyhow!("the check of the running service stopped unexpectedly"))?
     })?;
     if let Some(found) = found {
-        writeln!(out, "{}", stale_line(&found, ours, switched))?;
+        let line = if binding_changed && !switched {
+            profile_change_line(&found)
+        } else {
+            stale_line(&found, ours, switched)
+        };
+        writeln!(out, "{line}")?;
     }
     Ok(())
+}
+
+fn profile_change_line(found: &StaleService) -> String {
+    match found {
+        StaleService::Stopped { .. } => {
+            "The Chrome profile changed; the browser service was stopped, so its next start uses the new one."
+                .to_owned()
+        }
+        StaleService::Kept { why, .. } => format!(
+            "The Chrome profile changed, but the browser service still uses the old one ({why}): run phantab \
+             shutdown once its pages are drained; never close Chrome."
+        ),
+    }
 }
 
 /// What the install says of a service it had to stop: stopped, or kept with its reason.
@@ -479,7 +512,7 @@ fn report(
             other.label()
         )?;
     }
-    if prepared.profiles_changed {
+    if prepared.profiles_changed && !prepared.binding_changed {
         writeln!(
             out,
             "The allowed Chrome profiles changed: restart only the phantab service, once its pages are drained, \
@@ -490,7 +523,9 @@ fn report(
 }
 
 fn report_dev_tools(out: &mut dyn Write, prepared: &Prepared) -> Result<()> {
-    if prepared.dev_tools_turned_on {
+    if prepared.dev_tools_turned_on && prepared.binding_changed {
+        writeln!(out, "Developer tools turned on for the next service start.")?;
+    } else if prepared.dev_tools_turned_on {
         writeln!(
             out,
             "Developer tools turned on: restart only the phantab service, once its pages are drained, so it \
@@ -729,6 +764,9 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     let first_choice = existing.is_none().then_some(
         args.extension_dir.is_none() && args.add_profiles.is_empty() && args.all_profiles != Some(true),
     );
+    let binding =
+        |config: &Map<String, Value>| ["profileDirectory", "userDataDir"].map(|key| config.get(key).cloned());
+    let old_binding = existing.as_ref().map(binding);
     let mut config = existing.unwrap_or_default();
     let on_store = |config: &Map<String, Value>| config.get("storeBridge") == Some(&Value::Bool(true));
     let used_store = on_store(&config);
@@ -759,6 +797,11 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     }
     let (user_data_dir, profile) = check_binding(&config)?;
     config.insert("profileDirectory".to_owned(), Value::String(profile));
+    let binding_changed = old_binding.is_some_and(|old| old != binding(&config))
+        || config.get(PROFILE_PENDING) == Some(&Value::Bool(true));
+    if binding_changed {
+        config.insert(PROFILE_PENDING.to_owned(), Value::Bool(true));
+    }
     let profiles = other_profiles(args, &mut config, &user_data_dir)?;
     config.insert("installedSource".to_owned(), Value::String(binary.to_owned()));
     set_sign_in_providers(&mut config, args)?;
@@ -813,6 +856,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         other_profiles: profiles.allowed,
         removed_profiles: profiles.removed,
         bridge_switched,
+        binding_changed,
         profiles_changed: profiles.changed,
         dev_tools_turned_on,
         all_profiles: profiles.all,
@@ -1397,6 +1441,17 @@ fn pretty(value: &Value) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_profile_change_explains_why_the_service_stayed() {
+        let kept =
+            StaleService::Kept { was: Some(VERSION.to_owned()), why: "2 agent pages are open".to_owned() };
+        assert_eq!(
+            profile_change_line(&kept),
+            "The Chrome profile changed, but the browser service still uses the old one (2 agent pages are \
+             open): run phantab shutdown once its pages are drained; never close Chrome."
+        );
+    }
+
     /// Each line about a service of another build is one sentence, without a gap.
     #[test]
     fn a_stale_service_is_named_in_one_sentence() {
@@ -1564,6 +1619,7 @@ mod tests {
             other_profiles: Vec::new(),
             removed_profiles: Vec::new(),
             bridge_switched: false,
+            binding_changed: false,
             profiles_changed: false,
             dev_tools_turned_on: false,
             all_profiles: true,

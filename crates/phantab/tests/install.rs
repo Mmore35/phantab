@@ -697,6 +697,126 @@ fn a_switched_bridge_stops_the_service_before_the_quiet_step() {
     assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "the service exits");
 }
 
+#[test]
+fn changing_the_store_profile_stops_the_same_build() {
+    let mut world = Fixture::new("store-profile");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let mut service = rt.serve();
+
+    let same = world.run(&world.argv(&["--profile", "Default"])).unwrap();
+    assert!(!same.contains("browser service was stopped"), "{same}");
+    assert_eq!(service.rpc("status", &json!({}), "test")["result"]["version"], env!("CARGO_PKG_VERSION"));
+
+    let out = world.run(&world.argv(&["--profile", "Profile 1"])).unwrap();
+    assert_eq!(world.config()["profileDirectory"], "Profile 1");
+    assert!(
+        service.wait_exit(std::time::Duration::from_secs(10)).is_some(),
+        "old service still running: {out}"
+    );
+    let stopped =
+        "The Chrome profile changed; the browser service was stopped, so its next start uses the new one.";
+    assert!(out.lines().any(|line| line == stopped), "{out}");
+}
+
+#[test]
+fn changing_only_the_user_data_dir_stops_the_same_build() {
+    let mut world = Fixture::new("user-data-change");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    let other = world.root.join("other");
+    std::fs::create_dir_all(other.join("Default")).unwrap();
+    std::fs::write(other.join("Default/Preferences"), "{}").unwrap();
+    let mut service = rt.serve();
+    let out = world.run(&world.argv(&["--user-data-dir", &other.display().to_string()])).unwrap();
+    assert_eq!(world.config()["userDataDir"], json!(other));
+    assert!(
+        service.wait_exit(std::time::Duration::from_secs(10)).is_some(),
+        "old service still running: {out}"
+    );
+}
+
+#[test]
+fn a_profile_change_survives_a_failed_install_report() {
+    let mut world = Fixture::new("profile-retry");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let mut service = rt.serve();
+    let args = world.argv(&["--profile", "Profile 1"]);
+    // A zero-capacity writer fails on the first output, after the config was written.
+    let mut output = std::io::Cursor::new([]);
+    let error = phantab::install::run_with(&args, false, &world.exe, &mut output).unwrap_err();
+    assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::WriteZero);
+    assert_eq!(world.config()["profileDirectory"], "Profile 1");
+    let out = world.run(&args).unwrap();
+    assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "{out}");
+    drop(service);
+
+    let current = rt.serve();
+    world.run(&args).unwrap();
+    assert_eq!(current.rpc("status", &json!({}), "test")["result"]["profile"], "Profile 1");
+}
+
+#[test]
+fn a_profile_change_needs_no_second_restart_for_the_allowed_list() {
+    let mut world = Fixture::new("profile-list");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&[])).unwrap();
+    let mut service = rt.serve();
+    let out = world.run(&world.argv(&["--profile", "Profile 1"])).unwrap();
+    assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "{out}");
+    assert!(!out.contains("restart only the phantab service"), "{out}");
+}
+
+#[test]
+fn a_profile_change_that_cannot_be_saved_keeps_the_original_service() {
+    let mut world = Fixture::new("profile-not-saved");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let service = rt.serve();
+    let blocker = world.runtime.join("config.json.phantab.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(world.run(&world.argv(&["--profile", "Profile 1"])).is_err());
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(world.config()["profileDirectory"], "Default");
+    let out = world.run(&world.argv(&[])).unwrap();
+    assert!(!out.contains("The Chrome profile changed"), "{out}");
+    assert_eq!(service.rpc("status", &json!({}), "test")["result"]["profile"], "Default");
+}
+
+#[test]
+fn a_profile_change_also_covers_enabling_developer_tools() {
+    let mut world = Fixture::new("profile-dev-tools");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let mut service = rt.serve();
+    let out = world.run(&world.argv(&["--profile", "Profile 1", "--dev-tools"])).unwrap();
+    assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "{out}");
+    assert!(out.contains("Developer tools turned on"), "{out}");
+    assert!(!out.contains("restart only the phantab service"), "{out}");
+}
+
 /// The command the docs and the engine give a Store user who wants more profiles names no client.
 #[test]
 fn an_install_naming_no_client_keeps_the_recorded_ones() {

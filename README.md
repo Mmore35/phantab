@@ -191,6 +191,10 @@ copies the binary to `<runtime>/bin` and the extension to `<runtime>/extension`;
 unpacked as in step 3 above (`--extension-dir` on a first install picks the unpacked bridge). On Windows with the GNU toolchain, run `. scripts/dev-env.sh` (Git Bash)
 first (`CONTRIBUTING.md`).
 
+If a later install changes the usual Chrome profile or its user data folder, it stops the idle browser
+service so the next start uses the new profile. If the service stays busy, install says why. Run
+`phantab shutdown` once its pages are finished. Leave Chrome open.
+
 Other install flags: `--all-profiles on|off`, `--add-profile` / `--remove-profile` (below),
 `--runtime <dir>`, `--server-name <name>` (the MCP entry's name, default `phantab`),
 `--sign-in-provider <json array>`, `--quiet-debugging on|off`, `--extension-dir <dir>` and
