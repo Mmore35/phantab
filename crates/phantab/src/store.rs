@@ -46,6 +46,11 @@ fn failed(reason: &str) -> ProfileCheck {
     ProfileCheck::Failed { final_: true, error: format!("Chrome Web Store bridge: {reason}") }
 }
 
+/// A folder's or profile's name for a message, as a person sees it.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.chars().filter(|c| !c.is_control()).take(100).collect::<String>())
+}
+
 pub(crate) fn check(root: &Path, folder: &str) -> ProfileCheck {
     match verify(root, folder, PACKAGE) {
         Ok(result) => result,
@@ -58,33 +63,48 @@ pub(crate) fn check(root: &Path, folder: &str) -> ProfileCheck {
 fn verify(root: &Path, folder: &str, pinned: &str) -> std::io::Result<ProfileCheck> {
     // Any folder name install takes: Chrome's own `Default` and `Profile <n>` are not the only ones.
     if !paths::usual_profile_dir(folder) {
-        return Ok(failed("the configured profile is not one plain folder of Chrome's user data."));
+        return Ok(failed(
+            "agents cannot use the configured profile. Choose another with phantab install --profile.",
+        ));
     }
-    let mut others = Vec::new();
+    let (mut found, mut others) = (false, Vec::new());
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name != folder && entry.path().is_dir() && bridge::lists_extension(root, &name, ID) {
+        if name == folder {
+            found = true;
+        } else if entry.path().is_dir() && bridge::lists_extension(root, &name, ID) {
             others.push(name.into_owned());
         }
     }
-    if !others.is_empty() {
-        others.sort();
-        let names = bridge::profile_names(root);
-        let others: Vec<String> = others
-            .iter()
-            .map(|other| match names.iter().find(|(f, _)| f == other) {
-                Some((_, name)) if name != other => format!("{other:?} (named {name:?})"),
-                _ => format!("{other:?}"),
-            })
-            .collect();
+    if !found {
+        // Also a folder that is there under another spelling, which install corrects.
         return Ok(failed(&format!(
-            "it is also installed in Chrome profile folder {}. Remove it there, at chrome://extensions, and keep it in {folder:?} only.",
-            others.join(", ")
+            "Chrome has no profile folder spelled {}. Run phantab install again, with --profile and another folder if that profile is gone.",
+            quoted(folder)
         )));
     }
     let entries = bridge::settings(root, folder, ID);
+    if !others.is_empty() {
+        others.sort();
+        let names = bridge::profile_names(root);
+        let label = |folder: &str| match names.iter().find(|(f, _)| f == folder) {
+            Some((_, name)) if name != folder => format!("{} (named {})", quoted(folder), quoted(name)),
+            _ => quoted(folder),
+        };
+        let usual = label(folder);
+        let others = others.iter().map(|other| label(other)).collect::<Vec<_>>().join(", ");
+        return Ok(failed(&if entries.is_empty() {
+            format!(
+                "it is installed in Chrome profile folder {others}, but agents use {usual}. Remove it there, at chrome://extensions, and add it in {usual} instead."
+            )
+        } else {
+            format!(
+                "it is also installed in Chrome profile folder {others}. Remove it there, at chrome://extensions, and keep it in {usual} only."
+            )
+        }));
+    }
     if entries.is_empty() {
         return Ok(ProfileCheck::Failed {
             final_: false,
@@ -317,7 +337,22 @@ mod tests {
         for folder in ["", ".", "../Work Stuff", "Work Stuff/", "Guest Profile", "System Profile"] {
             assert_ne!(result(folder), ProfileCheck::Ok, "{folder:?}");
         }
-        assert_ne!(result("Default"), ProfileCheck::Ok, "another profile's bridge is not this one's");
+        let error = |folder: &str| match result(folder) {
+            ProfileCheck::Failed { final_: true, error } => error,
+            other => panic!("{folder}: {other:?}"),
+        };
+        // Another spelling of the folder is refused, never answered with advice to remove the right copy.
+        let spelled = error("work stuff");
+        assert!(spelled.contains(r#"no profile folder spelled "work stuff""#), "{spelled}");
+        assert!(!spelled.contains("Remove"), "{spelled}");
+        // The bridge in the wrong profile only.
+        fs::create_dir(root.join("Zoe\u{308} \u{2764}\u{fe0f}")).unwrap();
+        let wrong = error("Zoe\u{308} \u{2764}\u{fe0f}");
+        assert!(
+            wrong.contains(r#"installed in Chrome profile folder "Work Stuff", but agents use "#),
+            "{wrong}"
+        );
+        assert!(wrong.contains("add it in \"Zoe\u{308} \u{2764}\u{fe0f}\" instead"), "{wrong}");
     }
 
     /// The real 0.6.11 package is the newer version of a pin of 0.6.10.

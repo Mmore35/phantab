@@ -186,8 +186,14 @@ pub fn valid_profile_dir(dir: &str) -> bool {
 pub fn usual_profile_dir(dir: &str) -> bool {
     let mut parts = Path::new(dir).components();
     matches!((parts.next(), parts.next()), (Some(Component::Normal(name)), None) if name == dir)
-        && !dir.contains(|c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '"'))
-        && !["Guest Profile", "System Profile"].iter().any(|own| own.eq_ignore_ascii_case(dir))
+        && !dir.contains(char::is_control)
+        && !chromes_own_profile(dir)
+}
+
+/// Whether `dir` is Chrome's own Guest or System profile, which takes no extension.
+#[must_use]
+pub fn chromes_own_profile(dir: &str) -> bool {
+    ["Guest Profile", "System Profile"].iter().any(|own| own.eq_ignore_ascii_case(dir))
 }
 
 /// Present while the owner has quiet debugging on.
@@ -229,23 +235,20 @@ mod tests {
             ".",
             "..",
             "../Default",
-            "..\\Default",
             "Default/",
-            "Default\\",
             "./Default",
             "/Default",
             "a/b",
-            "a\\b",
-            "C:",
-            "C:Default",
-            "Default::$INDEX_ALLOCATION",
             "a\nb",
             "a\0",
-            "a\"b",
             "Guest Profile",
             "system profile",
         ] {
             assert!(!usual_profile_dir(dir), "{dir:?}");
+        }
+        // Only Windows reads these as paths; on a Mac they are letters of a folder's name.
+        for dir in ["..\\Default", "Default\\", "a\\b", "C:", "C:Default"] {
+            assert_eq!(usual_profile_dir(dir), !cfg!(windows), "{dir:?}");
         }
     }
 

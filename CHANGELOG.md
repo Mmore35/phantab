@@ -22,6 +22,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   Chrome makes when it is started with `--profile-directory`. Install took such a profile, and then every page
   was refused with `select a standard Chrome profile`. [187]
 - When the Store bridge is also installed in another Chrome profile, the error names that profile. [187]
+- `phantab install --profile` saves the folder's name as it is on disk: `default` in place of `Default` was
+  taken, and then every page was refused. It refuses Chrome's Guest and System profiles. [187]
 - Remote viewer tests no longer send requests to another test's service when it takes the same port. [186]
 
 ## 0.6.25 (2026-12-25)
