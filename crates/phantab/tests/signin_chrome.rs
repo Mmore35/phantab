@@ -1344,6 +1344,17 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             assert_eq!(r.eval_main("()=>location.pathname").await, json!("/sign-in/passkey-site"));
             cx.lane.close(&r).await;
         }
+        // A site that took the key and then wants another, and a page that never asked, keep their words.
+        cx.fx.reset();
+        cx.control(&saved("not base64!", 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?named=1&after=key")).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("asked-again"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/securitykey", null]));
+        cx.lane.close(&r).await;
+        let r = cx.lane.open_counted("a", &key_site).await;
+        r.eval_main("()=>{ document.querySelector('button').onclick = null; return true; }").await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("not-asked"));
+        cx.lane.close(&r).await;
     });
 
     case!("a saved passkey for another site never loads", async {

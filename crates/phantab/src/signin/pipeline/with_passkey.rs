@@ -414,8 +414,9 @@ fn arm_refused(e: &ArmError) -> &'static str {
 /// Until the page's request settles or the page moves on, then the key comes down, then what the page
 /// asks for next, as `observe` reads it after a send. The counts are the page's main world's, so it can
 /// forge them; that only changes what this page's own sign-in reports. `no_handle` is why the key was
-/// loaded without its user handle: where the page asked and the sign-in still ends at a passkey wall,
-/// that is the word, as the likeliest cause and the one that can be mended.
+/// loaded without its user handle: where the page asked and still shows a passkey wall, that is the
+/// word, as the likeliest cause and the one that can be mended. A page that moved on and asks again most
+/// likely took the key and wants another, so it keeps its own word.
 #[expect(clippy::too_many_arguments, reason = "what the call learned, as `arm_and_press` takes")]
 async fn observe(
     host: &dyn Host,
@@ -481,7 +482,8 @@ async fn observe(
     let another = refused.as_ref().is_some_and(is_passkey_wall)
         && (on(&page, main, top) || next.reports.iter().any(|f| super::flag(&f.report, "passkeyPrompt")));
     if another || passkey::waiting(&page).await {
-        return or_no_handle(passkey_wall().why("asked-again"));
+        let wall = passkey_wall().why("asked-again");
+        return if moved { wall } else { or_no_handle(wall) };
     }
     match (&next.chosen, refused) {
         (Some(_), None) => Outcome::of("next-step"),

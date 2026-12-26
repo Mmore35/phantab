@@ -674,15 +674,24 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
         with("userHandle", json!("+/8=")),
         with("userHandle", json!("BAU=\n")),
         with("userHandle", Value::Null),
-        // One that cannot be used is left out, never the whole key.
-        with("userHandle", json!("not base64!")),
-        with("userHandle", json!("A".repeat(88))),
     ] {
         let f = Fake::new();
         let mut item = one_login();
         item["login"]["fido2Credentials"] = credentials.clone();
         f.control(&json!({"items": [item]}));
         assert_eq!(f.ask(vec!["passkey"]).await, json!({"status": "ok"}), "{credentials}");
+    }
+
+    // A user handle that cannot be used is left out, never the whole key.
+    for handle in ["not base64!".to_owned(), "A".repeat(88)] {
+        let f = Fake::new();
+        let mut item = one_login();
+        item["login"]["fido2Credentials"] = with("userHandle", json!(handle));
+        f.control(&json!({"items": [item]}));
+        let (label, got) = f.ask_with(&json!({}), &[PAGE], None, None, vec!["passkey"], 20_000).await;
+        assert_eq!(label, json!({"status": "ok"}), "{handle}");
+        let names: Vec<_> = got.unwrap().1.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["passkey.credentialId", "passkey.rpId", "passkey.privateKey"], "{handle}");
     }
 }
 

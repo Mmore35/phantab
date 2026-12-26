@@ -116,7 +116,11 @@ fn decode(text: &str) -> Option<Zeroizing<Vec<u8>>> {
             _ => {}
         }
     }
-    Some(Zeroizing::new(LENIENT.decode(&*url_safe).ok()?)).filter(|bytes| !bytes.is_empty())
+    // Into a buffer wiped on every way out: `decode` frees a half-decoded one unwiped when it fails.
+    let mut bytes = Zeroizing::new(vec![0; base64::decoded_len_estimate(url_safe.len())]);
+    let len = LENIENT.decode_slice(&*url_safe, &mut bytes).ok()?;
+    bytes.truncate(len);
+    Some(bytes).filter(|bytes| !bytes.is_empty())
 }
 
 /// A base64 field as standard base64, in a [`Secret`], with its bytes; `None` unless it decodes to 1 to
