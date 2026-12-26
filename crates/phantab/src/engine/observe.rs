@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use super::cast::{REARM_AFTER, View, chunk};
@@ -14,7 +14,6 @@ use super::handoff_wake::website_origin;
 use super::record::Rec;
 use super::{Engine, EngineError, EngineResult};
 use crate::bridge::TabId;
-use crate::engine_api::Turn;
 
 pub(super) struct Active {
     id: String,
@@ -23,40 +22,52 @@ pub(super) struct Active {
     age: u64,
     tab: Option<TabId>,
     pointer: Option<(f64, f64)>,
+    /// What keeps the page's picture private, for the owner to read in its place.
+    private: Option<&'static str>,
 }
 
 impl Active {
     pub(super) fn card(&self, agent: &str) -> Value {
-        json!({"id":self.id, "site":self.site, "seconds":self.age, "agent":agent, "group":format!("{:016x}",self.group), "preview":self.tab.is_some()})
+        json!({"id":self.id, "site":self.site, "seconds":self.age, "agent":agent, "group":format!("{:016x}",self.group), "preview":self.tab.is_some(), "private":self.private})
     }
 }
+
+/// How long after its last action an agent's page stays on Phantab Live. An agent thinks for minutes
+/// between two actions, and a tile that comes and goes with that is hard to follow.
+const RECENT: Duration = Duration::from_mins(5);
 
 pub(super) struct Subscription {
     owner: String,
     id: String,
-    expanded: bool,
+    over: Notify,
 }
+
+/// Previews one session or device reads at once. One more ends its oldest: a phone that reloads or loses
+/// its network can leave the old ones open unread, and they must not keep the new ones out.
+const PREVIEWS: usize = 8;
 
 /// The longest a preview of a page that holds still goes without asking for its picture again.
 const ASK_AT_LEAST_EVERY: Duration = Duration::from_secs(30);
-/// How long the preview waits for the answer: it sends nothing meanwhile, and its reader gives up after
-/// 6.5 s without a word.
-const ASK_WAIT: Duration = Duration::from_secs(1);
 
 fn ended() -> EngineError {
     EngineError("Preview unavailable.".into())
 }
 
 impl Engine {
+    /// A page that may be watched and taken over: [`Self::recent_page`] without the private ones.
+    pub(super) fn active_page(&self, r: &Rec, labels: &RandomState) -> Option<Active> {
+        self.recent_page(r, labels).filter(|a| a.private.is_none())
+    }
+
     // Neither get() nor a screenshot sweep belongs here. Observing cannot make
     // a page active, change a page or reattach an abandoned debugger.
-    pub(super) fn active_page(&self, r: &Rec, labels: &RandomState) -> Option<Active> {
+    pub(super) fn recent_page(&self, r: &Rec, labels: &RandomState) -> Option<Active> {
         if self.echo_marked(r) {
             return None;
         }
         let s = r.lock();
-        let age = s.dashboard_activity?.elapsed().as_secs();
-        if age >= 90
+        let age = s.dashboard_activity?.elapsed();
+        if age >= RECENT
             || !s.owned
             || s.closed
             || s.orphaned
@@ -65,17 +76,25 @@ impl Engine {
             || s.mode == "existing-tab"
             || s.detached.is_some()
             || s.recovering.is_some()
-            || s.sign_in.is_some()
-            || s.sign_in_leftover.is_some()
-            || s.sign_in_blanking
-            || s.sign_up_on_page.is_some()
-            || s.verification.as_ref().is_some_and(|v| v.current().live())
         {
             return None;
         }
+        let private = if s.sign_in.is_some()
+            || s.sign_in_leftover.is_some()
+            || s.sign_in_blanking
+            || s.sign_up_on_page.is_some()
+        {
+            Some("signing in")
+        } else if s.verification.as_ref().is_some_and(|v| v.current().live()) {
+            Some("checking")
+        } else {
+            None
+        };
         let site = website_origin(&s.page.url())?;
         let id = labels.hash_one((&r.id, &s.owner, &site, s.generation, s.watch_epoch, s.tab_id));
-        let tab = s.tab_id.filter(|_| s.workspace && s.mode == "shared-hidden" && s.isolated.is_none());
+        let tab = s.tab_id.filter(|_| {
+            private.is_none() && s.workspace && s.mode == "shared-hidden" && s.isolated.is_none()
+        });
         let pointer = s.agent_pointer.and_then(|(when, x, y, epoch)| {
             (epoch == s.watch_epoch
                 && when.elapsed() < Duration::from_millis(1500)
@@ -87,9 +106,10 @@ impl Engine {
             id: format!("work-{id:016x}"),
             group: labels.hash_one(&s.owner),
             site,
-            age,
+            age: age.as_secs(),
             tab,
             pointer,
+            private,
         })
     }
 
@@ -107,12 +127,15 @@ impl Engine {
     pub(super) async fn take_control(&self, key: &str, id: &str) -> EngineResult {
         // Finish the transition even when a browser cancels its HTTP request.
         let engine = self.arc().ok_or_else(ended)?;
+        let Some(page) = self.lookup_work(key, id).map(|r| r.id.clone()) else {
+            return Ok(json!({"state":"ended"}));
+        };
         let (key, id) = (key.to_owned(), id.to_owned());
         tokio::spawn(async move {
             engine
                 .setup
                 .serializer
-                .run(async {
+                .owner(&page, async {
                     let Some(r) = engine.lookup_work(&key, &id) else { return json!({"state":"ended"}) };
                     let paired = key.starts_with("device-");
                     let owner = r.lock().owner.clone();
@@ -120,7 +143,6 @@ impl Engine {
                     if shown.is_ok() && paired {
                         return engine
                             .taken_panel(&key, &r)
-                            .await
                             .unwrap_or_else(|_| json!({"state":"unavailable"}));
                     }
                     json!({"state": if shown.is_ok() { "opened" } else { "unavailable" }})
@@ -138,48 +160,42 @@ impl Engine {
         expanded: bool,
     ) -> EngineResult<mpsc::Receiver<Bytes>> {
         let r = self.lookup_work(key, id).ok_or_else(ended)?;
-        let sub = Arc::new(Subscription { owner: key.to_owned(), id: id.to_owned(), expanded });
-        let ticket = self.setup.serializer.enter(Turn::page(&r.lock().owner, r.id.clone()));
-        let view = ticket
-            .run(async {
-                let labels = {
-                    let mut st = self.st();
-                    let live = &mut st.dashboard;
-                    if !live.accepts(key) {
-                        return Err(ended());
-                    }
-                    live.previews.retain(|w| w.strong_count() > 0);
-                    if live
-                        .previews
-                        .iter()
-                        .filter_map(Weak::upgrade)
-                        .filter(|p| p.owner == key)
-                        .any(|p| p.id == id || p.expanded || expanded)
-                        || live.previews.iter().filter_map(Weak::upgrade).filter(|p| p.owner == key).count()
-                            >= 4
-                    {
-                        return Err(ended());
-                    }
-                    live.previews.push(Arc::downgrade(&sub));
-                    live.labels.clone()
-                };
-                let tab = self
-                    .active_page(&r, &labels)
-                    .filter(|p| p.id == id)
-                    .and_then(|p| p.tab)
-                    .ok_or_else(ended)?;
-                tokio::time::timeout(
-                    Duration::from_secs(2),
-                    self.preview_cast(&r.profile, tab, !expanded, labels.hash_one(id)),
-                )
-                .await
-                .map_err(|_| ended())?
-            })
-            .await?;
+        let sub = Arc::new(Subscription { owner: key.to_owned(), id: id.to_owned(), over: Notify::new() });
+        let labels = {
+            let mut st = self.st();
+            let live = &mut st.dashboard;
+            if !live.accepts(key) {
+                return Err(ended());
+            }
+            live.previews.retain(|w| w.strong_count() > 0);
+            let mine: Vec<_> =
+                live.previews.iter().filter_map(Weak::upgrade).filter(|p| p.owner == key).collect();
+            for old in mine.iter().take((mine.len() + 1).saturating_sub(PREVIEWS)) {
+                old.over.notify_one();
+            }
+            live.previews.push(Arc::downgrade(&sub));
+            live.labels.clone()
+        };
+        let tab =
+            self.active_page(&r, &labels).filter(|p| p.id == id).and_then(|p| p.tab).ok_or_else(ended)?;
+        // Outside the queue: a preview changes nothing in the page, and the agent's call it would wait for
+        // is often the very page load the owner wants to see. Each picture is checked again as it goes out.
+        let view = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.preview_cast(&r.profile, tab, !expanded, labels.hash_one(id)),
+        )
+        .await
+        .map_err(|_| ended())??;
         let (tx, rx) = mpsc::channel(1);
         let engine = self.arc().ok_or_else(ended)?;
         let key = key.to_owned();
-        tokio::spawn(async move { engine.preview_loop(&key, &r, &sub, view, tx).await });
+        tokio::spawn(async move {
+            tokio::select! {
+                () = sub.over.notified() => {}
+                () = view.over() => {}
+                () = engine.preview_loop(&key, &r, &sub, &view, tx) => {}
+            }
+        });
         Ok(rx)
     }
 
@@ -188,7 +204,7 @@ impl Engine {
         key: &str,
         r: &Arc<Rec>,
         sub: &Subscription,
-        view: View,
+        view: &View,
         tx: mpsc::Sender<Bytes>,
     ) {
         let mut frames = view.frames();
@@ -235,7 +251,9 @@ impl Engine {
                 ask_after = (ask_after * 2).min(ASK_AT_LEAST_EVERY);
                 tokio::select! {
                     () = tx.closed() => return,
-                    _ = tokio::time::timeout(ASK_WAIT, self.ask_again(&view)) => {}
+                    () = self.ask_again(r, view, || {
+                        self.active_page(r, &labels).is_some_and(|a| a.id == sub.id)
+                    }) => {}
                 }
                 // The page may have gone private meanwhile: nothing goes out before it is checked again.
                 continue;

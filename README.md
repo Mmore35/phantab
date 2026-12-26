@@ -294,66 +294,65 @@ yourself, `browser_show` with `release: true` gives you the tab for good: it sta
 ordinary tab and leaves the agent's list.
 
 **Everything waiting for you.** Run `phantab watch` on the computer running Phantab to open
-**Phantab Live** in Chrome. **Needs you** lists human checks, passkeys and handoffs on agent-created
-pages, oldest first. Isolated pages open inside Live. Choose **All requests** to leave the
-handoff waiting, or **Open in tab** to use its separate viewer. **Return to agent** hands
-control back. For a human check, **Done** asks Phantab to check the page. Shared Chrome
-windows and passkeys open separately. Repeated requests for the same open check share one row.
-The short agent label groups requests from the same client during this service run.
+**Phantab Live** in Chrome. It is one page. When an agent needs you, its page opens by itself at the
+top, live, under **Needs you**: a human check, a passkey or a page it handed over. Do your part there and
+press **Done**, and it goes away. A check also goes away by itself once the site accepts it. **Skip** turns
+a check down. With more than one waiting, the oldest is open and the others are rows under it:
+press a row to do that one first. With nothing waiting, the page shows only the agents at work.
+
+A page your agent handed over in Chrome stays an ordinary tab, with nothing of Phantab attached to it.
+Live says so: **Do it here** brings it into Live, **Open in Chrome** shows its tab. A passkey belongs to its
+Chrome window.
 
 When an agent retries one task across several pages, it can pass the same optional
 `initiative` on each `browser_open`, for example `{"url":"https://example.org","initiative":"flight-1"}`.
 Use a distinct ID for independent work. Use 1–64 ASCII letters, digits, underscores or hyphens
 and leave out secrets. Live groups human checks only for the same agent, Chrome profile, origin
-and initiative. Expand **other pages** to reach a specific check. When the first one ends,
-the next one still waiting moves up. While Live is refreshing, another hidden page for that
+and initiative, and says how many **more like this** wait. When the first one ends, the next one still
+waiting takes its place. While Live is refreshing, another hidden page for that
 same waiting task can wait in the queue without raising another window. If Live stops
 refreshing for eight seconds, Phantab shows the waiting page in Chrome. No answers are shared.
 Missing or unusable IDs keep separate rows. Passkeys and ordinary handoffs stay separate.
 The ID stays in memory and is discarded on service restart.
 
-**Working now** shows one card per agent with eligible activity in the last 90 seconds.
-Choose a page from the card when the agent has several. Open a preview to watch at full size.
-A green pointer briefly shows the agent's last mouse action. **Take control** pauses the
-agent on that page and opens the usual handoff. Watching alone leaves the agent working.
+**Working now** shows one moving picture per agent, of the page it works on, up to five minutes after its
+last action. Tap it to watch at full size. A green pointer briefly shows the agent's last mouse action.
+**Take control** pauses the agent on that page and puts the page at the top, for you to use until
+**Done**. Watching alone leaves the agent working.
 
-Live previews use the extension's stream for hidden shared workspace tabs. For visible or
-isolated pages, choose **Take control** to see the page. Up to four visible cards stream at
-once. Opening one full size stops the others. Collapse **Working now** to stop previews.
-Hiding Live stops the streams and the two-second list refresh. There is no recording.
-Personal tabs and active Phantab sign-ins are excluded. Previews can still show private
+The pictures use the extension's stream for hidden shared workspace tabs. For visible or
+isolated pages, choose **Take control** to see the page. Four move at once, or two while a request is open;
+with more, they take turns.
+Hiding Live stops them, and a lost connection keeps the last ones until it is back. There is no recording.
+Personal tabs are excluded, and a page that signs in shows only that. Previews can still show private
 page content. Check the address in Chrome before acting.
 
-**One bookmark on your phone and computer.** With a private HTTPS route and trusted
-identity configured, bookmark `/view` on each device. Run `phantab watch` on the host,
-expand **Paired browsers** and choose **Pair a device**. Enter the code on the other
-device. Each paired browser sees the queue and previews even with no checks waiting.
-Individual links open just one handoff. Finishing it returns you to Live if paired.
-Keep an old HTTP `/view` bookmark with the optional [private redirect](docs/REMOTE.md#keep-an-old-http-bookmark).
-See [remote access](docs/REMOTE.md) for setup and revocation.
+**On your phone.** Live has one address on your private network, the same page as on the computer.
+[Set it up once](docs/REMOTE.md#setup-with-tailscale), run `phantab watch --phone` and open the link it
+prints on the phone. Bookmark the page: it stays connected. `phantab watch --forget-phones` disconnects
+every phone. See [remote access](docs/REMOTE.md).
 
 Opening another local dashboard replaces only the previous local session.
-Run `phantab watch` again after a local reload, restart or eight hours.
+On the computer, run `phantab watch` again after a reload, a restart or eight hours. A connected phone
+needs none of that: it reloads as often as you like and picks up where it was.
 
-**Using the live view.** When Phantab shows a page through its viewer, the page moves as it does in
-Chrome, about 30 pictures a second, and the header names the site.
-Click or tap a field, then type directly or use the text box and **Type**. The eye button masks
-that box only. **Enter** sends the Enter key to the site. With the page focused, Shift+Tab moves
-focus back to the viewer controls. Use the arrows to scroll the site. On a tall phone a wide page
-may open enlarged. **Fit** reveals the edges. Zoom in with **+**, turn **Pan** on to drag the view,
-then turn it off to interact. During a check, **Whole page** shows the area around the check.
+**Using a page in Live.** It moves as it does in Chrome, about 30 pictures a second, and the line above it
+names the site. On the computer, click and type as usual, paste included; Shift+Tab leaves the page. On a
+phone a finger scrolls, a tap clicks, a held press drags and two fingers zoom. The keyboard button opens a
+field that types into the page as you go, and **Hide** masks that field only. A wide page may open enlarged
+on a tall phone: **Whole page** shows all of it, **Closer** goes back. A human check opens close up and gets
+every touch as it is.
 
-**From your agent** explains the task when the agent includes a short note. For example, call
+**The line under the site** explains the task when the agent includes a short note. For example, call
 `browser_show` with `{"pageId":"…","handoffNote":"Sign in so I can find your March invoice."}`.
 Write one line of up to 160 characters in your own words. Leave out links, codes, secrets and
-text copied from the site. The note is visible to whoever holds the viewer link. It stays in
-the viewer, outside the site, and can be collapsed. An ordinary Chrome tab has no viewer, so
-explain the task in chat too. Automatic checks can open without a note.
+text copied from the site. The note is visible to whoever holds the link to that request, and stays
+outside the site. An ordinary Chrome tab has no such line, so explain the task in chat too.
+Automatic checks can open without a note.
 
-Choose **Return to agent** when finished. For a site check or passkey prompt, use **Done** or
-**Not now** instead. Ask the agent to check the result in chat. If the connection drops, keep
-the view open while it reconnects. Check the field before repeating any input. Reloading loses
-the private key, so use the original link or ask for another handoff.
+After **Done**, ask the agent to check the result in chat. If the connection drops, the last picture stays,
+dimmed, until it is back, and nothing you press meanwhile is sent. Check the field before repeating any
+input.
 
 When the agent hands you a page for a step only you can take (paying, confirming), it can ask to be
 woken when you are done, with no button to press: `browser_show` with `wakeOn: {confirm: [...], error:

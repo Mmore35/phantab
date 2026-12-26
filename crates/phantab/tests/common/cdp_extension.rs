@@ -25,6 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::hash::{Hash as _, Hasher as _};
 use std::net::TcpStream as StdTcpStream;
 use std::path::Path;
 use std::pin::Pin;
@@ -55,6 +56,7 @@ struct State {
     /// Every op the service sent, in order.
     ops: Vec<String>,
     /// Every op and CDP command, timed: `send <tabId> <method>`, `markShown <shown>`, else the op's name.
+    /// Also each live picture passed on, `picture <tabId> <hash>`: equal hashes are the same picture.
     timeline: Vec<(Instant, String)>,
     /// The agent's answer for a tab's next dialog (`answerNextDialog`): accept, and a prompt's text.
     next_answers: HashMap<i64, (bool, Option<String>)>,
@@ -69,6 +71,11 @@ struct State {
     /// Tabs the live view casts (`liveCast`): their screencast's pictures are forwarded, and acked by
     /// the service.
     live: HashSet<i64>,
+    /// tabId → the data of its last live picture passed on.
+    pictures: HashMap<i64, Value>,
+    /// tabId → a cast stuck on its last picture ([`CdpExtension::stick_cast`]): that picture's data, and
+    /// the newest event it stood in for.
+    stuck: HashMap<i64, (Value, Option<Value>)>,
     /// Tabs detached to hand them to the owner (`detach` with `handed`): only these answer `lookQuiet`
     /// and `lookFor`.
     handed: HashSet<i64>,
@@ -323,6 +330,15 @@ impl CdpExtension {
                         let entry =
                             format!("send {} {}", args["tabId"], args["method"].as_str().unwrap_or_default());
                         s.timeline.push((Instant::now(), entry));
+                        let asks_frame = args["params"]["functionDeclaration"]
+                            .as_str()
+                            .is_some_and(|f| f.contains("requestAnimationFrame"));
+                        if asks_frame {
+                            let tab = args["tabId"].as_i64().unwrap_or(-1);
+                            if let Some((_, Some(newest))) = s.stuck.remove(&tab) {
+                                let _ = ext.out.send(newest);
+                            }
+                        }
                     }
                     let mut fut = ext.start_send(&args);
                     let first = futures_util::poll!(fut.as_mut());
@@ -388,6 +404,19 @@ impl CdpExtension {
     /// Loses the pictures of `tab`'s live cast until the next `liveCast`, as when Chrome sends none.
     pub fn lose_cast(&self, tab: i64) {
         assert!(lock(&self.state).live.remove(&tab), "tab {tab} has a live cast");
+    }
+
+    /// Has `tab`'s live cast send its last picture in place of every new one, also when it is started again,
+    /// until the page is asked for a frame, as Chrome does now and then (five times in 1,000 on a GitHub Mac).
+    pub fn stick_cast(&self, tab: i64) {
+        let mut st = lock(&self.state);
+        let last = st.pictures.get(&tab).expect("the tab sent a live picture").clone();
+        st.stuck.insert(tab, (last, None));
+    }
+
+    /// Whether `tab`'s live cast is still stuck.
+    pub fn cast_stuck(&self, tab: i64) -> bool {
+        lock(&self.state).stuck.contains_key(&tab)
     }
 
     pub fn last_created_tab(&self) -> i64 {
@@ -627,7 +656,7 @@ impl Ext {
                             return;
                         }
                     }
-                    TransportEvent::Event { session: Some(s), method, params } => {
+                    TransportEvent::Event { session: Some(s), method, mut params } => {
                         if method == "Page.javascriptDialogOpening" {
                             let (me, s, kind) =
                                 (me.clone(), s.clone(), params["type"].as_str().unwrap_or("").to_owned());
@@ -643,6 +672,19 @@ impl Ext {
                             }
                             t.forwarded += 1;
                             t.devtools += usize::from(phantab_cdp::reads_devtools_event(&method));
+                            if method == phantab_cdp::CAST_FRAME {
+                                if let Some((last, newest)) = st.stuck.get_mut(&tab) {
+                                    *newest = Some(
+                                        json!({ "event": "cdp", "tabId": tab, "method": method, "params": params }),
+                                    );
+                                    params["data"] = last.clone();
+                                }
+                                st.pictures.insert(tab, params["data"].clone());
+                                let mut sum = std::hash::DefaultHasher::new();
+                                params["data"].as_str().unwrap_or_default().hash(&mut sum);
+                                let entry = format!("picture {tab} {:016x}", sum.finish());
+                                st.timeline.push((Instant::now(), entry));
+                            }
                             // A finished trace ends its recording and leaves its stream (`background.ts`).
                             if method == "Tracing.tracingComplete" {
                                 if let Some(on) = st.recording.get_mut(&tab) {

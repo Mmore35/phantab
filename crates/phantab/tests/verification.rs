@@ -768,7 +768,7 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
 
     // The remote listener cannot serve or query the local request list, even to the owner.
     assert_eq!(lane.remote("GET", "/view/live", &[], b"").status, 404);
-    assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 200);
+    assert_eq!(lane.remote("GET", "/view/live/panel", &[], b"").status, 404);
     for route in [
         "/view/live/start",
         "/view/live/list",
@@ -778,6 +778,9 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
         "/view/live/preview",
         "/view/live/expand",
         "/view/live/take",
+        "/view/live/here",
+        "/view/live/connect",
+        "/view/live/resume",
     ] {
         assert_eq!(
             lane.remote("POST", route, &[], b"").status,
@@ -966,23 +969,18 @@ async fn the_phone_view_streams_live_frames() {
     assert!(first.jpeg.starts_with(&[0xFF, 0xD8]), "a JPEG");
     assert!(first.header["image"]["width"].as_f64().is_some_and(|w| w > 100.0), "{}", first.header);
 
-    // Four views of one page at most; a fifth is refused as too many, and a closed one frees its place.
+    // Four views of one page at most. A phone that lost its connection asks again before Phantab notices,
+    // so a fifth is never refused: the oldest view gives way to it.
     let more: Vec<_> = (0..3).map(|_| open().unwrap_or_else(|r| panic!("{}", r.status))).collect();
-    let fifth = open().err().expect("a fifth view is refused");
-    assert_eq!(fifth.status, 429, "{}", String::from_utf8_lossy(&fifth.body));
+    let fifth = open().unwrap_or_else(|r| panic!("{} {}", r.status, String::from_utf8_lossy(&r.body)));
+    assert!(
+        lane.until(Duration::from_secs(3), async || live.ended().is_some()).await,
+        "the oldest view ends"
+    );
+    assert!(more.iter().all(|view| view.ended().is_none()), "only the oldest");
+    let live = fifth;
+    assert_eq!(live.wait_for(1, Duration::from_secs(5)).len(), 1);
     drop(more);
-    let end = Instant::now() + Duration::from_secs(3);
-    let again = loop {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        match open() {
-            Ok(view) => break view,
-            Err(r) if r.status == 429 && Instant::now() < end => {}
-            Err(r) => {
-                panic!("a closed view keeps its place: {} {}", r.status, String::from_utf8_lossy(&r.body))
-            }
-        }
-    };
-    drop(again);
 
     // The owner's press, seen on the stream: the button turns green and the next picture shows it.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1005,7 +1003,7 @@ async fn the_phone_view_streams_live_frames() {
         .count();
     assert!(stills <= 2, "{stills} stills while the held check stood still");
     // Asked again every two seconds, a page that holds still sends its picture each time. The view that has
-    // it gets nothing more, and a new view keeps its sharp still, renewed once at most.
+    // it gets nothing more, and a new view keeps its sharp still: another is taken, and sent only if it differs.
     let second = open().unwrap_or_else(|r| panic!("{}", r.status));
     tokio::time::sleep(Duration::from_secs(5)).await;
     let asks = || lane.ext.ops().iter().filter(|o| *o == "liveCast").count();
@@ -1027,6 +1025,26 @@ async fn the_phone_view_streams_live_frames() {
         "a soft picture replaced the still"
     );
     drop(second);
+    // Chrome keeps sending the picture from before a change: asked for a frame, it sends the page as it is.
+    lane.ext.stick_cast(a_tab);
+    let before = live.all().len();
+    lane.ext.eval(a_tab, "document.body.style.background = 'rgb(255, 250, 205)'; true").await;
+    let changed = live.wait_for(before + 1, Duration::from_secs(8));
+    assert!(changed.len() > before, "the view stayed on the page before its last change");
+    assert_ne!(changed[before].jpeg, changed[before - 1].jpeg, "the same picture again");
+    assert!(!lane.ext.cast_stuck(a_tab));
+    // A page that draws all the time, but nothing anyone can see, is still asked again.
+    let hidden = "const d=document.createElement('div');d.id='hidden-draw';\
+        d.innerHTML='<i style=\"position:absolute;inset:4px\"></i><b style=\"position:absolute;inset:0;background:#123\"></b>';\
+        d.style='position:fixed;left:0;bottom:0;width:40px;height:40px';document.body.append(d);let n=0;\
+        (function draw(){if(!d.isConnected)return;d.firstChild.style.background=n++%2?'red':'blue';\
+        requestAnimationFrame(draw)})();true";
+    lane.ext.eval(a_tab, hidden).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let asked = asks();
+    let again = lane.until(Duration::from_secs(8), async || asks() >= asked + 2).await;
+    assert!(again, "a page that draws the same picture all the time was not asked again");
+    lane.ext.eval(a_tab, "document.getElementById('hidden-draw').remove();true").await;
 
     // While the page moves, pictures keep up with it (`keeps_up`) in most of five seconds, as a busy runner
     // can stall for part of one.
@@ -1523,11 +1541,10 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
     let sent = lane.input_sent(tab, began, Instant::now());
     assert!(sent.is_empty(), "Phantab sent the page input: {sent:?}");
     assert_eq!(frame()["error"], "This handoff has ended.");
-    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view/live/panel", &[], b"").body).into_owned();
+    let viewer = String::from_utf8_lossy(&lane.remote("GET", "/view", &[], b"").body).into_owned();
     for line in [
         "That didn’t go through. Setting it up again…",
-        "The site turned the check down 4 times. Return to chat: your agent will ask you before trying again.",
-        "This view has ended. Phantab can’t confirm whether the site accepted the check. Return to chat and ask your agent to check the page.",
+        "The site turned the check down 4 times. Your agent will ask you before trying again.",
     ] {
         assert!(viewer.contains(line), "{line}");
     }
@@ -1535,7 +1552,7 @@ async fn a_rejected_widget_is_set_up_again_on_the_same_link() {
 }
 
 /// The viewer's own buttons, from the owner's device: Done while the site still shows its check is refused
-/// (Phantab looks for itself), and Not now ends the check as declined, hides the page and kills the link.
+/// (Phantab looks for itself), and Skip ends the check as declined, hides the page and kills the link.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -1585,7 +1602,7 @@ async fn done_is_refused_while_the_check_shows_and_not_now_hands_the_page_back()
         })
         .await;
     assert!(let_go, "the held press was released: {:?}", lane.input_sent(a_tab, pressed, Instant::now()));
-    assert!(!lane.input_sent(a_tab, declined_at, Instant::now()).is_empty(), "released after Not now");
+    assert!(!lane.input_sent(a_tab, declined_at, Instant::now()).is_empty(), "released after Skip");
     let basic = lane.fixtures.url("/engine/basic");
     lane.act("a", &a, json!({ "action": "navigate", "url": basic })).await.unwrap();
     lane.act("a", &a, json!({ "action": "click", "selector": "#go" })).await.unwrap();
@@ -1877,16 +1894,17 @@ async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
     }
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
-    let grouped = "document.querySelectorAll('article').length===2 && document.querySelectorAll('.alternate').length===1";
+    // The one that waited longest is on the card, and says how many more came from the same task. With no
+    // remote view set up a check is an ordinary Chrome tab, so the card offers to bring it here.
+    let grouped = "!document.querySelector('#here').hidden && document.querySelectorAll('.row').length===1 && document.querySelector('#more').innerText==='1 more like this'";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
-    lane.ext.eval(tab, "document.querySelector('.others summary').click()").await;
     let text = lane.ext.eval(tab, "document.body.innerText").await;
-    for note in ["Original", "Retry", "Independent"] {
+    for note in ["Original", "Independent"] {
         assert!(text.as_str().unwrap().contains(note));
     }
     assert!(!text.as_str().unwrap().contains("task-A"));
     lane.ok("close", json!({"pageId":pages[0]}), "a").await;
-    let promoted = "document.querySelectorAll('article').length===2 && !document.querySelector('.alternate') && document.querySelector('article').innerText.includes('Retry')";
+    let promoted = "document.querySelectorAll('.row').length===1 && document.querySelector('#more').hidden && ['Retry','Independent'].every(note => document.querySelector('#needs').innerText.includes(note)) && !document.querySelector('#here').hidden";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, promoted).await == true).await);
     for page in &pages[1..] {
         lane.ok("close", json!({"pageId":page}), "a").await;
@@ -1914,11 +1932,11 @@ async fn dashboard_closing_restores_the_queued_verification_window() {
     lane.wait_logged("markShown true", began, Duration::from_secs(5)).await;
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
-    let ready = "document.querySelectorAll('article').length === 1";
+    let ready = "!document.querySelector('#here').hidden";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
     let again = Instant::now();
     lane.ok("show", json!({"pageId":retry,"verification":true}), "a").await;
-    let grouped = "document.querySelectorAll('.alternate').length === 1";
+    let grouped = "!document.querySelector('#more').hidden";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
     assert!(lane.logged("markShown true", again).is_none());
     lane.ext.close_tab_by_hand(tab).await;
@@ -1949,17 +1967,17 @@ async fn dashboard_watch_trial() {
     assert!(
         lane.until(Duration::from_secs(10), async || lane
             .ext
-            .eval(tab, "document.querySelector('#status').textContent === 'Connected'")
+            .eval(tab, "document.querySelectorAll('#active canvas:not([hidden])').length === 2")
             .await
             == true)
             .await
     );
-    lane.ext.eval(tab, "document.querySelector('#recent').open=false;true").await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
     let info = lane
         .ext
-        .eval(tab, "(async()=>[session,(await call('list',session)).active.map(item=>item.id)])()")
+        .eval(tab, "(async()=>{const key=session,{active}=await call('list');session=null;schedule();return [key,active.map(item=>item.id)]})()")
         .await;
+    // Without its key the page stops watching, so only this trial's own streams count.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let key = format!("Bearer {}", info[0].as_str().unwrap());
     let ids = info[1].as_array().unwrap();
     assert_eq!(ids.len(), 2);
@@ -2051,9 +2069,14 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
     see(colours).await;
     assert_eq!(lane.input_sent(ta, start, Instant::now()), Vec::<String>::new());
     assert_eq!(lane.input_sent(tb, start, Instant::now()), Vec::<String>::new());
+    // A phone put away stops the streams and keeps the pictures.
     let stopped = Instant::now();
-    lane.ext.eval(tab, "document.querySelector('#recent').open=false;true").await;
-    see("document.querySelectorAll('#active canvas:not([hidden])').length===0").await;
+    let away = |hidden: bool| {
+        format!(
+            "Object.defineProperty(document,'hidden',{{value:{hidden},configurable:true}});document.dispatchEvent(new Event('visibilitychange'))"
+        )
+    };
+    lane.ext.eval(tab, &away(true)).await;
     assert!(
         lane.until(Duration::from_secs(5), async || lane
             .ext
@@ -2065,19 +2088,36 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
             .await
     );
     assert!(!lane.ext.timeline().iter().any(|(t, op)| *t >= start && op.ends_with("Page.captureScreenshot")));
-    lane.ext.eval(tab, "document.querySelector('#recent').open=true;true").await;
     see(colours).await;
-    lane.act("a", &a, json!({"action":"hover_xy","x":128,"y":180})).await.unwrap();
-    see("!document.querySelector('.pointer').hidden && document.querySelectorAll('.pointer:not([hidden])').length===1").await;
+    lane.ext.eval(tab, &away(false)).await;
+    // Lost answers leave everything in place, and the page comes back by itself.
+    lane.ext.eval(tab, "window.realFetch=fetch;window.fetch=()=>Promise.reject(Error('offline'));true").await;
+    see("document.querySelector('#status').textContent==='Reconnecting…'").await;
+    see(colours).await;
+    lane.ext.eval(tab, "window.fetch=window.realFetch;true").await;
+    see("document.querySelector('#status').textContent===''").await;
+    see(colours).await;
+    // The pointer shows for 1.5 s, which a stream that is only just back can miss on a busy computer.
+    let shown = "!document.querySelector('.pointer').hidden && document.querySelectorAll('.pointer:not([hidden])').length===1";
+    let mut seen = false;
+    for _ in 0..6 {
+        lane.act("a", &a, json!({"action":"hover_xy","x":128,"y":180})).await.unwrap();
+        seen = lane.until(Duration::from_secs(2), async || lane.ext.eval(tab, shown).await == true).await;
+        if seen {
+            break;
+        }
+    }
+    assert!(seen, "the agent's pointer never showed on its own tile alone");
     lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
-    see("document.querySelector('#watch canvas')?.width>384 && !document.querySelector('#watch canvas').hidden").await;
+    see("document.querySelector('.big canvas')?.width>384 && !document.querySelector('.big canvas').hidden")
+        .await;
     assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
-    lane.ext.eval(tab, "document.querySelector('#watchTake').click()").await;
+    lane.ext.eval(tab, "document.querySelector('.big .main').click()").await;
     lane.wait_logged("markShown true", start, Duration::from_secs(6)).await;
     assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_err());
     assert!(lane.act("b", &b, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
     lane.ext.activate_tab(tab).await;
-    see("!document.querySelector('#watch').open && document.querySelectorAll('article').length===1").await;
+    see("!document.querySelector('.big') && !document.querySelector('#needs').hidden && document.querySelector('#hint').innerText.includes('open in Chrome')").await;
     lane.ok("resume", json!({"pageId":a,"ownerConfirmed":true}), "a").await;
     for (client, page) in [("a", a), ("b", b)] {
         lane.ok("close", json!({"pageId":page}), client).await;
@@ -2094,18 +2134,8 @@ async fn legacy_bookmark_opens_live_in_chrome() {
     let _turn = SERIAL.lock().await;
     let lane = Lane::start_with(&chrome, "https", Some(ViewerPorts::pick(true)), None, None).await;
     let ports = lane.viewer_ports.unwrap();
-    lane.ok("watch", json!({}), "operator").await;
-    let tab = lane.ext.last_created_tab();
-    assert!(
-        lane.until(Duration::from_secs(10), async || lane
-            .ext
-            .eval(tab, "document.querySelector('#status')?.textContent === 'Connected'")
-            .await
-            == true)
-            .await
-    );
     lane.open("a", "/engine/basic").await;
-    let code = lane.ext.eval(tab, "(async()=> (await call('invite',session)).code)()").await;
+    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
     let ok = tokio::task::block_in_place(|| {
         let mut child = std::process::Command::new("node")
             .arg("tests/common/bookmark.cjs")
@@ -2115,7 +2145,7 @@ async fn legacy_bookmark_opens_live_in_chrome() {
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(code.as_str().unwrap().as_bytes()).unwrap();
+        child.stdin.take().unwrap().write_all(link.as_str().unwrap().as_bytes()).unwrap();
         child.wait().unwrap().success()
     });
     lane.finish().await;
@@ -2123,11 +2153,22 @@ async fn legacy_bookmark_opens_live_in_chrome() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_device() {
+async fn dashboard_connects_a_phone_by_one_link_and_binds_control_to_one_device() {
+    phone_connects("https").await;
+}
+
+/// The tailnet encrypts the route itself, so its plain HTTP address works the same way (SR-105).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_connects_a_phone_over_the_private_http_address() {
+    phone_connects("http").await;
+}
+
+async fn phone_connects(scheme: &str) {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
-    let lane = Lane::start_with(&chrome, "https", Some(ViewerPorts::pick(false)), None, None).await;
-    let origin = format!("https://{REMOTE_HOST}");
+    let lane = Lane::start_with(&chrome, scheme, Some(ViewerPorts::pick(false)), None, None).await;
+    let origin = format!("{scheme}://{REMOTE_HOST}");
+    let name = if scheme == "https" { "__Host-phantab-live" } else { "phantab-live" };
     let live = |action: &str, cookie: &str, id: &str| {
         lane.remote(
             "POST",
@@ -2138,36 +2179,45 @@ async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_d
     };
     // A direct local request can forge the proxy's identity, Host and Origin.
     assert_eq!(live("list", "", "").status, 403);
-    assert_eq!(live("resume", &format!("__Host-phantab-live={}", "a".repeat(48)), "").status, 403);
+    assert_eq!(live("resume", &format!("{name}={}", "a".repeat(48)), "").status, 403);
     assert_eq!(live("start", "", "").status, 404);
-    lane.ok("watch", json!({}), "operator").await;
-    let tab = lane.ext.last_created_tab();
     assert!(
-        lane.until(Duration::from_secs(10), async || lane
-            .ext
-            .eval(tab, "document.querySelector('#status')?.textContent === 'Connected'")
-            .await
-            == true)
-            .await
+        lane.call("watch", json!({"phone":"connect"}), "mcp:a").await.is_err_and(|e| e.contains("locally"))
     );
-    let pair = async || {
-        let code = lane.ext.eval(tab, "(async()=> (await call('invite',session)).code)()").await;
-        let code = code.as_str().unwrap();
-        let reply = live("pair", "", code);
+    let connect = async || {
+        let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
+        let code = link.as_str().unwrap().strip_prefix(&format!("{origin}/view#connect-")).unwrap();
+        let reply = live("connect", "", code);
         assert_eq!(reply.status, 200);
-        assert_eq!(live("pair", "", code).status, 403);
+        assert_eq!(live("connect", "", code).status, 403, "a link connects once");
         let cookie = reply.header("set-cookie").unwrap();
-        for flag in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] {
+        for flag in ["HttpOnly", "SameSite=Strict", "Path=/"] {
             assert!(cookie.contains(flag));
         }
-        cookie.split(';').next().unwrap().to_owned()
+        assert_eq!(cookie.contains("Secure"), scheme == "https");
+        let cookie = cookie.split(';').next().unwrap().to_owned();
+        assert!(cookie.starts_with(&format!("{name}=")));
+        cookie
     };
-    let phone = pair().await;
-    let desktop = pair().await;
+    // The computer's own Chrome is no device: agents' pages share it. The link stays good for the phone.
+    let here = |action: &str, id: &str, from: &str| {
+        let path = format!("/view/live/{action}");
+        let headers = [("Origin", origin.as_str()), ("X-Phantab-Request", id), ("X-Forwarded-For", from)];
+        lane.remote("POST", &path, &headers, b"").status
+    };
+    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
+    let code = link.as_str().unwrap().rsplit('-').next().unwrap();
+    assert_eq!(here("connect", code, "127.0.0.1"), 421);
+    assert_eq!(here("list", "", "127.0.0.1"), 421);
+    assert_eq!(here("connect", code, "192.0.2.7"), 200);
+    let phone = connect().await;
+    let desktop = connect().await;
     for device in [&phone, &desktop] {
         assert_eq!(live("resume", device, "").status, 200);
         assert_eq!(live("list", device, "").json(), json!({"waiting":[],"active":[]}));
-        assert_eq!(live("invite", device, "").status, 404);
+        for gone in ["invite", "revoke", "pair"] {
+            assert_eq!(live(gone, device, "").status, 404);
+        }
         for bad in
             [("Origin", ""), ("Origin", "https://wrong.test"), (IDENTITY.0, ""), ("Host", "wrong.test")]
         {
@@ -2182,7 +2232,7 @@ async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_d
     let list = live("list", &phone, "").json();
     assert_eq!(list["waiting"], json!([]));
     let id = list["active"][0]["id"].as_str().unwrap();
-    let streams = paired_previews(&lane, id, &phone, &desktop).await;
+    let streams = paired_previews(&lane, &origin, id, &phone, &desktop).await;
     let take = live("take", &phone, id).json();
     assert!(
         lane.until(Duration::from_secs(3), async || streams.iter().all(|stream| stream.ended().is_some()))
@@ -2191,7 +2241,8 @@ async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_d
     assert_eq!(take["state"], "inline");
     assert_eq!(live("take", &desktop, id).json()["state"], "ended");
     let request = take["request"].as_str().unwrap();
-    assert_eq!(live("select", &desktop, request).json()["state"], "busy");
+    // Another device may look at it too, by a key of its own.
+    assert_eq!(live("select", &desktop, request).json()["state"], "inline");
     let auth = format!("Bearer {}", take["panel"].as_str().unwrap());
     let input = |cookie: &str| {
         lane.remote(
@@ -2205,7 +2256,7 @@ async fn dashboard_pairing_requires_independent_proof_and_binds_control_to_one_d
     assert_eq!(input(&phone).status, 200);
     assert_ne!(input(&phone).status, 200);
     assert_eq!(live("list", &desktop, "").json()["waiting"], json!([]));
-    lane.ext.eval(tab, "call('revoke',session)").await;
+    assert_eq!(lane.ok("watch", json!({"phone":"forget"}), "operator").await, json!({"forgotten":true}));
     for device in [&phone, &desktop] {
         assert_eq!(live("list", device, "").status, 403);
     }
@@ -2240,39 +2291,56 @@ async fn dashboard_preview_asks_again_for_a_picture_that_never_came() {
         if lane.until(Duration::from_secs(8), async || lane.ext.eval(tab, &expr).await == true).await {
             return;
         }
-        // Once on a GitHub Mac the first picture never came (2026-12-24, 1 run of 854), and nothing told
-        // whether Chrome, the service or the dashboard lost it.
+        // On a GitHub Mac the first picture stayed the grey one from before (2026-12-24, about once in 200
+        // runs). The canvas and the pictures' hashes told that Chrome kept sending it.
         let dashboard = lane.ext.eval(tab, "document.visibilityState+': '+document.body.innerText").await;
+        let canvas = format!(
+            "(()=>{{const v=document.querySelector('{view} canvas');if(!v)return 'none';\
+             const size=v.width+'x'+v.height+(v.hidden?' hidden':'');\
+             return v.width?size+' '+v.getContext('2d').getImageData(20,20,1,1).data.join():size}})()"
+        );
+        let canvas = lane.ext.eval(tab, &canvas).await;
         let page = lane.ext.eval(ta, "document.visibilityState+' '+document.body.style.background").await;
-        panic!("{what}; dashboard {dashboard}, page {page}, {:?}", lane.ext.timeline());
+        panic!("{what}; canvas {canvas}, dashboard {dashboard}, page {page}, {:?}", lane.ext.timeline());
     };
     shows("#active", 0, "the tile shows the red page").await;
     lane.ext.lose_cast(ta);
     paint("blue").await;
     shows("#active", 2, "the tile shows the page after its last change").await;
-    lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
-    shows("#watch", 2, "the enlarged view shows the blue page").await;
-    lane.ext.lose_cast(ta);
+    lane.ext.stick_cast(ta);
     paint("red").await;
-    shows("#watch", 0, "the enlarged view shows the page after its last change").await;
-    // Asked again and again, a still page sends the reader no picture it has: the view says so.
-    let still = "document.querySelector('#watchState').textContent==='Still'";
-    assert!(
-        lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, still).await == true).await,
-        "the enlarged view says the page holds still"
-    );
+    shows("#active", 0, "the tile shows the page that Chrome kept sending an old picture of").await;
+    assert!(!lane.ext.cast_stuck(ta));
+    paint("blue").await;
+    shows("#active", 2, "the tile follows the page again").await;
+    lane.ext.eval(tab, "document.querySelector('button.preview').click()").await;
+    // It opens with the tile's blue picture. A new color can only come over its own stream.
+    paint("red").await;
+    shows(".big", 0, "the enlarged view shows the red page").await;
+    lane.ext.lose_cast(ta);
+    paint("blue").await;
+    shows(".big", 2, "the enlarged view shows the page after its last change").await;
+    // Asking for a frame is no user gesture: a page that is only watched stays barred from pop-ups.
+    let asked = lane.ext.timeline().iter().filter(|(_, op)| op == "liveCast").count();
+    assert!(asked >= 4, "the cast was asked for {asked} times");
+    assert_eq!(lane.ext.eval(ta, "navigator.userActivation.isActive").await, json!(false));
     lane.ok("close", json!({"pageId":a}), "a").await;
     lane.finish().await;
 }
 
-async fn paired_previews(lane: &Lane, id: &str, phone: &str, desktop: &str) -> [common::Pictures; 2] {
+async fn paired_previews(
+    lane: &Lane,
+    origin: &str,
+    id: &str,
+    phone: &str,
+    desktop: &str,
+) -> [common::Pictures; 2] {
     let port = lane.viewer_ports.unwrap().live;
-    let origin = format!("https://{REMOTE_HOST}");
     let preview = |device: &str| {
         let headers = [
             ("Host", REMOTE_HOST),
             IDENTITY,
-            ("Origin", origin.as_str()),
+            ("Origin", origin),
             ("Cookie", device),
             ("X-Phantab-Request", id),
         ];

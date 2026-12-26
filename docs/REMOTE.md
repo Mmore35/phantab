@@ -7,35 +7,39 @@ keys to the page. It never solves the check itself.
 
 The remote view is off unless the runtime config turns it on.
 
-## One bookmark
+## One address for every device
 
-Use a dedicated private HTTPS hostname with a trusted proxy that strips client-supplied
-identity headers, sets the authenticated owner's header and preserves Host and Origin.
-Set `publicBaseUrl` to that exact HTTPS origin and configure `trustedIdentity` as below.
-Keep the listener on loopback. Other services on the same hostname, even on other ports,
-could receive its cookies. Never share this hostname with untrusted services.
+Phantab Live has one address on your private network, `/view` on the host you set up
+[below](#setup-with-tailscale). What needs you opens at the top, ready to use, and goes away when it is done.
+The agents' pages move underneath. Both change by themselves, and there is no second page. See the [phone view](images/live-phone.png) and the
+[computer view](images/live-desktop.png), both with example data.
 
-1. Bookmark `/view` without a fragment in each browser.
-2. On the host run `phantab watch`, expand **Paired browsers** and choose **Pair a device**.
-3. Enter the one-time code on the bookmarked page within two minutes. Repeat for each browser.
-   Five failed attempts or issuing a new code invalidates the previous one.
-4. **Needs you** lists checks and handoffs. **Working now** updates with no pending
-   requests. Choose **Take control** to pause a page. Attached shared pages and isolated
-   handoffs can open inline. Passkeys and unavailable remote controls need desktop Chrome.
-   **All requests** leaves the handoff waiting. Completing it returns you to the list.
+1. On the computer run `phantab watch --phone`. It prints a link that works once, within an hour.
+2. Open the link on the phone and bookmark the page. That browser stays connected: 30 days from its last
+   use, also across service restarts. Clearing its cookies takes a new link. The computer Phantab runs on
+   is refused here, because agents' pages share its Chrome. This needs the proxy to set `X-Forwarded-For`, as
+   Tailscale Serve does; behind one that does not, never open the link in that Chrome. Nor on another
+   computer in a Chrome that agents use.
+3. A request opens by itself at the top: do it there and press **Done**, or **Skip** a check. Others wait in
+   rows under it; tap one to do it first. A page that is open in Chrome on the computer has **Do it here**.
+   Tap an agent's page to watch it larger and **Take control** to use it yourself. A passkey is approved on
+   the computer.
 
-See the [desktop preview with an empty queue](images/live-desktop.png) and
-[phone view with two requests](images/live-phone.png). Both use example data.
+Up to eight browsers stay connected; a ninth replaces the one unused longest. A connected browser sees
+what the agents see and can control what waits for you, so when a device is lost run
+`phantab watch --forget-phones` on the computer. It disconnects every device and ends an unused link.
 
-Pair up to eight browsers for 30 days each. A paired browser sees potentially sensitive
-previews and can control handoffs. On loss of a device use **Revoke all devices** from
-the local dashboard. This also cancels unused codes. Pair again on trusted devices.
-A service restart retains pairings. Clearing browser cookies requires a new code.
+On the computer itself `phantab watch` opens the same page in Chrome. It holds its key in memory only, so
+agents' pages in the same Chrome cannot use it, and it ends with the tab, the service or after eight hours.
 
-## Keep an old HTTP bookmark
+A lost connection keeps the last pictures and the page comes back by itself. How smooth they move from
+outside depends on the route: when `tailscale ping <phone>` answers `via DERP`, Tailscale relays the
+traffic instead of connecting the two devices directly, and that is slower.
 
-Use this only on a trusted, encrypted private network. The first HTTP hop cannot
-authenticate its destination on its own. Prefer bookmarking HTTPS directly where possible.
+## Move an old HTTP bookmark to HTTPS
+
+Only for a change to an HTTPS address of your own. Use this only on a trusted, encrypted private network.
+The first HTTP hop cannot authenticate its destination on its own.
 
 1. Provision a private HTTPS proxy with a valid certificate for a dedicated name.
    Stop the old HTTP forwarding rule **before** reusing its backend port for Live.
@@ -64,20 +68,19 @@ authenticate its destination on its own. Prefer bookmarking HTTPS directly where
 5. From an owner device, `curl -i http://mypc:8490/view` should return 302 with
    `Location: https://mypc.example.ts.net/view` and no cookie. Test the identity header
    on both routes (expect 302 on the old one). Open the old bookmark, verify the HTTPS
-   address and pair each browser as above. Subsequent opens go straight to Live.
+   address and connect each browser as above. Subsequent opens go straight to Live.
 
-Only exact `GET /view` redirects. No query, panel, API or pairing request is forwarded.
+Only exact `GET /view` redirects. No query, API or connect request is forwarded.
 The browser carries an old `#token` to the HTTPS page, which clears it and opens only
 that handoff. Newly issued links already use HTTPS. To retire the redirect, remove the
-old proxy rule and `legacyBookmark`, then restart. Keep the HTTPS route and pairings.
+old proxy rule and `legacyBookmark`, then restart. Keep the HTTPS route; connected browsers stay connected.
 
-## Individual links and HTTP fallback
+## Links to one check
 
-The loopback listener serves Live, its panel and restricted actions. It rejects RPC,
+The loopback listener serves Live and its restricted actions. It rejects RPC,
 health and bridge requests. The exact host, any supplied Origin and configured identity
-must match. A single-check link works without pairing, including on the HTTP route below.
-It grants no dashboard access. On completion an unpaired browser sees pairing guidance.
-HTTP cannot carry the secure device cookie and supports individual links only.
+must match. A link to one check works in a browser that is not connected. It opens the same page
+with that check and nothing else.
 
 A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it,
 and the page drops it from the address bar at once. It dies when the check ends, the owner declines it,
@@ -89,7 +92,7 @@ screencast of the tab, about 30 pictures a second, and a sharp still of a check 
 Through Tailscale Serve the picture is as live as the route allows. A page the view cannot stream (an
 isolated page, or an extension older than the service) is polled one picture after another instead;
 one whose stream did not start this time is polled and streams again 10 seconds later.
-At most 4 views stream one page at once.
+At most 4 views stream one page at once: a fifth ends the oldest, which starts again if it is still open.
 
 ## When the site says no
 A site can swap its check for an error like "Couldn't verify your browser" with a "Try again" button.
@@ -125,7 +128,7 @@ An ordinary hand-off can be watched the same way, with no remote view: `browser_
 Connect your agent, THREAT-MODEL SR-94). A `check-wait` token never answers a hand-off's watch, nor the
 reverse.
 
-## Individual-link setup over HTTP (Tailscale)
+## Setup with Tailscale
 1. Add to `%LOCALAPPDATA%\phantab\config.json` (on a Mac,
    `~/Library/Application Support/phantab/config.json`):
    ```json
@@ -143,7 +146,13 @@ reverse.
 3. Restart the service (restart the agent clients, or stop the `phantab` service process).
 4. Check: the MCP `browser_status` result has `remoteViewer: {listening: true, url, identityChecked:
    true}`. A bad config shows `listening: false` with the reason, and the rest of Phantab runs as usual.
-5. From a device on the tailnet, `http://mypc:8490/view` shows guidance to use HTTPS for pairing.
+5. Run `phantab watch --phone` and open its link on the phone.
+
+Tailscale encrypts the route, so `http://` is private here; never serve it on an ordinary network that way.
+Over HTTP the device cookie has no `Secure` flag, and a browser sends it to every port of that host name:
+run no service you do not trust on the same name. The cookie alone opens nothing, because the proxy must
+also name the owner. To use HTTPS instead, turn on certificates for the tailnet, serve with `--https=443`
+and set `publicBaseUrl` to that `https://` address.
 
 ## Identity header
 Tailscale Serve sets `Tailscale-User-Login` for a request from a tailnet user. Before trusting it, check

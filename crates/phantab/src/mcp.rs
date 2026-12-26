@@ -173,7 +173,7 @@ fn defs() -> Vec<(&'static str, &'static str, Value, &'static [&'static str])> {
         ),
         (
             "resume",
-            "Resume after owner handback. For live views the owner clicks Return to agent; for ordinary visible tabs set ownerConfirmed after explicit user handback. With guardrails full, resume waits for one of those. A shared page goes back to its fixed hidden size, so coordinates read during the takeover no longer apply.",
+            "Resume after owner handback. For live views the owner clicks Done; for ordinary visible tabs set ownerConfirmed after explicit user handback. With guardrails full, resume waits for one of those. A shared page goes back to its fixed hidden size, so coordinates read during the takeover no longer apply.",
             json!({ "pageId": s(), "ownerConfirmed": { "type": "boolean" } }),
             &["pageId"],
         ),

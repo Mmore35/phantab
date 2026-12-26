@@ -280,3 +280,72 @@ async fn two_agents_acting_on_one_site_at_once_get_one_lease() {
         assert_eq!(e.st().origins.len(), 0);
     }
 }
+
+/// The owner's page is not an agent: nothing they do in Live waits for a site another agent loads.
+#[tokio::test]
+async fn the_owner_never_waits_for_another_agents_slow_navigate() {
+    let (f, ext) = connected(Recording::new().with_window("agent", NativeHandle(1))).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let slow = e.record(slow_page(FIXTURE, SLOW).await, "a", Fields::default()).unwrap();
+    let asks = rec(e, "b", OTHER, Fields { mode: "isolated-headless".into(), ..Fields::default() }).await;
+    e.show("b", &json!({"pageId":asks.id})).await.unwrap();
+    rec(e, "c", OTHER, hidden(12)).await;
+    let act = call(e, EngineMethod::Act, navigate(&slow), "a");
+    until_in_line(e, 1).await;
+    // An open waits behind the navigate, and would hold back what came after it.
+    let open = call(e, EngineMethod::Open, json!({ "url": OTHER, "visibility": "hidden" }), "d");
+    until_in_line(e, 2).await;
+    let owner = async {
+        let list = e.dashboard(&key, "list", "").await.unwrap();
+        let chosen = e.dashboard(&key, "select", list["waiting"][0]["id"].as_str().unwrap()).await.unwrap();
+        let panel = chosen["panel"].as_str().unwrap();
+        // The stand-in page has no picture to give: only that the answer comes at once matters.
+        let _ = e.viewer(panel, Some("frame"), json!({}), false).await;
+        e.viewer(panel, Some("click"), json!({"x":10,"y":15}), false).await.unwrap();
+        let quick = list["active"].as_array().unwrap().iter().find(|p| p["preview"] == true).unwrap();
+        let quick = quick["id"].as_str().unwrap();
+        let _preview = e.preview(&key, quick, false).await.unwrap();
+        assert_eq!(e.dashboard(&key, "take", quick).await.unwrap()["state"], "opened");
+        e.viewer(panel, Some("handback"), json!({}), false).await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(5), owner).await.expect("the owner waited for an agent");
+    assert!(!act.is_finished() && !open.is_finished());
+    act.abort();
+    open.abort();
+}
+
+/// A check shows up for the owner and leaves once answered while another agent's site still loads.
+#[tokio::test]
+async fn a_check_comes_and_goes_beside_another_agents_slow_navigate() {
+    use crate::engine::record::{CheckKind, CheckState};
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("b", &json!({ "url": OTHER })).await.unwrap();
+    let check = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    ext.set_handler(|op, args| {
+        let looks = op == "send" && args["params"]["functionDeclaration"] == crate::page_js::VERIFY_STATE;
+        let state = json!({ "humanCheck": "widget", "usable": 2, "fields": { "total": 0, "empty": 0 } });
+        looks.then(|| Ok(json!({ "result": { "type": "object", "value": state } })))
+    });
+    let slow = e.record(slow_page(FIXTURE, SLOW).await, "a", Fields::default()).unwrap();
+    let act = call(e, EngineMethod::Act, navigate(&slow), "a");
+    until_in_line(e, 1).await;
+    // An open waits behind the navigate, and would hold back what came after it.
+    let open = call(e, EngineMethod::Open, json!({ "url": OTHER, "visibility": "hidden" }), "d");
+    until_in_line(e, 2).await;
+    let owner = async {
+        e.begin(&check, CheckKind::Wall, true);
+        while !f.windows.is_visible(NativeHandle(7)).await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut state = check.lock().verification.as_ref().unwrap().state.subscribe();
+        Engine::owner_declined(&check);
+        assert_eq!(*state.wait_for(|s| !s.live()).await.unwrap(), CheckState::Declined);
+    };
+    tokio::time::timeout(Duration::from_secs(5), owner).await.expect("the check waited for an agent");
+    assert!(!check.lock().paused, "the agent has its page back");
+    assert!(!act.is_finished() && !open.is_finished());
+    act.abort();
+    open.abort();
+}

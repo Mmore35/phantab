@@ -273,13 +273,26 @@ pub async fn run(args: &[String]) -> i32 {
         return check_wait(args.get(1).map_or("", String::as_str), method == "handoff-wait").await;
     }
     if method == "watch" {
-        if args.len() != 1 {
-            eprintln!("Run phantab watch without arguments.");
-            return 1;
-        }
-        return match rpc("watch", json!({}), "operator", true).await {
-            Ok(_) => {
-                println!("Phantab Live opened in Chrome.");
+        let ask = match args.iter().skip(1).map(String::as_str).collect::<Vec<_>>()[..] {
+            [] => json!({}),
+            ["--phone"] => json!({"phone": "connect"}),
+            ["--forget-phones"] => json!({"phone": "forget"}),
+            _ => {
+                eprintln!("Run phantab watch, phantab watch --phone or phantab watch --forget-phones.");
+                return 1;
+            }
+        };
+        return match rpc("watch", ask, "operator", true).await {
+            Ok(answer) => {
+                if let Some(link) = answer["link"].as_str() {
+                    println!(
+                        "Open this link once on the phone, not on this computer, within an hour:\n{link}"
+                    );
+                } else if answer["forgotten"] == true {
+                    println!("Every connected phone is disconnected.");
+                } else {
+                    println!("Phantab Live opened in Chrome.");
+                }
                 0
             }
             Err(e) => {

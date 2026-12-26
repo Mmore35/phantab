@@ -838,6 +838,10 @@ impl PageService for Engine {
         self.launch_dashboard().await
     }
 
+    async fn phone(&self, forget: bool) -> EngineResult {
+        if forget { self.forget_devices() } else { self.connect_link() }
+    }
+
     fn panel_owner(&self, token: &str, owner: Option<&str>) -> bool {
         self.panel_owner(token, owner)
     }
@@ -847,18 +851,15 @@ impl PageService for Engine {
     }
 
     async fn viewer(&self, token: &str, action: Option<&str>, args: Value, remote: bool) -> EngineResult {
-        if !remote && token.starts_with("panel-") {
-            let result = self.viewer_call(token, action, &args, false).await;
-            if result.is_ok() && action == Some("pointer") {
-                self.track_panel_press(token, &args);
-            }
-            return result;
-        }
         self.viewer_call(token, action, &args, remote).await
     }
 
     fn viewer_known(&self, token: &str, remote: bool) -> bool {
         self.viewer_page(token, remote).is_some()
+    }
+
+    fn viewed_page(&self, token: &str, remote: bool) -> Option<String> {
+        self.viewer_page(token, remote)
     }
 
     async fn preview(

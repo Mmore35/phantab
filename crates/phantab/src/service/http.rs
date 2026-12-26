@@ -19,16 +19,14 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::{Method, RemoteState, Service};
+use crate::engine_api::{LIVE_AGAIN, SAVED_DEVICES};
 use crate::paths::{BRIDGE_UPGRADE, SERVICE_NAME, SERVICE_PROTOCOL};
 use crate::util::{json_error, same_secret};
 
 /// The live view of an isolated page during an owner handoff. Embedded, never read from disk
 /// (THREAT-MODEL SR-7).
-const VIEWER: &[u8] = include_bytes!("../../assets/viewer.html");
-const VIEWER_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'";
-// Embedding is confined to the dashboard and its dedicated child.
-const LIVE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'";
-const PANEL_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'self'";
+const LIVE: &[u8] = include_bytes!("../../assets/live.html");
+const LIVE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'";
 const BODY_LIMIT: usize = 65_536;
 /// How long a request the service reads may take to deliver its body, on either listener (R14). hyper
 /// bounds only the headers; without this a caller could hold a connection and its task open by sending
@@ -247,23 +245,22 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         };
     }
     if method == HttpMethod::GET && matches!(url.as_str(), "/view" | "/view/live") {
-        return live_page(include_bytes!("../../assets/live.html"), LIVE_CSP);
-    }
-    if method == HttpMethod::GET && url == "/view/live/panel" {
-        return live_page(VIEWER, PANEL_CSP);
+        return live_page();
     }
     if method != HttpMethod::POST {
         return error(StatusCode::NOT_FOUND, "Not found");
     }
     if let Some(
-        action @ ("invite" | "revoke" | "start" | "list" | "focus" | "select" | "close" | "preview"
-        | "expand" | "take"),
+        action @ ("start" | "list" | "focus" | "here" | "select" | "close" | "preview" | "expand" | "take"),
     ) = url.strip_prefix("/view/live/")
     {
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if key.len() != 48 || svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst) {
-            return error(StatusCode::FORBIDDEN, "Open Phantab Live again.");
+        if key.len() != 48 {
+            return error(StatusCode::FORBIDDEN, LIVE_AGAIN);
+        }
+        if restarting(svc) {
+            return unavailable();
         }
         return live_call(svc, key, action, request).await;
     }
@@ -287,10 +284,19 @@ fn pictures(rx: tokio::sync::mpsc::Receiver<Bytes>) -> Res {
     res
 }
 
-fn live_page(html: &'static [u8], csp: &'static str) -> Res {
-    let mut res = embedded_page(html);
-    res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
-    res
+/// The service is going away for a moment. The page keeps what it shows and asks again, where a 403
+/// would tell it that it is no longer connected.
+fn restarting(svc: &Service) -> bool {
+    svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst)
+}
+
+/// The computer's disk failed, not the device: a 403 would tell the owner to connect it again.
+fn unsaved() -> Res {
+    error(StatusCode::SERVICE_UNAVAILABLE, "Phantab could not read or save its connected devices.")
+}
+
+fn unavailable() -> Res {
+    error(StatusCode::SERVICE_UNAVAILABLE, "Phantab is restarting.")
 }
 
 async fn live_call(svc: &Service, key: &str, action: &str, request: &str) -> Res {
@@ -302,13 +308,14 @@ async fn live_call(svc: &Service, key: &str, action: &str, request: &str) -> Res
     }
     match svc.engine.dashboard(key, action, request).await {
         Ok(value) => finish(StatusCode::OK, &value),
-        Err(_) => error(StatusCode::FORBIDDEN, "Open Phantab Live again."),
+        Err(e) if e.0.starts_with(SAVED_DEVICES) => unsaved(),
+        Err(_) => error(StatusCode::FORBIDDEN, LIVE_AGAIN),
     }
 }
 
-fn embedded_page(html: &'static [u8]) -> Res {
-    let mut res = Response::new(Out::whole(Bytes::from_static(html)));
-    res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(VIEWER_CSP));
+fn live_page() -> Res {
+    let mut res = Response::new(Out::whole(Bytes::from_static(LIVE)));
+    res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(LIVE_CSP));
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     res
 }
@@ -320,8 +327,13 @@ async fn viewer_post(svc: &Arc<Service>, h: &HeaderMap, body: &mut Option<Incomi
         .unwrap_or_default();
     let key = auth.strip_prefix("Bearer ").unwrap_or(&auth).to_owned();
     let remote = if key.starts_with("panel-") {
+        if restarting(svc) {
+            return unavailable();
+        }
         let owner = if remote {
-            let Some(device) = device_key(svc, h, None) else { return forbidden() };
+            let Some(device) = device_cookie(svc, h).and_then(|c| device_key(svc, h, c)) else {
+                return forbidden();
+            };
             Some(device)
         } else {
             None
@@ -427,18 +439,15 @@ async fn remote_route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incomin
     }
     let url = req.uri.to_string();
     if req.method == HttpMethod::GET && url == "/view" {
-        return live_page(include_bytes!("../../assets/live.html"), LIVE_CSP);
-    }
-    if req.method == HttpMethod::GET && url == "/view/live/panel" {
-        return live_page(VIEWER, PANEL_CSP);
+        return live_page();
     }
     if req.method == HttpMethod::POST && url == "/viewer" {
         return viewer_post(svc, h, body, true).await;
     }
     if req.method == HttpMethod::POST
         && let Some(
-            action @ ("pair" | "resume" | "list" | "preview" | "expand" | "take" | "select" | "focus"
-            | "close"),
+            action @ ("connect" | "resume" | "list" | "preview" | "expand" | "take" | "select" | "focus"
+            | "here" | "close"),
         ) = url.strip_prefix("/view/live/")
     {
         return remote_live(svc, h, action).await;
@@ -447,34 +456,49 @@ async fn remote_route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incomin
 }
 
 fn forbidden() -> Res {
-    error(StatusCode::FORBIDDEN, "Pair this browser from Phantab Live.")
+    error(StatusCode::FORBIDDEN, "This device is not connected.")
 }
 
-const COOKIE: &str = "__Host-phantab-live";
+/// The name of the device cookie. `__Host-` and `Secure` hold only on HTTPS; a private HTTP route
+/// (Tailscale Serve inside the tailnet, already encrypted by `WireGuard`) uses the plain name.
+fn cookie_name(origin: &str) -> &'static str {
+    if origin.starts_with("https://") { "__Host-phantab-live" } else { "phantab-live" }
+}
 
-fn device_key(svc: &Service, h: &HeaderMap, issued: Option<&str>) -> Option<String> {
+fn device_cookie<'a>(svc: &Service, h: &'a HeaderMap) -> Option<&'a str> {
+    let RemoteState::Listening(route) = &svc.remote else { return None };
+    let name = cookie_name(&route.origin);
+    text(h, &header::COOKIE)?.split(';').find_map(|part| {
+        let (k, v) = part.trim().split_once('=')?;
+        (k == name).then_some(v)
+    })
+}
+
+/// Whether the owner's proxy says the request came from this computer. Agents' pages share its Chrome, so
+/// a device cookie there would let one of them open Live as the owner (SR-105). Tailscale Serve sets the
+/// header itself. Only an address of this computer can be bound.
+fn from_this_computer(h: &HeaderMap) -> bool {
+    h.get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|ip| ip.trim().parse::<std::net::IpAddr>().ok())
+        .any(|ip| std::net::UdpSocket::bind((ip, 0)).is_ok())
+}
+
+fn device_key(svc: &Service, h: &HeaderMap, cookie: &str) -> Option<String> {
     use sha2::{Digest as _, Sha256};
     let RemoteState::Listening(route) = &svc.remote else { return None };
     let (name, identity) = route.identity.as_ref()?;
     // Loopback alone cannot authenticate a proxy. Even a caller forging all
     // its headers needs the independently issued device cookie (SR-105).
-    if !route.origin.starts_with("https://")
-        || text(h, &header::ORIGIN)? != route.origin
+    if text(h, &header::ORIGIN)? != route.origin
         || h.get_all(header::ORIGIN).iter().count() != 1
         || h.get_all(header::HOST).iter().count() != 1
         || h.get_all(name.as_str()).iter().count() != 1
-        || svc.stopping.load(Ordering::SeqCst)
-        || svc.handing_over.load(Ordering::SeqCst)
+        || cookie.len() != 48
+        || !cookie.bytes().all(|b| b.is_ascii_hexdigit())
     {
-        return None;
-    }
-    let cookie = issued.or_else(|| {
-        text(h, &header::COOKIE)?.split(';').find_map(|part| {
-            let (k, v) = part.trim().split_once('=')?;
-            (k == COOKIE).then_some(v)
-        })
-    })?;
-    if cookie.len() != 48 || !cookie.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let scope = format!("{}\0{name}\0{identity}\0{cookie}", route.origin);
@@ -482,25 +506,39 @@ fn device_key(svc: &Service, h: &HeaderMap, issued: Option<&str>) -> Option<Stri
 }
 
 async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
+    if restarting(svc) {
+        return unavailable();
+    }
+    if from_this_computer(h) {
+        return error(StatusCode::MISDIRECTED_REQUEST, "Run phantab watch on this computer.");
+    }
     let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
-    if action == "pair" {
-        let Ok(cookie) = crate::util::random_hex(24) else { return forbidden() };
-        let Some(key) = device_key(svc, h, Some(&cookie)) else { return forbidden() };
-        if request.len() != 12 || svc.engine.dashboard(&key, "connect", request).await.is_err() {
-            return forbidden();
-        }
-        let mut res = finish(StatusCode::OK, &json!({}));
-        let value = format!("{COOKIE}={cookie}; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict");
+    let fresh = if action == "connect" { crate::util::random_hex(24).ok() } else { None };
+    let Some(cookie) = fresh.as_deref().or_else(|| device_cookie(svc, h)) else { return forbidden() };
+    let Some(key) = device_key(svc, h, cookie) else { return forbidden() };
+    if !matches!(action, "connect" | "resume") {
+        return live_call(svc, &key, action, request).await;
+    }
+    let code = if action == "connect" { request } else { "" };
+    // An empty code only renews a device the service already knows.
+    if action == "connect" && code.len() != 48 {
+        return forbidden();
+    }
+    match svc.engine.dashboard(&key, "connect", code).await {
+        Ok(_) => {}
+        Err(e) if e.0.starts_with(SAVED_DEVICES) => return unsaved(),
+        Err(_) => return forbidden(),
+    }
+    let mut res = finish(StatusCode::OK, &json!({}));
+    if let RemoteState::Listening(route) = &svc.remote {
+        let secure = if route.origin.starts_with("https://") { " Secure;" } else { "" };
+        let name = cookie_name(&route.origin);
+        let value = format!("{name}={cookie}; Path=/; Max-Age=2592000;{secure} HttpOnly; SameSite=Strict");
         if let Ok(header) = HeaderValue::from_str(&value) {
             res.headers_mut().insert(header::SET_COOKIE, header);
         }
-        return res;
     }
-    let Some(key) = device_key(svc, h, None) else { return forbidden() };
-    if action == "resume" {
-        return live_call(svc, &key, "connect", "").await;
-    }
-    live_call(svc, &key, action, request).await
+    res
 }
 
 /// The engine's SR-8 refusals (too many viewer actions or pointer moves a second), which the engine
@@ -521,10 +559,13 @@ async fn viewer(svc: &Arc<Service>, key: String, req: Incoming, remote: bool) ->
     let action = m.get("action").and_then(Value::as_str).map(str::to_owned);
     let args = m.remove("args").unwrap_or_else(|| json!({}));
     let (engine, serializer) = (Arc::clone(&svc.engine), svc.serializer.clone());
+    // The owner's view waits for its own page only, never for what agents do on theirs. A key whose
+    // hand-off ended meanwhile gets its refusal in the turn.
+    let page = engine.viewed_page(&key, remote).unwrap_or_default();
     // SR-101: `stream` takes its slot only to start; its pictures flow outside the queue.
     let task = tokio::spawn(async move {
         serializer
-            .run(async {
+            .view(&page, async {
                 if action.as_deref() == Some("stream") {
                     engine.viewer_stream(&key, args, remote).await.map(Viewed::Pictures)
                 } else {
@@ -593,17 +634,18 @@ mod tests {
 
     #[test]
     fn viewer_is_the_bundled_page() {
-        let page = std::str::from_utf8(VIEWER).unwrap();
-        assert!(page.contains("Return to agent"));
+        let page = std::str::from_utf8(LIVE).unwrap();
+        assert!(page.contains("Needs you"));
+        assert!(page.contains("fetch('/view/live/"));
         assert!(page.contains("fetch('/viewer'"));
     }
 
     // The handoff page carries the bridge's icon inline, since its CSP loads images only from `data:`.
     // Each copy is the extension's file byte for byte; after a new icon, paste its base64 in again.
     #[test]
-    fn viewer_shows_the_bridge_icon() {
+    fn the_page_shows_the_bridge_icon() {
         use base64::Engine as _;
-        let page = std::str::from_utf8(VIEWER).unwrap();
+        let page = std::str::from_utf8(LIVE).unwrap();
         let inline = |prefix: &str| {
             let start = page.find(prefix).unwrap_or_else(|| panic!("no {prefix}")) + prefix.len();
             let len = page[start..].find('"').unwrap();
@@ -613,7 +655,7 @@ mod tests {
         assert_eq!(inline(favicon), include_bytes!("../../../../extension/icons/icon-32.png"));
         let logo = "<img id=\"logo\" src=\"data:image/svg+xml;base64,";
         assert_eq!(inline(logo), include_bytes!("../../../../extension/phantab.svg"));
-        assert!(page.contains("alt=\"phantab\""));
-        assert!(VIEWER_CSP.contains("img-src data:"));
+        assert!(page.contains("alt=\"\">phantab</div>"), "the name beside the logo names it");
+        assert!(LIVE_CSP.contains("img-src data:"));
     }
 }

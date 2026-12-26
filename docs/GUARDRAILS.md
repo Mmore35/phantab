@@ -71,7 +71,7 @@ checkout and pays nothing) is a sign-in at `parity`, as the agent could press it
 | `browser_sign_in` refuses a sign-in button that also reads as checking out ("Sign in and check out") | off | on | on |
 | Sign-in send limits: 2 password sends an hour, 6 a day, per account | off | off | on |
 | Sign-in stops: an account stops after a rejected or unknown result, and a damaged guard file stops all, until `phantab sign-in-clear` | off | off | on |
-| `resume` on a shown tab waits for your handback (`ownerConfirmed` or the viewer's Return to agent) | off | off | on |
+| `resume` on a shown tab waits for your handback (`ownerConfirmed` or Done in Phantab Live) | off | off | on |
 | Recovering another session's orphaned page waits for `ownerConfirmed` | off | off | on |
 | Snapshots leave out what text fields hold (`value=`); a password's, and any field of a form that holds a new password, a card field, a code field or two password fields, is left out in every mode (THREAT-MODEL R8) | off | on | on |
 | Opening a closed allowed Chrome profile is left to you: Phantab waits 10 s for a window there instead of starting the profile with none (README § Another Chrome profile) | off | off | on |

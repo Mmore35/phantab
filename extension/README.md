@@ -25,9 +25,9 @@ Use **Check again** after reconnecting and copy a request into your agent to ver
 The source artwork is [phantab.svg](phantab.svg). Chrome uses the checked-in PNGs in `icons/`.
 Render the toolbar sizes with the original viewBox and use `-10 -10 84 84` for the padded
 128 px export. The build copies the files referenced by the manifest.
-The handoff page (`crates/phantab/assets/viewer.html`) embeds `icon-32.png` and `phantab.svg` as
+Phantab Live (`crates/phantab/assets/live.html`) embeds `icon-32.png` and `phantab.svg` as
 base64 because its CSP allows images only from `data:`. After an icon change, paste the new base64 there
-too. `viewer_shows_the_bridge_icon` fails until the copies match.
+too. `the_page_shows_the_bridge_icon` fails until the copies match.
 
 ## Extension ID
 
