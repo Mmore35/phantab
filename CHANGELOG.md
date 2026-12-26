@@ -5,9 +5,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
-### Fixed
-- Remote viewer tests no longer send requests to another test's service when it takes the same port.
-
 ### Changed
 - When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
   `browser_save_authenticator` list the site's logins in `logins`: each one's username, whether it holds a
@@ -21,6 +18,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   then signs in wherever the site names the passkey it wants. If the site does not take it, the wall says
   `key-shape-user` or `key-shape-user-long`. [185]
 - The wall `no-control` says that some sites show their passkey button only once they remember the account. [185]
+- Remote viewer tests no longer send requests to another test's service when it takes the same port. [186]
 
 ## 0.6.25 (2026-12-25)
 
