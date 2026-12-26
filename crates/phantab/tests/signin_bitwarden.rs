@@ -653,9 +653,8 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
         (with("counter", json!("")), wall("key-shape-counter")),
         (with("rpId", json!("site.test/x")), wall("key-shape-site")),
         (with("credentialId", json!("not-a-guid")), wall("key-shape-id")),
-        (with("credentialId", json!("b64.no spaces")), wall("key-shape-id")),
+        (with("credentialId", json!("b64.not base64!")), wall("key-shape-id")),
         (with("credentialId", json!("b64.")), wall("key-shape-id")),
-        (with("userHandle", json!("no spaces")), wall("key-shape-user")),
         (with("keyValue", Value::Null), wall("key-shape-key")),
         (json!([]), json!({"status": "none"})),
         (Value::Null, json!({"status": "none"})),
@@ -673,6 +672,7 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
         with("rpId", json!("Site.Test")),
         with("credentialId", json!("b64.+/8=")),
         with("userHandle", json!("+/8=")),
+        with("userHandle", json!("BAU=\n")),
         with("userHandle", Value::Null),
     ] {
         let f = Fake::new();
@@ -680,6 +680,18 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
         item["login"]["fido2Credentials"] = credentials.clone();
         f.control(&json!({"items": [item]}));
         assert_eq!(f.ask(vec!["passkey"]).await, json!({"status": "ok"}), "{credentials}");
+    }
+
+    // A user handle that cannot be used is left out, never the whole key.
+    for handle in ["not base64!".to_owned(), "A".repeat(88)] {
+        let f = Fake::new();
+        let mut item = one_login();
+        item["login"]["fido2Credentials"] = with("userHandle", json!(handle));
+        f.control(&json!({"items": [item]}));
+        let (label, got) = f.ask_with(&json!({}), &[PAGE], None, None, vec!["passkey"], 20_000).await;
+        assert_eq!(label, json!({"status": "ok"}), "{handle}");
+        let names: Vec<_> = got.unwrap().1.into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["passkey.credentialId", "passkey.rpId", "passkey.privateKey"], "{handle}");
     }
 }
 

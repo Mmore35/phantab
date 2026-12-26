@@ -552,7 +552,8 @@ passkey and no password. Where the agent has something left to try, `next` says 
 | `several-logins` | More than one login matches the site: name one from `logins` with `account`. |
 | `key-type` | The passkey is not marked ES256 (P-256), the only kind phantab loads. |
 | `key-counts` | The passkey keeps a count above 0: your vault keeps no count, so the site would see it go back. |
-| `key-shape-counter`, `key-shape-site`, `key-shape-id`, `key-shape-user`, `key-shape-key` | That field of the passkey (its count, the site it is for, its id, the user handle or the key) is missing or written in a way phantab does not take. A missing user handle is fine. |
+| `key-shape-counter`, `key-shape-site`, `key-shape-id`, `key-shape-key` | That field of the passkey (its count, the site it is for, its id or the key) is missing or written in a way phantab does not take. |
+| `key-shape-user`, `key-shape-user-long` | The saved user handle is not readable, or is over the 64 bytes WebAuthn allows. The passkey was tried without it, which works on a site that names the passkey it wants, and this site did not sign in. A login with no user handle at all does not get these words. |
 | `other-site` | The passkey is for another site. |
 | `other-account` | The login this sign-in already used is not saved for this page, or `account` names another login, or the passkey is another account's. |
 | `vault-cannot-release` | No provider this site may use releases passkeys (a command provider never does). |

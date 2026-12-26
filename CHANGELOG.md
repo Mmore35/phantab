@@ -39,6 +39,13 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A picture on Phantab Live, or in a view of a page you were handed, no longer stays one change behind the page
   until it changes again: now and then Chrome kept sending the old one, seen in tests on a Mac. [179]
 - A check the site turned down for good now says so inside Phantab Live, where it said only that it ended. [179]
+- A check Phantab Live does not find on its page opens near enough to touch, where it showed the whole page with
+  the check too small for a finger. [179]
+- A saved passkey whose user handle phantab cannot use (seen with PayPal, `key-shape-user`) is no longer refused:
+  white space in it is dropped, and one that still does not read or is over 64 bytes is left out. The passkey
+  then signs in wherever the site names the passkey it wants. If the site does not take it, the wall says
+  `key-shape-user` or `key-shape-user-long`. [185]
+- The wall `no-control` says that some sites show their passkey button only once they remember the account. [185]
 
 ## 0.6.25 (2026-12-25)
 
