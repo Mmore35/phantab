@@ -3,6 +3,15 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Changed
+- When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
+  `browser_save_authenticator` list the site's logins in `logins`: each one's username, whether it holds a
+  passkey, and its name in the vault where the username alone does not tell it apart. Before, agents got only a
+  count and tried one spelling after another. Passwords, codes, keys and other sites' logins stay hidden. Only
+  the built-in Bitwarden source lists them. [184]
+
 ## 0.6.25 (2026-12-25)
 
 ### Fixed

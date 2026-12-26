@@ -39,7 +39,7 @@ use serde_json::Value;
 use tokio::time::{Instant, sleep, timeout};
 
 use super::super::host::{Host, SignInRecord};
-use super::super::label::Outcome;
+use super::super::label::{Login, Outcome};
 use super::super::options::ms;
 use super::super::page::PASSKEY_CONTROL;
 use super::super::passkey;
@@ -117,11 +117,13 @@ async fn reloadable(page: &Page, main: &FrameId) -> bool {
 /// Signs in on a passkey wall with the provider's saved passkey for the page's site, or `Err(why)` to
 /// hand the wall to the owner: passkeys off, no watch in the main frame, a request a frame is waiting
 /// on, no request waiting and no single passkey control, or no passkey the provider would release.
+/// `logins` gets the ones the vault named to pick from, where it did not find the one login.
 pub(super) async fn sign_in(
     host: &dyn Host,
     r: &dyn SignInRecord,
     args: &Value,
     start: Instant,
+    logins: &mut Vec<Login>,
 ) -> Result<Tried, Thrown> {
     if !host.passkeys() {
         return Ok(Err("passkeys-off"));
@@ -151,14 +153,14 @@ pub(super) async fn sign_in(
         } else {
             Press::Reask
         };
-        return Box::pin(with_control(host, r, args, start, &main, press)).await;
+        return Box::pin(with_control(host, r, args, start, &main, press, logins)).await;
     }
     let found = timeout(ms(3000), page.evaluate_handle(&main, PASSKEY_CONTROL, vec![])).await;
     let Some(control) = found.ok().and_then(Result::ok) else { return Ok(Err("no-control")) };
     let out = if control.is_nullish() {
         Ok(Err("no-control"))
     } else {
-        Box::pin(with_control(host, r, args, start, &main, Press::Control(&control))).await
+        Box::pin(with_control(host, r, args, start, &main, Press::Control(&control), logins)).await
     };
     control.dispose().await;
     out
@@ -171,6 +173,7 @@ async fn with_control(
     start: Instant,
     main: &FrameId,
     press: Press<'_>,
+    logins: &mut Vec<Login>,
 ) -> Result<Tried, Thrown> {
     let options = host.options();
     let (t, allow_loopback) = (options.times(), options.allow_loopback());
@@ -225,7 +228,11 @@ async fn with_control(
         // A vault's key never reads as one a typed address holds the page under (SR-97).
         Answer::Ok { account_key, .. } if passwordless::ours(&account_key) => return Ok(Err("vault-failed")),
         Answer::Ok { values, account_key } => (values, account_key),
-        Answer::Not(o) => return Ok(Err(vault_why(&o))),
+        Answer::Not(o) => {
+            let why = vault_why(&o);
+            *logins = o.logins;
+            return Ok(Err(why));
+        }
     };
     let Some(saved) = values.passkey.as_ref() else { return Ok(Err("none-saved")) };
     // Another account's key, or a key for another site, never loads (SR-93), even one Chrome would

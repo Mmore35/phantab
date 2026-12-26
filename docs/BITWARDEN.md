@@ -214,11 +214,20 @@ no network, no file. A newer list arrives with a phantab update.
 
 Then: only live logins (type 1, not deleted, a UUID id) that fit the top page; an `account` from the
 agent keeps the logins it names: by exact item name, or by username with ASCII case ignored (an owner
-knows the email he signs in with, not what he named the item, and an `ambiguous` answer shows neither); a held account key keeps that login (none left: `refused`); none left
-is `none`; every other URL (a frame, the form's target) must fit one of the login's entries under that
+knows the email he signs in with, not what he named the item); a held account key keeps that login (none
+left: `refused`); none left is `none`; every other URL (a frame, the form's target) must fit one of the login's entries under that
 entry's site rule, else `wall`/`form-posts-elsewhere` (only the top page is held to an entry's "exact"
 or "starts with" path, since a form posts to another path of its own site); more than one is
 `ambiguous` with the count.
+
+Which logins there are: an `ambiguous`, and a `none` whose `account` named no login, carry `logins`, so
+the agent can name one or tell the owner what is saved (THREAT-MODEL SR-67). Each entry has the login's
+`username`, `passkey` (whether one is saved in it) and, only where the username is empty or does not pick
+the login out of the page's, its item `name`. An `ambiguous` lists the logins that fit; a `none` lists the
+page's logins that also fit every other URL. A login for another site is never listed, and `account`
+naming one changes nothing in the answer. A login that asks for the master password again, or that also has
+a URI on an ask-first site, is listed with the others: only picking it is refused or asked about. A page on
+an ask-first site lists nothing, since `bw` does not run. A sign-up's `ambiguous` carries the count alone.
 
 ## Ask first
 

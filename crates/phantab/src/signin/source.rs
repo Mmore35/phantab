@@ -22,6 +22,7 @@ use super::bitwarden::vault::{OsVault, SessionVault};
 use super::caps::Caps;
 use super::chain::{Chain, Entry, origin_of};
 use super::generate::Rules;
+use super::label::Login;
 use super::provider::{Answer, ask_command, command_parts, create_command, has_provider};
 use super::runner::{PinList, parse_pin};
 use super::seal::Request;
@@ -150,6 +151,16 @@ impl CredentialSource for CommandSource {
                     && wall == Outcome::with("wall", "passkey") =>
             {
                 Answer::Not(wall.why("passkey-only-login"))
+            }
+            // The same stand-in: the Bitwarden source names the logins to pick from.
+            Answer::Not(o)
+                if self.releases_passkeys
+                    && request.want.contains(&"passkey")
+                    && (o.status == "ambiguous" || (o.status == "none" && request.account.is_some())) =>
+            {
+                let o = if o.status == "none" { o.why("no-login") } else { o };
+                let login = Login { username: Some("a@mail.test".into()), name: None, passkey: true };
+                Answer::Not(o.naming(vec![login]))
             }
             answer => answer,
         }
