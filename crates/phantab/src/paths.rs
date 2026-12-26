@@ -1,7 +1,7 @@
 //! Names and locations every subcommand agrees on. Kept in one module so the service, the host, the
 //! CLI and the installer can never disagree about where the runtime lives.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Native messaging host name registered with Chrome.
 pub const HOST_NAME: &str = "dev.phantab.bridge";
@@ -167,15 +167,27 @@ pub fn profile_extension_dir_in(runtime: &Path, dir: &str) -> PathBuf {
     runtime.join("extension-profiles").join(dir).join("extension")
 }
 
-/// Whether `dir` can name a Chrome profile folder: `Default`, or `Profile <n>` (Chrome names every other
-/// profile so), and nothing that could be a path, a flag or a second argument once it reaches a folder
-/// name or `--profile-directory=`.
+/// Whether `dir` can name one of the profiles besides the usual one: `Default`, or `Profile <n>` (Chrome
+/// names each profile made in its own menu so), and nothing that could be a path, a flag or a second
+/// argument once it reaches a folder name or `--profile-directory=`. The usual profile may have another
+/// name ([`usual_profile_dir`]).
 #[must_use]
 pub fn valid_profile_dir(dir: &str) -> bool {
     dir == "Default"
         || dir
             .strip_prefix("Profile ")
             .is_some_and(|n| !n.is_empty() && n.len() <= 6 && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `dir` can name the folder of the usual profile: one plain folder name. Chrome started with
+/// `--profile-directory=Work` makes a profile in a folder `Work`, so `Default` and `Profile <n>` are not the
+/// only ones. Never Chrome's own Guest and System profiles.
+#[must_use]
+pub fn usual_profile_dir(dir: &str) -> bool {
+    let mut parts = Path::new(dir).components();
+    matches!((parts.next(), parts.next()), (Some(Component::Normal(name)), None) if name == dir)
+        && !dir.contains(|c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '"'))
+        && !["Guest Profile", "System Profile"].iter().any(|own| own.eq_ignore_ascii_case(dir))
 }
 
 /// Present while the owner has quiet debugging on.
@@ -204,6 +216,37 @@ mod tests {
         assert!(!service_protocol_ok(&serde_json::json!(SERVICE_PROTOCOL + 1)));
         assert!(!service_protocol_ok(&serde_json::json!(SERVICE_PROTOCOL.to_string())));
         assert!(!service_protocol_ok(&serde_json::Value::Null));
+    }
+
+    /// The usual profile's folder may have any plain name, and never one that is a path or Chrome's own.
+    #[test]
+    fn the_usual_profile_is_one_plain_folder() {
+        for dir in ["Default", "Profile 1", "Claude Work", "Zoë", "a.b", "-x"] {
+            assert!(usual_profile_dir(dir), "{dir}");
+        }
+        for dir in [
+            "",
+            ".",
+            "..",
+            "../Default",
+            "..\\Default",
+            "Default/",
+            "Default\\",
+            "./Default",
+            "/Default",
+            "a/b",
+            "a\\b",
+            "C:",
+            "C:Default",
+            "Default::$INDEX_ALLOCATION",
+            "a\nb",
+            "a\0",
+            "a\"b",
+            "Guest Profile",
+            "system profile",
+        ] {
+            assert!(!usual_profile_dir(dir), "{dir:?}");
+        }
     }
 
     /// A back serves every front protocol from the oldest still served to its own, and no other.

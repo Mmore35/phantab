@@ -56,16 +56,33 @@ pub(crate) fn check(root: &Path, folder: &str) -> ProfileCheck {
 }
 
 fn verify(root: &Path, folder: &str, pinned: &str) -> std::io::Result<ProfileCheck> {
-    if !paths::valid_profile_dir(folder) {
-        return Ok(failed("select a standard Chrome profile."));
+    // Any folder name install takes: Chrome's own `Default` and `Profile <n>` are not the only ones.
+    if !paths::usual_profile_dir(folder) {
+        return Ok(failed("the configured profile is not one plain folder of Chrome's user data."));
     }
+    let mut others = Vec::new();
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if name != folder && entry.path().is_dir() && bridge::lists_extension(root, &name, ID) {
-            return Ok(failed("remove the store bridge from the other Chrome profile before connecting."));
+            others.push(name.into_owned());
         }
+    }
+    if !others.is_empty() {
+        others.sort();
+        let names = bridge::profile_names(root);
+        let others: Vec<String> = others
+            .iter()
+            .map(|other| match names.iter().find(|(f, _)| f == other) {
+                Some((_, name)) if name != other => format!("{other:?} (named {name:?})"),
+                _ => format!("{other:?}"),
+            })
+            .collect();
+        return Ok(failed(&format!(
+            "it is also installed in Chrome profile folder {}. Remove it there, at chrome://extensions, and keep it in {folder:?} only.",
+            others.join(", ")
+        )));
     }
     let entries = bridge::settings(root, folder, ID);
     if entries.is_empty() {
@@ -255,7 +272,15 @@ mod tests {
         let other = root.join("Profile 1");
         fs::create_dir(&other).unwrap();
         fs::write(other.join("Preferences"), prefs.to_string()).unwrap();
-        assert_ne!(result(), ProfileCheck::Ok);
+        let ProfileCheck::Failed { final_: true, error } = result() else { panic!("a second profile") };
+        assert!(error.contains(r#"in Chrome profile folder "Profile 1". Remove it there"#), "{error}");
+        fs::write(root.join("Local State"), r#"{"profile":{"info_cache":{"Profile 1":{"name":"Home"}}}}"#)
+            .unwrap();
+        let ProfileCheck::Failed { final_: true, error } = result() else { panic!("a second profile") };
+        assert!(
+            error.contains(r#""Profile 1" (named "Home")"#) && error.contains(r#"in "Default" only"#),
+            "{error}"
+        );
         fs::remove_file(other.join("Preferences")).unwrap();
         fs::write(dir.join("profile.json"), "{}").unwrap();
         assert_ne!(result(), ProfileCheck::Ok);
@@ -264,6 +289,37 @@ mod tests {
         fs::write(dir.join("background.js"), "replacement").unwrap();
         assert_ne!(result(), ProfileCheck::Ok);
     }
+
+    /// Chrome started with `--profile-directory=Work Stuff` makes a profile in that folder, and install binds it.
+    #[test]
+    fn the_usual_profile_may_have_a_folder_name_of_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut pin: Value = serde_json::from_str(PACKAGE).unwrap();
+        let version = pin["manifest"]["version"].as_str().unwrap().to_owned();
+        let install = |folder: &str| {
+            let dir = root.join(folder).join("Extensions").join(ID).join(format!("{version}_0"));
+            fs::create_dir_all(&dir).unwrap();
+            let mut manifest = pin["manifest"].clone();
+            manifest["key"] = json!(PUBLIC.lines().filter(|l| !l.starts_with("-----")).collect::<String>());
+            fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+            fs::write(dir.join("background.js"), "test worker").unwrap();
+            let entry = json!({"location":1,"from_webstore":true,"path":format!("{ID}/{version}_0")});
+            let prefs = json!({"extensions":{"settings":{(ID):entry}}});
+            fs::write(root.join(folder).join("Preferences"), prefs.to_string()).unwrap();
+            dir
+        };
+        let mut hashes = extension_files::hashes(&install("Work Stuff")).unwrap();
+        hashes.remove("manifest.json");
+        pin["files"] = json!(hashes);
+        let result = |folder: &str| verify(root, folder, &pin.to_string()).unwrap();
+        assert_eq!(result("Work Stuff"), ProfileCheck::Ok);
+        for folder in ["", ".", "../Work Stuff", "Work Stuff/", "Guest Profile", "System Profile"] {
+            assert_ne!(result(folder), ProfileCheck::Ok, "{folder:?}");
+        }
+        assert_ne!(result("Default"), ProfileCheck::Ok, "another profile's bridge is not this one's");
+    }
+
     /// The real 0.6.11 package is the newer version of a pin of 0.6.10.
     #[test]
     fn a_newer_version_needs_googles_signature_and_the_reviewed_manifest() {

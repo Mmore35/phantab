@@ -18,6 +18,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   then signs in wherever the site names the passkey it wants. If the site does not take it, the wall says
   `key-shape-user` or `key-shape-user-long`. [185]
 - The wall `no-control` says that some sites show their passkey button only once they remember the account. [185]
+- The Chrome Web Store bridge works in a usual profile whose folder is not `Default` or `Profile <n>`, which
+  Chrome makes when it is started with `--profile-directory`. Install took such a profile, and then every page
+  was refused with `select a standard Chrome profile`. [187]
+- When the Store bridge is also installed in another Chrome profile, the error names that profile. [187]
 - Remote viewer tests no longer send requests to another test's service when it takes the same port. [186]
 
 ## 0.6.25 (2026-12-25)

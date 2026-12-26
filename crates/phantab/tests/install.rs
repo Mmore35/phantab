@@ -996,6 +996,13 @@ fn first_install_needs_a_binding() {
     argv.extend(words(&["--profile", r"..\Default"]));
     let error = world.run(&argv).unwrap_err().to_string();
     assert!(error.contains("directly inside the user-data directory"), "{error}");
+    // Chrome's own profile, which has a Preferences file too: the store bridge's check refuses it as well.
+    let guest = world.browser.join("Guest Profile");
+    std::fs::create_dir_all(&guest).unwrap();
+    std::fs::write(guest.join("Preferences"), "{}").unwrap();
+    *argv.last_mut().unwrap() = "Guest Profile".to_owned();
+    let error = world.run(&argv).unwrap_err().to_string();
+    assert!(error.contains("directly inside the user-data directory"), "{error}");
     assert!(!world.runtime.join("config.json").exists());
 }
 

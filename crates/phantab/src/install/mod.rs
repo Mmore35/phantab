@@ -987,14 +987,10 @@ fn check_binding(config: &Map<String, Value>) -> Result<PathBuf> {
     };
     let user_data_dir = PathBuf::from(user_data_dir);
     let profile_dir = user_data_dir.join(profile);
-    let single = {
-        let mut parts = Path::new(profile).components();
-        matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None))
-    };
     let inside = fsops::resolve(&profile_dir)
         .parent()
         .is_some_and(|parent| fsops::same_path(parent, &fsops::resolve(&user_data_dir)));
-    if !single || !inside || !profile_dir.join("Preferences").is_file() {
+    if !paths::usual_profile_dir(profile) || !inside || !profile_dir.join("Preferences").is_file() {
         bail!("Select an existing profile directly inside the user-data directory.");
     }
     if !Path::new(chrome).is_file() {
