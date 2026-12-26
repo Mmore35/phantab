@@ -59,7 +59,14 @@ class Node {
     const left = STAGE.left + Number(x), top = STAGE.top + Number(y);
     return { left, top, width, height, right: left + width, bottom: top + height };
   }
-  getContext() { return { drawImage: (...args) => { (this.draws ??= []).push(args.slice(1)); } }; }
+  // A copy of the picture is white but for a dark box, at the shares of it the test gives.
+  getContext() {
+    return { canvas: this, drawImage: (...args) => { (this.draws ??= []).push(args.slice(1)); }, getImageData: (_, __, w, h) => {
+      const [left, top, right, bottom] = this.pixels() ?? [0, 0, 0, 0], data = new Uint8ClampedArray(w * h * 4).fill(255);
+      for (let y = Math.round(top * h); y < bottom * h; y++) for (let x = Math.round(left * w); x < right * w; x++) data.fill(40, (y * w + x) * 4, (y * w + x) * 4 + 3);
+      return { data };
+    } };
+  }
 }
 
 // One packet: a 4-byte length and the JSON header, then a 4-byte length and the JPEG.
@@ -81,13 +88,13 @@ const NO_STREAM = { error: 'This view cannot stream; poll frame instead.' };
 // The stand-in service streams at most eight agents' pages at once, and notices an ended one 200 ms late.
 // `it.most` is how many connections the page itself held open for them.
 // `answer` may answer a call of the list's in its place, `reply` one of an open request's.
-async function live({ pages = 0, waiting = [], answer, reply, shows = picture(), hash = '', pathname = '/view', size = 7, bitmap } = {}) {
+async function live({ pages = 0, waiting = [], answer, reply, shows = picture(), hash = '', pathname = '/view', size = 7, bitmap, drawn = [0, 0, 1, 1] } = {}) {
   let now = 0, timers = [], timer = 0, keys = 0;
   const nodes = {}, listeners = {}, calls = [], acts = [], open = new Set(), shown = {}, refused = [], jumps = [];
   let playing = 0;
   for (const [tag, id] of html.matchAll(/<[^>]* id="([^"]+)"[^>]*>/g)) nodes[id] = new Node(id, tag);
   const later = (fn, ms = 0) => { timers.push({ id: ++timer, at: now + ms, fn }); return timer; };
-  const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, most: 0, held: new Set(), streams: new Set() };
+  const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, drawn, most: 0, held: new Set(), streams: new Set() };
   it.data = {
     waiting,
     active: Array.from({ length: pages }, (_, i) =>
@@ -151,7 +158,8 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     send();
     return { ok: true, status: 200, body: p.body };
   }
-  const document = { getElementById: id => nodes[id], createElement: () => new Node(), addEventListener: (n, fn) => { listeners[n] = fn; }, body: new Node() };
+  const document = { getElementById: id => nodes[id], createElement: () => Object.assign(new Node(), { pixels: () => it.drawn }),
+    addEventListener: (n, fn) => { listeners[n] = fn; }, body: new Node() };
   it.document = document;
   const at = { hash, pathname, hostname: pathname === '/view/live' ? '127.0.0.1' : 'pc', origin: 'http://pc' };
   runInNewContext(script, {
@@ -569,6 +577,129 @@ test('a check gets every touch as it is, cropped to it, and says when it is not 
   await it.nodes.skip.onclick();
   assert.equal(it.acts.at(-1).action, 'decline');
   assert.equal(it.nodes.message.textContent, 'Skipped.');
+});
+
+test('a check Phantab did not find opens on what the page holds, and Closer goes back there', async () => {
+  const it = await live({ waiting: [request('r1')], drawn: [.02, .05, .27, .3], shows: picture({ checking: true }) });
+  await it.run(700);
+  // Where the box is on the screen: near, whole and in the middle.
+  const seen = () => {
+    const at = it.nodes.screen.getBoundingClientRect(), [left, top, right, bottom] = it.drawn;
+    return { left: at.left + left * at.width, right: at.left + right * at.width, top: at.top + top * at.height, bottom: at.top + bottom * at.height };
+  };
+  const close = () => {
+    const box = seen(), high = parseFloat(it.nodes.stage.style.height);
+    assert.ok(box.right - box.left > 300 && box.left >= 0 && box.right <= WIDE, JSON.stringify(box));
+    assert.ok(box.top >= STAGE.top && box.bottom <= STAGE.top + high, JSON.stringify(box));
+    assert.equal(it.nodes.fit.textContent, 'Whole page');
+  };
+  close();
+  it.nodes.fit.onclick();
+  near(it.nodes.screen.getBoundingClientRect().width, WIDE);
+  await it.show({ checking: true });
+  await it.run(1100);
+  assert.equal(it.nodes.fit.textContent, 'Closer');
+  it.nodes.fit.onclick();
+  close();
+  // What the page adds comes into sight, but not under a finger.
+  const box = seen();
+  it.finger('down', (box.left + box.right) / 2, (box.top + box.bottom) / 2);
+  await it.run(1100);
+  const { transform } = it.nodes.screen.style;
+  it.drawn = [.02, .05, .27, .6];
+  await it.show({ checking: true });
+  assert.equal(it.nodes.screen.style.transform, transform);
+  it.finger('up', (box.left + box.right) / 2, (box.top + box.bottom) / 2);
+  await it.run(1100);
+  assert.ok(seen().bottom <= STAGE.top + parseFloat(it.nodes.stage.style.height));
+  // Once Phantab finds it, its close-up starts at its own size.
+  await it.show({ checking: true, zoomed: true, clip: { x: 30, y: 50, width: 200, height: 100, scale: 2 } });
+  near(it.nodes.screen.getBoundingClientRect().width, WIDE);
+});
+
+// How near the page is shown, against all of it fitting the phone's width.
+const nearness = it => it.nodes.screen.getBoundingClientRect().width / WIDE;
+const CHECK = { checking: true }, BOX = [.02, .05, .27, .3];
+
+test('a check that shows up after a blank or a full page comes near by itself, though nothing changes after', async () => {
+  for (const first of [null, [0, 0, 1, 1]]) {
+    const it = await live({ waiting: [request('r1')], drawn: first, shows: picture(CHECK) });
+    await it.run(700);
+    near(nearness(it), 1);
+    await it.show(CHECK);
+    // The last picture, right behind one just looked at.
+    it.drawn = BOX;
+    await it.show(CHECK);
+    await it.run(1500);
+    assert.ok(nearness(it) > 2, String(nearness(it)));
+  }
+});
+
+test('a check that begins under a finger, or takes the place of something larger, comes near too', async () => {
+  const it = await live({ waiting: [request('r1')], drawn: [.1, .1, .7, .7] });
+  await it.run(700);
+  it.finger('down', ...MIDDLE);
+  it.finger('move', MIDDLE[0], MIDDLE[1] - 30);
+  await it.show(CHECK);
+  near(nearness(it), 1);
+  it.finger('up', MIDDLE[0], MIDDLE[1] - 30);
+  await it.run(1500);
+  assert.ok(nearness(it) > 1.3 && nearness(it) < 2, String(nearness(it)));
+  it.drawn = [.3, .3, .5, .4];
+  await it.show(CHECK);
+  await it.run(1500);
+  assert.ok(nearness(it) > 3, String(nearness(it)));
+});
+
+test('the zoom the owner chose holds while the page changes, until Phantab shows a close-up', async () => {
+  const pinch = it => {
+    const [x, y] = [195, STAGE.top + 80];
+    it.finger('down', x - 20, y, 1);
+    it.finger('down', x + 20, y, 2);
+    it.finger('move', x + 10, y, 2);
+    it.finger('up', x + 10, y, 2);
+    it.finger('up', x - 20, y, 1);
+  };
+  for (const choose of [pinch, it => it.nodes.fit.onclick()]) {
+    const it = await live({ waiting: [request('r1')], drawn: BOX, shows: picture(CHECK) });
+    await it.run(2000);
+    choose(it);
+    const { transform } = it.nodes.screen.style;
+    it.drawn = [.02, .05, .45, .5];
+    await it.show(CHECK);
+    await it.run(1500);
+    assert.equal(it.nodes.screen.style.transform, transform);
+    // Found, then lost again: its page is followed as at first.
+    await it.show({ ...CHECK, zoomed: true, clip: { x: 30, y: 50, width: 200, height: 100, scale: 2 } });
+    it.drawn = BOX;
+    await it.show(CHECK);
+    const before = nearness(it);
+    assert.ok(before > 2);
+    it.drawn = [.02, .05, .6, .6];
+    await it.show(CHECK);
+    await it.run(1500);
+    assert.ok(nearness(it) < before);
+  }
+});
+
+test('Closer on a full page is not undone by what the page adds', async () => {
+  const it = await live({ waiting: [request('r1')], drawn: [0, 0, .9, .9], shows: picture(CHECK) });
+  await it.run(700);
+  it.nodes.fit.onclick();
+  near(nearness(it), 2);
+  it.drawn = [0, 0, 1, 1];
+  await it.show(CHECK);
+  await it.run(1500);
+  near(nearness(it), 2);
+});
+
+test('a full page with a check Phantab did not find opens whole', async () => {
+  const it = await live({ waiting: [request('r1')], shows: picture({ checking: true }) });
+  await it.run(700);
+  near(it.nodes.screen.getBoundingClientRect().width, WIDE);
+  it.nodes.fit.onclick();
+  near(it.nodes.screen.getBoundingClientRect().width, 2 * WIDE);
+  assert.match(it.nodes.hint.textContent, /Two fingers/);
 });
 
 test('a tap that began on one page never lands on the next', async () => {

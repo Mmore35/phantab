@@ -488,9 +488,12 @@ function show(mine,frame,picture,part) {
   }
   const note = typeof frame.handoffNote === 'string' ? frame.handoffNote : '';
   if (note && mine.note !== note) $('note').textContent = mine.note = note;
-  const resized = changed || !mine.clip || ['width','height','scale'].some(k => frame.clip[k] !== mine.clip[k]) || mine.zoomed !== !!frame.zoomed;
+  // A close-up of a check starts from its own size, however near its page was shown before.
+  const fresh = changed || !!mine.clip && mine.zoomed !== !!frame.zoomed;
+  const resized = fresh || !mine.clip || ['width','height','scale'].some(k => frame.clip[k] !== mine.clip[k]);
   mine.clip = frame.clip;
   mine.zoomed = !!frame.zoomed;
+  if (fresh) Object.assign(mine,{own:false,closer:false,box:null});
   mine.tries = 0;
   mine.live = true;
   const {canvas} = view, crop = frame.clip, kx = picture.width/part.width, ky = picture.height/part.height;
@@ -498,7 +501,8 @@ function show(mine,frame,picture,part) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   view.paint.drawImage(picture,(crop.x-part.x)*kx,(crop.y-part.y)*ky,crop.width*kx,crop.height*ky,0,0,w,h);
   picture.close();
-  if (resized) layout(changed);
+  if (resized) layout(fresh);
+  reaim(mine);
   $('stage').classList.remove('away');
   if (mine.resetting !== !!frame.resetting) {
     mine.resetting = !!frame.resetting;
@@ -528,9 +532,7 @@ function layout(fresh=false) {
   mine.high = Math.max(tall ? most : Math.min(most,clip.height*fit),mine.high && Math.min(mine.high,most),170);
   $('stage').style.transitionDuration = inView ? '' : '0s';
   inPlace(() => { $('stage').style.height = mine.high+'px'; });
-  // Phantab did not find the check on this page: the owner may still want it closer.
-  const far = mine.mode === 'check' && !mine.zoomed && !mine.whole && view.canvas.width > 1.5*width;
-  view.start = tall ? clamp(Math.max(2,mine.high/(clip.height*fit)),1,4) : far ? 2.5 : 1;
+  view.start = tall ? clamp(Math.max(2,mine.high/(clip.height*fit)),1,4) : far(mine) ? 2.5 : 1;
   const middle = fresh || !view.w ? [.5,.5] : [(width/2-view.x)/(view.w*view.scale),(mine.high/2-view.y)/(view.h*view.scale)];
   if (fresh || view.scale < 1) view.scale = tall ? view.start : 1;
   view.w = clip.width*fit;
@@ -539,6 +541,68 @@ function layout(fresh=false) {
   view.canvas.style.height = view.h+'px';
   view.x = width/2-middle[0]*view.w*view.scale;
   view.y = mine.high/2-middle[1]*view.h*view.scale;
+  if (far(mine) && !mine.own && !pointer && !touch) aim(mine,contents());
+  place();
+}
+// A check Phantab did not find on its page is shown with the whole page, where it may be too small to touch.
+function far(mine) {
+  const width = $('stage').clientWidth;
+  return width > 0 && mine.mode === 'check' && !mine.zoomed && !mine.whole && view.canvas.width > 1.5*width;
+}
+// The part of the picture that is not plain background, in shares of it: often all there is is the check.
+// Nothing for a blank page.
+let sample;
+function contents() {
+  const from = view.canvas, w = Math.min(320,from.width), h = Math.max(1,Math.round(w*from.height/from.width));
+  sample ??= document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+  sample.canvas.width = w;
+  sample.canvas.height = h;
+  sample.imageSmoothingQuality = 'high';
+  sample.drawImage(from,0,0,w,h);
+  const {data} = sample.getImageData(0,0,w,h), seen = new Map();
+  let ground = 0, most = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const color = data[i]<<16|data[i+1]<<8|data[i+2], count = (seen.get(color) ?? 0)+1;
+    seen.set(color,count);
+    if (count > most) { most = count; ground = i; }
+  }
+  const plain = data.slice(ground,ground+3);
+  let left = w, top = h, right = 0, bottom = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    if (plain.every((value,k) => Math.abs(data[i+k]-value) < 7)) continue;
+    const x = i/4%w, y = Math.floor(i/4/w);
+    left = Math.min(left,x);
+    right = Math.max(right,x+1);
+    top = Math.min(top,y);
+    bottom = Math.max(bottom,y+1);
+  }
+  return right ? {left:left/w,top:top/h,right:right/w,bottom:bottom/h} : null;
+}
+const nearest = (mine,box) => clamp(.92*Math.min($('stage').clientWidth/(view.w*(box.right-box.left)),mine.high/(view.h*(box.bottom-box.top))),1,4);
+// Brings that part as near as it fits. A page full of things stays whole, or twice as near on **Closer**.
+function aim(mine,box) {
+  const fits = box ? nearest(mine,box) : 1, {left,top,right,bottom} = box ?? {left:0,top:0,right:1,bottom:1};
+  mine.box = fits < 1.3 ? null : box;
+  view.scale = mine.box ? fits : mine.closer ? 2 : 1;
+  view.x = $('stage').clientWidth/2-(left+right)/2*view.w*view.scale;
+  view.y = mine.high/2-(top+bottom)/2*view.h*view.scale;
+}
+// Looks again as the page changes, for what it adds beyond that part or a check that shows up later. Never
+// under a finger, nor once the owner chose the zoom. The last change is looked at too, a moment later.
+function reaim(mine) {
+  if (mine !== current || !mine.live || !far(mine) || mine.own || mine.look) return;
+  const wait = (mine.looked ?? -1000)+1000-performance.now();
+  if (pointer || touch || wait > 0) {
+    mine.look = setTimeout(() => { mine.look = 0; reaim(mine); },Math.max(wait,300));
+    return;
+  }
+  mine.looked = performance.now();
+  const box = contents(), was = mine.box;
+  if (!box) return;
+  const near = nearest(mine,box);
+  if (was ? near < 1.5*view.scale && box.left > was.left-.02 && box.top > was.top-.02 && box.right < was.right+.02 && box.bottom < was.bottom+.02
+    : near < 1.3) return;
+  aim(mine,box);
   place();
 }
 // Whether Phantab found the check on its page, and can show just that.
@@ -567,7 +631,15 @@ $('fit').onclick = () => {
   if (framed(mine)) {
     mine.whole = !mine.whole;
     restart(mine);
-  } else magnify(view.scale === 1 ? Math.max(2,view.start) : 1,$('stage').clientWidth/2,mine.high/2);
+  } else if (view.scale === 1 && far(mine)) {
+    Object.assign(mine,{own:false,closer:true});
+    aim(mine,contents());
+    place();
+    if (coarse.matches) hint('Two fingers move and zoom the page.');
+  } else {
+    mine.own = true;
+    magnify(view.scale === 1 ? Math.max(2,view.start) : 1,$('stage').clientWidth/2,mine.high/2);
+  }
 };
 let wide = innerWidth, high = innerHeight;
 window.addEventListener('resize',() => {
@@ -688,8 +760,8 @@ function ripple(e) {
 }
 // On a phone one finger scrolls, as in any app: first what is out of sight, then the site. A tap clicks, a
 // press held still picks up what is under it, and two fingers zoom. A check gets every touch as it is,
-// because dragging can be the check: one Phantab did not find waits only for a second finger. A touch belongs to the page it began on (`generation`), never to one
-// that took its place under the finger.
+// because dragging can be the check: one Phantab did not find waits only for a second finger. A touch belongs
+// to the page it began on (`generation`), never to one that took its place under the finger.
 let pointer = null, touch = null, pinch = null, lastMove = 0;
 function drop() {
   clearTimeout(touch?.timer);
@@ -727,6 +799,7 @@ function slid(e) {
     view.x += x-pinch.x;
     view.y += y-pinch.y;
     Object.assign(pinch,{x,y});
+    current.own = true;
     return magnify(pinch.scale*spread()/pinch.from,x,y);
   }
   if (touch?.id !== e.pointerId || touch.held) return;
