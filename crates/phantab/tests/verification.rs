@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cdp_extension::{CdpExtension, TestChrome};
-use common::{Runtime, Service, upgrade};
+use common::{Runtime, Service, ViewerPorts, upgrade};
 use phantab_testkit::FixtureServer;
 use serde_json::{Value, json};
 
@@ -48,8 +48,8 @@ struct Lane {
     svc: Service,
     rt: Runtime,
     fixtures: FixtureServer,
-    /// The remote view's listener, when the lane set `remoteViewer`.
-    remote_port: Option<u16>,
+    /// The listeners the service actually bound, when the lane set `remoteViewer`.
+    viewer_ports: Option<ViewerPorts>,
 }
 
 /// What the remote lane's `publicBaseUrl` names: the Host the owner's device sends through his route.
@@ -58,24 +58,22 @@ const IDENTITY: (&str, &str) = ("Tailscale-User-Login", "owner@example.test");
 
 impl Lane {
     async fn start(chrome: &PathBuf) -> Self {
-        Self::start_with(chrome, "http", None, None, None, None).await
+        Self::start_with(chrome, "http", None, None, None).await
     }
 
     /// With one writer per site (`siteLock: exclusive`, docs/GUARDRAILS.md), so a check holds its site.
     async fn start_exclusive(chrome: &PathBuf) -> Self {
-        Self::start_with(chrome, "http", None, None, None, Some("exclusive")).await
+        Self::start_with(chrome, "http", None, None, Some("exclusive")).await
     }
 
     /// A lane whose service signs in with the fake provider, answering from `provider.json` in its
     /// runtime directory, on the loopback fixtures.
     /// It runs the remote view too, as [`Self::start_remote`].
     async fn start_signing(chrome: &PathBuf) -> Self {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         Self::start_with(
             chrome,
             "http",
-            None,
-            Some(port),
+            Some(ViewerPorts::pick(false)),
             Some(json!({"values": {"username": "me@example.test"}})),
             None,
         )
@@ -84,15 +82,13 @@ impl Lane {
 
     /// A lane whose service also runs the remote view, on a free loopback port.
     async fn start_remote(chrome: &PathBuf) -> Self {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Self::start_with(chrome, "http", None, Some(port), None, None).await
+        Self::start_with(chrome, "http", Some(ViewerPorts::pick(false)), None, None).await
     }
 
     async fn start_with(
         chrome: &PathBuf,
         scheme: &str,
-        bookmark: Option<u16>,
-        remote_port: Option<u16>,
+        viewer_ports: Option<ViewerPorts>,
         provider: Option<Value>,
         site_lock: Option<&str>,
     ) -> Self {
@@ -105,17 +101,14 @@ impl Lane {
         if let Some(lock) = site_lock {
             config["siteLock"] = json!(lock);
         }
-        if let Some(p) = remote_port {
+        if let Some(ports) = viewer_ports {
             config["remoteViewer"] = json!({
-                "listen": format!("127.0.0.1:{p}"),
                 "publicBaseUrl": format!("{scheme}://{REMOTE_HOST}/"),
                 "trustedIdentity": { "header": IDENTITY.0, "equals": IDENTITY.1 },
             });
-        }
-        if let Some(old) = bookmark {
-            config["remoteViewer"]["legacyBookmark"] = json!({
-                "listen":format!("127.0.0.1:{old}"), "publicBaseUrl":"http://old.test:8490",
-            });
+            if ports.bookmark.is_some() {
+                config["remoteViewer"]["legacyBookmark"] = json!({"publicBaseUrl":"http://old.test:8490"});
+            }
         }
         if let Some(control) = &provider {
             let path = rt.path().join("provider.json");
@@ -123,8 +116,7 @@ impl Lane {
             config["signInProvider"] =
                 json!({"command": [env!("CARGO_BIN_EXE_phantab-fake-provider"), path]});
         }
-        rt.write_config(&config);
-        let svc = tokio::task::block_in_place(|| {
+        let start = || {
             let mut serve = rt.command(&["serve"]);
             if provider.is_some() {
                 serve.env("PHANTAB_TEST_ALLOW_LOOPBACK", "1");
@@ -137,6 +129,15 @@ impl Lane {
                 .spawn()
                 .unwrap();
             rt.adopt(child)
+        };
+        let (svc, viewer_ports) = tokio::task::block_in_place(|| {
+            if let Some(ports) = viewer_ports {
+                let (svc, bound) = rt.serve_viewer(&mut config, ports, start);
+                (svc, Some(bound))
+            } else {
+                rt.write_config(&config);
+                (start(), None)
+            }
         });
         let browser = cdp_extension::launch_chrome(chrome).await;
         let auth = format!("Bearer {}", svc.endpoint.token);
@@ -145,7 +146,7 @@ impl Lane {
             .expect("the bridge upgrade");
         let ext =
             tokio::task::block_in_place(|| CdpExtension::connect(stream, "verify", Arc::clone(&browser)));
-        let lane = Self { ext, browser, svc, rt, fixtures, remote_port };
+        let lane = Self { ext, browser, svc, rt, fixtures, viewer_ports };
         assert!(
             lane.until(Duration::from_secs(10), async || {
                 lane.call("status", json!({}), "test").await.is_ok_and(|s| s["connected"] == json!(true))
@@ -272,7 +273,7 @@ impl Lane {
             }
         }
         all.retain(|(_, v)| !v.is_empty());
-        let port = self.remote_port.unwrap();
+        let port = self.viewer_ports.unwrap().live;
         tokio::task::block_in_place(|| common::request(port, method, path, &all, body)).unwrap()
     }
 
@@ -793,7 +794,7 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     assert!(String::from_utf8_lossy(&page.body).contains("Working now"));
     assert!(page.header("content-security-policy").is_some_and(|c| c.contains("frame-ancestors 'none'")));
     // Anything else, or anyone else, is refused.
-    let port = lane.remote_port.unwrap();
+    let port = lane.viewer_ports.unwrap().live;
     let local_host = format!("127.0.0.1:{port}");
     for (why, headers, want) in [
         ("the loopback Host", vec![("Host", local_host.as_str())], 403),
@@ -950,7 +951,7 @@ async fn the_phone_view_streams_live_frames() {
     let token = Lane::token_of(&waiting.await.unwrap().unwrap());
     let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
 
-    let port = lane.remote_port.unwrap();
+    let port = lane.viewer_ports.unwrap().live;
     let auth = format!("Bearer {token}");
     let headers = [
         ("Host", REMOTE_HOST),
@@ -1185,7 +1186,7 @@ async fn a_stalled_phone_view_ends_with_its_link() {
     let token = Lane::token_of(&waiting.await.unwrap().unwrap());
     let waiting = lane.spawn_call("wait", json!({ "pageId": a, "verification": true }), "a");
 
-    let port = lane.remote_port.unwrap();
+    let port = lane.viewer_ports.unwrap().live;
     let auth = format!("Bearer {token}");
     let headers = [
         ("Host", REMOTE_HOST),
@@ -2131,18 +2132,16 @@ async fn legacy_bookmark_opens_live_in_chrome() {
     use std::io::Write as _;
     let chrome = phantab_testkit::skip_unless_chrome().unwrap();
     let _turn = SERIAL.lock().await;
-    let listeners = [0, 1].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-    let [live, old] = listeners.each_ref().map(|l| l.local_addr().unwrap().port());
-    drop(listeners);
-    let lane = Lane::start_with(&chrome, "https", Some(old), Some(live), None, None).await;
+    let lane = Lane::start_with(&chrome, "https", Some(ViewerPorts::pick(true)), None, None).await;
+    let ports = lane.viewer_ports.unwrap();
     lane.open("a", "/engine/basic").await;
     let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
     let ok = tokio::task::block_in_place(|| {
         let mut child = std::process::Command::new("node")
             .arg("tests/common/bookmark.cjs")
             .arg(lane.rt.path())
-            .arg(old.to_string())
-            .arg(live.to_string())
+            .arg(ports.bookmark.unwrap().to_string())
+            .arg(ports.live.to_string())
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
@@ -2167,8 +2166,7 @@ async fn dashboard_connects_a_phone_over_the_private_http_address() {
 async fn phone_connects(scheme: &str) {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let lane = Lane::start_with(&chrome, scheme, None, Some(port), None, None).await;
+    let lane = Lane::start_with(&chrome, scheme, Some(ViewerPorts::pick(false)), None, None).await;
     let origin = format!("{scheme}://{REMOTE_HOST}");
     let name = if scheme == "https" { "__Host-phantab-live" } else { "phantab-live" };
     let live = |action: &str, cookie: &str, id: &str| {
@@ -2337,7 +2335,7 @@ async fn paired_previews(
     phone: &str,
     desktop: &str,
 ) -> [common::Pictures; 2] {
-    let port = lane.remote_port.unwrap();
+    let port = lane.viewer_ports.unwrap().live;
     let preview = |device: &str| {
         let headers = [
             ("Host", REMOTE_HOST),

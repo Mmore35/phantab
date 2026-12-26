@@ -9,7 +9,7 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use common::{Runtime, fake_extension, request, try_rpc, upgrade, wait_until};
+use common::{Runtime, ViewerPorts, fake_extension, request, try_rpc, upgrade, wait_until};
 use serde_json::{Value, json};
 
 #[test]
@@ -134,23 +134,20 @@ fn an_unknown_viewer_key_reads_no_body_and_a_stalled_body_times_out() {
 #[test]
 fn legacy_bookmark_redirects_only_the_exact_private_get() {
     let rt = Runtime::new();
-    let listeners = [0, 1].map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
-    let [live, old] = listeners.each_ref().map(|l| l.local_addr().unwrap());
-    rt.write_config(&json!({
+    let mut config = json!({
         "profileDirectory":"test",
         "remoteViewer":{
-            "listen":live.to_string(), "publicBaseUrl":"https://live.test:9443",
+            "publicBaseUrl":"https://live.test:9443",
             "trustedIdentity":{"header":"X-Owner","equals":"owner"},
-            "legacyBookmark":{"listen":old.to_string(),"publicBaseUrl":"http://old.test:8490"}
+            "legacyBookmark":{"publicBaseUrl":"http://old.test:8490"}
         }
-    }));
-    drop(listeners);
-    let _service = rt.serve();
+    });
+    let (_service, ports) = rt.serve_viewer(&mut config, ViewerPorts::pick(true), || rt.serve());
+    let old = ports.bookmark.unwrap();
     let host = ("Host", "old.test:8490");
     let owner = ("X-Owner", "owner");
     let secure = ("Host", "live.test:9443");
-    let get =
-        |method, path, headers: &[(&str, &str)]| request(old.port(), method, path, headers, b"").unwrap();
+    let get = |method, path, headers: &[(&str, &str)]| request(old, method, path, headers, b"").unwrap();
     let reply = get(
         "GET",
         "/view",
@@ -189,8 +186,8 @@ fn legacy_bookmark_redirects_only_the_exact_private_get() {
             assert!(denied.header("location").is_none());
         }
     }
-    assert_eq!(request(live.port(), "GET", "/view", &[host, owner], b"").unwrap().status, 403);
-    assert_eq!(request(live.port(), "GET", "/view", &[secure, owner], b"").unwrap().status, 200);
+    assert_eq!(request(ports.live, "GET", "/view", &[host, owner], b"").unwrap().status, 403);
+    assert_eq!(request(ports.live, "GET", "/view", &[secure, owner], b"").unwrap().status, 200);
 }
 
 /// SR-8, R14, L3: the remote view's listener answers a `/viewer` key that views no link before any body
@@ -198,20 +195,31 @@ fn legacy_bookmark_redirects_only_the_exact_private_get() {
 /// identity checked first), so the request carries both.
 #[test]
 fn the_remote_listener_reads_no_body_for_an_unknown_viewer_key() {
+    check_unknown_viewer_key(ViewerPorts::pick(false).live);
+}
+
+#[test]
+fn remote_viewer_avoids_a_port_taken_by_another_service() {
+    // Force the race between releasing the candidate port and the remote listener binding it.
+    let other = Runtime::new();
+    let service = other.serve();
+    check_unknown_viewer_key(service.endpoint.port);
+}
+
+fn check_unknown_viewer_key(remote: u16) {
     let rt = Runtime::new();
-    let remote = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    rt.write_config(&json!({
+    let mut config = json!({
         "profileDirectory": "test",
         "remoteViewer": {
-            "listen": format!("127.0.0.1:{remote}"),
             "publicBaseUrl": "http://mypc.test:8490/",
             "trustedIdentity": { "header": "Tailscale-User-Login", "equals": "owner@example.test" },
         },
-    }));
-    let svc = rt.serve();
+    });
+    let ports = ViewerPorts { live: remote, bookmark: None };
+    let (svc, ports) = rt.serve_viewer(&mut config, ports, || rt.serve());
     let mut stream = None;
     assert!(wait_until(Duration::from_secs(10), || {
-        stream = TcpStream::connect(("127.0.0.1", remote)).ok();
+        stream = TcpStream::connect(("127.0.0.1", ports.live)).ok();
         stream.is_some()
     }));
     let mut stream = stream.unwrap();
