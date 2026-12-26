@@ -781,6 +781,42 @@ fn a_profile_change_needs_no_second_restart_for_the_allowed_list() {
     assert!(!out.contains("restart only the phantab service"), "{out}");
 }
 
+#[test]
+fn a_profile_change_that_cannot_be_saved_keeps_the_original_service() {
+    let mut world = Fixture::new("profile-not-saved");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let service = rt.serve();
+    let blocker = world.runtime.join("config.json.phantab.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(world.run(&world.argv(&["--profile", "Profile 1"])).is_err());
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(world.config()["profileDirectory"], "Default");
+    let out = world.run(&world.argv(&[])).unwrap();
+    assert!(!out.contains("The Chrome profile changed"), "{out}");
+    assert_eq!(service.rpc("status", &json!({}), "test")["result"]["profile"], "Default");
+}
+
+#[test]
+fn a_profile_change_also_covers_enabling_developer_tools() {
+    let mut world = Fixture::new("profile-dev-tools");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let mut service = rt.serve();
+    let out = world.run(&world.argv(&["--profile", "Profile 1", "--dev-tools"])).unwrap();
+    assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "{out}");
+    assert!(out.contains("Developer tools turned on"), "{out}");
+    assert!(!out.contains("restart only the phantab service"), "{out}");
+}
+
 /// The command the docs and the engine give a Store user who wants more profiles names no client.
 #[test]
 fn an_install_naming_no_client_keeps_the_recorded_ones() {

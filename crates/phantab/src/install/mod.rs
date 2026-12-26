@@ -40,11 +40,11 @@ const RECORD: &str = "registration-v2.json";
 const HOST_RECORD: &str = "native-host";
 /// The installed binary's path and SHA-256, for `doctor` (SR-53), and its version. Removed by uninstall.
 const BINARY_RECORD: &str = "binary";
-/// An interrupted install may have written the profile without asking the old service to stop.
-const PROFILE_PENDING: &str = "profileRestartPending";
 /// This build's version: what an install installs, recorded beside the binary for `phantab update`.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) const CONFIG: &str = "config.json";
+/// Written atomically with a new profile so only a saved change needs a retry after an interruption.
+const PROFILE_PENDING: &str = "profileRestartPending";
 pub(crate) const QUIET_MARKER: &str = "quiet-debugging.on";
 /// The owner answered no to the quiet-debugging question, so later installs neither ask nor change it.
 pub(crate) const QUIET_OFF_MARKER: &str = "quiet-debugging.off";
@@ -243,7 +243,7 @@ fn execute(
     let name = server_name(args, &record, &targets)?;
     let binary = runtime.join("bin").join(format!("phantab{}", std::env::consts::EXE_SUFFIX));
     let binary_text = binary.to_string_lossy().into_owned();
-    let mut prepared = if args.uninstall { None } else { Some(prepare(args, exe, &runtime, &binary_text)?) };
+    let prepared = if args.uninstall { None } else { Some(prepare(args, exe, &runtime, &binary_text)?) };
     // Chrome on Windows starts the host through `cmd.exe /d /c "<path>" …`, where these break the quoting.
     if cfg!(windows) && prepared.is_some() && binary_text.contains(['%', '"', '\r', '\n']) {
         bail!("Path cannot be written safely for Chrome's native-host launch: {binary_text}");
@@ -276,9 +276,7 @@ fn execute(
         let entry = entry.as_object_mut().with_context(|| damaged(&record_path))?;
         entry.insert("installed".to_owned(), Value::String(host_value.clone()));
         // Not an uninstall, so `prepared` is there: the hash and version of what `write_runtime` copies.
-        if let Some(prepared) = &mut prepared {
-            prepared.binding_changed |=
-                record.get(BINARY_RECORD).and_then(|b| b.get(PROFILE_PENDING)) == Some(&Value::Bool(true));
+        if let Some(prepared) = &prepared {
             let sha256 = crate::util::hex(&sha2::Sha256::digest(&prepared.binary));
             let binary = json!({ "path": binary_text, "sha256": sha256, "version": VERSION });
             record.insert(BINARY_RECORD.to_owned(), binary);
@@ -307,8 +305,7 @@ fn execute(
     // Everything is checked; write. The recovery record first, so a failure later can still be undone.
     // R15: lock_down creates a missing runtime owner-only in the create call, never open first.
     fsops::lock_down(&runtime)?;
-    let (recovery, completed) = recovery_record(record, prepared.as_ref())?;
-    fsops::atomic(&record_path, &recovery, None)?;
+    fsops::atomic(&record_path, &pretty(&Value::Object(record))?, None)?;
     if let Some(prepared) = &prepared {
         write_runtime(prepared, &runtime, exe, &binary)?;
     }
@@ -328,30 +325,21 @@ fn execute(
     }
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
     if let Some(prepared) = &prepared {
-        // Before the last step that can fail: nothing else would stop the old service after it.
+        // Handle the service before the quiet step, which can fail independently.
         restart_stale(&runtime, switched, prepared.binding_changed, out)?;
-        if let Some(completed) = completed {
-            fsops::atomic(&record_path, &completed, Some(&recovery))?;
+        if prepared.binding_changed {
+            clear_profile_restart(&runtime, &prepared.recorded_config_bytes)?;
         }
         install_quiet(args, &runtime, &places, out, terminal)?;
     }
     Ok(())
 }
 
-/// The record to write before install and, for a profile change, its replacement after the service
-/// check. Once config.json changes, a retry cannot tell from it that the service still has the old profile.
-fn recovery_record(
-    record: Map<String, Value>,
-    prepared: Option<&Prepared>,
-) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
-    let mut record = Value::Object(record);
-    let completed = pretty(&record)?;
-    if prepared.is_some_and(|p| p.binding_changed) {
-        record[BINARY_RECORD][PROFILE_PENDING] = Value::Bool(true);
-        Ok((pretty(&record)?, Some(completed)))
-    } else {
-        Ok((completed, None))
-    }
+/// Only clear the pending restart for the exact config we checked.
+fn clear_profile_restart(runtime: &Path, written: &[u8]) -> Result<()> {
+    let mut config: Map<String, Value> = serde_json::from_slice(written)?;
+    config.remove(PROFILE_PENDING);
+    fsops::atomic(&runtime.join(CONFIG), &pretty(&Value::Object(config))?, Some(written))
 }
 
 /// After an install: a service that runs another build is stopped, so its next start runs the one just
@@ -535,7 +523,9 @@ fn report(
 }
 
 fn report_dev_tools(out: &mut dyn Write, prepared: &Prepared) -> Result<()> {
-    if prepared.dev_tools_turned_on {
+    if prepared.dev_tools_turned_on && prepared.binding_changed {
+        writeln!(out, "Developer tools turned on for the next service start.")?;
+    } else if prepared.dev_tools_turned_on {
         writeln!(
             out,
             "Developer tools turned on: restart only the phantab service, once its pages are drained, so it \
@@ -807,7 +797,11 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     }
     let (user_data_dir, profile) = check_binding(&config)?;
     config.insert("profileDirectory".to_owned(), Value::String(profile));
-    let binding_changed = old_binding.is_some_and(|old| old != binding(&config));
+    let binding_changed = old_binding.is_some_and(|old| old != binding(&config))
+        || config.get(PROFILE_PENDING) == Some(&Value::Bool(true));
+    if binding_changed {
+        config.insert(PROFILE_PENDING.to_owned(), Value::Bool(true));
+    }
     let profiles = other_profiles(args, &mut config, &user_data_dir)?;
     config.insert("installedSource".to_owned(), Value::String(binary.to_owned()));
     set_sign_in_providers(&mut config, args)?;
