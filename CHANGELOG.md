@@ -5,6 +5,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Fixed
+- Remote viewer tests no longer send requests to another test's service when it takes the same port.
+
 ### Changed
 - When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
   `browser_save_authenticator` list the site's logins in `logins`: each one's username, whether it holds a
