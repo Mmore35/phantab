@@ -483,6 +483,8 @@ async fn observe(
         && (on(&page, main, top) || next.reports.iter().any(|f| super::flag(&f.report, "passkeyPrompt")));
     if another || passkey::waiting(&page).await {
         let wall = passkey_wall().why("asked-again");
+        // Looked at again here: a site opens its next page only after its request settled.
+        let moved = moved || r.detached() || !on(&page, main, top);
         return if moved { wall } else { or_no_handle(wall) };
     }
     match (&next.chosen, refused) {
