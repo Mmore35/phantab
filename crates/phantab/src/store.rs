@@ -46,6 +46,11 @@ fn failed(reason: &str) -> ProfileCheck {
     ProfileCheck::Failed { final_: true, error: format!("Chrome Web Store bridge: {reason}") }
 }
 
+/// A folder's or profile's name for a message, as a person sees it.
+fn quoted(name: &str) -> String {
+    format!("\"{}\"", name.chars().filter(|c| !c.is_control()).take(100).collect::<String>())
+}
+
 pub(crate) fn check(root: &Path, folder: &str) -> ProfileCheck {
     match verify(root, folder, PACKAGE) {
         Ok(result) => result,
@@ -56,18 +61,50 @@ pub(crate) fn check(root: &Path, folder: &str) -> ProfileCheck {
 }
 
 fn verify(root: &Path, folder: &str, pinned: &str) -> std::io::Result<ProfileCheck> {
-    if !paths::valid_profile_dir(folder) {
-        return Ok(failed("select a standard Chrome profile."));
+    // Any folder name install takes: Chrome's own `Default` and `Profile <n>` are not the only ones.
+    if !paths::usual_profile_dir(folder) {
+        return Ok(failed(
+            "agents cannot use the configured profile. Choose another with phantab install --profile, then run phantab shutdown so the service reads it; never close Chrome.",
+        ));
     }
+    let (mut found, mut others) = (false, Vec::new());
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name != folder && entry.path().is_dir() && bridge::lists_extension(root, &name, ID) {
-            return Ok(failed("remove the store bridge from the other Chrome profile before connecting."));
+        if name == folder {
+            found = true;
+        } else if entry.path().is_dir() && bridge::lists_extension(root, &name, ID) {
+            others.push(name.into_owned());
         }
     }
+    if !found {
+        // Also a folder that is there under another spelling, which install corrects.
+        return Ok(failed(&format!(
+            "Chrome has no profile folder spelled {}. Run phantab install again (add --profile and another folder if that profile is gone), then phantab shutdown so the service reads it; never close Chrome.",
+            quoted(folder)
+        )));
+    }
     let entries = bridge::settings(root, folder, ID);
+    if !others.is_empty() {
+        others.sort();
+        let names = bridge::profile_names(root);
+        let label = |folder: &str| match names.iter().find(|(f, _)| f == folder) {
+            Some((_, name)) if name != folder => format!("{} (named {})", quoted(folder), quoted(name)),
+            _ => quoted(folder),
+        };
+        let usual = label(folder);
+        let others = others.iter().map(|other| label(other)).collect::<Vec<_>>().join(", ");
+        return Ok(failed(&if entries.is_empty() {
+            format!(
+                "it is installed in Chrome profile folder {others}, but agents use {usual}. Remove it from {others}, at chrome://extensions, and add it in {usual}."
+            )
+        } else {
+            format!(
+                "it is also installed in Chrome profile folder {others}. Remove it there, at chrome://extensions, and keep it in {usual} only."
+            )
+        }));
+    }
     if entries.is_empty() {
         return Ok(ProfileCheck::Failed {
             final_: false,
@@ -255,7 +292,15 @@ mod tests {
         let other = root.join("Profile 1");
         fs::create_dir(&other).unwrap();
         fs::write(other.join("Preferences"), prefs.to_string()).unwrap();
-        assert_ne!(result(), ProfileCheck::Ok);
+        let ProfileCheck::Failed { final_: true, error } = result() else { panic!("a second profile") };
+        assert!(error.contains(r#"in Chrome profile folder "Profile 1". Remove it there"#), "{error}");
+        fs::write(root.join("Local State"), r#"{"profile":{"info_cache":{"Profile 1":{"name":"Home"}}}}"#)
+            .unwrap();
+        let ProfileCheck::Failed { final_: true, error } = result() else { panic!("a second profile") };
+        assert!(
+            error.contains(r#""Profile 1" (named "Home")"#) && error.contains(r#"in "Default" only"#),
+            "{error}"
+        );
         fs::remove_file(other.join("Preferences")).unwrap();
         fs::write(dir.join("profile.json"), "{}").unwrap();
         assert_ne!(result(), ProfileCheck::Ok);
@@ -264,6 +309,52 @@ mod tests {
         fs::write(dir.join("background.js"), "replacement").unwrap();
         assert_ne!(result(), ProfileCheck::Ok);
     }
+
+    /// Chrome started with `--profile-directory=Work Stuff` makes a profile in that folder, and install binds it.
+    #[test]
+    fn the_usual_profile_may_have_a_folder_name_of_its_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut pin: Value = serde_json::from_str(PACKAGE).unwrap();
+        let version = pin["manifest"]["version"].as_str().unwrap().to_owned();
+        let install = |folder: &str| {
+            let dir = root.join(folder).join("Extensions").join(ID).join(format!("{version}_0"));
+            fs::create_dir_all(&dir).unwrap();
+            let mut manifest = pin["manifest"].clone();
+            manifest["key"] = json!(PUBLIC.lines().filter(|l| !l.starts_with("-----")).collect::<String>());
+            fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+            fs::write(dir.join("background.js"), "test worker").unwrap();
+            let entry = json!({"location":1,"from_webstore":true,"path":format!("{ID}/{version}_0")});
+            let prefs = json!({"extensions":{"settings":{(ID):entry}}});
+            fs::write(root.join(folder).join("Preferences"), prefs.to_string()).unwrap();
+            dir
+        };
+        let mut hashes = extension_files::hashes(&install("Work Stuff")).unwrap();
+        hashes.remove("manifest.json");
+        pin["files"] = json!(hashes);
+        let result = |folder: &str| verify(root, folder, &pin.to_string()).unwrap();
+        assert_eq!(result("Work Stuff"), ProfileCheck::Ok);
+        for folder in ["", ".", "../Work Stuff", "Work Stuff/", "Guest Profile", "System Profile"] {
+            assert_ne!(result(folder), ProfileCheck::Ok, "{folder:?}");
+        }
+        let error = |folder: &str| match result(folder) {
+            ProfileCheck::Failed { final_: true, error } => error,
+            other => panic!("{folder}: {other:?}"),
+        };
+        // Another spelling of the folder is refused, never answered with advice to remove the right copy.
+        let spelled = error("work stuff");
+        assert!(spelled.contains(r#"no profile folder spelled "work stuff""#), "{spelled}");
+        assert!(!spelled.contains("Remove") && spelled.contains("then phantab shutdown"), "{spelled}");
+        // The bridge in the wrong profile only.
+        fs::create_dir(root.join("Zoe\u{308} \u{2764}\u{fe0f}")).unwrap();
+        let wrong = error("Zoe\u{308} \u{2764}\u{fe0f}");
+        assert!(
+            wrong.contains("installed in Chrome profile folder \"Work Stuff\", but agents use \"Zoe\u{308} \u{2764}\u{fe0f}\"."),
+            "{wrong}"
+        );
+        assert!(wrong.contains("Remove it from \"Work Stuff\""), "{wrong}");
+    }
+
     /// The real 0.6.11 package is the newer version of a pin of 0.6.10.
     #[test]
     fn a_newer_version_needs_googles_signature_and_the_reviewed_manifest() {

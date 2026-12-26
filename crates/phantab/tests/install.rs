@@ -1080,7 +1080,20 @@ fn first_install_needs_a_binding() {
     argv.extend(words(&["--profile", r"..\Default"]));
     let error = world.run(&argv).unwrap_err().to_string();
     assert!(error.contains("directly inside the user-data directory"), "{error}");
+    // Chrome's own profile has a Preferences file too.
+    let guest = world.browser.join("Guest Profile");
+    std::fs::create_dir_all(&guest).unwrap();
+    std::fs::write(guest.join("Preferences"), "{}").unwrap();
+    *argv.last_mut().unwrap() = "Guest Profile".to_owned();
+    let error = world.run(&argv).unwrap_err().to_string();
+    assert!(error.contains("Guest and System profiles take no extension"), "{error}");
     assert!(!world.runtime.join("config.json").exists());
+    // Another spelling the file system takes is saved as the folder is spelled on disk.
+    if world.browser.join("default").is_dir() {
+        *argv.last_mut().unwrap() = "default".to_owned();
+        world.run(&argv).unwrap();
+        assert_eq!(world.config()["profileDirectory"], "Default");
+    }
 }
 
 #[test]
