@@ -97,7 +97,7 @@ fn verify(root: &Path, folder: &str, pinned: &str) -> std::io::Result<ProfileChe
         let others = others.iter().map(|other| label(other)).collect::<Vec<_>>().join(", ");
         return Ok(failed(&if entries.is_empty() {
             format!(
-                "it is installed in Chrome profile folder {others}, but agents use {usual}. Remove it there, at chrome://extensions, and add it in {usual} instead."
+                "it is installed in Chrome profile folder {others}, but agents use {usual}. Remove it from {others}, at chrome://extensions, and add it in {usual}."
             )
         } else {
             format!(
@@ -349,10 +349,10 @@ mod tests {
         fs::create_dir(root.join("Zoe\u{308} \u{2764}\u{fe0f}")).unwrap();
         let wrong = error("Zoe\u{308} \u{2764}\u{fe0f}");
         assert!(
-            wrong.contains(r#"installed in Chrome profile folder "Work Stuff", but agents use "#),
+            wrong.contains(r#"installed in Chrome profile folder "Work Stuff", but agents use "Zoë ❤️"."#),
             "{wrong}"
         );
-        assert!(wrong.contains("add it in \"Zoe\u{308} \u{2764}\u{fe0f}\" instead"), "{wrong}");
+        assert!(wrong.contains("Remove it from \"Work Stuff\""), "{wrong}");
     }
 
     /// The real 0.6.11 package is the newer version of a pin of 0.6.10.
