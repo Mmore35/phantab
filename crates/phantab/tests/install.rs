@@ -817,6 +817,60 @@ fn a_profile_change_also_covers_enabling_developer_tools() {
     assert!(!out.contains("restart only the phantab service"), "{out}");
 }
 
+#[test]
+fn a_profile_change_retry_leaves_a_new_service_running() {
+    for running in [false, true] {
+        retry_with_a_new_service(running);
+    }
+}
+
+fn retry_with_a_new_service(running: bool) {
+    let mut world = Fixture::new("profile-new-service");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let args = world.argv(&["--profile", "Profile 1"]);
+    let original = running.then(|| rt.serve());
+    let mut output = std::io::Cursor::new([]);
+    let error = phantab::install::run_with(&args, false, &world.exe, &mut output).unwrap_err();
+    assert_eq!(error.downcast_ref::<std::io::Error>().unwrap().kind(), std::io::ErrorKind::WriteZero);
+    drop(original);
+    let current = rt.serve();
+    assert_eq!(current.rpc("status", &json!({}), "test")["result"]["profile"], "Profile 1");
+    let out = world.run(&args).unwrap();
+    assert!(!out.contains("browser service"), "{out}");
+    assert_eq!(current.rpc("status", &json!({}), "test")["result"]["profile"], "Profile 1");
+}
+
+#[test]
+fn a_profile_change_waits_for_a_starting_service() {
+    use std::time::Duration;
+
+    let mut world = Fixture::new("profile-starting");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    // The service owns the lock and reads its config before publishing the endpoint.
+    let mut child = rt.command(&["serve"]).env("PHANTAB_TEST_SERVE_DELAY_MS", "3000").spawn().unwrap();
+    let started = common::wait_until(Duration::from_secs(10), || {
+        std::fs::metadata(rt.path().join("service.lock")).is_ok_and(|m| m.len() > 0)
+    });
+    let out = world.run(&world.argv(&["--profile", "Profile 1"]));
+    let exited = common::wait_until(Duration::from_secs(10), || child.try_wait().unwrap().is_some());
+    if !exited {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let out = out.unwrap();
+    assert!(started && exited && out.contains("the browser service was stopped"), "{out}");
+}
+
 /// The command the docs and the engine give a Store user who wants more profiles names no client.
 #[test]
 fn an_install_naming_no_client_keeps_the_recorded_ones() {

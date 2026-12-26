@@ -175,6 +175,10 @@ struct Prepared {
     bridge_switched: bool,
     /// The usual profile is the folder and its parent. The service reads both only at startup.
     binding_changed: bool,
+    /// An interrupted install can leave a restart pending for one specific service.
+    profile_restart: Option<ServiceId>,
+    /// Held only until the new config is published when no service was running.
+    idle_lock: Option<std::fs::File>,
     /// Whether `otherProfiles` changed. A running service read the list at its start (SR-76).
     profiles_changed: bool,
     /// Whether `--dev-tools` turned `devTools` on. A running service read it at its start (SR-90).
@@ -243,7 +247,7 @@ fn execute(
     let name = server_name(args, &record, &targets)?;
     let binary = runtime.join("bin").join(format!("phantab{}", std::env::consts::EXE_SUFFIX));
     let binary_text = binary.to_string_lossy().into_owned();
-    let prepared = if args.uninstall { None } else { Some(prepare(args, exe, &runtime, &binary_text)?) };
+    let mut prepared = if args.uninstall { None } else { Some(prepare(args, exe, &runtime, &binary_text)?) };
     // Chrome on Windows starts the host through `cmd.exe /d /c "<path>" …`, where these break the quoting.
     if cfg!(windows) && prepared.is_some() && binary_text.contains(['%', '"', '\r', '\n']) {
         bail!("Path cannot be written safely for Chrome's native-host launch: {binary_text}");
@@ -305,6 +309,9 @@ fn execute(
     // Everything is checked; write. The recovery record first, so a failure later can still be undone.
     // R15: lock_down creates a missing runtime owner-only in the create call, never open first.
     fsops::lock_down(&runtime)?;
+    if let Some(prepared) = &mut prepared {
+        track_profile_restart(prepared, &runtime)?;
+    }
     fsops::atomic(&record_path, &pretty(&Value::Object(record))?, None)?;
     if let Some(prepared) = &prepared {
         write_runtime(prepared, &runtime, exe, &binary)?;
@@ -326,11 +333,77 @@ fn execute(
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
     if let Some(prepared) = &prepared {
         // Handle the service before the quiet step, which can fail independently.
-        restart_stale(&runtime, switched, prepared.binding_changed, out)?;
-        if prepared.binding_changed {
+        restart_stale(&runtime, switched, prepared.profile_restart, out)?;
+        if prepared.profile_restart.is_some() {
             clear_profile_restart(&runtime, &prepared.recorded_config_bytes)?;
         }
         install_quiet(args, &runtime, &places, out, terminal)?;
+    }
+    Ok(())
+}
+
+type ServiceId = (u32, u16);
+
+fn endpoint_at(runtime: &Path) -> Option<crate::runtime::Endpoint> {
+    serde_json::from_slice(&std::fs::read(runtime.join("endpoint.json")).ok()?).ok()
+}
+
+/// The service takes its lock before reading the config. If it owns the lock but is still starting,
+/// wait for its endpoint. Otherwise keep the lock until the new config is visible.
+fn profile_owner(runtime: &Path) -> Result<(Option<std::fs::File>, Option<ServiceId>)> {
+    let file = phantab_window::secure_dir::open_lock_file(&runtime.join("service.lock"))?;
+    let deadline = std::time::Instant::now() + crate::runtime::START_WITHIN;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok((Some(file), None)),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+        }
+        if let Some(endpoint) = endpoint_at(runtime) {
+            let id = (endpoint.pid, endpoint.port);
+            let live = std::thread::scope(|scope| {
+                scope
+                    .spawn(move || -> Result<bool> {
+                        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+                        Ok(rt
+                            .block_on(crate::runtime::prove(endpoint, std::time::Duration::from_secs(1)))
+                            .is_some())
+                    })
+                    .join()
+                    .map_err(|_| anyhow!("the check of the starting service stopped unexpectedly"))?
+            })?;
+            if live {
+                return Ok((None, Some(id)));
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!("The browser service is still starting. Run phantab install again once it answers.");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// A retry belongs to the process that read the old config. A replacement already read the new one.
+fn track_profile_restart(prepared: &mut Prepared, runtime: &Path) -> Result<()> {
+    let pending = prepared.profile_restart;
+    if !prepared.binding_changed && pending.is_none() {
+        return Ok(());
+    }
+    let (idle, owner) = profile_owner(runtime)?;
+    prepared.idle_lock = idle;
+    let target = owner.filter(|id| prepared.binding_changed || pending == Some(*id));
+    if target == pending {
+        return Ok(());
+    }
+    prepared.profile_restart = target;
+    for bytes in [&mut prepared.config_bytes, &mut prepared.recorded_config_bytes] {
+        let mut config: Map<String, Value> = serde_json::from_slice(bytes)?;
+        if let Some(id) = target {
+            config.insert(PROFILE_PENDING.to_owned(), json!(id));
+        } else {
+            config.remove(PROFILE_PENDING);
+        }
+        *bytes = pretty(&Value::Object(config))?;
     }
     Ok(())
 }
@@ -346,9 +419,16 @@ fn clear_profile_restart(runtime: &Path, written: &[u8]) -> Result<()> {
 /// installed (`runtime::stop_stale_service` says why the swap alone is not enough). So is one of the same
 /// build when the bridge or the usual Chrome profile changed. One that still has pages stays, and the
 /// owner is told when to stop it.
-fn restart_stale(runtime: &Path, switched: bool, binding_changed: bool, out: &mut dyn Write) -> Result<()> {
+fn restart_stale(
+    runtime: &Path,
+    switched: bool,
+    restart: Option<ServiceId>,
+    out: &mut dyn Write,
+) -> Result<()> {
     let ours = env!("CARGO_PKG_VERSION");
     let endpoint = runtime.join("endpoint.json");
+    let binding_changed =
+        restart.is_some_and(|id| endpoint_at(runtime).is_some_and(|e| (e.pid, e.port) == id));
     let any_build = switched || binding_changed;
     // On a runtime of its own thread, as `quiet::apply`, so it works from any caller.
     let found = std::thread::scope(|scope| {
@@ -512,7 +592,7 @@ fn report(
             other.label()
         )?;
     }
-    if prepared.profiles_changed && !prepared.binding_changed {
+    if prepared.profiles_changed && prepared.profile_restart.is_none() {
         writeln!(
             out,
             "The allowed Chrome profiles changed: restart only the phantab service, once its pages are drained, \
@@ -523,7 +603,7 @@ fn report(
 }
 
 fn report_dev_tools(out: &mut dyn Write, prepared: &Prepared) -> Result<()> {
-    if prepared.dev_tools_turned_on && prepared.binding_changed {
+    if prepared.dev_tools_turned_on && prepared.profile_restart.is_some() {
         writeln!(out, "Developer tools turned on for the next service start.")?;
     } else if prepared.dev_tools_turned_on {
         writeln!(
@@ -797,11 +877,8 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     }
     let (user_data_dir, profile) = check_binding(&config)?;
     config.insert("profileDirectory".to_owned(), Value::String(profile));
-    let binding_changed = old_binding.is_some_and(|old| old != binding(&config))
-        || config.get(PROFILE_PENDING) == Some(&Value::Bool(true));
-    if binding_changed {
-        config.insert(PROFILE_PENDING.to_owned(), Value::Bool(true));
-    }
+    let binding_changed = old_binding.is_some_and(|old| old != binding(&config));
+    let profile_restart = config.get(PROFILE_PENDING).and_then(|v| serde_json::from_value(v.clone()).ok());
     let profiles = other_profiles(args, &mut config, &user_data_dir)?;
     config.insert("installedSource".to_owned(), Value::String(binary.to_owned()));
     set_sign_in_providers(&mut config, args)?;
@@ -857,6 +934,8 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         removed_profiles: profiles.removed,
         bridge_switched,
         binding_changed,
+        profile_restart,
+        idle_lock: None,
         profiles_changed: profiles.changed,
         dev_tools_turned_on,
         all_profiles: profiles.all,
@@ -1299,6 +1378,9 @@ fn remember(
 /// The runtime's own files, in order: config, then what the entries and Chrome start.
 fn write_runtime(prepared: &Prepared, runtime: &Path, exe: &Path, binary: &Path) -> Result<()> {
     fsops::atomic(&runtime.join(CONFIG), &prepared.config_bytes, None)?;
+    if let Some(lock) = &prepared.idle_lock {
+        lock.unlock()?;
+    }
     // SR-48: the binary's own folder is locked and checked like the runtime, as at service start. Before
     // the copy, so a new `bin` is created owner-only (R15) and the binary lands in a locked folder.
     if let Some(bin) = binary.parent() {
@@ -1620,6 +1702,8 @@ mod tests {
             removed_profiles: Vec::new(),
             bridge_switched: false,
             binding_changed: false,
+            profile_restart: None,
+            idle_lock: None,
             profiles_changed: false,
             dev_tools_turned_on: false,
             all_profiles: true,
