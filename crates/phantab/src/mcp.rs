@@ -1518,6 +1518,7 @@ fn sign_in_next(answer: &mut Value) {
                     Some("no-login") => NO_LOGIN,
                     Some("several-logins") => several_logins(answer),
                     Some("none-saved") => NO_PASSKEY_SAVED,
+                    Some("key-shape-user" | "key-shape-user-long") => PASSKEY_NO_HANDLE,
                     Some(why) if why.starts_with("key-shape-") => PASSKEY_SHAPE,
                     _ => return,
                 }
@@ -1555,9 +1556,10 @@ const AMBIGUOUS: &str = "More than one saved login fits this site. Call again wi
 /// The `next` of a passkey wall, by its `passkey` word. With no more than the word, agents tried one
 /// username after another, or told the owner a passkey was saved nowhere (owner report 2026-12-25).
 const NO_LOGIN: &str = "No saved login for this site has that exact username or name (or, with no account given, none is saved for it). Another spelling of the same address does not help. If the owner named the account, tell them it is not saved for this site; otherwise ask which account to use.";
-const NO_PASSKEY_BUTTON: &str = "Phantab found no single passkey button to press on this page (none, more than one, or one inside an embedded frame). That says nothing about the saved login. Look for the passkey button on another step, often the site's first login page, and call again there with passkeyOnly true. If this page shows more than one, press the one for the owner's account with browser_act, then call again on this page. If no step has one you can use, hand the page over with browser_show.";
+const NO_PASSKEY_BUTTON: &str = "Phantab found no single passkey button to press on this page (none, more than one, or one inside an embedded frame). That says nothing about the saved login. Look for the passkey button on another step, often the site's first login page, and call again there with passkeyOnly true. Some sites show it only once they remember the account: after the email step, open the login address again in this page. If this page shows more than one, press the one for the owner's account with browser_act, then call again on this page. If no step has one you can use, hand the page over with browser_show.";
 const NO_PASSKEY_SAVED: &str = "The chosen login holds no saved passkey. If the owner uses another login here, give it as account. If the owner agreed to a password sign-in, call browser_sign_in without passkeyOnly; otherwise ask first.";
 const PASSKEY_SHAPE: &str = "The login and its passkey were found, and phantab cannot load the passkey: the word in passkey names the field it does not take. That is a fault of phantab or of the saved passkey, not of the page or the account. Calling again gives the same answer. Report the word to phantab's maintainers and tell the owner.";
+const PASSKEY_NO_HANDLE: &str = "The passkey was loaded without its saved user handle, which phantab cannot use (key-shape-user: not readable; key-shape-user-long: over the 64 bytes WebAuthn allows), and the site did not sign in with it. Calling again gives the same answer. Tell the owner: signing in once another way and saving a new passkey for this site in the vault most likely mends it. Report the word to phantab's maintainers.";
 const PASSKEY_ONLY_LOGIN: &str = "The page asks for a password, and the chosen login holds a passkey and no password. Phantab saw no passkey request and pressed no passkey button here. If the owner may use another account on this site, ask which. Otherwise open the site's login page in a new page, look for its passkey button on the first step or behind \"Try another way\", and call browser_sign_in there with passkeyOnly true. If that finds no button to press, tell the owner that this login has no password saved, and hand the page over with browser_show.";
 
 // A refusal alone cannot tell us which check stopped sign-in, or whether the page wants a code.
@@ -2766,7 +2768,8 @@ mod tests {
             ("none-saved", NO_PASSKEY_SAVED),
             ("passkey-only-login", PASSKEY_ONLY_LOGIN),
             ("key-shape-counter", PASSKEY_SHAPE),
-            ("key-shape-user", PASSKEY_SHAPE),
+            ("key-shape-user", PASSKEY_NO_HANDLE),
+            ("key-shape-user-long", PASSKEY_NO_HANDLE),
         ] {
             let mut answer = wall(why);
             assert!(!sign_in_answer(&mut answer));

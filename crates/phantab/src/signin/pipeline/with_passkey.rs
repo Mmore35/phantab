@@ -272,7 +272,7 @@ async fn with_control(
             return Ok(Ok(Outcome::with("failed", "page-ended")));
         }
     }
-    let outcome = observe(host, r, main, &top, armed, before, start).await;
+    let outcome = observe(host, r, main, &top, armed, before, saved.no_handle, start).await;
     if outcome.status == "unknown" {
         drop(stop_account(&guard_file, &key, &hosts, "unknown").await);
     }
@@ -413,7 +413,10 @@ fn arm_refused(e: &ArmError) -> &'static str {
 
 /// Until the page's request settles or the page moves on, then the key comes down, then what the page
 /// asks for next, as `observe` reads it after a send. The counts are the page's main world's, so it can
-/// forge them; that only changes what this page's own sign-in reports.
+/// forge them; that only changes what this page's own sign-in reports. `no_handle` is why the key was
+/// loaded without its user handle: where the page asked and the sign-in still ends at a passkey wall,
+/// that is the word, as the likeliest cause and the one that can be mended.
+#[expect(clippy::too_many_arguments, reason = "what the call learned, as `arm_and_press` takes")]
 async fn observe(
     host: &dyn Host,
     r: &dyn SignInRecord,
@@ -421,12 +424,17 @@ async fn observe(
     top: &str,
     armed: VirtualKey,
     before: PasskeyAsks,
+    no_handle: Option<&'static str>,
     start: Instant,
 ) -> Outcome {
     let t = host.options().times();
     let page = r.page();
+    let or_no_handle = |wall: Outcome| match no_handle {
+        Some(why) => wall.why(why),
+        None => wall,
+    };
     let end = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
-    let (mut moved, mut answered) = (false, None);
+    let (mut moved, mut asked, mut answered) = (false, false, None);
     while Instant::now() < end && r.is_current() {
         if r.detached() || !on(&page, main, top) {
             moved = true;
@@ -434,10 +442,12 @@ async fn observe(
         }
         if let Some(now) = passkey::read(&page).await
             && now.asked > before.asked
-            && now.pending == 0
         {
-            answered = Some(now.answered > before.answered);
-            break;
+            asked = true;
+            if now.pending == 0 {
+                answered = Some(now.answered > before.answered);
+                break;
+            }
         }
         sleep(ms(200)).await;
     }
@@ -447,10 +457,11 @@ async fn observe(
     }
     // Never asked in time, or asked and not answered with the key: the owner's to give.
     if !moved && answered.is_none() {
-        return passkey_wall().why("not-asked");
+        let wall = passkey_wall().why("not-asked");
+        return if asked { or_no_handle(wall) } else { wall };
     }
     if !moved && answered == Some(false) {
-        return passkey_wall().why("not-accepted");
+        return or_no_handle(passkey_wall().why("not-accepted"));
     }
     let mut next = None;
     let stop = (Instant::now() + ms(t.settle_ms)).min(start + ms(t.call_ms));
@@ -470,7 +481,7 @@ async fn observe(
     let another = refused.as_ref().is_some_and(is_passkey_wall)
         && (on(&page, main, top) || next.reports.iter().any(|f| super::flag(&f.report, "passkeyPrompt")));
     if another || passkey::waiting(&page).await {
-        return passkey_wall().why("asked-again");
+        return or_no_handle(passkey_wall().why("asked-again"));
     }
     match (&next.chosen, refused) {
         (Some(_), None) => Outcome::of("next-step"),

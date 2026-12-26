@@ -1232,7 +1232,9 @@ its anchored words and a test where it must not fire.
   the shape below), never a value from it.
   - *The key.* It comes as a password does (SR-38) and is taken only in one shape: a P-256 PKCS#8 key,
     base64 fields of either alphabet, a host name as its site, and a counter of 0 (a key that counts is the owner's to give: the vault keeps no count, so a site
-    would see it go back). It lives in `Secret`s from the seal to the
+    would see it go back). A user handle that does not read, or is over the 64 bytes Chrome takes, is left
+    out: the key then loads as one saved without a handle does, answers only a request that names it, and is
+    held to the same site. It lives in `Secret`s from the seal to the
     command (SR-38), zeroized on drop, and is in no result, log, error or file (SR-39, SR-41). It never
     enters the page: it reaches Chrome only as `WebAuthn.addCredential`'s parameters. The JSON text of
     that one command (and the relay's copy of it) is an ordinary string, not zeroized: freed, not wiped.

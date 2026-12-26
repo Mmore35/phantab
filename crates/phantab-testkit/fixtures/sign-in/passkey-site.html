@@ -38,18 +38,22 @@ function raw(der) {
   out.set(part(), 32);
   return out;
 }
+// `?named=1`: the request names the one key it takes, as a site that remembers the account does; the
+// answer may then come without a user handle.
+const named = new URLSearchParams(location.search).get('named') === '1';
+const allow = named ? { allowCredentials: [{ type: 'public-key', id: Uint8Array.from(atob(ID), (c) => c.charCodeAt(0)) }] } : {};
 async function signIn() {
   const said = document.getElementById('said');
   const challenge = crypto.getRandomValues(new Uint8Array(32));
   try {
-    const c = await navigator.credentials.get({ publicKey: { challenge, rpId: 'localhost', userVerification: 'required', timeout: 10000 } });
+    const c = await navigator.credentials.get({ publicKey: { challenge, rpId: 'localhost', userVerification: 'required', timeout: 10000, ...allow } });
     const r = c.response;
     const client = JSON.parse(new TextDecoder().decode(r.clientDataJSON));
     const auth = new Uint8Array(r.authenticatorData);
     const site = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('localhost')));
     const fits = client.type === 'webauthn.get' && client.challenge === b64u(challenge) && client.origin === location.origin
       && site.every((b, i) => auth[i] === b) && (auth[32] & 5) === 5 && new DataView(auth.buffer).getUint32(33) === 0
-      && c.id === ID && r.userHandle && b64u(r.userHandle) === USER;
+      && c.id === ID && (r.userHandle ? b64u(r.userHandle) === USER : named);
     const key = await crypto.subtle.importKey('jwk', PUBLIC, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
     const signed = new Uint8Array([...auth, ...new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON))]);
     if (fits && await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw(r.signature), signed)) {

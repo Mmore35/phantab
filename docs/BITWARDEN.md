@@ -98,7 +98,9 @@ deadline: the provider budget (45 s) or what is left of the fill budget, whichev
    number 0), or a field that does not read is `wall`/`passkey`, with the word that says which
    (`key-shape-id` and so on, README's table). `credentialId` is a GUID (its 16 bytes in order) or
    `b64.` and base64; `keyValue` is the PKCS#8 key. Base64 is taken in either alphabet, padded or not;
-   Bitwarden writes base64url without padding. `rpId` is read in lower case.
+   Bitwarden writes base64url without padding. White space in it is dropped, as Bitwarden's own reading
+   does. A `userHandle` that still does not read, or is over 64 bytes, is left out and the key used
+   without it. `rpId` is read in lower case.
    The strings are moved out of the parsed item into `Secret`s, and no `bw get` runs.
 10. A code only when the page wants one: no authenticator key saved is `wall`/`code-not-saved`, else
     `bw get totp <id>`. A failure is `code-not-saved`; the code must be 4 to 10 letters or digits.

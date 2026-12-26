@@ -653,9 +653,8 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
         (with("counter", json!("")), wall("key-shape-counter")),
         (with("rpId", json!("site.test/x")), wall("key-shape-site")),
         (with("credentialId", json!("not-a-guid")), wall("key-shape-id")),
-        (with("credentialId", json!("b64.no spaces")), wall("key-shape-id")),
+        (with("credentialId", json!("b64.not base64!")), wall("key-shape-id")),
         (with("credentialId", json!("b64.")), wall("key-shape-id")),
-        (with("userHandle", json!("no spaces")), wall("key-shape-user")),
         (with("keyValue", Value::Null), wall("key-shape-key")),
         (json!([]), json!({"status": "none"})),
         (Value::Null, json!({"status": "none"})),
@@ -673,7 +672,11 @@ async fn a_passkey_call_gets_the_one_saved_passkey() {
         with("rpId", json!("Site.Test")),
         with("credentialId", json!("b64.+/8=")),
         with("userHandle", json!("+/8=")),
+        with("userHandle", json!("BAU=\n")),
         with("userHandle", Value::Null),
+        // One that cannot be used is left out, never the whole key.
+        with("userHandle", json!("not base64!")),
+        with("userHandle", json!("A".repeat(88))),
     ] {
         let f = Fake::new();
         let mut item = one_login();
