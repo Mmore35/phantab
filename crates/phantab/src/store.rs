@@ -349,7 +349,7 @@ mod tests {
         fs::create_dir(root.join("Zoe\u{308} \u{2764}\u{fe0f}")).unwrap();
         let wrong = error("Zoe\u{308} \u{2764}\u{fe0f}");
         assert!(
-            wrong.contains(r#"installed in Chrome profile folder "Work Stuff", but agents use "Zoë ❤️"."#),
+            wrong.contains("installed in Chrome profile folder \"Work Stuff\", but agents use \"Zoe\u{308} \u{2764}\u{fe0f}\"."),
             "{wrong}"
         );
         assert!(wrong.contains("Remove it from \"Work Stuff\""), "{wrong}");
