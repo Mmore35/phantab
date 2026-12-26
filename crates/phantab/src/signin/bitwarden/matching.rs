@@ -423,6 +423,10 @@ mod tests {
         assert_eq!((logins(None, &page).count, logins(None, &page).logins), (Some(3), all.clone()));
         let missed = logins(Some("shop"), &page);
         assert_eq!((missed.status, missed.why, missed.logins), ("none", Some("no-login"), all.clone()));
+        // A name that is another login's name too picks neither: the same list again, for the owner to settle.
+        let twins = [saved("site.test", site, "", &json!([])), saved("site.test", site, "me", &json!([]))];
+        let asked = |account| choose(&twins, &page, account, None).unwrap_err().logins;
+        assert_eq!(asked(Some("site.test")), asked(None));
         // Another site's login is not given away by naming it.
         assert_eq!(logins(Some("bank@mail.test"), &page).logins, all);
         // Named by what they share: only those two, each with the name that picks it out.

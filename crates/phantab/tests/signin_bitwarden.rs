@@ -386,6 +386,10 @@ async fn an_answer_names_the_sites_logins_and_no_secret() {
             assert!(!said.contains(hidden), "the answer gives away more than the logins to pick from");
         }
     }
+    // A site to ask about first: nothing is listed before the owner's word.
+    let (label, _) =
+        f.ask_with(&json!({"askFirst": ["site.test"]}), &[PAGE], None, None, vec!["password"], 20_000).await;
+    assert_eq!(label, json!({"status": "ask-first"}));
     // Each username it lists picks its login.
     for (account, id) in [("shop@mail.test", ID1), ("home@mail.test", ID2)] {
         let (label, opened) =

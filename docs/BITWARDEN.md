@@ -225,7 +225,9 @@ the agent can name one or tell the owner what is saved (THREAT-MODEL SR-67). Eac
 `username`, `passkey` (whether one is saved in it) and, only where the username is empty or does not pick
 the login out of the page's, its item `name`. An `ambiguous` lists the logins that fit; a `none` lists the
 page's logins that also fit every other URL. A login for another site is never listed, and `account`
-naming one changes nothing in the answer. A sign-up's `ambiguous` carries the count alone.
+naming one changes nothing in the answer. A login that asks for the master password again, or that also has
+a URI on an ask-first site, is listed with the others: only picking it is refused or asked about. A page on
+an ask-first site lists nothing, since `bw` does not run. A sign-up's `ambiguous` carries the count alone.
 
 ## Ask first
 

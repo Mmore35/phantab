@@ -626,7 +626,8 @@ page fills the code that finishes the setup. Know before you use it:
 
 ## What a sign-in answers
 `browser_sign_in`, `browser_sign_up` and `browser_save_authenticator` answer one status, sometimes with
-a reason. All are fixed words from the lists below: nothing a page or a password manager wrote reaches the agent.
+a reason. Both are fixed words from the lists below: nothing a page wrote reaches the agent, and one thing from the
+password manager does, `logins`: the usernames saved for this site, and an item's name where one is needed.
 
 `browser_sign_in`:
 
