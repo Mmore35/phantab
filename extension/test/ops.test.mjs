@@ -345,6 +345,140 @@ test('a tab a hidden page opens is muted and the agent tab made active again', a
   assert.deepEqual(fake.callsOf('tabs.update').slice(before), []);
 });
 
+// THREAT-MODEL SR-61, L1: a link clicked in another app lands in Chrome's last used window, hidden or not.
+const soon = () => new Promise(resolve => setTimeout(resolve, 60));
+async function linkInHiddenWindow({ windows, transitionType, focus = [], answered = true }) {
+  const fake = await startWorker({ windows, tabs: windows.map(w => ({ id: w.id * 10, windowId: w.id })) });
+  const { result: { windowId, tabId } } = await fake.op('createWindow', { url: 'about:blank' });
+  await fake.op('attach', { tabId });
+  for (const id of [...focus, windowId, -1]) { fake.chrome.windows.onFocusChanged.fire(id); await settle(); }
+  fake.state.lastFocused = windowId;
+  // Before its page answers, a tab's history holds one entry with no address, marked `link`.
+  const answer = () => fake.state.sendResults.set('Page.getNavigationHistory', { currentIndex: 0, entries: [{ url: 'https://clicked.test/', transitionType }] });
+  fake.state.sendResults.set('Page.getNavigationHistory', { currentIndex: 0, entries: [{ url: '', transitionType: 'link' }] });
+  if (answered) answer();
+  const tab = { id: 900, windowId, active: true, openerTabId: tabId, url: '', pendingUrl: 'https://clicked.test/' };
+  fake.state.tabs.set(900, { ...tab });
+  fake.chrome.tabs.onCreated.fire(tab);
+  await soon();
+  return { fake, windowId, tabId, answer, where: () => fake.state.tabs.get(900).windowId };
+}
+
+test('a link the owner clicks in another app leaves the hidden agent window for the one they used last', async () => {
+  const { fake, tabId, where } = await linkInHiddenWindow({ windows: [{ id: 1 }, { id: 2 }, { id: 3 }], transitionType: 'auto_toplevel', focus: [3, 2] });
+  assert.equal(where(), 2);
+  assert.equal(fake.state.tabs.get(900).muted, false);
+  assert.deepEqual(fake.callsOf('tabs.update').filter(([, info]) => info.active), [[tabId, { active: true }], [900, { active: true }]]);
+  assert.deepEqual(fake.callsOf('windows.update'), [[2, { focused: true }]]);
+  // Its history was read in a session of its own, which is over; the agent's goes on.
+  assert.deepEqual([...fake.state.attached.keys()], [tabId]);
+  assert.deepEqual(fake.posted().filter(m => m.event), []);
+});
+
+test('a clicked link goes to a window that is not minimized when none was used yet, or to a new one', async () => {
+  const some = await linkInHiddenWindow({ windows: [{ id: 1, state: 'minimized' }, { id: 2 }], transitionType: 'auto_toplevel' });
+  assert.equal(some.where(), 2);
+  const none = await linkInHiddenWindow({ windows: [], transitionType: 'auto_toplevel' });
+  assert.deepEqual(none.fake.callsOf('windows.create').at(-1), [{ tabId: 900, focused: true }]);
+  assert.notEqual(none.where(), none.windowId);
+  assert.equal(none.fake.state.tabs.get(900).muted, false);
+});
+
+test('a tab a hidden page opens itself stays in the hidden window, a Ctrl click\'s too', async () => {
+  const { fake, windowId, where } = await linkInHiddenWindow({ windows: [{ id: 1 }], transitionType: 'link' });
+  assert.equal(where(), windowId);
+  assert.equal(fake.state.tabs.get(900).muted, true);
+  assert.deepEqual(fake.callsOf('windows.update'), []);
+  assert.equal(fake.state.attached.has(900), false);
+});
+
+const slowLink = () => linkInHiddenWindow({ windows: [{ id: 1 }], transitionType: 'auto_toplevel', answered: false });
+
+test('a clicked link waits for its page, and stays where it is once the window is the owner\'s', async () => {
+  const slow = await slowLink();
+  await soon();
+  assert.equal(slow.where(), slow.windowId);
+  slow.answer();
+  await soon();
+  assert.equal(slow.where(), 1);
+
+  const shown = await slowLink();
+  await shown.fake.op('markShown', { windowId: shown.windowId, shown: true });
+  shown.answer();
+  await soon();
+  assert.equal(shown.where(), shown.windowId);
+  assert.deepEqual([...shown.fake.state.attached.keys()], [shown.tabId]);
+});
+
+test('reading a new tab gives way to the service, a badge click and the window\'s close', async () => {
+  const taken = await slowLink();
+  assert.equal(taken.fake.state.attached.has(900), true);
+  assert.equal((await taken.fake.op('attach', { tabId: 900 })).error, undefined);
+  taken.answer();
+  await soon();
+  assert.equal(taken.where(), taken.windowId);
+  assert.equal(taken.fake.state.attached.has(900), true, 'the service keeps the session it opened');
+
+  const badge = await slowLink();
+  badge.fake.chrome.action.onClicked.fire();
+  badge.answer();
+  await soon();
+  assert.equal(badge.fake.state.attached.size, 0);
+  assert.equal(badge.where(), badge.windowId);
+
+  const closed = await slowLink();
+  assert.equal((await closed.fake.op('closeTab', { tabId: closed.tabId })).error, undefined);
+  await soon();
+  assert.equal(closed.fake.state.tabs.has(900), false);
+  assert.equal(closed.fake.state.windows.has(closed.windowId), false);
+  assert.deepEqual(closed.fake.callsOf('windows.remove'), []);
+});
+
+test('a clicked link is not closed with the hidden window it left', async () => {
+  const { fake, windowId, tabId, answer, where } = await slowLink();
+  // The close has listed the tab when its page answers, and goes on once its move has begun: a move slower
+  // than the close of every other tab.
+  const { getTargets } = fake.chrome.debugger;
+  fake.chrome.debugger.getTargets = async () => { const all = await getTargets(); answer(); return all; };
+  const { move, query } = fake.chrome.tabs;
+  let begun;
+  const moving = new Promise(resolve => { begun = resolve; });
+  fake.chrome.tabs.move = async (...args) => { begun(); await new Promise(resolve => setTimeout(resolve, 150)); return move(...args); };
+  fake.chrome.tabs.query = async info => { const all = await query(info); if (info.windowId === windowId) await moving; return all; };
+  await fake.op('closeTab', { tabId });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(where(), 1);
+  assert.equal(fake.state.windows.has(windowId), false);
+  assert.deepEqual(fake.callsOf('windows.remove'), []);
+});
+
+test('a step Chrome refuses while the owner drags a tab is tried again', async () => {
+  const { fake, tabId, answer, where } = await slowLink();
+  const dragging = Error('Tabs cannot be edited right now (user may be dragging a tab).');
+  const { move, update } = fake.chrome.tabs;
+  let moves = 0, activations = 0;
+  fake.chrome.tabs.move = async (...args) => { if (!moves++) throw dragging; return move(...args); };
+  fake.chrome.tabs.update = async (id, info) => { if (info.active && !activations++) throw dragging; return update(id, info); };
+  answer();
+  await new Promise(resolve => setTimeout(resolve, 700));
+  assert.deepEqual([moves, activations], [2, 2]);
+  assert.equal(where(), 1);
+  assert.equal(fake.state.tabs.get(900).muted, false);
+  assert.deepEqual(fake.callsOf('windows.update'), [[1, { focused: true }]]);
+  assert.deepEqual([...fake.state.attached.keys()], [tabId]);
+});
+
+test('a tab its page opened, which has no pendingUrl, is not read at all', async () => {
+  const fake = await startWorker({ windows: [{ id: 1 }], tabs: [] });
+  const { result: { windowId, tabId } } = await fake.op('createWindow', { url: 'about:blank' });
+  const tab = { id: 900, windowId, active: true, openerTabId: tabId, url: '' };
+  fake.state.tabs.set(900, { ...tab });
+  fake.chrome.tabs.onCreated.fire(tab);
+  await soon();
+  assert.deepEqual(fake.callsOf('debugger.attach'), []);
+  assert.equal(fake.state.tabs.get(900).muted, true);
+});
+
 test('a closed window leaves the agent-window record', async () => {
   const fake = await startWorker();
   const { result: { windowId } } = await fake.op('createWindow', { url: 'about:blank' });

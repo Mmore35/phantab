@@ -31,6 +31,8 @@ use phantab_testkit::FixtureServer;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+/// Then the process id and the test: they run in parallel, and on Windows one test's registration removed
+/// at its end took the others' bridge away when they shared a name.
 const TEST_HOST_PREFIX: &str = "dev.phantab.bridge_test_";
 #[cfg(windows)]
 const HOSTS_KEY: &str = r"HKCU\Software\Google\Chrome\NativeMessagingHosts";
@@ -385,15 +387,18 @@ async fn watch_close(
     (polling, stop)
 }
 
-/// What the extension itself sees, for a failure message: every window's state and tabs, and its session
-/// storage. A macOS agent window that reads normal needs both sides to tell which one is wrong.
-#[cfg(target_os = "macos")]
+/// What the extension itself sees: every window's state and tabs, the window Chrome used last, and its
+/// session storage. A macOS agent window that reads normal needs both sides to tell which one is wrong.
+#[cfg(any(windows, target_os = "macos"))]
 async fn extension_view(browser: &Browser) -> String {
     let targets = browser.connection().send(None, "Target.getTargets", json!({})).await.unwrap();
-    let Some(worker) = targets["targetInfos"].as_array().unwrap().iter().find(|t| {
-        t["type"] == "service_worker"
-            && t["url"].as_str().unwrap_or_default().starts_with("chrome-extension://")
-    }) else {
+    // By its id: Chrome lists its own extensions' workers too, in any order.
+    let ours = format!("chrome-extension://{}/", phantab::bridge::EXTENSION_ID.as_str());
+    let Some(worker) =
+        targets["targetInfos"].as_array().unwrap().iter().find(|t| {
+            t["type"] == "service_worker" && t["url"].as_str().unwrap_or_default().starts_with(&ours)
+        })
+    else {
         return format!("no extension worker: {targets}");
     };
     let attached = browser
@@ -408,7 +413,9 @@ async fn extension_view(browser: &Browser) -> String {
         windows: (await chrome.windows.getAll({ populate: true })).map(w => ({
             id: w.id, state: w.state, focused: w.focused, type: w.type,
             tabs: (w.tabs || []).map(t => t.url || t.pendingUrl),
+            active: (w.tabs || []).filter(t => t.active && !t.mutedInfo?.muted).map(t => t.url),
         })),
+        lastUsed: (await chrome.windows.getLastFocused()).id,
         session: await chrome.storage.session.get(null),
     }))()";
     let value = browser
@@ -476,7 +483,7 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
     }
     let fixtures = FixtureServer::start().unwrap();
     let rt = Runtime::new();
-    let host = format!("{TEST_HOST_PREFIX}{}", std::process::id());
+    let host = format!("{TEST_HOST_PREFIX}{}_real", std::process::id());
     let ext_dir = rt.path().join("extension");
     build_extension(&host, &ext_dir);
 
@@ -844,7 +851,48 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
             .collect();
         assert!(shown.is_empty(), "the popup showed a window on the desktop: {shown:?}");
     }
-    assert_eq!(window_of(child.clone()).await, Some(home), "the popup is a tab of the agent's window");
+    assert_eq!(
+        window_of(child.clone()).await,
+        Some(home.clone()),
+        "the popup is a tab of the agent's window"
+    );
+    // The popup made the hidden window Chrome's last used one, where Chrome opens a link clicked in another
+    // app: it comes to the owner's window instead. A second start of Chrome hands its address over as such a
+    // click does. (macOS sends a click as an event to the app, which this cannot make.)
+    #[cfg(windows)]
+    {
+        let view = || async { serde_json::from_str::<Value>(&extension_view(&browser).await).unwrap() };
+        let before = view().await;
+        assert_eq!(before["lastUsed"], home, "the hidden window is where Chrome opens the link: {before}");
+        let clicked = fixtures.url("/engine/basic?clicked-in-another-app");
+        let mut second = Command::new(&chrome)
+            .arg(format!("--user-data-dir={}", user_data.display()))
+            .args(["--single-argument", &clicked])
+            .spawn()
+            .unwrap();
+        // In front in a window that is not the agent's, with its sound.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut after = view().await;
+        while !after["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["id"] != home && w["id"] == after["lastUsed"] && w["active"][0] == json!(clicked))
+        {
+            assert!(Instant::now() < deadline, "the clicked link stayed hidden: {after}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            after = view().await;
+        }
+        // The second Chrome only hands its address over, then exits.
+        while second.try_wait().unwrap().is_none() {
+            if Instant::now() >= deadline {
+                let _ = second.kill();
+                panic!("the running Chrome did not take the link");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(window_of(child.clone()).await, Some(home.clone()), "the page's own popup stays hidden");
+    }
     let shot = ok(&svc, "screenshot", json!({ "pageId": page })).await;
     assert!(shot["data"].as_str().unwrap().starts_with("/9j/"), "the agent page still paints");
     let closed = ok(&svc, "close", json!({ "pageId": page })).await;
@@ -1123,7 +1171,7 @@ async fn a_handover_keeps_two_clients_hidden_pages_in_the_next_service() {
     }
     let fixtures = FixtureServer::start().unwrap();
     let rt = Runtime::new();
-    let host = format!("{TEST_HOST_PREFIX}{}", std::process::id());
+    let host = format!("{TEST_HOST_PREFIX}{}_handover", std::process::id());
     let ext_dir = rt.path().join("extension");
     build_extension(&host, &ext_dir);
     let manifest = rt.path().join(format!("{host}.json"));
@@ -1345,7 +1393,7 @@ async fn an_old_bridge_worker_is_reloaded_to_this_version_with_no_click() {
     }
     let fixtures = FixtureServer::start().unwrap();
     let rt = Runtime::new();
-    let host = format!("{TEST_HOST_PREFIX}{}", std::process::id());
+    let host = format!("{TEST_HOST_PREFIX}{}_old", std::process::id());
     let ext_dir = rt.path().join("extension");
     if build_released_extension("v0.6.2", &host, rt.path(), &ext_dir).is_none() {
         eprintln!("lane4 old-worker skipped: this clone has no tag v0.6.2");

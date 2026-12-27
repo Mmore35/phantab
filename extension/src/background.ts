@@ -18,11 +18,12 @@ const instance = crypto.randomUUID();
 // tab Chrome detached meanwhile and the next service attached again has a new token, and is the new one's.
 const attached = new Map<number, number>();
 let attaches = 0;
-// A session kept only for a hidden window's close, never the service's (SR-22): a tab attached just to
-// close it (a popup), a dropped service's tab in a window its cleanup closes, and an agent's tab the badge
-// took away while its window was closing. `windowId` is that window, once known. The badge counts it, the
-// service cannot use it (ownTab), and it ends with its tab or with the window's close (letGo). The object
-// is its token.
+// A session of the extension's own, never the service's (SR-22), on a tab in a hidden window. Most are kept
+// for that window's close: a tab attached just to close it (a popup), a dropped service's tab in a window its
+// cleanup closes, and an agent's tab the badge took away while its window was closing. The other is a new
+// tab's, while clickedOutside reads how it was opened. `windowId` is that window, once known. The badge counts
+// it, the service cannot use it (ownTab), and it ends with its tab or with the window's close (letGo). The
+// object is its token.
 interface Hold { windowId?: number }
 const temporary = new Map<number, Hold>();
 const casting = new Set<number>(); // hidden agent tabs kept rendering by keepRendering
@@ -353,7 +354,17 @@ async function normalWindow(): Promise<number | undefined> {
     !!w && w.type === 'normal' && !w.incognito && !(String(w.id) in agents);
   const last = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
   if (usable(last)) return last.id;
-  return (await chrome.windows.getAll({ windowTypes: ['normal'] })).find(usable)?.id;
+  // Chrome's last focused can be a hidden agent window (clickedOutside): then the owner's own last one.
+  const all = (await chrome.windows.getAll({ windowTypes: ['normal'] })).filter(usable);
+  const { ownerWindow } = await chrome.storage.session.get('ownerWindow');
+  return (all.find(w => w.id === ownerWindow) ?? all.find(w => w.state !== 'minimized') ?? all[0])?.id;
+}
+// The owner's window they used last, in session storage like `windows`: what normalWindow falls back on.
+chrome.windows.onFocusChanged.addListener(id => { rememberOwnerWindow(id).catch(() => {}); });
+async function rememberOwnerWindow(id: number): Promise<void> {
+  if (id === chrome.windows.WINDOW_ID_NONE || String(id) in await agentWindows()) return;
+  const w = await chrome.windows.get(id);
+  if (w.type === 'normal' && !w.incognito) await chrome.storage.session.set({ ownerWindow: id });
 }
 const WINDOW_STATES = new Set<string>(['normal', 'maximized', 'minimized']);
 // A state change finishes after chrome.windows.update resolves (macOS animates it), so the state is read
@@ -424,10 +435,10 @@ async function closeQuietly(windowId: number, claim: Claim): Promise<boolean> {
   const deadline = Date.now() + 2000;
   // The close finishes after the reply. The window goes by itself with its last tab. Without the deadline a
   // close that replied but never landed would hold this loop for good. Tabs that could not be read count
-  // as left.
+  // as left. A clicked link on its way out (given) is waited for too: the remove below would take it along.
   const read = () => timed<chrome.tabs.Tab[] | undefined>(chrome.tabs.query({ windowId }).catch(() => undefined), deadline - Date.now(), undefined);
   let left = await read();
-  while (left?.some(t => closing.has(t.id)) && Date.now() < deadline) {
+  while (left?.some(t => closing.has(t.id) || given.has(t.id!)) && Date.now() < deadline) {
     await pause(20);
     left = await read();
   }
@@ -461,9 +472,10 @@ async function closeTarget(tabId: number, targetId: string, windowId: number, by
       // hold the close: that only loses the answer to a dialog the close may never raise.
       await within(chrome.debugger.sendCommand({ tabId }, 'Page.enable').catch(() => {}), Math.min(2000, by - Date.now()));
     }
-    // Given up on: nothing is sent after `by`, nor to a window shown meanwhile, which is the owner's. Read
-    // with no await before the send, so a show that came in is never undone. A missing record is not shown.
-    if (Date.now() >= by || known?.[windowId] === true) return;
+    // Given up on: nothing is sent after `by`, nor to a window shown or a tab given meanwhile, which is the
+    // owner's. Read with no await before the send, so a show that came in is never undone. A missing record
+    // is not shown.
+    if (Date.now() >= by || known?.[windowId] === true || given.has(tabId)) return;
     sent = true;
     // CDP's `success` is deprecated and always true: a refusal is an error.
     const closed = chrome.debugger.sendCommand({ tabId }, 'Target.closeTarget', { targetId }).catch(() => { refused = true; });
@@ -489,6 +501,7 @@ const tabInfo = (t: chrome.tabs.Tab) => ({ tabId: t.id, windowId: t.windowId, ti
 const ops: Record<string, (args: Args) => unknown> = {
   ping: () => ({}),
   async attach({ tabId }) {
+    await endReading(tabId);
     // A tab handed over is still attached, by this extension, in the old service's session: its domains
     // are enabled (Runtime.enable would announce no context) and its scripts registered. The next service
     // gets a fresh session. An extension's own detach fires no onDetach, so nothing is reported.
@@ -877,10 +890,71 @@ chrome.tabs.onCreated.addListener(tab => { quietNewTab(tab).catch(() => {}); });
 // On macOS, Chrome restores the minimized window too, so it is minimized again (keepMinimized).
 async function quietNewTab(tab: chrome.tabs.Tab): Promise<void> {
   if (tab.id === undefined || (await agentWindows())[tab.windowId] !== false) return;
+  // Only a tab the browser itself opened has a pendingUrl here; one its page opened has none.
+  const clicked = tab.pendingUrl ? clickedOutside(tab.id, tab.windowId).catch(() => false) : Promise.resolve(false);
   const kept = (await minimizedWindows()).has(tab.windowId) ? keepMinimized(tab.windowId) : Promise.resolve();
-  await hush(tab.id, true);
-  if (tab.active && tab.openerTabId !== undefined && attached.has(tab.openerTabId)) await chrome.tabs.update(tab.openerTabId, { active: true });
+  await hush(tab.id, true).catch(() => {});
+  if (tab.active && tab.openerTabId !== undefined && attached.has(tab.openerTabId)) await chrome.tabs.update(tab.openerTabId, { active: true }).catch(() => {});
+  if (await clicked) await giveToOwner(tab.id, tab.windowId);
   await kept;
+}
+// THREAT-MODEL SR-61. Chrome opens a link the owner clicks in another app (their mail, a chat) in its last
+// used window, and that is a hidden agent window once its page has opened a tab or popup: the link then
+// opened where the owner could not see it, and closed with the agent's page. Such a tab goes to the owner's
+// own window, in front, as it would have (giveToOwner). Chrome marks it `auto_toplevel` in the tab's history
+// (seen in Chrome 156), and marks `link` whatever a page or an agent's click opens, scripted and Ctrl clicks
+// included, so a hidden page cannot put a tab on the owner's screen this way. The mark comes with the page's
+// first answer, and a page that redirects by script at once overwrites it, so the session opens before that
+// answer and reads every few ms. Local pages that answered and redirected within about 50 ms were missed 1 in
+// 24 times and stayed hidden. The session is a `temporary` one: the window's close or a badge click ends it.
+async function clickedOutside(tabId: number, windowId: number): Promise<boolean> {
+  const hold: Hold = { windowId };
+  await chrome.debugger.attach({ tabId }, '1.3');
+  temporary.set(tabId, hold); reading.add(tabId); showWorking();
+  const waiting = async () => temporary.get(tabId) === hold && (await agentWindows())[windowId] === false;
+  let opened: string | undefined;
+  for (const end = Date.now() + 60000; !opened && Date.now() < end && await waiting(); await pause(5)) {
+    opened = await openedBy(tabId).catch(() => undefined); // a page changing over answers nothing
+  }
+  await endReading(tabId);
+  return opened === 'auto_toplevel';
+}
+// Clicked links on their way to the owner's window, or in it: a close of the hidden one leaves them alone.
+const given = new Set<number>();
+async function giveToOwner(tabId: number, windowId: number): Promise<void> {
+  given.add(tabId);
+  let to: number | undefined;
+  // Chrome refuses each step while the owner drags a tab, so the one that failed is tried again.
+  for (const end = Date.now() + 10000; Date.now() < end; await pause(200)) {
+    try {
+      if (to === undefined) {
+        // Shown to the owner meanwhile: it is where they look.
+        if ((await agentWindows())[windowId] !== false) break;
+        to = await normalWindow();
+        if (to === undefined) to = (await chrome.windows.create({ tabId, focused: true }))!.id!;
+        else await chrome.tabs.move(tabId, { windowId: to, index: -1 }).catch(e => { to = undefined; throw e; });
+        await hush(tabId, false);
+      }
+      await chrome.tabs.update(tabId, { active: true });
+      await chrome.windows.update(to, { focused: true });
+      return;
+    } catch { if (!await chrome.tabs.get(tabId).then(() => true, () => false)) break; } // closed: nothing to give
+  }
+  if (to === undefined) given.delete(tabId);
+}
+const reading = new Set<number>(); // the tabs clickedOutside holds a session on
+async function endReading(tabId: number): Promise<void> {
+  if (!reading.delete(tabId)) return;
+  const windowId = temporary.get(tabId)?.windowId;
+  if (windowId === undefined || closingWindows.has(windowId)) return; // ended, or its window's close needs it
+  temporary.delete(tabId); showWorking();
+  await chrome.debugger.detach({ tabId }).catch(() => {});
+}
+/** How the tab's first page was opened, CDP's transition type; undefined until that page has answered. */
+async function openedBy(tabId: number): Promise<string | undefined> {
+  const history = await chrome.debugger.sendCommand({ tabId }, 'Page.getNavigationHistory') as { entries?: { url?: string; transitionType?: string }[] } | undefined;
+  const first = history?.entries?.[0];
+  return first?.url ? first.transitionType : undefined;
 }
 chrome.tabs.onRemoved.addListener(tabId => { foreign.delete(tabId); handedOver.delete(tabId); handed.delete(tabId); stopRecording(tabId); post({ event: 'removed', tabId }); });
 chrome.windows.onRemoved.addListener(windowId => { setAgentWindow(windowId).then(() => setMinimized(windowId, false)).catch(() => {}); });
