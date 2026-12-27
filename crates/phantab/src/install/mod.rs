@@ -155,6 +155,8 @@ struct Prepared {
     /// The running binary, read once: these bytes are hashed for the record and copied to `bin`, so the
     /// recorded SHA-256 is the installed file's even if the source changes during the install (SR-53).
     binary: Vec<u8>,
+    /// Another install may have changed the profile since we validated this configuration.
+    previous_config: Option<Map<String, Value>>,
     /// `config.json` as install first writes it: an [`extension_files::MARKER`] it already had is kept,
     /// none is added.
     config_bytes: Vec<u8>,
@@ -330,13 +332,13 @@ fn execute(
     } else {
         write_host(site.as_ref(), registered.as_deref(), &host_value, &manifest_path, &manifest)?;
     }
+    if let Some(prepared) = &mut prepared {
+        drop(prepared.publication.take());
+    }
     report(out, &name, targets.len(), &runtime, prepared.as_ref())?;
     if let Some(prepared) = &prepared {
         // Handle the service before the quiet step, which can fail independently.
-        restart_stale(&runtime, switched, prepared.profile_restart, out)?;
-        if prepared.profile_restart.is_some() {
-            clear_profile_restart(&runtime, &prepared.recorded_config_bytes)?;
-        }
+        restart_stale(&runtime, switched, prepared, out)?;
         install_quiet(args, &runtime, &places, out, terminal)?;
     }
     Ok(())
@@ -387,10 +389,16 @@ fn profile_owner(runtime: &Path) -> Result<(std::fs::File, Option<ServiceId>)> {
 /// A retry belongs to the process that read the old config. A replacement already read the new one.
 fn track_profile_restart(prepared: &mut Prepared, runtime: &Path) -> Result<()> {
     let pending = prepared.profile_restart;
-    if !prepared.binding_changed && pending.is_none() {
-        return Ok(());
+    // Even an unchanged install rewrites config twice. It must not put back the profile it read
+    // before a competing change, or interleave its last write with that change's first one.
+    let (publication, owner) = if prepared.binding_changed || pending.is_some() {
+        profile_owner(runtime)?
+    } else {
+        (crate::runtime::profile_publication(runtime)?, None)
+    };
+    if load_object(&runtime.join(CONFIG))? != prepared.previous_config {
+        bail!("Configuration changed concurrently. Run phantab install again.");
     }
-    let (publication, owner) = profile_owner(runtime)?;
     prepared.publication = Some(publication);
     let target = owner.filter(|id| prepared.binding_changed || pending == Some(*id));
     if target == pending {
@@ -411,6 +419,7 @@ fn track_profile_restart(prepared: &mut Prepared, runtime: &Path) -> Result<()> 
 
 /// Only clear the pending restart for the exact config we checked.
 fn clear_profile_restart(runtime: &Path, written: &[u8]) -> Result<()> {
+    let _publication = crate::runtime::profile_publication(runtime)?;
     let mut config: Map<String, Value> = serde_json::from_slice(written)?;
     config.remove(PROFILE_PENDING);
     fsops::atomic(&runtime.join(CONFIG), &pretty(&Value::Object(config))?, Some(written))
@@ -420,12 +429,8 @@ fn clear_profile_restart(runtime: &Path, written: &[u8]) -> Result<()> {
 /// installed (`runtime::stop_stale_service` says why the swap alone is not enough). So is one of the same
 /// build when the bridge or the usual Chrome profile changed. One that still has pages stays, and the
 /// owner is told when to stop it.
-fn restart_stale(
-    runtime: &Path,
-    switched: bool,
-    restart: Option<ServiceId>,
-    out: &mut dyn Write,
-) -> Result<()> {
+fn restart_stale(runtime: &Path, switched: bool, prepared: &Prepared, out: &mut dyn Write) -> Result<()> {
+    let restart = prepared.profile_restart;
     let ours = env!("CARGO_PKG_VERSION");
     let endpoint = runtime.join("endpoint.json");
     let retry =
@@ -461,6 +466,9 @@ fn restart_stale(
             stale_line(&found, ours, switched)
         };
         writeln!(out, "{line}")?;
+    }
+    if restart.is_some() {
+        clear_profile_restart(runtime, &prepared.recorded_config_bytes)?;
     }
     Ok(())
 }
@@ -861,7 +869,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     let binding =
         |config: &Map<String, Value>| ["profileDirectory", "userDataDir"].map(|key| config.get(key).cloned());
     let old_binding = existing.as_ref().map(binding);
-    let mut config = existing.unwrap_or_default();
+    let mut config = existing.clone().unwrap_or_default();
     let on_store = |config: &Map<String, Value>| config.get("storeBridge") == Some(&Value::Bool(true));
     let used_store = on_store(&config);
     if let Some(store) = args.store_bridge.or(first_choice) {
@@ -939,6 +947,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     Ok(Prepared {
         bridge_id: crate::store::id(store_bridge),
         binary,
+        previous_config: existing,
         config_bytes,
         recorded_config_bytes,
         user_data_dir,
@@ -1392,9 +1401,6 @@ fn remember(
 /// The runtime's own files, in order: config, then what the entries and Chrome start.
 fn write_runtime(prepared: &Prepared, runtime: &Path, exe: &Path, binary: &Path) -> Result<()> {
     fsops::atomic(&runtime.join(CONFIG), &prepared.config_bytes, None)?;
-    if let Some(lock) = &prepared.publication {
-        lock.unlock()?;
-    }
     // SR-48: the binary's own folder is locked and checked like the runtime, as at service start. Before
     // the copy, so a new `bin` is created owner-only (R15) and the binary lands in a locked folder.
     if let Some(bin) = binary.parent() {
@@ -1442,7 +1448,7 @@ fn write_runtime(prepared: &Prepared, runtime: &Path, exe: &Path, binary: &Path)
         remove_stage(copy.parent().unwrap_or(&copy))?;
     }
     // The marker last: a failed install leaves no marker without a record, which would refuse the bridge.
-    fsops::atomic(&runtime.join(CONFIG), &prepared.recorded_config_bytes, None)
+    fsops::atomic(&runtime.join(CONFIG), &prepared.recorded_config_bytes, Some(&prepared.config_bytes))
 }
 
 /// `files` with the [`PROFILE_FILE`] that makes them `folder`'s copy.
@@ -1536,6 +1542,54 @@ fn pretty(value: &Value) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_change_cannot_be_undone_by_an_overlapping_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        let browser = dir.path().join("browser");
+        let extension = dir.path().join("extension");
+        for folder in [&runtime, &extension, &browser.join("Default"), &browser.join("Profile 1")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for profile in ["Default", "Profile 1"] {
+            std::fs::write(browser.join(profile).join("Preferences"), "{}").unwrap();
+        }
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extension/manifest.json");
+        std::fs::copy(manifest, extension.join("manifest.json")).unwrap();
+        let exe = dir.path().join("phantab");
+        std::fs::write(&exe, b"fixture").unwrap();
+        let original = json!({
+            "profileDirectory": "Default", "userDataDir": browser, "chromeExecutable": exe,
+            "storeBridge": true
+        });
+        std::fs::write(runtime.join(CONFIG), original.to_string()).unwrap();
+        let plan = |profile: &str, bridge: &str| {
+            let words = [
+                "--profile",
+                profile,
+                "--bridge-source",
+                bridge,
+                "--extension-dir",
+                extension.to_str().unwrap(),
+            ]
+            .map(str::to_owned);
+            prepare(&args::parse(&words).unwrap(), &exe, &runtime, "phantab").unwrap()
+        };
+        let mut earlier = plan("Default", "store");
+        let mut change = plan("Profile 1", "unpacked");
+        track_profile_restart(&mut change, &runtime).unwrap();
+        write_runtime(&change, &runtime, &exe, &runtime.join("bin/phantab")).unwrap();
+        let other = phantab_window::secure_dir::open_lock_file(&runtime.join("profile.lock")).unwrap();
+        assert!(
+            matches!(other.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+            "both config writes must finish before handing off the profile lock"
+        );
+        drop(change);
+        let error = track_profile_restart(&mut earlier, &runtime).unwrap_err();
+        assert!(error.to_string().contains("Configuration changed concurrently"));
+        assert_eq!(load_object(&runtime.join(CONFIG)).unwrap().unwrap()["profileDirectory"], "Profile 1");
+    }
 
     #[test]
     fn a_profile_change_does_not_impersonate_a_running_service() {
@@ -1720,6 +1774,7 @@ mod tests {
         let prepared = Prepared {
             bridge_id: EXTENSION_ID,
             binary: b"read by prepare".to_vec(),
+            previous_config: None,
             config_bytes: pretty(&Value::Object(config)).unwrap(),
             recorded_config_bytes: pretty(&Value::Object(recorded)).unwrap(),
             user_data_dir: dir.path().join("user-data"),
