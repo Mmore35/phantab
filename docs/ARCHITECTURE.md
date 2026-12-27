@@ -301,8 +301,12 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
   - `quiet` adds or removes `--silent-debugger-extension-api` and `--disable-renderer-backgrounding`
     (`START_FLAGS`), and only those, on the HKCU Run values
     and this user's own `.lnk` shortcuts (the user Start menu, Quick Launch with its `User Pinned`
-    folders, the user's Desktop) that start the configured Chrome; on, it changes only those on the
-    configured user-data dir. All users' shortcuts (the `ProgramData` Start menu, the Public Desktop) and
+    folders, the user's Desktop) that start the configured Chrome, or the `chrome_proxy.exe` beside it
+    (installed web apps); on, it changes only those on the configured user-data dir. It does the
+    same for the open command of Chrome's `ChromeHTML` and `ChromePDF` types (links,
+    web pages, PDFs), which starts Chrome when it is closed: the machine's command is read and a copy with the flags goes under HKCU `Software\Classes`, which Windows prefers; off
+    deletes that copy (`linkTypes` counts them).
+    All users' shortcuts (the `ProgramData` Start menu, the Public Desktop) and
     those on a `OneDrive` Desktop are read but never written: `sharedShortcuts` and `syncedShortcuts` list
     the ones not in the asked mode. A shortcut it cannot write is reported (`unwritable`), and tried
     again at each bridge connect while quiet is on. It then reads the running browser's command line:

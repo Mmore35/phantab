@@ -5,7 +5,7 @@ use phantab_window::{Browser, PRIORITY_FLAG, QUIET_FLAG, QuietState, Quit};
 
 use super::*;
 use crate::engine::quiet::{
-    PRIORITY_PENDING, PRIORITY_TOO, QUIET_PENDING, RESTARTING, STILL_CLOSING, restart_args,
+    OPEN_WITH_FLAGS, PRIORITY_PENDING, PRIORITY_TOO, QUIET_PENDING, RESTARTING, STILL_CLOSING, restart_args,
 };
 
 /// Each start of Chrome, and the usual profile's link that came back up after it.
@@ -335,6 +335,23 @@ fn the_restart_keeps_the_owners_switches_only() {
         ],
         "the dir it ran on, not named twice"
     );
+}
+
+/// An agent told only to open a closed Chrome started it by its bare path, and the bar was back for days.
+#[tokio::test]
+async fn an_error_that_has_chrome_opened_names_the_flags_while_quiet_is_on() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    ext.hang_up();
+    assert!(until_true(Duration::from_secs(2), || e.status_map()["connected"] == false).await);
+    let off = err(e.require_browser(&usual()).await);
+    assert!(off.ends_with("If Chrome was closed, open it."), "{off}");
+    std::fs::write(&e.setup.quiet_marker, "").unwrap();
+    let on = err(e.require_browser(&usual()).await);
+    assert_eq!(on, format!("{off}{OPEN_WITH_FLAGS}"));
+    for flag in phantab_window::START_FLAGS {
+        assert!(OPEN_WITH_FLAGS.contains(flag), "{flag}");
+    }
 }
 
 /// While the Chrome running lacks the flag, status says so plainly and names the restart.

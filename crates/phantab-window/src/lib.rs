@@ -140,6 +140,9 @@ pub struct QuietState {
     /// Windows: shortcuts on a `OneDrive` Desktop that start the browser and are not in the asked mode, by
     /// path. Reported, never written: a change there syncs to the owner's other PCs.
     pub synced_shortcuts: Vec<String>,
+    /// Windows: how many of the types Chrome opens for this user (web links and pages, PDFs) start it with
+    /// the flags now.
+    pub link_types: usize,
     /// macOS: whether phantab's `LaunchAgent` is in place now. `None` on Windows.
     pub launch_agent: Option<bool>,
 }
@@ -523,7 +526,7 @@ mod tests {
         let quiet = QuietState { run_value: Some(true), shortcuts: 2, ..QuietState::default() };
         assert_eq!(
             serde_json::to_string(&quiet).unwrap(),
-            r#"{"runValue":true,"running":null,"runningPriority":null,"shortcuts":2,"changed":0,"unwritable":[],"sharedShortcuts":[],"syncedShortcuts":[],"launchAgent":null}"#
+            r#"{"runValue":true,"running":null,"runningPriority":null,"shortcuts":2,"changed":0,"unwritable":[],"sharedShortcuts":[],"syncedShortcuts":[],"linkTypes":0,"launchAgent":null}"#
         );
         let old: QuietState = serde_json::from_str(r#"{"runValue":true,"running":false}"#).unwrap();
         assert_eq!(old, QuietState { run_value: Some(true), running: Some(false), ..QuietState::default() });

@@ -1,6 +1,6 @@
 //! Quiet debugging at install: the question, `--quiet-debugging on|off`, the markers the service reads,
-//! and the edits through phantab-window: Chrome's Windows sign-in (Run key) entry and the shortcuts that
-//! start it, or phantab's macOS `LaunchAgent` (THREAT-MODEL SR-49).
+//! and the edits through phantab-window: Chrome's Windows sign-in (Run key) entry, the shortcuts that
+//! start it and the links it opens, or phantab's macOS `LaunchAgent` (THREAT-MODEL SR-49).
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -119,6 +119,9 @@ fn report_windows(on: bool, state: &QuietState, out: &mut dyn Write) -> Result<(
             count(state.shortcuts),
             state.changed
         )?;
+        if state.link_types > 0 {
+            writeln!(out, "Links and files that open in Chrome start it with the flags too.")?;
+        }
     } else {
         let entry = if has_entry { "Chrome's sign-in entry no longer carries the flags, and " } else { "" };
         writeln!(
@@ -268,6 +271,7 @@ mod tests {
             run_value: Some(true),
             shortcuts: 3,
             changed: 1,
+            link_types: 2,
             unwritable: vec!["C:/ro.lnk".into()],
             shared_shortcuts: vec!["C:/Users/Public/Desktop/Chrome.lnk".into()],
             synced_shortcuts: vec!["C:/o/Desktop/Chrome.lnk".into()],
@@ -278,6 +282,7 @@ mod tests {
             on.contains("Chrome's sign-in entry and 3 shortcuts start Chrome with the flags (1 changed now)"),
             "{on}"
         );
+        assert!(on.contains("Links and files that open in Chrome start it with the flags too."), "{on}");
         assert!(on.contains("Public/Desktop/Chrome.lnk alone: every account on this PC"), "{on}");
         assert!(on.contains("never changes another account's Chrome"), "{on}");
         assert!(on.contains("C:/o/Desktop/Chrome.lnk alone: it is on a OneDrive Desktop"), "{on}");
@@ -286,6 +291,7 @@ mod tests {
         let off = reported(false, &QuietState { run_value: None, ..state });
         assert!(off.contains("Quiet debugging off: phantab took the flags off 1 shortcut."), "{off}");
         assert!(off.contains("Chrome has no sign-in entry in the Run key yet"), "{off}");
+        assert!(!off.contains("Links and files"), "{off}");
         assert_eq!(off.matches(TAKE_IT_OFF).count(), 3, "each shortcut still flagged says what to do: {off}");
     }
 

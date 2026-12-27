@@ -1,6 +1,7 @@
 //! Windows quiet debugging. Chrome reads [`crate::START_FLAGS`] only from the command line that starts its
-//! browser process, so the flags go where Windows starts Chrome from: its sign-in (Run) entry
-//! and the shortcuts that start it (Start menu, taskbar, Desktop). Only those are added or removed, and
+//! browser process, so the flags go where Windows starts Chrome from: its sign-in (Run) entry,
+//! the shortcuts that start it (Start menu, taskbar, Desktop), installed web apps' included, and this
+//! user's open commands for the links and files Chrome opens. Only those are added or removed, and
 //! only on entries and shortcuts whose target is the configured Chrome. All users' shortcuts and those on a
 //! `OneDrive` Desktop are only reported: another account's Chrome starts from the first, and a change to the
 //! second syncs to the owner's other PCs. The running browser is found by
@@ -30,7 +31,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR, s, w};
-use windows_registry::{CURRENT_USER, Type};
+use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE, Type, Value};
 
 use crate::matching::{
     PRIORITY_FLAG, QUIET_FLAG, expand_env, hkcu_subkey, is_browser_process, on_user_data_dir,
@@ -49,6 +50,10 @@ const MAX_SHORTCUTS: usize = 5000;
 /// The longest target path and argument string read from a shortcut, in UTF-16 units. One that fills it may
 /// have been cut short, so it is left alone.
 const LONGEST: usize = 32_768;
+/// The types Chrome registers for what it opens: web links and pages, and PDFs. A Chrome installed for one
+/// user adds a suffix (`ChromeHTML.ABC…`).
+const LINK_TYPES: [&str; 2] = ["ChromeHTML", "ChromePDF"];
+const CLASSES: &str = r"Software\Classes";
 
 pub(crate) fn quiet(request: &QuietRequest) -> Result<QuietState> {
     let browser = &request.browser;
@@ -60,6 +65,7 @@ pub(crate) fn quiet(request: &QuietRequest) -> Result<QuietState> {
     let dirs = shortcut_dirs(request);
     let found =
         if dirs.is_empty() { Shortcuts::default() } else { shortcuts(&dirs, request.mode_on, browser)? };
+    let link_types = link_types(request)?;
     let running = browsers(browser)?;
     let has = |flag| running_state(running.iter().map(|(_, _, line)| line.as_str()), flag);
     Ok(QuietState {
@@ -71,6 +77,7 @@ pub(crate) fn quiet(request: &QuietRequest) -> Result<QuietState> {
         unwritable: found.unwritable,
         shared_shortcuts: found.shared,
         synced_shortcuts: found.synced,
+        link_types,
         launch_agent: None,
     })
 }
@@ -111,6 +118,97 @@ fn run_entries(mode_on: bool, chrome_path: &str, run_key: &str) -> Result<Option
         Err(e) => return Err(registry("open the Run key")(e)),
     }
     Ok(run_value)
+}
+
+// ---- links and files Chrome opens --------------------------------------------------------------------------
+
+/// [`rewrite_link_types`] on the real registry. Never in a test build, nor for a request on a scratch Run
+/// key: those must not touch how this user's links open.
+fn link_types(request: &QuietRequest) -> Result<usize> {
+    if cfg!(feature = "test-seams") || request.run_key.is_some() {
+        return Ok(0);
+    }
+    let user = CURRENT_USER.create(CLASSES).map_err(link_error("open this user's link types"))?;
+    rewrite_link_types(request.mode_on, &request.browser, &user, LOCAL_MACHINE.open(CLASSES).ok().as_ref())
+}
+
+fn link_error(context: &'static str) -> impl Fn(windows::core::Error) -> WindowError {
+    move |e| WindowError::Os { context, message: e.message() }
+}
+
+/// Puts this user's open command of each of Chrome's [`LINK_TYPES`] in the asked mode, and says how many
+/// carry the flags now. A link or a page opened from another program while Chrome is closed starts Chrome by
+/// that command, so without the flags it brings the bar back until Chrome's next start.
+///
+/// Chrome installed for all users has the command only under `machine`, which is every account's: it is read,
+/// never written. This user gets a copy with the flags under `user`, which Windows prefers. Off deletes a
+/// command that is `machine`'s but for the flags, with the keys that leaves empty, so nothing phantab added
+/// stays; from any other it takes only the flags.
+fn rewrite_link_types(on: bool, browser: &Browser, user: &Key, machine: Option<&Key>) -> Result<usize> {
+    let is_link_type = |name: &String| {
+        LINK_TYPES.iter().any(|ty| name.get(..ty.len()).is_some_and(|head| head.eq_ignore_ascii_case(ty)))
+    };
+    // Collected first so the writes below do not shift the enumeration.
+    let mut names: Vec<String> =
+        user.keys().map_err(link_error("read this user's link types"))?.filter(is_link_type).collect();
+    for ty in LINK_TYPES {
+        if !names.iter().any(|name| name.eq_ignore_ascii_case(ty)) {
+            names.push(ty.to_owned());
+        }
+    }
+    let mut flagged = 0;
+    for name in names {
+        let path = format!(r"{name}\shell\open\command");
+        let shared = machine.and_then(|key| open_command(key, &path));
+        let own = open_command(user, &path);
+        let Some((ty, text)) = own.as_ref().or(if on { shared.as_ref() } else { None }) else { continue };
+        // As for shortcuts: another user-data dir is another browser, but off leaves no flag behind.
+        if on && !on_user_data_dir(text, &browser.user_data_dir, browser.default_dir, true) {
+            continue;
+        }
+        let Some(new) = rewrite_run_value(text, &browser.chrome_path, on) else { continue };
+        flagged += usize::from(on);
+        if own.is_some() && new == *text {
+            continue;
+        }
+        if !on && shared.as_ref().is_some_and(|(_, shared)| *shared == new) {
+            remove_command(user, &name, &path).map_err(link_error("remove a link type's command"))?;
+            continue;
+        }
+        let write = || {
+            let key = user.create(&path)?;
+            // Kept as the type it was, as in `run_entries`.
+            if *ty == Type::ExpandString { key.set_expand_string("", &new) } else { key.set_string("", &new) }
+        };
+        write().map_err(link_error("write a link type's command"))?;
+    }
+    Ok(flagged)
+}
+
+/// The default value of `path` under `classes`, when it is text.
+fn open_command(classes: &Key, path: &str) -> Option<(Type, String)> {
+    let value: Value = classes.open(path).ok()?.get_value("").ok()?;
+    let ty = value.ty();
+    matches!(ty, Type::String | Type::ExpandString).then_some(())?;
+    Some((ty, String::try_from(value).ok()?))
+}
+
+/// Deletes the command at `path` and then each key above it, up to the type itself, that holds nothing else.
+fn remove_command(user: &Key, name: &str, path: &str) -> windows::core::Result<()> {
+    user.options().read().write().open(path)?.remove_value("")?;
+    let mut path = path;
+    loop {
+        let key = user.open(path)?;
+        if key.keys()?.next().is_some() || key.values()?.next().is_some() {
+            return Ok(());
+        }
+        drop(key);
+        user.remove_tree(path)?;
+        match path.rsplit_once('\\') {
+            Some((parent, _)) if parent.len() >= name.len() => path = parent,
+            _ => return Ok(()),
+        }
+    }
 }
 
 // ---- the running browser ----------------------------------------------------------------------------------
@@ -595,6 +693,14 @@ fn from_wide(buf: &[u16]) -> Option<String> {
     (len + 1 < buf.len()).then(|| String::from_utf16_lossy(&buf[..len]))
 }
 
+/// Whether a shortcut to `target` starts `chrome_path`: that program, or the `chrome_proxy.exe` beside it,
+/// which the shortcuts of installed web apps name and which hands its arguments on to that Chrome.
+fn starts_chrome(target: &str, chrome_path: &str) -> bool {
+    let (target, chrome) = (normalize(target), normalize(chrome_path));
+    target == chrome
+        || chrome.rsplit_once('\\').is_some_and(|(dir, _)| target == format!("{dir}\\chrome_proxy.exe"))
+}
+
 /// Reads one shortcut and, when it starts the browser, puts it in the asked mode (only when `write`; else
 /// it reports [`Edit::Left`]). Turning on touches only shortcuts on the configured user-data dir (another
 /// dir is another browser); turning off takes the flag from every shortcut that starts the configured
@@ -627,7 +733,7 @@ fn edit_shortcut(com: &Com, path: &Path, on: bool, browser: &Browser, write: boo
         return Ok(Edit::Other);
     }
     let Some(target) = from_wide(&buf) else { return Ok(Edit::Other) };
-    if target.is_empty() || normalize(&target) != normalize(&browser.chrome_path) {
+    if target.is_empty() || !starts_chrome(&target, &browser.chrome_path) {
         return Ok(Edit::Other);
     }
     buf.fill(0);
@@ -827,6 +933,113 @@ mod tests {
         perms.set_readonly(false);
         std::fs::set_permissions(&path, perms).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_web_apps_shortcut_starts_the_chrome_beside_it() {
+        let chrome = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        assert!(starts_chrome("c:/program files/google/chrome/application/CHROME.EXE", chrome));
+        assert!(starts_chrome(r"C:\Program Files\Google\Chrome\Application\chrome_proxy.exe", chrome));
+        assert!(!starts_chrome(r"C:\Program Files\Google\Chrome Beta\Application\chrome_proxy.exe", chrome));
+        assert!(!starts_chrome(r"C:\Program Files\Google\Chrome\Application\chrome_pwa.exe", chrome));
+    }
+
+    /// Two scratch keys that stand for this user's and the machine's `Software\Classes`, gone when dropped.
+    struct Classes(String);
+
+    impl Classes {
+        fn new(name: &str) -> (Self, Key, Key) {
+            let root = format!(r"Software\phantab-test-links-{name}-{}", std::process::id());
+            let key = |half: &str| CURRENT_USER.create(format!(r"{root}\{half}")).unwrap();
+            let (user, machine) = (key("user"), key("machine"));
+            (Self(root), user, machine)
+        }
+    }
+
+    impl Drop for Classes {
+        fn drop(&mut self) {
+            let _ = CURRENT_USER.remove_tree(&self.0);
+        }
+    }
+
+    const CHROME: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+    const HTML: &str = r"ChromeHTML\shell\open\command";
+    const PDF: &str = r"ChromePDF\shell\open\command";
+
+    fn chrome() -> Browser {
+        Browser { chrome_path: CHROME.into(), default_dir: true, ..Browser::default() }
+    }
+
+    fn command_with(flags: &str) -> String {
+        format!("\"{CHROME}\"{flags} --single-argument %1")
+    }
+
+    fn put(classes: &Key, path: &str, command: &str) {
+        classes.create(path).unwrap().set_string("", command).unwrap();
+    }
+
+    fn read(classes: &Key, path: &str) -> Option<String> {
+        open_command(classes, path).map(|(_, text)| text)
+    }
+
+    /// The debugging bar came back when a link clicked in another program started a closed Chrome.
+    #[test]
+    fn links_open_chrome_with_the_flags_for_this_user_only_and_off_leaves_nothing() {
+        let (_gone, user, machine) = Classes::new("shared");
+        let (plain, flags) = (command_with(""), format!(" {}", crate::START_FLAGS.join(" ")));
+        put(&machine, HTML, &plain);
+        put(&machine, PDF, &plain);
+        put(&user, r"OtherHTML\shell\open\command", &plain);
+        for _ in 0..2 {
+            assert_eq!(rewrite_link_types(true, &chrome(), &user, Some(&machine)).unwrap(), 2);
+            assert_eq!(read(&user, HTML), Some(command_with(&flags)), "the flags before --single-argument");
+            assert_eq!(read(&user, PDF), Some(command_with(&flags)));
+        }
+        assert_eq!(read(&machine, HTML), Some(plain.clone()), "every account's is never written");
+
+        // What someone else keeps under the same type stays, and only then does the type.
+        user.create("ChromePDF").unwrap().set_string("mine", "kept").unwrap();
+        for _ in 0..2 {
+            assert_eq!(rewrite_link_types(false, &chrome(), &user, Some(&machine)).unwrap(), 0);
+            assert_eq!(user.keys().unwrap().collect::<Vec<_>>(), ["ChromePDF", "OtherHTML"]);
+            assert_eq!(user.open("ChromePDF").unwrap().keys().unwrap().count(), 0);
+        }
+        assert_eq!(user.open("ChromePDF").unwrap().get_string("mine").unwrap(), "kept");
+        assert_eq!(read(&user, r"OtherHTML\shell\open\command"), Some(plain));
+    }
+
+    /// A Chrome installed for this user has its command here already, under a suffixed type.
+    #[test]
+    fn a_link_command_of_this_users_own_is_kept_but_for_the_flags() {
+        let (_gone, user, machine) = Classes::new("own");
+        let flags = format!(" {}", crate::START_FLAGS.join(" "));
+        let suffixed = r"ChromeHTML.ABC123\shell\open\command";
+        put(&user, suffixed, &command_with(""));
+        put(&user, PDF, r#""C:\Other\app.exe" "%1""#);
+        put(&machine, PDF, &command_with(""));
+        assert_eq!(rewrite_link_types(true, &chrome(), &user, Some(&machine)).unwrap(), 1);
+        assert_eq!(read(&user, suffixed), Some(command_with(&flags)));
+        assert_eq!(read(&user, PDF).unwrap(), r#""C:\Other\app.exe" "%1""#, "another program's choice");
+        assert_eq!(read(&user, HTML), None, "none to copy");
+        rewrite_link_types(false, &chrome(), &user, Some(&machine)).unwrap();
+        assert_eq!(read(&user, suffixed), Some(command_with("")), "its own command stays");
+    }
+
+    #[test]
+    fn links_are_left_alone_when_phantab_uses_another_user_data_dir() {
+        let (_gone, user, machine) = Classes::new("dir");
+        put(&machine, HTML, &command_with(""));
+        let elsewhere = Browser { user_data_dir: r"C:\scratch".into(), default_dir: false, ..chrome() };
+        assert_eq!(rewrite_link_types(true, &elsewhere, &user, Some(&machine)).unwrap(), 0);
+        assert_eq!(user.keys().unwrap().count(), 0);
+        rewrite_link_types(true, &chrome(), &user, Some(&machine)).unwrap();
+        rewrite_link_types(false, &elsewhere, &user, Some(&machine)).unwrap();
+        assert_eq!(user.keys().unwrap().count(), 0, "off takes the flags away whatever the dir is now");
+    }
+
+    #[test]
+    fn a_test_build_and_a_scratch_run_key_change_no_real_link_type() {
+        assert_eq!(link_types(&QuietRequest::new(true, chrome())).unwrap(), 0);
     }
 
     /// All users' shortcuts and `OneDrive` ones are another account's Chrome or the owner's other PCs: they

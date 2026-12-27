@@ -3,6 +3,14 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Fixed
+- Chrome's debugging bar no longer comes back with quiet debugging on when a closed Chrome is started by a link,
+  web page or PDF opened from another program, or by the shortcut of a web app installed from Chrome (Windows).
+  When an agent finds Chrome closed, the error now names the switches to start it with: agents started it
+  without them, and the bar stayed until Chrome's next restart.
+
 ## 0.6.26 (2026-12-27)
 
 ### Changed

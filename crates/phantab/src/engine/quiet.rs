@@ -3,7 +3,7 @@
 //! way to give the Chrome now running both flags.
 //!
 //! The flags count only on the command line that starts the browser process. So they go on everything
-//! that starts the owner's Chrome (the Windows sign-in entry and shortcuts, the macOS `LaunchAgent`),
+//! that starts the owner's Chrome (the Windows sign-in entry, shortcuts and link types, the macOS `LaunchAgent`),
 //! again at each connect, as Chrome may rewrite its own entry when it starts. A Chrome that already runs
 //! without them keeps the bar, or the slow pages, until it restarts: status says so, and `restart_quiet`
 //! restarts it on the owner's word, never by itself (THREAT-MODEL SR-49). A Chrome that closes only after
@@ -28,6 +28,9 @@ pub(crate) const PRIORITY_PENDING: &str = "Agent pages may answer slowly, or not
 pub(crate) const PRIORITY_TOO: &str = "`phantab chrome restart-quiet` also puts hidden agent pages at normal priority. Until Chrome restarts they may answer slowly, or not at all, while other programs keep this computer busy.";
 /// Added to the note when some shortcut could not be changed.
 const UNWRITABLE: &str = "Some shortcuts that start Chrome could not be changed (`unwritable`): a Chrome started from one of them shows the bar again.";
+/// Added, while quiet debugging is on, to each error that has someone open Chrome. An agent that started a
+/// closed Chrome by its bare path brought the bar back for as long as that Chrome ran.
+pub(crate) const OPEN_WITH_FLAGS: &str = " If Chrome is closed, start it with the switches --silent-debugger-extension-api --disable-renderer-backgrounding: the owner turned Chrome's debugging bar off, and a Chrome started without them shows it until it restarts.";
 /// How long a restarted Chrome has to reconnect the bridge before the answer reports what it found.
 const RECONNECT_WAIT: Duration = Duration::from_secs(20);
 /// All of `restart_quiet`, from its first check to its answer: the quit (at most [`QUIT_WAIT`]), the start,
@@ -70,6 +73,11 @@ impl Engine {
             user_data_dir: user_data_dir.map(|d| d.display().to_string()).unwrap_or_default(),
             default_dir: start_dir.is_none(),
         }
+    }
+
+    /// [`OPEN_WITH_FLAGS`] while the owner has quiet debugging on, else nothing.
+    pub(crate) fn open_with_flags(&self) -> &'static str {
+        if self.setup.quiet_marker.is_file() { OPEN_WITH_FLAGS } else { "" }
     }
 
     async fn quiet_now(&self) -> Result<QuietState, EngineError> {

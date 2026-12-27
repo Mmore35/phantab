@@ -171,7 +171,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | T55 | A rewritten config loses its permissions (an owner-only `~/.claude.json` becomes world-readable). | SR-50 | L1 |
 | T56 | Stale extension files stay loaded after an update. | SR-51 | L1 |
 | T57 | Paths or provider commands inject into a generated script or config. | SR-52 | L1 |
-| T58 | The quiet edit touches Run values, shortcuts or a LaunchAgent that are not Chrome's or phantab's, or changes more than the flag. | SR-49 | L1 |
+| T58 | The quiet edit touches Run values, shortcuts, link types or a LaunchAgent that are not Chrome's or phantab's, or changes more than the flag. | SR-49 | L1 |
 | T59 | A same-user process repoints the native host registration or the service binary. | SR-48, SR-53; rest is residual R1 | L1, L3 |
 
 ### B9: update path and supply chain
@@ -1646,8 +1646,11 @@ they apply; these are its own.
   `--disable-renderer-backgrounding` (hidden pages keep normal priority; it grants nothing and opens
   nothing), and only where
   the configured Chrome starts: HKCU Run values whose command starts with the quoted configured Chrome
-  path, and on Windows this user's own `.lnk` shortcuts that target that path (on, only those on the
-  configured user-data dir); on macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without
+  path, and on Windows this user's own `.lnk` shortcuts that target that path or the `chrome_proxy.exe`
+  beside it (on, only those on the configured user-data dir), and this user's own open command
+  (HKCU `Software\Classes`) for Chrome's `ChromeHTML` and `ChromePDF` types when it, or the machine's it
+  is copied from, starts with that path. The machine's (HKLM) is read, never written; off deletes a copy
+  that differs from it only by the flags, and takes only the flags from any other; on macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without
   that label. phantab never changes another account's Chrome: all users' shortcuts (the `ProgramData`
   Start menu, the Public Desktop) are only reported, as are `OneDrive` Desktop shortcuts, whose change
   would sync to the owner's other PCs. Uninstall takes the flags off before any other write and forgets
@@ -1663,7 +1666,7 @@ they apply; these are its own.
   answer is started again if it does so within 2 minutes, without the flags if they were turned off
   meanwhile; nothing is asked to close a second time, and that wait changes no sign-in entry or shortcut. *L1: the late start,
   and none for a browser that stays open or that the owner opened again; round-trips on a scratch Run
-  key, a scratch shortcut folder (install's `--shortcut-dir` too) and a scratch LaunchAgents dir, other values,
+  key, a scratch shortcut folder (install's `--shortcut-dir` too), scratch link types and a scratch LaunchAgents dir, other values,
   shortcuts and plists untouched; shared and synced shortcuts reported and never written; the CLI
   refusals; L5: the quit of the lane's own Chrome only.*
 - **SR-50** Client configs are written atomically with the expected-bytes check, keep their original
