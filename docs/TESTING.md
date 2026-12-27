@@ -522,7 +522,9 @@ Every test, in every lane:
    pass it as the Run key or host key. The `<pid>` key is deleted when the last test under it ends.
    No test reads or writes the real Run key. Quiet debugging's shortcuts and LaunchAgent go the same
    way: tests pass a scratch folder (`--shortcut-dir`, `--launch-agents-dir` in a `TempDir`), and a
-   `test-seams` build given none rewrites no shortcut and writes no LaunchAgent.
+   `test-seams` build given none rewrites no shortcut and writes no LaunchAgent. That build never changes
+   how links open: the link type tests pass two scratch keys in place of the user's and the machine's
+   `Software\Classes`.
    `quiet_debugging_round_trip_on_scratch_shortcuts` makes its `.lnk` files through `WScript.Shell`
    and runs install's on, off and uninstall on them. Like `--run-key`, these flags are left out of the
    usage text but not gated behind `test-seams`: each only narrows install to a folder the caller names. No test quits a Chrome
