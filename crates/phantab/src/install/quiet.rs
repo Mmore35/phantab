@@ -73,6 +73,18 @@ pub(crate) fn set(runtime: &Path, on: bool, places: &Places, out: &mut dyn Write
     report(on, &state, out)
 }
 
+/// Uninstall's first off, when quiet debugging is on: what it found, and the Chrome it was for.
+pub(crate) fn uninstall_off(runtime: &Path, places: &Places) -> Result<Option<(QuietState, Browser)>> {
+    if answered(runtime) != Some(true) {
+        return Ok(None);
+    }
+    let browser = browser_of(runtime)?;
+    let state = apply(false, browser.clone(), places).context(
+        "Quiet debugging could not be turned off, so nothing was uninstalled; run phantab uninstall again",
+    )?;
+    Ok(Some((state, browser)))
+}
+
 /// What an on or off found: the sign-in entry and the shortcuts phantab changed, then each shortcut it
 /// could not or would not change, with what that means (on) or what to do (off).
 pub(crate) fn report(on: bool, state: &QuietState, out: &mut dyn Write) -> Result<()> {

@@ -299,15 +299,7 @@ fn execute(
     }
     // Uninstall takes the flag off again, before any other write: a failed off then leaves everything,
     // the answer included, as it was, so the next uninstall tries again. The answer goes only once it is off.
-    let quiet_off = if args.uninstall && quiet::answered(&runtime) == Some(true) {
-        let browser = quiet::browser_of(&runtime)?;
-        let state = quiet::apply(false, browser.clone(), &places).context(
-            "Quiet debugging could not be turned off, so nothing was uninstalled; run phantab uninstall again",
-        )?;
-        Some((state, browser))
-    } else {
-        None
-    };
+    let quiet_off = if args.uninstall { quiet::uninstall_off(&runtime, &places)? } else { None };
 
     // Everything is checked; write. The recovery record first, so a failure later can still be undone.
     // R15: lock_down creates a missing runtime owner-only in the create call, never open first.
