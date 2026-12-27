@@ -2,7 +2,7 @@
   // Read through the prototypes: markup such as <img name=querySelectorAll> shadows a document's own.
   const get = (p, k) => Object.getOwnPropertyDescriptor(p, k).get, own = r => r instanceof Document ? Document.prototype : ShadowRoot.prototype;
   const qsa = (r, s) => (r instanceof Document ? Document.prototype : DocumentFragment.prototype).querySelectorAll.call(r, s);
-  const rootOf = Node.prototype.getRootNode, parentOf = get(Node.prototype, 'parentNode'), holds = Node.prototype.contains, is = Element.prototype.matches;
+  const rootOf = Node.prototype.getRootNode, parentOf = get(Node.prototype, 'parentNode'), holds = Node.prototype.contains, is = Element.prototype.matches, closest = Element.prototype.closest;
   const boxOf = Element.prototype.getBoundingClientRect, attr = Element.prototype.getAttribute, shadowOf = get(Element.prototype, 'shadowRoot');
   const editable = get(HTMLElement.prototype, 'isContentEditable'), typeOf = get(HTMLInputElement.prototype, 'type');
   const say = (e, k) => (attr.call(e, k) || '').toLowerCase();
@@ -14,13 +14,19 @@
     return e instanceof HTMLElement && editable.call(e) && !(parentOf.call(e) instanceof HTMLElement && editable.call(parentOf.call(e)));
   };
   const usable = e => field(e) && say(e, 'inputmode') !== 'none';
+  const named = e => say(e, 'name') + ' ' + say(e, 'id');
+  // A payment card's: what is asked of it is no sign-in, whatever its name says of a code.
+  const card = e => /(^| )cc-/.test(say(e, 'autocomplete')) || /(^|[^a-z])(cc|cvv|cvc|csc)([^a-z]|$)|card|credit/.test(named(e));
+  // For looking something up, which no page waits for.
+  const searches = e => say(e, 'role') === 'searchbox' || !!closest.call(e, 'search,[role=search]') || [say(e, 'name'), say(e, 'id')].includes('q')
+    || /(?<!re)search|query/.test(named(e) + ' ' + say(e, 'aria-label') + ' ' + say(e, 'placeholder'));
   const kind = e => {
     const type = e instanceof HTMLInputElement ? typeOf.call(e) : 'text', mode = say(e, 'inputmode'), fill = say(e, 'autocomplete');
     if (type === 'password') return 'password';
-    if (fill.includes('one-time-code') || type !== 'email' && /(^|[^a-z])(otp|totp|2fa|mfa|passcode)([^a-z]|$)|one.?time|verification.?code/.test(say(e, 'name') + ' ' + say(e, 'id'))) return 'code';
+    if (fill.includes('one-time-code') || type !== 'email' && !card(e) && /(^|[^a-z])(otp|totp|2fa|mfa|passcode)([^a-z]|$)|one.?time|verification.?code/.test(named(e))) return 'code';
     if (NUMBERS.includes(type) || mode === 'numeric' || mode === 'decimal') return 'number';
     if (type === 'email' || mode === 'email' || /(^| )(email|username)( |$)/.test(fill)) return 'email';
-    return ['tel', 'url', 'search'].find(k => k === type || k === mode) || 'text';
+    return ['tel', 'url', 'search'].find(k => k === type || k === mode) || (searches(e) ? 'search' : 'text');
   };
   // Nothing but digits goes in, so a keyboard without letters will do.
   const digits = e => say(e, 'inputmode') === 'numeric' || e instanceof HTMLInputElement && ['tel', ...NUMBERS.slice(1)].includes(typeOf.call(e));
@@ -40,15 +46,21 @@
   for (let inner; active && shadowOf.call(active) && (inner = get(ShadowRoot.prototype, 'activeElement').call(shadowOf.call(active)));) active = inner;
   while (active instanceof HTMLElement && editable.call(active) && !field(active) && parentOf.call(active) instanceof HTMLElement) active = parentOf.call(active);
   const roots = [document], fields = [];
+  // `asks`: a password or a code is wanted somewhere on the page, in sight or not. Past so many fields nobody
+  // looked, so it may be.
+  let examined = 0, asks = false;
   let focus = active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement ? 'frame' : active && usable(active) ? 'field' : '';
   for (let i = 0; i < roots.length && i < 500; i++) for (const e of qsa(roots[i], '*')) {
     const shadow = shadowOf.call(e);
     if (shadow) roots.push(shadow);
-    if (fields.length >= 60 || !(e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || e === active || attr.call(e, 'contenteditable') !== null) || !usable(e)) continue;
+    if (examined >= 300 || !(e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement || e === active || attr.call(e, 'contenteditable') !== null) || !usable(e)) continue;
+    if (++examined >= 300) asks = true;
     const b = boxOf.call(e);
-    if (!inView(b) || !Element.prototype.checkVisibility.call(e, { visibilityProperty: true }) || !onTop(e, b)) continue;
+    if (b.width < 4 || b.height < 4 || !Element.prototype.checkVisibility.call(e, { visibilityProperty: true })) continue;
+    if (kind(e) === 'password' || kind(e) === 'code') asks = true;
+    if (fields.length >= 60 || !inView(b) || !onTop(e, b)) continue;
     const near = labels(e).slice(0, 2).map(l => boxOf.call(l)).filter(inView).map(round);
-    fields.push({ box: round(b), kind: kind(e), ...(digits(e) ? { digits: true } : {}), ...(near.length ? { near } : {}), ...(e instanceof HTMLInputElement ? {} : { lines: true }), ...(e === active ? { focus: true } : {}) });
+    fields.push({ box: round(b), kind: kind(e), ...(card(e) ? { card: true } : {}), ...(digits(e) ? { digits: true } : {}), ...(near.length ? { near } : {}), ...(e instanceof HTMLInputElement ? {} : { lines: true }), ...(e === active ? { focus: true } : {}) });
   }
-  return { fields, focus, view: [innerWidth, innerHeight] };
+  return { fields, focus, asks, view: [innerWidth, innerHeight] };
 }

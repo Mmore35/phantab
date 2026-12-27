@@ -1385,7 +1385,8 @@ impl Engine {
                 let mut frame = viewer_frame(&page, check.checking, check.passkey, args).await?;
                 super::cast::check_fields(&mut frame, check);
                 if args.get("fields").is_some_and(truthy)
-                    && let Some(fields) = super::fields::read(&page).await
+                    && let Some(fields) =
+                        super::fields::read(&page, &mut super::fields::Slow::default()).await
                 {
                     frame["fields"] = fields;
                 }

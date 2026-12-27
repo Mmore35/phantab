@@ -1718,8 +1718,8 @@ impl Page {
     ///
     /// The call races a page timer of `limit`, so a promise that never settles still answers then, as
     /// [`crate::Evaluated::TimedOut`] with nothing stopped. That matters beyond this call: the bridge
-    /// extension's test double answers one tab's commands in the order they were sent, and a call left
-    /// hanging would hold back every later answer for the tab. Only a script still running at `limit`
+    /// extension's test double answers one session's commands in the order they were sent, and a call left
+    /// hanging would hold back every later answer for its session. Only a script still running at `limit`
     /// (plus [`SCRIPT_GRACE`], the context wait included) keeps its call open: when the page's thread then
     /// does not answer a trivial call within a second, `Runtime.terminateExecution` ends it, which
     /// settles the call and frees the answers behind it.

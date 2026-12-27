@@ -973,11 +973,11 @@ async fn the_phone_view_says_where_the_text_fields_are() {
     let body = json!({ "action": "stream", "args": { "fields": true } }).to_string();
     let live = tokio::task::block_in_place(|| common::stream(port, "/viewer", &headers, body.as_bytes()))
         .unwrap_or_else(|r| panic!("{} {}", r.status, String::from_utf8_lossy(&r.body)));
-    let last =
+    let told =
         || live.all().iter().rev().find_map(|p| p.header.get("fields").cloned()).unwrap_or(Value::Null);
     let list = |fields: &Value| fields["list"].as_array().cloned().unwrap_or_default();
-    assert!(lane.until(Duration::from_secs(5), async || list(&last()).len() == 7).await, "{}", last());
-    let fields = last();
+    assert!(lane.until(Duration::from_secs(5), async || list(&told()).len() == 8).await, "{}", told());
+    let fields = told();
     assert_eq!(fields["focus"], json!(false), "{fields}");
     let near = |v: &Value, x: f64| v.as_f64().is_some_and(|n| (n - x).abs() < 0.5);
     let kinds: Vec<_> = list(&fields).iter().map(|f| f["kind"].as_str().unwrap().to_owned()).collect();
@@ -998,8 +998,10 @@ async fn the_phone_view_says_where_the_text_fields_are() {
     // In its frame: past the frame's place and border.
     let card = of("number", 273.0);
     assert!(near(&card["box"][0], 263.0), "{card}");
-    let told: String = live.all().iter().map(|p| p.header.to_string()).collect();
-    assert!(!told.contains("hunter2") && !told.contains("kept to itself"), "a value was told");
+    assert_eq!(card["card"], json!(true), "a payment card's own code is no sign-in's: {card}");
+    of("search", 340.0);
+    let all: String = live.all().iter().map(|p| p.header.to_string()).collect();
+    assert!(!all.contains("hunter2") && !all.contains("kept to itself"), "a value was told");
 
     // The focus, at the owner's own tap and as the page moves it, down into a frame.
     let (left, top, width, height) = lane.box_of(tab, "document.getElementById('secret')").await;
@@ -1007,31 +1009,53 @@ async fn the_phone_view_says_where_the_text_fields_are() {
     for kind in ["down", "up"] {
         relay("pointer", &json!({ "type": kind, "x": x, "y": y }));
     }
-    let focused = || list(&last()).into_iter().find(|f| f["focus"] == json!(true)).unwrap_or(Value::Null);
+    let focused = || list(&told()).into_iter().find(|f| f["focus"] == json!(true)).unwrap_or(Value::Null);
     let soon = Duration::from_secs(3);
-    assert!(lane.until(soon, async || focused()["kind"] == json!("password")).await, "{}", last());
-    assert_eq!(last()["focus"], json!(true));
+    assert!(lane.until(soon, async || focused()["kind"] == json!("password")).await, "{}", told());
+    assert_eq!(told()["focus"], json!(true));
     lane.ext
         .eval(tab, "document.getElementById('card').contentDocument.getElementById('card').focus(); true")
         .await;
-    assert!(lane.until(soon, async || near(&focused()["box"][1], 273.0)).await, "{}", last());
+    assert!(lane.until(soon, async || near(&focused()["box"][1], 273.0)).await, "{}", told());
     // Inside a check's frame nobody looks: only that the focus is there is told.
     lane.ext
         .eval(tab, "document.getElementById('check').contentDocument.getElementById('card').focus(); true")
         .await;
-    assert!(lane.until(soon, async || last()["check"] == json!(true)).await, "{}", last());
-    assert_eq!((list(&last()).len(), focused()), (7, Value::Null));
+    assert!(lane.until(soon, async || told()["check"] == json!(true)).await, "{}", told());
+    assert_eq!((list(&told()).len(), focused()), (8, Value::Null));
     // Scrolled, what was in sight is gone and what was below is there.
     lane.ext.eval(tab, "document.activeElement.blur(); scrollTo(0, 1900); true").await;
     assert!(
-        lane.until(soon, async || list(&last()).len() == 1 && near(&list(&last())[0]["box"][1], 100.0)).await,
+        lane.until(soon, async || list(&told()).len() == 1 && near(&list(&told())[0]["box"][1], 100.0)).await,
         "{}",
-        last()
+        told()
     );
     // A view that only asks for pictures one at a time is told as well, and only when it asks.
     let frame = relay("frame", &json!({ "fields": true }));
     assert_eq!(list(&frame["result"]["fields"]).len(), 1, "{}", frame["result"]["fields"]);
     assert!(relay("frame", &json!({}))["result"].get("fields").is_none());
+
+    // A password or a code is asked for as long as it is anywhere on the page.
+    assert_eq!(told()["asks"], json!(true), "{}", told());
+    lane.ext
+        .eval(tab, "for (const id of ['secret', 'code']) document.getElementById(id).remove(); true")
+        .await;
+    assert!(lane.until(soon, async || told().get("asks").is_none()).await, "{}", told());
+    // A frame that hangs is left out, and holds up nothing of the page around it.
+    let other = lane.fixtures.twin_url("/handoff/fields-frame");
+    let add = format!(
+        "const slow = document.createElement('iframe'); slow.id = 'slow'; slow.src = '{other}'; \
+         slow.style = 'left:500px;top:400px'; document.body.append(slow); scrollTo(0, 0); true"
+    );
+    lane.ext.eval(tab, &add).await;
+    let slow = || list(&told()).iter().any(|f| near(&f["box"][1], 413.0));
+    assert!(lane.until(Duration::from_secs(5), async || slow()).await, "{}", told());
+    let hang = "document.getElementById('slow').contentWindow.postMessage('hang', '*'); \
+                document.getElementById('name').remove(); true";
+    lane.ext.eval(tab, hang).await;
+    let gone = async || !slow() && !list(&told()).iter().any(|f| near(&f["box"][1], 20.0));
+    assert!(lane.until(soon, gone).await, "{}", told());
+    assert_eq!(told()["asks"], json!(true), "nobody can say what it holds: {}", told());
     drop(live);
     lane.finish().await;
 }

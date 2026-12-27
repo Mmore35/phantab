@@ -2107,10 +2107,13 @@ they apply; these are its own.
     by the window instead.
   - **Where the text fields are.** A view on a touch screen asks for them (`fields`), because a phone opens its
     keyboard only while the tap is under way (`engine/fields.rs`). Every 500 ms, or 150 ms just after the owner's
-    input, `fields.js` runs in phantab's isolated world of the page and of up to 16 of its frames. It tells each
-    field's place, its labels' places, the kind of keyboard it wants and which has the focus: 120 fields
-    at most, never what a field holds, its name or its label's text. It writes nothing, and it is no user gesture. A
-    check's own frame is not read, only whether its element has the focus (SR-68). The page's answer is a hint: it
+    input, `fields.js` runs in phantab's isolated world of the page and of up to 16 of its frames, and less
+    often on a page slow to answer. It tells each field's place, its labels' places, the kind of keyboard it wants,
+    whether it is a payment card's and which has the focus, and whether a password or a code is asked for anywhere:
+    120 fields at most, never what a field holds, its name or its label's text. It writes nothing, and it is no
+    user gesture. The whole read ends after 2 s. A frame that has not answered in 0.4 s is left out for a while,
+    longer each time up to 8 s, so that it holds up nothing of the page around it; the page then counts as one that
+    may ask for a password. A check's own frame is not read, only whether its element has the focus (SR-68). The page's answer is a hint: it
     decides which keyboard opens and where, never where a press or a letter goes, which is the page as ever.
   - **Still there.** A page that holds still sends an empty packet every 2 s (`{"kind":"alive"}`), which says
     only that the connection lives.
@@ -2191,11 +2194,15 @@ they apply; these are its own.
   - The page opens the oldest request by itself. That moves no window, attaches nothing and sends the page no
     input, so an unattended Live changes nothing a site could see beyond SR-101. A page that is in Chrome's own
     window comes over only for someone who is there (SR-69).
-  - A sign-in done in Live hands itself back. It takes all of: the owner typed into a password or code
-    field there, the page has since left that address for one that does not read like a sign-in, no such field or
-    check is left, and it stayed so for 5 seconds. Then the page counts down 6 seconds in sight, and any touch or key
-    stops it for good. It is the owner's **Done** and gives the agent nothing more than that does. A page not in
-    front never does it.
+  - A sign-in typed on a phone hands itself back. It takes all of: the owner typed into a password or code field of a
+    form that looks like a sign-in's (no payment card's, no payment address, at most two fields in sight, codes and
+    search boxes aside), the agent handed the page over and the owner did not take it, the page has since left that
+    address for one that reads neither like a step of a sign-in nor like a payment, nothing but a search box is there
+    to fill in, no password, code or check is left anywhere on it, every frame included, and it stayed so for 5
+    seconds. Then the page counts down 6 seconds in sight. Any touch or key once the sign-in went through stops it for
+    good, and the touch that stops a countdown does nothing else. What cannot be told, such as a frame that did not
+    answer, counts against it. It is the owner's **Done** and gives the agent nothing more than that does. A page not
+    in front never does it.
   - The owner never waits for the agents. A picture or a touch waits only for calls on its own page
     (`Turn::View`). Work that moves a window or a debugger (`take`, `focus`, `here`, a check shown or given back) also
     waits for other such work and for a page being opened, which hides the next window to appear

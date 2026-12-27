@@ -50,8 +50,9 @@ pub const QUIET_UNLOAD: &str = include_str!("quiet_unload.js");
 
 /// Where a frame's text fields are, for the owner's phone (THREAT-MODEL SR-101): `fields`, each with its
 /// `box` in the frame's view as `[x, y, width, height]`, the boxes of its labels (`near`), the `kind` of
-/// keyboard it wants, `digits` when letters are no use, `lines` when it takes more than one and `focus` when
-/// it is the focused one; `focus`, `"field"` when some text field has the focus (listed or not), `"frame"`
+/// keyboard it wants, `digits` when letters are no use, `lines` when it takes more than one, `card` when it is
+/// a payment card's and `focus` when it is the focused one; `asks` when a password or a code is wanted
+/// anywhere in the frame, in sight or not; `focus`, `"field"` when some text field has the focus (listed or not), `"frame"`
 /// when a frame has it, else empty; and `view`, the window's width and height. It only reads, and never what
 /// a field holds.
 pub const FIELDS: &str = include_str!("fields.js");
@@ -176,7 +177,7 @@ pub(crate) mod tests {
         ("combobox.js", "9e138e3e9329e047ca8ec20894ec2226dfff5aeeddab9541710b713c27792576"),
         ("rejected.js", "888b27065bd9e38fa08ff436af0f605cd1d435edf27d5b90ca79de7fa675eec6"),
         ("quiet_unload.js", "de2fe18dace80385b54ebb60df67a933028c6f22800e625c9aa56d4d70442b8f"),
-        ("fields.js", "e4b1bb8611854c18ccccba4de560d45b31db91082bfc7a194f101ecfa56cce59"),
+        ("fields.js", "8c6073a9e3c7907e936a7c412445c7d602950778f6fca9d674116e84e0b27979"),
         ("frame_aim.js", "74bdcdb6ab380c9865ef590aec7158623c081af4e01f330d299e447909070c35"),
     ];
 

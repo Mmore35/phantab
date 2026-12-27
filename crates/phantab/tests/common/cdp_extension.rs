@@ -308,7 +308,7 @@ impl CdpExtension {
         let state = Arc::new(Mutex::new(State { next_tab: NO_TAB_YET, dev_tools, ..State::default() }));
         let ext = Ext { browser: Arc::clone(&browser), state: Arc::clone(&state), out: out.clone() };
         let reader = tokio::spawn(async move {
-            let mut replies: HashMap<i64, mpsc::UnboundedSender<(Value, Answer)>> = HashMap::new();
+            let mut replies: HashMap<(i64, String), mpsc::UnboundedSender<(Value, Answer)>> = HashMap::new();
             loop {
                 let mut len = [0u8; 4];
                 if read.read_exact(&mut len).await.is_err() {
@@ -320,9 +320,10 @@ impl CdpExtension {
                 }
                 let Ok(m) = serde_json::from_slice::<Value>(&body) else { continue };
                 if m["op"] == "send" {
-                    // chrome.debugger answers one tab's commands in the order they were sent, and the page
+                    // chrome.debugger answers one session's commands in the order they were sent, and the page
                     // relies on that (its input state settles in answer order). So a send is written to
-                    // Chrome here, in arrival order, and its tab's answers go back in that order.
+                    // Chrome here, in arrival order, and its session's answers go back in that order. A frame
+                    // of another site has its own session, in its own process: when it hangs, only it does.
                     let args = m.get("args").cloned().unwrap_or_else(|| json!({}));
                     {
                         let mut s = lock(&ext.state);
@@ -343,7 +344,7 @@ impl CdpExtension {
                     let mut fut = ext.start_send(&args);
                     let first = futures_util::poll!(fut.as_mut());
                     let tab = args["tabId"].as_i64().unwrap_or(-1);
-                    let queue = replies.entry(tab).or_insert_with(|| {
+                    let queue = replies.entry((tab, args["sessionId"].to_string())).or_insert_with(|| {
                         let (tx, mut rx) = mpsc::unbounded_channel::<(Value, Answer)>();
                         let out = ext.out.clone();
                         tokio::spawn(async move {

@@ -21,8 +21,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   a slow connection. [179]
 - A page your agent handed over in Chrome comes into Phantab Live by itself on a phone, when you open Live or
   touch it. On the computer it stays an ordinary tab until you press **Do it here**. [179]
-- A sign-in you do in Phantab Live hands itself back a few seconds after it went through, unless you touch the
-  page. **Done** is there for everything else. [179]
+- A sign-in you type on a phone in Phantab Live hands itself back a few seconds after it went through, unless
+  you touch the page. **Done** is there for everything else. [179]
 - When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
   `browser_save_authenticator` list the site's logins in `logins`: each one's username, whether it holds a
   passkey, and its name in the vault where the username alone does not tell it apart. Before, agents got only a

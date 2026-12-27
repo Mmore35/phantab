@@ -106,7 +106,7 @@ code{color:var(--ink);font-size:15px;white-space:nowrap}
       <form id="hiding" autocomplete="off">
         <input id="secret" hidden type="password" aria-label="Type a password into the page" autocomplete="off" enterkeyhint="go">
       </form>
-      <button id="tip" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8"/></svg><span>Tap to type</span></button>
+      <button id="tip" aria-label="Tap to type" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8"/></svg><span>Tap to type</span></button>
       <button id="fit" hidden>Whole page</button>
     </div>
     <p id="hint" role="status"></p>
@@ -395,7 +395,7 @@ async function run(mine) {
         if (panel) mine.key = panel;
         arrange();
         if (!panel) {
-          if (mine.elsewhere?.here && (mine.asked || !local && !mine.failed && attended())) {
+          if (mine.elsewhere?.here && (mine.asked || !local && !mine.failed && !mine.offered && attended())) {
             await fetchHere(mine);
             continue;
           }
@@ -404,7 +404,8 @@ async function run(mine) {
           await nap(mine,mine.elsewhere ? 4000 : 1000);
           continue;
         }
-        hint();
+        // What was said of where the page was.
+        if (was && was !== 'null') hint();
       }
       await (performance.now() < mine.streamAfter ? poll(mine) : stream(mine));
     } catch (error) {
@@ -426,20 +427,26 @@ async function run(mine) {
 }
 function elsewhere(mine) {
   mine.mode = '';
-  // Nobody is at this phone: the page stays an ordinary tab until someone is.
-  if (!local && mine.elsewhere.here && !mine.failed) return cover('Tap to open it here');
+  // Nobody is at this phone: the page stays an ordinary tab until someone is, and asks for it.
+  if (!local && mine.elsewhere.here && !mine.failed) { mine.offered = true; return cover('Tap to open it here'); }
   hint(mine.item?.kind === 'passkey' ? 'Approve this one on the computer, in its Chrome window.' :
     mine.elsewhere.here ? 'This page is open in Chrome on the computer.' : 'Finish this one in Chrome on the computer.',true);
 }
 // Whether someone is using this page, or was a moment ago: opening it counts.
 let used = performance.now();
 const attended = () => !document.hidden && performance.now()-used < 120000;
-document.addEventListener('pointerdown',() => {
+// The touch that stops a countdown is for that alone: the page never gets it.
+let stopped = -1e9;
+document.addEventListener('pointerdown',e => {
   used = performance.now();
-  if (current?.elsewhere?.here && !local && !current.failed) current.wake?.();
-  stay();
+  if (current?.offered && $('card').contains(e.target)) { current.offered = false; current.wake?.(); }
+  if (stay()) stopped = used;
+  if (used-stopped < 400 && $('stage').contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
 },true);
-document.addEventListener('keydown',() => { used = performance.now(); stay(); },true);
+document.addEventListener('keydown',e => {
+  used = performance.now();
+  if (stay() && e.target === view.canvas) { e.preventDefault(); e.stopPropagation(); }
+},true);
 // Brings a page that is open in Chrome on the computer into this one.
 async function fetchHere(mine) {
   mine.mode = '';
@@ -450,7 +457,11 @@ async function fetchHere(mine) {
   mine.opened = Infinity;
   let reply;
   try { reply = await call('here',mine.id,30000); }
-  catch { if (mine.asked) hint('Could not reach Phantab. Try again.'); }
+  catch {
+    if (mine.asked) hint('Could not reach Phantab. Try again.');
+    // What the card says of it is said afresh.
+    mine.elsewhere = null;
+  }
   mine.opened = performance.now();
   mine.asked = false;
   if (mine !== current) { if (reply?.panel) call('close',reply.panel).catch(() => {}); return; }
@@ -470,8 +481,13 @@ async function fetchHere(mine) {
   }
   refresh();
 }
+const UNSURE = 'That may not have reached the page. Take a look before you go on.';
 // The last picture stays, dimmed, and takes no input until a fresh one arrives.
 function lost(mine) {
+  // Typing that never left is not sent later, to a page that may have moved on: the owner looks first.
+  // Without any, the keyboard stays, and what is typed meanwhile waits in it (`caught`).
+  const cut = typing && mine.queue.some(({action}) => action === 'type' || action === 'press');
+  if (typing) { typing.lost ||= mine.at; typing.heard = false; }
   forget(mine);
   release();
   drop();
@@ -480,6 +496,7 @@ function lost(mine) {
   cover();
   $('stage').classList.add('away');
   arrange();
+  if (cut) { shut(); hint(UNSURE); }
 }
 async function stream(mine) {
   const {whole} = mine, wants = touchy ? {whole,fields:true} : {whole}, control = mine.control = new AbortController();
@@ -555,7 +572,7 @@ function show(mine,frame,picture,part) {
     $('site').textContent = at;
     if (mode === 'passkey') shut();
     // The keyboard stays for a sign-in's next step. Where it was before no longer means anything.
-    else if (typing) { fresh(); typing.was = null; }
+    else if (typing) { if (!typing.lost) fresh(); typing.was = null; }
     hint(mode === 'passkey' ? 'Answer the pop-up on your computer. Away from it? Pick another way to sign in on the page.' : '',true);
   }
   const note = typeof frame.handoffNote === 'string' ? frame.handoffNote : '';
@@ -569,6 +586,11 @@ function show(mine,frame,picture,part) {
   if (anew) Object.assign(mine,{own:false,closer:false,box:null,met:false,read:first && mine.read});
   mine.at = frame.url;
   mine.tries = 0;
+  if (typing?.lost && !mine.live) {
+    // The page's fields say whether the keyboard is still over the right one, or nothing does.
+    const {lost} = typing;
+    setTimeout(() => { if (mine === current && mine.live && typing?.lost === lost) caught(false); },3000);
+  }
   mine.live = true;
   const {canvas} = view, crop = frame.clip, kx = picture.width/part.width, ky = picture.height/part.height;
   const w = Math.max(1,Math.round(crop.width*kx)), h = Math.max(1,Math.round(crop.height*ky));
@@ -578,6 +600,7 @@ function show(mine,frame,picture,part) {
   if (resized) layout(anew);
   reaim(mine);
   meet(mine);
+  if (typing?.heard) noticed(mine,mine.fields);
   $('stage').classList.remove('away');
   if (mine.resetting !== !!frame.resetting) {
     mine.resetting = !!frame.resetting;
@@ -758,14 +781,17 @@ function pump(mine) {
       if (soon > 0) { await new Promise(done => setTimeout(done,soon)); continue; }
       const {action,args} = mine.queue.shift();
       lastSent = performance.now();
-      try { await rpc(mine,action,args); }
-      catch (error) {
+      try {
+        await rpc(mine,action,args);
+        // What the page says of its focus may still be from before this press.
+        if (typing && args.type === 'up') typing.hold = Math.max(typing.hold,performance.now()+600);
+      } catch (error) {
         // What followed was meant for the page as this would have left it.
         forget(mine);
         if (mine !== current) continue;
         shut();
         if (error.ended) { if (!mine.linked) mine.key = ''; restart(mine); }
-        else hint(error.said ? error.message : 'That may not have reached the page. Take a look before you go on.');
+        else hint(error.said ? error.message : UNSURE);
       }
     }
     mine.pumping = null;
@@ -1010,21 +1036,20 @@ let typing = null, wanted = null, sent = '', lastTap = -1e9, shutTimer, laterTim
 const middle = ([x,y,w,h]) => [x+w/2,y+h/2];
 const alike = (a,b) => !!a?.box && !!b?.box && a.kind === b.kind && middle(a.box).every((n,i) => Math.abs(n-middle(b.box)[i]) < 6);
 const focused = mine => mine.fields?.list.find(field => field.focus);
-// The field under a finger, or its label. A finger is wide: a near miss counts too.
+// The field under a finger, or its label. Only there: the keyboard says that the page got the tap in it.
 function under(mine,{x,y}) {
   if (!mine.fields || mine.mode === 'check' && mine.zoomed) return null;
-  const slack = 8*mine.clip.width/(view.w*view.scale);
   let best = null, least = Infinity;
   for (const field of mine.fields.list) for (const [left,top,w,h] of [field.box,...(field.near || [])]) {
-    const off = Math.hypot(Math.max(left-x,0,x-left-w),Math.max(top-y,0,y-top-h));
-    const rank = off*1e6+field.box[2]*field.box[3];
-    if (off <= slack && rank < least) { best = field; least = rank; }
+    const size = field.box[2]*field.box[3];
+    if (x >= left && x <= left+w && y >= top && y <= top+h && size < least) { best = field; least = size; }
   }
   return best;
 }
 function tapped(at) {
   const mine = current;
   lastTap = performance.now();
+  if (typing?.lost) caught(false);
   // The next words are for whatever was touched.
   fresh();
   if (!mine.live || !touchy) return;
@@ -1095,36 +1120,60 @@ function settle(ms=0) {
   typing.until = Math.max(typing.until || 0,performance.now()+ms);
   clearTimeout(shutTimer);
   const {fields} = current;
-  if (!fields || fields.focus || fields.check) return;
+  if (!fields || fields.focus || fields.check || typing.lost) return;
   const wait = typing.until-performance.now();
   if (wait <= 0) shut();
   else shutTimer = setTimeout(settle,wait);
 }
+// The connection is back under an open keyboard. What was typed meanwhile goes to the field it was meant
+// for, and to no other.
+function caught(same) {
+  const {input} = typing, waits = input.value !== PAD+sent;
+  typing.lost = '';
+  typing.heard = false;
+  if (same) return sync();
+  if (!waits) return fresh();
+  shut();
+  hint('The page moved on, so what you typed was not sent.');
+}
+// Whether `now` is another field than `was`, not the same one moved by a scroll.
+const another = (mine,was,now) => !was?.box || was.kind !== now.kind || Math.abs(was.box[2]-now.box[2]) > 6
+  || !now.lines && Math.abs(was.box[3]-now.box[3]) > 6 || mine.fields.list.some(field => !field.focus && alike(field,was));
 // Where the page's text fields are now, and which has the focus.
 function noticed(mine,fields) {
   mine.fields = fields;
   mine.read = true;
   if (mine !== current) return;
   const field = focused(mine), recent = performance.now()-lastTap < 5000;
+  if (typing?.lost) {
+    // Heard before the picture it belongs to.
+    if (!mine.live) { typing.heard = true; return; }
+    caught(mine.at === typing.lost && (typing.field?.box ? alike(field,typing.field) : fields.focus && !field));
+  }
+  // The page behind a sign-in put the focus in its search by itself: nobody asked for the keyboard there.
+  const idle = field?.kind === 'search' && past(mine);
+  if (idle) shut();
   if (typing) {
     clearTimeout(laterTimer);
-    const wait = typing.hold-performance.now();
+    const wait = Math.max(typing.hold-performance.now(),mine.queue.length || mine.pumping ? 100 : 0);
     if (field && wait > 0 && !alike(field,typing.field)) {
-      // The tap has not reached the page yet.
+      // The tap, or what was typed since, has not reached the page yet.
       laterTimer = setTimeout(() => { if (mine === current && mine.fields) noticed(mine,mine.fields); },wait+10);
     } else if (field && (field.kind === 'password') !== (typing.input === $('secret'))) {
       sync();
       open(field);
     } else if (field) {
       const moved = !alike(field,typing.field);
+      if (moved && another(mine,typing.field,field)) typing.own = false;
       typing.field = field;
-      if (moved && !pointer && !touch) { typing.own = false; layout(); }
+      // Where the owner put the picture, it stays while the same field is in use.
+      if (moved && !typing.own && !pointer && !touch) layout();
       else over();
     }
     return settle();
   }
   if (fields.check) mine.tip = 'small';
-  else if (!fields.focus) mine.tip = '';
+  else if (!fields.focus || idle) mine.tip = '';
   // Elsewhere than on an iPhone the keyboard may follow a tap by a moment.
   else if (recent && android && mine.live) return open(field);
   else if (recent || !field && mine.acted) mine.tip = 'type';
@@ -1183,18 +1232,21 @@ window.visualViewport?.addEventListener('resize',() => {
   scrollTo(0,0);
   layout();
 });
+// What one Backspace takes away: an emoji whole, whatever it is made of, and else one character.
+const pieces = text => text.match(/\p{RI}\p{RI}|\p{Emoji}(?:\p{EMod}|\uFE0F\u20E3?|[\u{E0020}-\u{E007F}]+)?(?:\u200D\p{Emoji}(?:\p{EMod}|\uFE0F)?)*|./gsu) || [];
 function sync() {
   const {input} = typing;
-  if (!current?.live) { input.value = PAD+sent; return; }
+  // It waits in the input until the page is back (`caught`).
+  if (!current?.live || typing.lost) return;
   const whole = input.value.includes(PAD), text = input.value.replaceAll(PAD,'');
   if (!whole && !text && !sent) act('press',{key:'Backspace'});
-  const was = [...sent], now = [...text];
+  const was = pieces(sent), now = pieces(text);
   let same = 0;
   while (same < was.length && was[same] === now[same]) same++;
   for (let n = was.length; n > same; n--) act('press',{key:'Backspace'});
   if (now.length > same) act('type',{text:now.slice(same).join('')});
   sent = text;
-  if (text && ['password','code'].includes(typing.field?.kind)) current.secret = current.at;
+  if (text && signing(current,typing.field)) current.secret = current.at;
   if (!whole && !typing.composing) input.value = PAD+text;
   settle(1500);
 }
@@ -1209,10 +1261,21 @@ for (const input of [$('entry'),$('secret')]) {
   input.onkeydown = e => {
     if (!typing || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !KEYS.includes(e.key)) return;
     e.preventDefault();
+    if (!current?.live || typing.lost) return;
     act('press',{key:e.key});
     fresh();
     settle(3500);
   };
+  // An input has one line, a field on the page may have more.
+  input.addEventListener('paste',e => {
+    const text = e.clipboardData?.getData('text') || '';
+    if (typing?.input !== input || !typing.field?.lines || !/[\r\n]/.test(text) || !current?.live || typing.lost) return;
+    e.preventDefault();
+    sync();
+    act('type',{text});
+    fresh();
+    settle(1500);
+  });
   // The owner put the keyboard away. A window that only lost the front keeps its input.
   input.addEventListener('blur',() => setTimeout(() => { if (typing?.input === input && document.activeElement !== input) dismissed(); }));
   // The page has its own place in the text. This one only ever adds to the end of what it holds.
@@ -1220,7 +1283,7 @@ for (const input of [$('entry'),$('secret')]) {
 }
 $('typing').onsubmit = $('hiding').onsubmit = e => {
   e.preventDefault();
-  if (!typing) return;
+  if (!typing || !current?.live || typing.lost) return;
   sync();
   act('press',{key:'Enter'});
   fresh();
@@ -1228,13 +1291,23 @@ $('typing').onsubmit = $('hiding').onsubmit = e => {
 };
 
 // ---- What ends by itself. A check does once it passes: **Done** is there for one that did not notice. A
-// sign-in that went through hands itself back, unless the owner touches anything while it says so.
-const DOOR = /log.?in|sign.?(in|up|on)|auth|sso|session|verif|challenge|factor|2fa|mfa|otp|checkpoint|password|captcha|consent|recover/i;
+// sign-in typed here hands itself back once it has gone through, unless the owner touches anything first.
+// In doubt it does not: an address that may be one more step of it, or a page that asks for anything.
+const DOOR = /log.?in|sign.?(in|up|on)|auth|sso|session|verif|challenge|factor|2fa|mfa|otp|checkpoint|password|passkey|captcha|consent|recover|approv|cvf|question|step|device|confirm|identity|trust|proof|secur|code|pin\b|regist|enrol/i;
+const PAY = /checkout|payment|\bpay\b|billing|order|cart|basket|purchase/i;
 const HOLDS = 4, COUNTS = 6;
+// Whether what is typed into `field` signs in: not to a page that sells, nor in a longer form, nor on a page
+// the owner took from its agent for reasons of their own.
+function signing(mine,field) {
+  return !!field && ['password','code'].includes(field.kind) && !field.card && !mine.took && !PAY.test(mine.at)
+    && mine.fields?.list.filter(({kind}) => kind !== 'search' && kind !== 'code').length <= 2;
+}
+// Whether the page still wants something typed. A place to search is no question.
+const asks = ({list,focus,check,asks}) => !!check || !!asks || list.some(({kind}) => kind !== 'search') || focus && !list.some(field => field.focus);
+const past = mine => !!mine.secret && mine.at !== mine.secret && !DOOR.test(mine.at) && !PAY.test(mine.at);
 function through(mine) {
   return mine.live && mine.mode === 'page' && !mine.finishing && !typing && !mine.queue.length && !document.hidden
-    && !!mine.secret && mine.at !== mine.secret && !DOOR.test(mine.at)
-    && !!mine.fields && !mine.fields.check && !mine.fields.list.some(field => ['password','code'].includes(field.kind));
+    && past(mine) && !!mine.fields && !asks(mine.fields);
 }
 // Over the picture, so that nothing moves under a finger about to stop it.
 function going(left) {
@@ -1242,15 +1315,16 @@ function going(left) {
   cover(left ? 'Signed in. Handing it back. Touch anything to stay.' : '');
   $('done').textContent = left ? 'Done · '+left : 'Done';
 }
-// The owner is still at it.
+// The owner is still at it. Once on the page behind the sign-in, they keep it for good. Says whether this
+// stopped a countdown.
 function stay() {
   const mine = current;
-  if (!mine) return;
-  if (mine.over > HOLDS) {
-    mine.secret = '';
-    going(false);
-  }
+  if (!mine) return false;
+  const counting = mine.over > HOLDS;
+  if (counting || past(mine)) mine.secret = '';
+  if (counting) going(false);
   mine.over = 0;
+  return counting;
 }
 function tick() {
   setTimeout(tick,1000);
@@ -1480,7 +1554,7 @@ async function takeOver(g) {
     const {state,panel,request} = await call('take',item.id,30000);
     if (request) {
       expand(null);
-      pick({id:request,site:item.site,kind:'handoff',note:'You have control. Its agent is paused.'},{key:panel || '',taken:true});
+      pick({id:request,site:item.site,kind:'handoff',note:'You have control. Its agent is paused.'},{key:panel || '',taken:true,took:true});
       toTop('now');
     } else if (state === 'opened') {
       expand(null);
@@ -1594,7 +1668,7 @@ async function refresh() {
     if (isFinite(delay) && !document.hidden) timer = setTimeout(refresh,again ? 250 : delay);
   }
 }
-function back() {
+function back(e) {
   if (document.hidden) {
     if (current) {
       shut();
@@ -1603,7 +1677,11 @@ function back() {
     }
     return schedule();
   }
-  used = performance.now();
+  // Only a connection comes back with nobody there.
+  if (e?.type !== 'online') {
+    used = performance.now();
+    if (current) current.offered = false;
+  }
   if (current) {
     current.tries = 0;
     current.wake?.();

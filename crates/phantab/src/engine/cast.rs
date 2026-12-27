@@ -434,6 +434,7 @@ impl Engine {
     /// `fields` is where the page's text fields are (`super::fields`): each change goes out by itself when
     /// the reader has room, else with the next picture.
     #[allow(clippy::too_many_arguments, reason = "the view's link and what it shows, one each")]
+    #[allow(clippy::too_many_lines, reason = "one loop, whose order is what it is about")]
     async fn stream_pictures(
         &self,
         r: &Arc<Rec>,
