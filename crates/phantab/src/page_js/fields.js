@@ -20,12 +20,12 @@
   const seen = e => say(e, 'aria-label') + ' ' + say(e, 'placeholder');
   // For looking something up, which no page waits for.
   const searches = e => say(e, 'role') === 'searchbox' || !!closest.call(e, 'search,[role=search]') || [say(e, 'name'), say(e, 'id')].includes('q')
-    || /(?<!re)search|query|filter|(^|[^a-z])(find(?! (my|your))|look.?up|(go|jump).?to)([^a-z]|$)/.test(named(e) + ' ' + seen(e));
+    || /(?<!re)search|query|filter|(^|[^a-z])((find|look.?up)(?!.*(my |your |account|user))|(go|jump).?to)([^a-z]|$)/.test(named(e) + ' ' + seen(e));
   // Nor does one wait for an address for its newsletter, or for what else is in its footer. A password or a code it does.
   const aside = e => {
     if (kind(e) === 'password' || kind(e) === 'code') return false;
     const form = closest.call(e, 'form'), about = form ? ['id', 'name', 'class', 'action', 'aria-label'].map(k => say(form, k)).join(' ') : '';
-    return !!closest.call(e, 'footer,[role=contentinfo]') || /newsletter|subscri|mailing.?list/.test(named(e) + ' ' + seen(e) + ' ' + about);
+    return !!closest.call(e, 'footer,[role=contentinfo]') || /newsletter|subscribe(?!r)|mailing.?list/.test(named(e) + ' ' + seen(e) + ' ' + about);
   };
   const kind = e => {
     const type = e instanceof HTMLInputElement ? typeOf.call(e) : 'text', mode = say(e, 'inputmode'), fill = say(e, 'autocomplete');
@@ -53,8 +53,8 @@
   for (let inner; active && shadowOf.call(active) && (inner = get(ShadowRoot.prototype, 'activeElement').call(shadowOf.call(active)));) active = inner;
   while (active instanceof HTMLElement && editable.call(active) && !field(active) && parentOf.call(active) instanceof HTMLElement) active = parentOf.call(active);
   const roots = [document], fields = [];
-  // `asks`: a password or a code is wanted somewhere on the page, in sight or not. Past so many fields nobody
-  // looked, so it may be.
+  // `asks`: a password or a code is wanted somewhere on the page, in sight or not, or its title or main heading
+  // is a sign-in step's (approve it elsewhere, agree to something). Past so many fields nobody looked, so it may be.
   let examined = 0, asks = false;
   let focus = active instanceof HTMLIFrameElement || active instanceof HTMLFrameElement ? 'frame' : active && usable(active) ? 'field' : '';
   for (let i = 0; i < roots.length && i < 500; i++) for (const e of qsa(roots[i], '*')) {
@@ -68,6 +68,10 @@
     if (fields.length >= 60 || !inView(b) || !onTop(e, b)) continue;
     const near = labels(e).slice(0, 2).map(l => boxOf.call(l)).filter(inView).map(round);
     fields.push({ box: round(b), kind: kind(e), ...(card(e) ? { card: true } : {}), ...(aside(e) ? { aside: true } : {}), ...(digits(e) ? { digits: true } : {}), ...(near.length ? { near } : {}), ...(e instanceof HTMLInputElement ? {} : { lines: true }), ...(e === active ? { focus: true } : {}) });
+  }
+  if (self === top) {
+    const heads = [get(Document.prototype, 'title').call(document), ...[...qsa(document, 'h1')].slice(0, 5).map(h => get(Node.prototype, 'textContent').call(h))];
+    asks ||= heads.some(text => /\b(log|sign)(ging)?[ -]?(in|on)\b|verif|\b(two|2|multi)[ -]?(step|factor)|authenticat|approv|captcha|passkey|confirm (it|that|your)|(check|open) your (phone|email|device)|recover|security check|locked|unusual|suspicious|rules of use|terms of/i.test(text.slice(0, 300)));
   }
   return { fields, focus, asks, view: [innerWidth, innerHeight] };
 }

@@ -1034,6 +1034,19 @@ async fn the_phone_view_says_where_the_text_fields_are() {
     assert_eq!(pasted, json!([0, "one\ntwo"]));
     relay("type", &json!({ "text": "\n" }));
     assert_eq!(lane.ext.eval(tab, "enters").await, json!(1), "typed, it is a key");
+    // A question that sounds like a search or a newsletter is one all the same.
+    lane.ext
+        .eval(
+            tab,
+            "document.getElementById('goto').setAttribute('aria-label', 'Find your account'); \
+             const id = document.getElementById('news'); id.placeholder = 'Subscriber ID'; \
+             id.form.setAttribute('action', '/member'); true",
+        )
+        .await;
+    let asked = |y: f64| {
+        list(&told()).iter().any(|f| near(&f["box"][1], y) && f["kind"] == "text" && f.get("aside").is_none())
+    };
+    assert!(lane.until(soon, async || asked(360.0) && asked(380.0)).await, "{}", told());
     // Inside a check's frame nobody looks: only that the focus is there is told.
     lane.ext
         .eval(tab, "document.getElementById('check').contentDocument.getElementById('card').focus(); true")
@@ -1057,6 +1070,16 @@ async fn the_phone_view_says_where_the_text_fields_are() {
     lane.ext
         .eval(tab, "for (const id of ['secret', 'code']) document.getElementById(id).remove(); true")
         .await;
+    assert!(lane.until(soon, async || told().get("asks").is_none()).await, "{}", told());
+    // So is a step with nothing to type in, by its title or its heading.
+    lane.ext.eval(tab, "document.title = 'Two-step verification'; true").await;
+    assert!(lane.until(soon, async || told()["asks"] == json!(true)).await, "{}", told());
+    let heading = "document.title = 'Your blog'; const h = document.createElement('h1'); h.id = 'step'; \
+                   h.textContent = 'Approve this sign-in'; document.body.append(h); true";
+    lane.ext.eval(tab, heading).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(told()["asks"], json!(true), "{}", told());
+    lane.ext.eval(tab, "document.getElementById('step').remove(); true").await;
     assert!(lane.until(soon, async || told().get("asks").is_none()).await, "{}", told());
     // A frame that hangs is left out, and holds up nothing of the page around it.
     let other = lane.fixtures.twin_url("/handoff/fields-frame");

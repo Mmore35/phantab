@@ -2109,7 +2109,8 @@ they apply; these are its own.
     keyboard only while the tap is under way (`engine/fields.rs`). Every 500 ms, or 150 ms just after the owner's
     input, `fields.js` runs in phantab's isolated world of the page and of up to 16 of its frames, and less
     often on a page slow to answer. It tells each field's place, its labels' places, the kind of keyboard it wants,
-    whether it is a payment card's or a newsletter's or the footer's (`aside`) and which has the focus, and whether a password or a code is asked for anywhere:
+    whether it is a payment card's or a newsletter's or the footer's (`aside`) and which has the focus, and whether a password or a code is asked for anywhere or the title or main
+    heading is a sign-in step's:
     120 fields at most, never what a field holds, its name or its label's text. It writes nothing, and it is no
     user gesture. The whole read ends after 2 s. A frame that has not answered in 0.4 s, or 0.8 s when it was late
     before, is left out for a while, longer each time up to 8 s, so that it seldom holds up the page around it; the page then counts as one that
@@ -2200,10 +2201,11 @@ they apply; these are its own.
     besides codes and the ones no page waits for: search boxes, newsletters, the footer's, places to write several
     lines), the agent handed the page over and the owner did not take it (`taken`; after a restart Phantab cannot
     tell, and counts it as taken), the page has since gone to another host or path, not just another query, whose
-    words are neither a sign-in step's nor a checkout's or payment's, no field a page waits for is in sight, no
-    password, code or check is left anywhere on it, every frame included, and it stayed so for 5 seconds. A plain
+    words are neither a sign-in step's nor a checkout's or payment's, no field a page waits for is in sight, its
+    title and main heading do not name a sign-in step, no password, code or check is left anywhere on it, every
+    frame included, and it stayed so for 5 seconds. A plain
     question further down the page is not seen. Then the page counts down 6 seconds in sight. Any touch or key once the sign-in went through stops it for
-    good, and the touch that stops a countdown does nothing else. What cannot be told, such as a frame that did not
+    good (one in a box for digits does not, which may be a code's), and the touch that stops a countdown does nothing else. What cannot be told, such as a frame that did not
     answer, counts against it. It is the owner's **Done** and gives the agent nothing more than that does. A page not
     in front never does it.
   - The owner never waits for the agents. A picture or a touch waits only for calls on its own page

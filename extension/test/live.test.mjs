@@ -224,13 +224,13 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   // A finger or the mouse on the picture, at a place on the screen. As in a browser, the page hears of it
   // first, and of the touch's end last.
   // The page hears of any press or key first, and may keep it from what it is on.
-  it.hears = (type, target) => {
+  it.hears = (type, target, at) => {
     let on = true;
-    listeners[type]?.({ target, preventDefault() {}, stopPropagation() { on = false; } });
+    listeners[type]?.({ target, ...at, preventDefault() {}, stopPropagation() { on = false; } });
     return on;
   };
   it.finger = (type, x, y, id = 1, pointerType = 'touch', on = nodes.screen) => {
-    if (type === 'down' && !it.hears('pointerdown', on)) return;
+    if (type === 'down' && !it.hears('pointerdown', on, { clientX: x, clientY: y })) return;
     on['onpointer' + type]({ type: 'pointer' + type, pointerType, pointerId: id, button: 0, clientX: x, clientY: y, preventDefault() {} });
     if (type === 'up' && pointerType === 'touch') on.ontouchends({ cancelable: true, preventDefault() {} });
   };
@@ -1310,6 +1310,29 @@ test('a sign-in still under way is never handed back by itself', async () => {
   await step.show({ url: 'https://shop.example/home' });
   await step.run(20000);
   assert.equal(step.sent().at(-1), 'handback');
+  // Any other touch there keeps the page, also where it asks for something.
+  const kept = await signedIn();
+  await kept.show({ url: 'https://shop.example/home' });
+  await kept.fields([FIELD]);
+  kept.tap(...MIDDLE);
+  await kept.fields([]);
+  await kept.show({ url: 'https://shop.example/article' });
+  await kept.run(40000);
+  assert.equal(kept.sent().includes('handback'), false);
+  // And brings the keyboard for what it is on, a search or a chat too.
+  for (const extra of [{ kind: 'search' }, { lines: true }, { aside: true }]) for (const more of [{}, { asks: true }]) {
+    const it = await signedIn(), box = { ...FIELD, ...extra };
+    await it.show({ url: 'https://shop.example/home' });
+    await it.fields([box, SECRET], more);
+    await it.touch(box);
+    await it.run(500);
+    await it.fields([{ ...box, focus: true }, SECRET], more);
+    await it.run(500);
+    assert.equal(it.typing(), true, JSON.stringify([extra, more]));
+    it.typed(v => v + 'shoes');
+    await it.run(500);
+    assert.equal(typedOut(it).at(-1), 'shoes');
+  }
   // Somewhere to search is no question.
   const home = await signedIn({ agent: 'Android' });
   await home.show({ url: 'https://shop.example/home' });
@@ -1347,7 +1370,8 @@ test('where a sign-in usually ends is not taken for a step of it', async () => {
   }
   // The same place with another ending may be the sign-in itself, and some hosts do nothing else.
   for (const to of ['https://shop.example/login?step=2', 'https://login.shop.example/next', 'https://app.example/ServiceLogin', 'https://shop.example/twoFactor',
-    'https://shop.example/user_verification', 'https://app.example/#/login/device', 'https://pay.shop.example/next']) {
+    'https://shop.example/user_verification', 'https://shop.example/authflow/entry/', 'https://api.shop.example/frame/v4/preauth/healthcheck',
+    'https://secure.login.example/rules_of_use', 'https://shop.example/index.php?action=2fa', 'https://app.example/#/login/device', 'https://pay.shop.example/next']) {
     const it = await signedIn({ shows: picture({ url: 'https://shop.example/login' }) });
     await it.show({ url: to });
     await it.fields([]);
