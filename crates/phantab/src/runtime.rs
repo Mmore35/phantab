@@ -799,13 +799,58 @@ async fn rpc_at(
 /// How long a call refused by a service handing over keeps being sent again.
 const HANDOVER_RETRY_FOR: Duration = Duration::from_secs(30);
 
-/// What an install did about a service running another build than the one it installed.
+/// Serialize the installer's observation and config rename with the start of a service. A start
+/// waits here instead of mistaking the installer for the owner of the lifetime service lock.
+pub(crate) fn profile_publication(runtime: &Path) -> anyhow::Result<std::fs::File> {
+    let file = phantab_window::secure_dir::open_lock_file(&runtime.join("profile.lock"))?;
+    let deadline = Instant::now() + START_WITHIN;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "Timed out waiting for the Chrome profile change. Try again once install finishes."
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// What an install did about a service running another build or configuration.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StaleService {
     /// It was asked to stop, so its next start runs the installed build. `was` is the version it named.
     Stopped { was: Option<String> },
     /// It refused to stop (it still has pages), with its reason.
     Kept { was: Option<String>, why: String },
+}
+
+/// Only this service read the previous profile. The normal RPC client follows handovers, which
+/// would send shutdown to a replacement that has already loaded the new settings.
+pub(crate) async fn stop_profile_service(endpoint: Endpoint) -> anyhow::Result<StaleService> {
+    if !paths::service_protocol_ok(&endpoint.protocol) {
+        return Err(upgrade_pending());
+    }
+    let mut service = prove(endpoint, Duration::from_secs(1)).await.context("Service did not answer")?;
+    let body = Bytes::from_static(br#"{"method":"shutdown","args":{},"client":"operator"}"#);
+    let reply = match send_rpc(&mut service, &body, tokio::time::Instant::now() + RPC_TIMEOUT).await {
+        Sent::Done(reply) => reply,
+        Sent::Unsent(e) | Sent::Lost(e) | Sent::Failed(e) => return Err(e.into()),
+    };
+    let value: Value = serde_json::from_slice(&reply.body)?;
+    if let Some(why) = value["error"].as_str() {
+        if why == crate::engine_api::HANDING_OVER {
+            anyhow::bail!("The browser service is handing over.");
+        }
+        return Ok(StaleService::Kept { was: None, why: why.to_owned() });
+    }
+    if value["result"]["stopping"] != true {
+        anyhow::bail!("The browser service did not confirm shutdown.");
+    }
+    Ok(StaleService::Stopped { was: None })
 }
 
 /// Stops the service at `endpoint_path` when it runs another build than `ours`, or whatever it runs with
@@ -961,6 +1006,23 @@ mod tests {
             self.task.abort();
             let _ = self.task.await;
         }
+    }
+
+    #[tokio::test]
+    async fn a_profile_change_does_not_follow_a_handover() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Fake::start(&"ef".repeat(32), Behaviour::Keeps).await;
+        let next = Fake::start(&"ab".repeat(32), Behaviour::Keeps).await;
+        let target = read_endpoint_at(&old.advertise(dir.path())).unwrap();
+        old.answers("shutdown", json!({ "error": crate::engine_api::HANDING_OVER }));
+        next.advertise(dir.path());
+        let error = stop_profile_service(target).await.unwrap_err();
+        assert_eq!(error.to_string(), "The browser service is handing over.");
+        assert_eq!(old.calls(), 1);
+        assert_eq!(next.calls(), 0);
+        old.assert_proven_first();
+        old.stop().await;
+        next.stop().await;
     }
 
     /// An install stops a service of another build, or of none named, and says why one stayed; one of

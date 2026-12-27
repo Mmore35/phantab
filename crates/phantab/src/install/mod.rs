@@ -177,8 +177,8 @@ struct Prepared {
     binding_changed: bool,
     /// An interrupted install can leave a restart pending for one specific service.
     profile_restart: Option<ServiceId>,
-    /// Held only until the new config is published when no service was running.
-    idle_lock: Option<std::fs::File>,
+    /// A new service must read the new settings once the old service has been identified.
+    publication: Option<std::fs::File>,
     /// Whether `otherProfiles` changed. A running service read the list at its start (SR-76).
     profiles_changed: bool,
     /// Whether `--dev-tools` turned `devTools` on. A running service read it at its start (SR-90).
@@ -348,14 +348,15 @@ fn endpoint_at(runtime: &Path) -> Option<crate::runtime::Endpoint> {
     serde_json::from_slice(&std::fs::read(runtime.join("endpoint.json")).ok()?).ok()
 }
 
-/// The service takes its lock before reading the config. If it owns the lock but is still starting,
-/// wait for its endpoint. Otherwise keep the lock until the new config is visible.
-fn profile_owner(runtime: &Path) -> Result<(Option<std::fs::File>, Option<ServiceId>)> {
+/// An existing service may have read the config without publishing its endpoint yet. Hold off
+/// new starts, including a replacement for that service, until the new config is visible.
+fn profile_owner(runtime: &Path) -> Result<(std::fs::File, Option<ServiceId>)> {
+    let publication = crate::runtime::profile_publication(runtime)?;
     let file = phantab_window::secure_dir::open_lock_file(&runtime.join("service.lock"))?;
     let deadline = std::time::Instant::now() + crate::runtime::START_WITHIN;
     loop {
         match file.try_lock() {
-            Ok(()) => return Ok((Some(file), None)),
+            Ok(()) => return Ok((publication, None)),
             Err(std::fs::TryLockError::WouldBlock) => {}
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
@@ -373,7 +374,7 @@ fn profile_owner(runtime: &Path) -> Result<(Option<std::fs::File>, Option<Servic
                     .map_err(|_| anyhow!("the check of the starting service stopped unexpectedly"))?
             })?;
             if live {
-                return Ok((None, Some(id)));
+                return Ok((publication, Some(id)));
             }
         }
         if std::time::Instant::now() >= deadline {
@@ -389,8 +390,8 @@ fn track_profile_restart(prepared: &mut Prepared, runtime: &Path) -> Result<()> 
     if !prepared.binding_changed && pending.is_none() {
         return Ok(());
     }
-    let (idle, owner) = profile_owner(runtime)?;
-    prepared.idle_lock = idle;
+    let (publication, owner) = profile_owner(runtime)?;
+    prepared.publication = Some(publication);
     let target = owner.filter(|id| prepared.binding_changed || pending == Some(*id));
     if target == pending {
         return Ok(());
@@ -427,15 +428,28 @@ fn restart_stale(
 ) -> Result<()> {
     let ours = env!("CARGO_PKG_VERSION");
     let endpoint = runtime.join("endpoint.json");
-    let binding_changed =
-        restart.is_some_and(|id| endpoint_at(runtime).is_some_and(|e| (e.pid, e.port) == id));
-    let any_build = switched || binding_changed;
+    let retry =
+        "Could not confirm the profile restart. Please run phantab install again to check the service.";
+    let target = if let Some(id) = restart {
+        let current = endpoint_at(runtime).context(retry)?;
+        ((current.pid, current.port) == id).then_some(current)
+    } else {
+        None
+    };
+    let binding_changed = target.is_some();
     // On a runtime of its own thread, as `quiet::apply`, so it works from any caller.
     let found = std::thread::scope(|scope| {
         scope
             .spawn(|| -> Result<_> {
                 let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours, any_build)))
+                if let Some(target) = target {
+                    return rt
+                        .block_on(crate::runtime::stop_profile_service(target))
+                        .map(Some)
+                        .context(retry);
+                }
+                let bridge_stale = switched && restart.is_none();
+                Ok(rt.block_on(crate::runtime::stop_stale_service(&endpoint, ours, bridge_stale)))
             })
             .join()
             .map_err(|_| anyhow!("the check of the running service stopped unexpectedly"))?
@@ -935,7 +949,7 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
         bridge_switched,
         binding_changed,
         profile_restart,
-        idle_lock: None,
+        publication: None,
         profiles_changed: profiles.changed,
         dev_tools_turned_on,
         all_profiles: profiles.all,
@@ -1378,7 +1392,7 @@ fn remember(
 /// The runtime's own files, in order: config, then what the entries and Chrome start.
 fn write_runtime(prepared: &Prepared, runtime: &Path, exe: &Path, binary: &Path) -> Result<()> {
     fsops::atomic(&runtime.join(CONFIG), &prepared.config_bytes, None)?;
-    if let Some(lock) = &prepared.idle_lock {
+    if let Some(lock) = &prepared.publication {
         lock.unlock()?;
     }
     // SR-48: the binary's own folder is locked and checked like the runtime, as at service start. Before
@@ -1522,6 +1536,19 @@ fn pretty(value: &Value) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_change_does_not_impersonate_a_running_service() {
+        let dir = tempfile::tempdir().unwrap();
+        let (publication, owner) = profile_owner(dir.path()).unwrap();
+        assert!(owner.is_none());
+        let lock = phantab_window::secure_dir::open_lock_file(&dir.path().join("service.lock")).unwrap();
+        lock.try_lock().expect("a starting service must not mistake install for another service");
+        let start = phantab_window::secure_dir::open_lock_file(&dir.path().join("profile.lock")).unwrap();
+        assert!(matches!(start.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(publication);
+        start.try_lock().expect("a start can read the new config after publication");
+    }
 
     #[test]
     fn a_profile_change_explains_why_the_service_stayed() {
@@ -1703,7 +1730,7 @@ mod tests {
             bridge_switched: false,
             binding_changed: false,
             profile_restart: None,
-            idle_lock: None,
+            publication: None,
             profiles_changed: false,
             dev_tools_turned_on: false,
             all_profiles: true,

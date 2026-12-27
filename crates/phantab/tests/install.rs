@@ -871,6 +871,41 @@ fn a_profile_change_waits_for_a_starting_service() {
     assert!(started && exited && out.contains("the browser service was stopped"), "{out}");
 }
 
+#[test]
+fn a_profile_change_retries_after_losing_contact_with_the_service() {
+    // The report runs between saving the profile and asking the old service to stop.
+    struct HideEndpoint(PathBuf);
+    impl std::io::Write for HideEndpoint {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.0.exists() {
+                std::fs::rename(&self.0, self.0.with_extension("hidden"))?;
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut world = Fixture::new("profile-contact");
+    let rt = common::Runtime::new();
+    world.runtime = plain(&std::fs::canonicalize(rt.path()).unwrap());
+    let world = world.with_runtime("1");
+    std::fs::create_dir(world.browser.join("Profile 1")).unwrap();
+    std::fs::write(world.browser.join("Profile 1/Preferences"), "{}").unwrap();
+    world.run(&world.argv(&["--bridge-source", "store"])).unwrap();
+    let mut service = rt.serve();
+    let args = world.argv(&["--profile", "Profile 1"]);
+    let endpoint = world.runtime.join("endpoint.json");
+    let first = phantab::install::run_with(&args, false, &world.exe, &mut HideEndpoint(endpoint.clone()));
+    std::fs::rename(endpoint.with_extension("hidden"), endpoint).unwrap();
+    assert_eq!(world.config()["profileDirectory"], "Profile 1");
+    assert_eq!(service.rpc("status", &json!({}), "test")["result"]["profile"], "Default");
+    assert!(first.unwrap_err().to_string().contains("run phantab install again"));
+    let out = world.run(&args).unwrap();
+    assert!(service.wait_exit(std::time::Duration::from_secs(10)).is_some(), "{out}");
+}
+
 /// The command the docs and the engine give a Store user who wants more profiles names no client.
 #[test]
 fn an_install_naming_no_client_keeps_the_recorded_ones() {
