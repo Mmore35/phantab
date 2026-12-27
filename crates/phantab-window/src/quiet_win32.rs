@@ -199,8 +199,13 @@ fn rewrite_link_type(
             .flatten()
             .map(|text| (*ty, text))
     };
-    let own = open_command(user, &path);
-    let mark = user.open(&path).and_then(|key| key.get_string(COPY_MARK)).ok();
+    // Both through one handle, the command first. A pass of another process makes a copy anew as a new key,
+    // mark first: this handle then fails instead of pairing one copy's command with the next one's mark, which
+    // would look like another program's command.
+    let (own, mark) = match found(user.open(&path))? {
+        Some(key) => (command_of(&key)?, found(key.get_string(COPY_MARK))?),
+        None => (None, None),
+    };
     match own {
         Some(own) if mark.as_ref() != Some(&own.1) => {
             if mark.is_some() {
@@ -241,12 +246,27 @@ fn set_command(key: &Key, (ty, text): &(Type, String)) -> windows::core::Result<
     if *ty == Type::ExpandString { key.set_expand_string("", text) } else { key.set_string("", text) }
 }
 
-/// The default value of `path` under `classes`, when it is text.
+/// The default value of `path` under `classes`, when it is text that can be read.
 fn open_command(classes: &Key, path: &str) -> Option<(Type, String)> {
-    let value: Value = classes.open(path).ok()?.get_value("").ok()?;
+    command_of(&classes.open(path).ok()?).ok()?
+}
+
+/// A key's default value, when it has one that is text.
+fn command_of(key: &Key) -> windows::core::Result<Option<(Type, String)>> {
+    let Some(value): Option<Value> = found(key.get_value(""))? else { return Ok(None) };
     let ty = value.ty();
-    matches!(ty, Type::String | Type::ExpandString).then_some(())?;
-    Some((ty, String::try_from(value).ok()?))
+    let text =
+        matches!(ty, Type::String | Type::ExpandString).then(|| String::try_from(value).ok()).flatten();
+    Ok(text.map(|text| (ty, text)))
+}
+
+/// `None` for a key or value that is not there; any other failure stays one.
+fn found<T>(read: windows::core::Result<T>) -> windows::core::Result<Option<T>> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Deletes phantab's command and mark at `path`, then each key from there up to the type itself that holds
@@ -1113,6 +1133,23 @@ mod tests {
         machine.remove_tree("ChromeHTML").unwrap();
         pass(false, &chrome(), &user, &machine);
         assert_eq!(user.keys().unwrap().count(), 0);
+    }
+
+    /// A command read just before another process's pass made the copy anew must not be paired with the new
+    /// mark: it would pass for another program's, and never be refreshed or deleted again.
+    #[test]
+    fn a_link_key_deleted_while_it_is_read_is_an_error() {
+        let (_gone, user, _machine) = Classes::new("race");
+        put(&user, HTML, &command_with(""));
+        let key = user.open(HTML).unwrap();
+        assert!(
+            found(key.get_string(COPY_MARK)).unwrap().is_none(),
+            "a mark that is not there is not an error"
+        );
+        user.remove_tree(HTML).unwrap();
+        user.create(HTML).unwrap().set_string(COPY_MARK, "new").unwrap();
+        assert!(found(key.get_string(COPY_MARK)).is_err());
+        assert!(command_of(&key).is_err());
     }
 
     #[test]

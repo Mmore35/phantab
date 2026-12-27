@@ -1651,12 +1651,14 @@ they apply; these are its own.
   (HKCU `Software\Classes`) for Chrome's `ChromeHTML` and `ChromePDF` types when it, or the machine's it
   is copied from, starts with that path. The machine's (HKLM) is read, never written. A copy is
   marked as phantab's, is made anew from the machine's at each pass, and is deleted when that one is gone
-  or names another Chrome, or the flags are off, so it never outlives the command it stands for by more
-  than one pass; any other command only gains or loses the flags; on macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without
-  that label. phantab never changes another account's Chrome: all users' shortcuts (the `ProgramData`
+  or names another Chrome, or the flags are off. Passes run at install, uninstall, `restart-quiet` and
+  each bridge connect, so when another account removes Chrome the copy names a missing program until
+  Chrome is back and connects, or quiet debugging is turned off. Any other command only gains or loses
+  the flags. On macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without that label. phantab never changes another account's Chrome: all users' shortcuts (the `ProgramData`
   Start menu, the Public Desktop) are only reported, as are `OneDrive` Desktop shortcuts, whose change
-  would sync to the owner's other PCs. Uninstall takes the flags off before any other write and forgets
-  the answer only once that succeeded.
+  would sync to the owner's other PCs. Uninstall takes the flags off before any other write, forgets
+  the answer only once that succeeded, and then takes them off once more, for a connect in between; a
+  shortcut or link type that cannot be written is named and does not stop it.
   It is on only by the owner's answer at an install terminal (the question states the trade-off: every
   debugger extension then attaches silently, and the owner's background tabs keep normal priority) or explicit `install --quiet-debugging on`; an install
   with neither changes nothing. `off`, and uninstall, take it away again. Restarting Chrome to pick the

@@ -325,8 +325,12 @@ fn execute(
         if let (Some(saved), Some(site)) = (&host_saved, &site) {
             site.write(saved["original"].as_str())?;
         }
+        let quiet_browser = quiet_off.is_some().then(|| quiet::browser_of(&runtime)).transpose()?;
         quiet::remove_markers(&runtime)?;
-        if let Some(state) = &quiet_off {
+        if let (Some(state), Some(browser)) = (&quiet_off, quiet_browser) {
+            // Again, now that no connect turns it on: one since the first off has put the flags back, and
+            // nothing would be left to keep a link command in step with Chrome's.
+            let _ = quiet::apply(false, browser, &places);
             quiet::report(false, state, out)?;
         }
     } else {
