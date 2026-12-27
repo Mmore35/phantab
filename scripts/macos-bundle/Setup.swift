@@ -28,11 +28,19 @@ struct Installer {
         let state = try read(chrome.appendingPathComponent("Local State"))
         let profile = state["profile"] as? [String: Any]
         let cache = profile?["info_cache"] as? [String: [String: Any]] ?? [:]
-        return cache.keys.sorted().compactMap { folder in
-            guard folder.range(of: #"\A(Default|Profile [0-9]+)\z"#, options: .regularExpression) != nil,
-                  FileManager.default.fileExists(atPath: chrome.appendingPathComponent(folder + "/Preferences").path)
+        // Match Chrome's cache against actual children, including custom folders
+        // from --profile-directory, without treating cache keys as paths.
+        let folders = try FileManager.default.contentsOfDirectory(atPath: chrome.path)
+        return folders.sorted().compactMap { folder in
+            guard let info = cache[folder],
+                  folder.caseInsensitiveCompare("Guest Profile") != .orderedSame,
+                  folder.caseInsensitiveCompare("System Profile") != .orderedSame,
+                  !folder.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
             else { return nil }
-            let name = cache[folder]?["name"] as? String ?? "Chrome"
+            let preferences = chrome.appendingPathComponent(folder).appendingPathComponent("Preferences")
+            guard (try? preferences.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+            else { return nil }
+            let name = info["name"] as? String ?? "Chrome"
             return (folder, name + " (" + folder + ")")
         }
     }
@@ -180,11 +188,15 @@ func setup(_ installer: Installer) throws {
 let fixture = Installer(home: URL(fileURLWithPath: CommandLine.arguments[1]),
                         archive: URL(fileURLWithPath: CommandLine.arguments[2]))
 let choices = try fixture.profiles()
-precondition(choices.map { $0.folder } == ["Default", "Profile 7"])
+precondition(choices.map { $0.folder } == ["--Work Space", ".Office", "Default", "Profile 7", "Work"])
 precondition(!fixture.store())
-precondition(choices[0].label == "Personal (Default)")
+precondition(choices.first { $0.folder == "Default" }?.label == "Personal (Default)")
+precondition(choices.first { $0.folder == "Work" }?.label == "Office (Work)")
 let several = CommandLine.arguments.dropFirst(4).first == "several"
-try fixture.install("Default", several: several, chromePath: CommandLine.arguments[3])
+try fixture.install(several ? "--Work Space" : "Default", several: several, chromePath: CommandLine.arguments[3])
+let installed = try fixture.read(fixture.config)["profileDirectory"] as? String
+let reopened = try fixture.profiles()
+precondition(reopened.contains { $0.folder == installed })
 precondition(fixture.store() != several, "one profile gets the Store bridge, several the unpacked one")
 do {
     try fixture.install("Profile 7", several: several, chromePath: CommandLine.arguments[3])

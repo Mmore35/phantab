@@ -163,7 +163,18 @@ check 'the runtime folder is gone' [ ! -e "$runtime" ]
 if [ "${2:-}" = --setup ]; then
   [ -f "${3:-}" ] || exit 1
   echo '--- Finder setup in scratch HOME'
-  local_state 'Profile 7'
+  for p in Work '--Work Space' '.Office' Unlisted; do
+    mkdir -p "$user_data/$p"
+    echo '{}' >"$user_data/$p/Preferences"
+  done
+  mkdir -p "$user_data/Not a file/Preferences"
+  cat >"$user_data/Local State" <<'EOF'
+{"profile":{"last_used":"Profile 7","info_cache":{
+  "Default":{"name":"Personal"},"Profile 7":{"name":"Work"},"Work":{"name":"Office"},
+  "--Work Space":{},".Office":{},"Guest Profile":{},"System Profile":{},
+  "Missing":{},"Not a file":{},"./Default":{},"Default/":{}
+}}}
+EOF
   swiftc -swift-version 5 -D SETUP_TEST scripts/macos-bundle/Setup.swift -o "$tmp/setup-test" || exit 1
   "$tmp/setup-test" "$home" "$3" "$chrome" || exit 1
   check 'Setup installs the chosen profile instead of the last-used one' [ "$(jget "$runtime/config.json" d.profileDirectory)" = Default ]
@@ -173,6 +184,7 @@ if [ "${2:-}" = --setup ]; then
   run "$script" --uninstall --remove-files || exit 1
   check 'Setup installation can be removed' [ ! -e "$runtime" ]
   "$tmp/setup-test" "$home" "$3" "$chrome" several || exit 1
+  check 'Setup remembers a custom folder on reopening' [ "$(jget "$runtime/config.json" d.profileDirectory)" = '--Work Space' ]
   check 'Setup uses the unpacked bridge for several profiles' [ "$(jget "$runtime/config.json" d.storeBridge)" = false ]
   run "$script" --uninstall --remove-files || exit 1
 fi

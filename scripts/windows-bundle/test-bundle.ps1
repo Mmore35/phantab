@@ -168,6 +168,27 @@ try {
         $bundle = $assembly.GetType('Bundle', $true)
         $choices = $bundle::Profiles()
         Check ($choices.Count -eq 2 -and $choices['Default'] -eq 'Personal  (Default)') 'setup offers named Chrome profiles only'
+        # Chrome can also create a custom folder with --profile-directory. Keep the
+        # original two-profile fixture for the manual installer tests below.
+        $statePath = Join-Path $userData 'Local State'
+        $original = Get-Content -LiteralPath $statePath -Raw
+        $state = $original | ConvertFrom-Json
+        $custom = "--Work Caf$([char]0xe9)"
+        foreach ($p in 'Work', $custom, 'Unlisted') {
+            New-Item -ItemType Directory -Path (Join-Path $userData $p) | Out-Null
+            Set-Content -LiteralPath (Join-Path $userData "$p\Preferences") -Value '{}' -Encoding Ascii
+        }
+        foreach ($p in 'Work', $custom, 'Guest Profile', 'System Profile', 'Missing', './Default', 'Default\') {
+            $state.profile.info_cache | Add-Member -NotePropertyName $p -NotePropertyValue @{name='Office'}
+        }
+        [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 6))
+        $choices = $bundle::Profiles()
+        Check ($choices.Count -eq 4 -and $choices['Work'] -eq 'Office  (Work)' -and $choices.ContainsKey($custom) -and
+            $choices.ContainsKey('Default') -and $choices.ContainsKey('Profile 7')) 'setup lists only real, listed user profiles, including custom folders'
+        $bundle::Install($custom, $false, $scratchKey)
+        Check ($bundle::ExistingProfile() -ceq $custom -and $bundle::Profiles().ContainsKey($bundle::ExistingProfile())) 'setup recognizes the installed custom profile on reopening'
+        Invoke-Clm $script '-Uninstall -RemoveFiles'
+        Set-Content -LiteralPath $statePath -Encoding Ascii -Value $original
         $refused = $false
         try { $bundle::Install('Guest Profile', $false, $scratchKey) } catch { $refused = $true }
         Check ($refused -and !(Test-Path $runtime)) 'setup refuses a missing profile before install'

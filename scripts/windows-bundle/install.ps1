@@ -383,7 +383,7 @@ $names = $null
 $lastUsed = $null
 $localState = Join-Path $userData 'Local State'
 if (Test-Path -LiteralPath $localState) {
-    $state = Get-Content -LiteralPath $localState -Raw | ConvertFrom-Json
+    $state = Get-Content -LiteralPath $localState -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($state.profile) {
         $names = $state.profile.info_cache
         $lastUsed = $state.profile.last_used
@@ -399,7 +399,7 @@ if ($names) {
 $bound = $null
 $runtimeConfig = Join-Path $runtime 'config.json'
 if (Test-Path -LiteralPath $runtimeConfig) {
-    $cfg = Get-Content -LiteralPath $runtimeConfig -Raw | ConvertFrom-Json
+    $cfg = Get-Content -LiteralPath $runtimeConfig -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($cfg.profileDirectory -and $cfg.userDataDir) { $bound = $cfg.profileDirectory }
 }
 # Not $PSBoundParameters.ContainsKey: Constrained Language Mode refuses that method call.
@@ -433,7 +433,7 @@ $clients = @('--claude-config', $claudeConfig)
 if (Test-Path -LiteralPath $codexConfig) { $clients += @('--codex-config', $codexConfig) }
 
 $flags = @('install', '--runtime', $runtime)
-if (-not $keep) { $flags += @('--user-data-dir', $userData, '--profile', $ChromeProfile) }
+if (-not $keep) { $flags += @('--user-data-dir', $userData, "--profile=$ChromeProfile") }
 $flags += @('--server-name', $ServerName) + $clients
 if ($NativeHostKey) { $flags += @('--native-host-key', $NativeHostKey) }
 # ValidateSet ignores case and keeps what was typed; phantab takes the lower-case word only.
