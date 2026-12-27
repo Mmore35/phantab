@@ -169,13 +169,28 @@ say "[3/3] Installing for this user"
 # The real profiles: folders with a Preferences file that Local State lists ("Guest Profile" and
 # "System Profile" have a Preferences file too).
 listed="$(json "$user_data/Local State" profile info_cache '*keys')"
+# Setup sends the spelling on disk. On a case-insensitive volume Chrome's
+# cache may use another spelling for the same folder.
+listed_profile() {
+  local key
+  while IFS= read -r key; do
+    case "$key" in ''|.|..|*/*) continue ;; esac
+    if [ "$key" = "$1" ]; then return 0; fi
+    # -ef follows links, but a link is a different entry, not a spelling change.
+    if [ ! -L "$user_data/$key" ] && [ ! -L "$user_data/$1" ] &&
+       [ "$user_data/$key" -ef "$user_data/$1" ]; then return 0; fi
+  done <<<"$listed"
+  return 1
+}
 profiles=()
+shopt -s dotglob
 for d in "$user_data"/*/; do
   p="$(basename "$d")"
   [ -f "$d/Preferences" ] || continue
-  if [ -n "$listed" ] && ! printf '%s\n' "$listed" | grep -qxF "$p"; then continue; fi
+  if [ -n "$listed" ] && ! listed_profile "$p"; then continue; fi
   profiles+=("$p")
 done
+shopt -u dotglob
 # The binding phantab already has: a re-run without --profile keeps it, so an update never moves phantab
 # to whichever profile happened to be used last; install then gets no --profile.
 bound=""
@@ -204,7 +219,7 @@ if [ ! -f "$claude_config" ]; then
   say "  Created $claude_config (Claude Code keeps it when it starts)."
 fi
 flags=(install --runtime "$runtime")
-[ "$keep" = 1 ] || flags+=(--user-data-dir "$user_data" --profile "$profile")
+[ "$keep" = 1 ] || flags+=(--user-data-dir "$user_data" "--profile=$profile")
 [ -z "$chrome" ] || flags+=(--chrome "$chrome")
 flags+=(--server-name "$server_name" --claude-config "$claude_config")
 [ ! -f "$codex_config" ] || flags+=(--codex-config "$codex_config")

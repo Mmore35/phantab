@@ -139,6 +139,7 @@ cross-browser testing or Lighthouse audits, one of the tools above is the better
 ## Install from a release
 On Windows x64, look for **Phantab-Setup.exe** in the [latest release](https://github.com/Mmore35/phantab/releases/latest).
 It walks you through choosing a Chrome profile, adding the extension and trying your first task.
+Windows and Mac Setup also list profiles created with a custom folder such as `--profile-directory=Work`.
 [Windows setup](docs/INSTALL-WINDOWS.md) covers verification and what changes on your PC.
 
 After adding the extension, right-click the toolbar ghost and choose **Options** to check the local

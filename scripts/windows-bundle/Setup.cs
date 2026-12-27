@@ -5,8 +5,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -32,14 +32,23 @@ public static partial class Bundle
         if (!File.Exists(state)) return result;
         var profile = (Dictionary<string, object>)Read(state)["profile"];
         var cache = (Dictionary<string, object>)profile["info_cache"];
+        // Match actual children so a custom --profile-directory is allowed but
+        // a cache key cannot supply a path to another folder.
+        var folders = Directory.GetDirectories(root).Select(Path.GetFileName).ToArray();
         foreach (var pair in cache)
         {
-            if (!Regex.IsMatch(pair.Key, @"\A(Default|Profile [0-9]+)\z") ||
+            // The installer saves the spelling on disk. Check the cache spelling
+            // too, since Windows also supports case-sensitive directories.
+            string folder = folders.Contains(pair.Key) ? pair.Key :
+                folders.FirstOrDefault(f => f.Equals(pair.Key, StringComparison.OrdinalIgnoreCase));
+            if (folder == null || pair.Key.Any(char.IsControl) ||
+                pair.Key.Equals("Guest Profile", StringComparison.OrdinalIgnoreCase) ||
+                pair.Key.Equals("System Profile", StringComparison.OrdinalIgnoreCase) ||
                 !File.Exists(Path.Combine(root, pair.Key, "Preferences"))) continue;
             object name;
             var info = (Dictionary<string, object>)pair.Value;
-            result.Add(pair.Key, info.TryGetValue("name", out name) && name is string
-                ? name + "  (" + pair.Key + ")" : pair.Key);
+            result[folder] = info.TryGetValue("name", out name) && name is string
+                ? name + "  (" + folder + ")" : folder;
         }
         return result;
     }
@@ -128,8 +137,8 @@ public static partial class Bundle
             var start = new ProcessStartInfo {
                 FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
                 WorkingDirectory = folder,
-                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\\install.ps1 -ChromeProfile \"" +
-                    profile + "\"" + (several ? " -BridgeSource unpacked" : "") + (testKey == null ? "" : " -NativeHostKey \"" + testKey + "\""),
+                Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\\install.ps1 -ChromeProfile:" +
+                    Quote(profile) + (several ? " -BridgeSource unpacked" : "") + (testKey == null ? "" : " -NativeHostKey \"" + testKey + "\""),
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true
             };

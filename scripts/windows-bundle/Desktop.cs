@@ -5,6 +5,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -18,6 +19,7 @@ public static partial class Bundle
     {
         var start = new ProcessStartInfo(ProgramPath, args) {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
             RedirectStandardError = true, RedirectStandardInput = true, WorkingDirectory = Runtime
         };
         start.EnvironmentVariables["PHANTAB_RUNTIME"] = Runtime;
