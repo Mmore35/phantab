@@ -771,6 +771,9 @@ Test files, by the short names used above:
   The owner's press shows within 500 ms (about 20 ms measured), a fifth view of one page ends the
   oldest, and the stream and the cast end with the check, also the window's size in each
   picture's header.
+  `the_phone_view_says_where_the_text_fields_are` (`handoff/fields`): the places and kinds of the fields a finger
+  can reach, in frames and shadow roots too, none of what they hold, which has the focus, and nothing from
+  inside a check's frame.
   `a_stalled_phone_view_ends_with_its_link`: a reader that stops reading while the page paints noise
   (so the connection fills) still has its view and the cast ended with the check (about 120 ms
   measured), and once it reads again it gets only pictures from while the check was live, then the end.

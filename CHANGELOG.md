@@ -15,11 +15,14 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   open, reload or go back from, and a link to one check opens the same page. **Done** hands a page back,
   **Skip** turns a check down (they were **Return to agent** and **Not now**), and the settings, page pickers,
   labels and explanations are gone. [179]
-- On a phone a finger scrolls the page you control, a held press drags, two fingers zoom, and what you type
-  in the field goes into the page as you type it. Input goes out in order and joins up on a slow
-  connection. [179]
-- A page your agent handed over in Chrome can be brought into Phantab Live with **Do it here**. It stays an
-  ordinary tab until you ask. [179]
+- On a phone a finger scrolls the page you control, a held press drags and two fingers zoom. A tap on a text
+  field brings up the keyboard, as on any page, with the field in view above it, and what you type goes into
+  the page as you type it. There is no separate typing box or keyboard button. Input goes out in order and joins up on
+  a slow connection. [179]
+- A page your agent handed over in Chrome comes into Phantab Live by itself on a phone, when you open Live or
+  touch it. On the computer it stays an ordinary tab until you press **Do it here**. [179]
+- A sign-in you do in Phantab Live hands itself back a few seconds after it went through, unless you touch the
+  page. **Done** is there for everything else. [179]
 - When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
   `browser_save_authenticator` list the site's logins in `logins`: each one's username, whether it holds a
   passkey, and its name in the vault where the username alone does not tell it apart. Before, agents got only a

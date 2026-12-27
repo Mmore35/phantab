@@ -21,9 +21,10 @@ The agents' pages move underneath. Both change by themselves, and there is no se
    Tailscale Serve does; behind one that does not, never open the link in that Chrome. Nor on another
    computer in a Chrome that agents use.
 3. A request opens by itself at the top: do it there and press **Done**, or **Skip** a check. Others wait in
-   rows under it; tap one to do it first. A page that is open in Chrome on the computer has **Do it here**.
-   Tap an agent's page to watch it larger and **Take control** to use it yourself. A passkey is approved on
-   the computer.
+   rows under it; tap one to do it first. A page that is open in Chrome on the computer comes to the phone by
+   itself when you open Live. Tap a text field to type in it. Once you have signed in, the page hands itself back
+   after a few seconds, unless you touch it. Tap an agent's page to watch it larger and **Take control** to
+   use it yourself. A passkey is approved on the computer.
 
 Up to eight browsers stay connected; a ninth replaces the one unused longest. A connected browser sees
 what the agents see and can control what waits for you, so when a device is lost run

@@ -1384,6 +1384,11 @@ impl Engine {
             Some("frame") => {
                 let mut frame = viewer_frame(&page, check.checking, check.passkey, args).await?;
                 super::cast::check_fields(&mut frame, check);
+                if args.get("fields").is_some_and(truthy)
+                    && let Some(fields) = super::fields::read(&page).await
+                {
+                    frame["fields"] = fields;
+                }
                 // A check can end during capture. Never borrow a note from its successor.
                 let url = page.url();
                 let same = frame["url"] == super::report_url(&url);
@@ -1410,6 +1415,7 @@ impl Engine {
                 spend(&mut s.viewer_moves, VIEWER_MOVES_PER_SECOND, "pointer moves")?;
             } else if matches!(action, Some("click" | "type" | "press" | "scroll" | "pointer")) {
                 spend(&mut s.viewer_actions, VIEWER_ACTIONS_PER_SECOND, "viewer actions")?;
+                s.owner_input = Some(Instant::now());
             }
         }
         let num = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(f64::NAN);

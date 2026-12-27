@@ -1129,7 +1129,8 @@ its anchored words and a test where it must not fire.
   on the element in the parent document), `VERIFY_STATE` in the main frame and, once the
   check is gone, the page's rejection words and history (SR-102), the page's visual
   viewport in the main frame's isolated world when Chrome refuses its layout metrics, and, while a
-  live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world. A live
+  live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world and, for a
+  touch screen, where the text fields are outside the challenge frame. A live
   view whose pictures stopped also has the main frame draw two frames there (SR-101). `VERIFY_STATE`
   also names a site's own "I am human" box (`humanCheck`), which Phantab never ticks or continues. It
   sends no input, focus or script to a challenge frame, and no input to the page at all except the
@@ -1152,9 +1153,12 @@ its anchored words and a test where it must not fire.
   attached, and so does a check `lookQuiet` could not see (a challenge frame inside another frame, or
   past the 100 frames it reads), so its "no check" never hands the page back while the owner is still
   on it. A handover keeps such a page with the owner (SR-92): the next service holds it paused and
-  handed with no debugger attached, and only the owner's hand-back attaches it. The one other way is the
-  owner's own **Do it here** in Phantab Live (`here`), which attaches it to show the page there; Live says
-  the page is in Chrome and never does this by itself. The page stays the owner's. *L1
+  handed with no debugger attached, and only the owner's hand-back attaches it. The one other way is `here`
+  in Phantab Live, which attaches it to show the page there. On another device, where Chrome's window is out of
+  reach, opening Live or touching it is what asks: the request at the top comes over by itself while the page is in
+  front and was opened or touched within 2 minutes. A page left lying open brings nothing over until it is
+  touched. On the computer, where the window is in reach, only **Do it here** does. A page that could not be
+  brought waits for a press. The page stays the owner's. *L1
   (`dashboard_brings_a_page_from_chrome_only_when_the_owner_asks`); L3.*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
   address); Phantab opens no network listener of its own. The listener serves `GET /view`,
@@ -2101,6 +2105,13 @@ they apply; these are its own.
     stream: the view polls `frame` instead, as before. A picture's size is in device independent
     pixels, which Chrome's page zoom sets apart from the CSS pixels taps land in: the header sizes it
     by the window instead.
+  - **Where the text fields are.** A view on a touch screen asks for them (`fields`), because a phone opens its
+    keyboard only while the tap is under way (`engine/fields.rs`). Every 500 ms, or 150 ms just after the owner's
+    input, `fields.js` runs in phantab's isolated world of the page and of up to 16 of its frames. It tells each
+    field's place, its labels' places, the kind of keyboard it wants and which has the focus: 120 fields
+    at most, never what a field holds, its name or its label's text. It writes nothing, and it is no user gesture. A
+    check's own frame is not read, only whether its element has the focus (SR-68). The page's answer is a hint: it
+    decides which keyboard opens and where, never where a press or a letter goes, which is the page as ever.
   - **Still there.** A page that holds still sends an empty packet every 2 s (`{"kind":"alive"}`), which says
     only that the connection lives.
   *L1: `tests/bridge.rs` (`live_cast_frames_go_to_their_sink_and_not_the_broadcast`: a tab's
@@ -2168,7 +2179,7 @@ they apply; these are its own.
     A selection rechecks the session, request serial and record generation in the window
     queue. Shared windows and passkeys use Chrome. Only a pending isolated request with a
     local viewer, or a tab the debugger is already attached to, opens in the dashboard. Any other page is
-    `elsewhere`: a passkey is finished in Chrome, a page handed over in Chrome waits for **Do it here** (SR-69).
+    `elsewhere`: a passkey is finished in Chrome, a page handed over in Chrome can be brought here (SR-69).
     Nothing may embed the page.
   - The one page shows the list and the open request; there is no second page to load or to leave. An open
     request has a separate random 24-byte alias, held in the page's memory and never in an address. The page
@@ -2178,7 +2189,13 @@ they apply; these are its own.
     replacing the session revokes it. A session holds at most 4; one more ends its oldest. Closing one leaves
     the handoff pending.
   - The page opens the oldest request by itself. That moves no window, attaches nothing and sends the page no
-    input, so an unattended Live changes nothing a site could see beyond SR-101.
+    input, so an unattended Live changes nothing a site could see beyond SR-101. A page that is in Chrome's own
+    window comes over only for someone who is there (SR-69).
+  - A sign-in done in Live hands itself back. It takes all of: the owner typed into a password or code
+    field there, the page has since left that address for one that does not read like a sign-in, no such field or
+    check is left, and it stayed so for 5 seconds. Then the page counts down 6 seconds in sight, and any touch or key
+    stops it for good. It is the owner's **Done** and gives the agent nothing more than that does. A page not in
+    front never does it.
   - The owner never waits for the agents. A picture or a touch waits only for calls on its own page
     (`Turn::View`). Work that moves a window or a debugger (`take`, `focus`, `here`, a check shown or given back) also
     waits for other such work and for a page being opened, which hides the next window to appear

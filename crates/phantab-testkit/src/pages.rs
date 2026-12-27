@@ -54,6 +54,8 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("engine/wait", include_str!("../fixtures/engine/wait.html")),
     ("handoff/cart", include_str!("../fixtures/handoff/cart.html")),
     ("handoff/declined", include_str!("../fixtures/handoff/declined.html")),
+    ("handoff/fields", include_str!("../fixtures/handoff/fields.html")),
+    ("handoff/fields-frame", include_str!("../fixtures/handoff/fields-frame.html")),
     ("forms/controls", include_str!("../fixtures/forms/controls.html")),
     ("forms/combobox", include_str!("../fixtures/forms/combobox.html")),
     ("frames/cross-site", include_str!("../fixtures/frames/cross-site.html")),

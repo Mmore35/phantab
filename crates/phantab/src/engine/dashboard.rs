@@ -533,8 +533,8 @@ impl Engine {
         Ok(json!({"state":"inline", "panel":token}))
     }
 
-    /// The owner asks for a page that is with them as an ordinary Chrome tab (SR-69) inside Phantab Live
-    /// instead: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs.
+    /// Brings a page that is with its owner as an ordinary Chrome tab (SR-69) into Phantab Live, for someone
+    /// who is there: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs.
     async fn bring_here(&self, key: &str, request: &str) -> EngineResult {
         // The request can end or be replaced while this waits in the queue.
         if !self.st().dashboard.accepts(key) {

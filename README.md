@@ -296,13 +296,14 @@ ordinary tab and leaves the agent's list.
 **Everything waiting for you.** Run `phantab watch` on the computer running Phantab to open
 **Phantab Live** in Chrome. It is one page. When an agent needs you, its page opens by itself at the
 top, live, under **Needs you**: a human check, a passkey or a page it handed over. Do your part there and
-press **Done**, and it goes away. A check also goes away by itself once the site accepts it. **Skip** turns
+press **Done**, and it goes away. A check goes away by itself once the site accepts it, and a sign-in a few
+seconds after it went through. **Skip** turns
 a check down. With more than one waiting, the oldest is open and the others are rows under it:
 press a row to do that one first. With nothing waiting, the page shows only the agents at work.
 
 A page your agent handed over in Chrome stays an ordinary tab, with nothing of Phantab attached to it.
-Live says so: **Do it here** brings it into Live, **Open in Chrome** shows its tab. A passkey belongs to its
-Chrome window.
+On the computer Live says so: **Do it here** brings it into Live, **Open in Chrome** shows its tab. On a phone it
+comes into Live by itself when you open Live or touch it. A passkey belongs to its Chrome window.
 
 When an agent retries one task across several pages, it can pass the same optional
 `initiative` on each `browser_open`, for example `{"url":"https://example.org","initiative":"flight-1"}`.
@@ -338,10 +339,15 @@ needs none of that: it reloads as often as you like and picks up where it was.
 
 **Using a page in Live.** It moves as it does in Chrome, about 30 pictures a second, and the line above it
 names the site. On the computer, click and type as usual, paste included; Shift+Tab leaves the page. On a
-phone a finger scrolls, a tap clicks, a held press drags and two fingers zoom. The keyboard button opens a
-field that types into the page as you go, and **Hide** masks that field only. A wide page may open enlarged
-on a tall phone: **Whole page** shows all of it, **Closer** goes back. A human check opens close up and gets
-every touch as it is.
+phone a finger scrolls, a tap clicks, a held press drags and two fingers zoom. Tap a text field and the
+keyboard comes up, with the field in view above it, and what you type goes straight into the page; it goes away
+when the page has no field in use. **Tap to type** shows where a tap alone could not bring it up. A wide page
+opens enlarged on a tall phone, at what there is to fill in. A human check opens close up and gets every touch as
+it is; **Whole page** shows what is around it.
+
+**It hands itself back.** A check does once it passes. So does a sign-in: a few seconds after your password or
+code got you in, Live says "Signed in" and counts down. Touch anything to keep the page, and press **Done**
+yourself when you are through.
 
 **The line under the site** explains the task when the agent includes a short note. For example, call
 `browser_show` with `{"pageId":"…","handoffNote":"Sign in so I can find your March invoice."}`.

@@ -47,11 +47,22 @@ class Node {
   }
   setAttribute(name, value) { this.attributes[name] = value; }
   contains() { return false; }
-  addEventListener() {}
+  addEventListener(name, fn) { this['on' + name + 's'] = fn; }
   setPointerCapture() {}
   scrollIntoView() {}
-  focus() {}
-  blur() {}
+  setSelectionRange() {}
+  // Only one thing has the focus, and what loses it hears so.
+  focus() {
+    const { page } = this, was = page?.activeElement;
+    if (!page || was === this || this.hidden) return;
+    page.activeElement = this;
+    was?.onblurs?.();
+  }
+  blur() {
+    if (this.page?.activeElement !== this) return;
+    this.page.activeElement = this.page.body;
+    this.onblurs?.();
+  }
   // The picture lies where its own style puts it, so a tap goes through the page's real sums.
   getBoundingClientRect() {
     const [, x = 0, y = 0, scale = 1] = /translate\((.*)px,(.*)px\) scale\((.*)\)/.exec(this.style.transform ?? '') ?? [];
@@ -88,13 +99,13 @@ const NO_STREAM = { error: 'This view cannot stream; poll frame instead.' };
 // The stand-in service streams at most eight agents' pages at once, and notices an ended one 200 ms late.
 // `it.most` is how many connections the page itself held open for them.
 // `answer` may answer a call of the list's in its place, `reply` one of an open request's.
-async function live({ pages = 0, waiting = [], answer, reply, shows = picture(), hash = '', pathname = '/view', size = 7, bitmap, drawn = [0, 0, 1, 1] } = {}) {
+async function live({ pages = 0, waiting = [], answer, reply, shows = picture(), hash = '', pathname = '/view', agent, size = 7, bitmap, drawn = [0, 0, 1, 1] } = {}) {
   let now = 0, timers = [], timer = 0, keys = 0;
   const nodes = {}, listeners = {}, calls = [], acts = [], open = new Set(), shown = {}, refused = [], jumps = [];
   let playing = 0;
   for (const [tag, id] of html.matchAll(/<[^>]* id="([^"]+)"[^>]*>/g)) nodes[id] = new Node(id, tag);
   const later = (fn, ms = 0) => { timers.push({ id: ++timer, at: now + ms, fn }); return timer; };
-  const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, drawn, most: 0, held: new Set(), streams: new Set() };
+  const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, drawn, most: 0, viewport: { height: HIGH, scale: 1, addEventListener: (_, fn) => { it.resized = fn; } }, held: new Set(), streams: new Set() };
   it.data = {
     waiting,
     active: Array.from({ length: pages }, (_, i) =>
@@ -161,11 +172,13 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   const document = { getElementById: id => nodes[id], createElement: () => Object.assign(new Node(), { pixels: () => it.drawn }),
     addEventListener: (n, fn) => { listeners[n] = fn; }, body: new Node() };
   it.document = document;
+  document.activeElement = document.body;
+  for (const node of Object.values(nodes)) node.page = document;
   const at = { hash, pathname, hostname: pathname === '/view/live' ? '127.0.0.1' : 'pc', origin: 'http://pc' };
   runInNewContext(script, {
-    document, window: { addEventListener: (n, fn) => { listeners[n] = fn; } }, location: at,
+    document, window: { addEventListener: (n, fn) => { listeners[n] = fn; }, visualViewport: it.viewport }, location: at,
     scrollY: 0, scrollTo: to => jumps.push(to), scrollBy() {}, innerWidth: WIDE, innerHeight: HIGH,
-    matchMedia: q => ({ matches: /coarse/.test(q) }), navigator: {},
+    matchMedia: q => ({ matches: /coarse/.test(q) }), navigator: { userAgent: agent },
     history: { replaceState: (_, __, path) => { at.hash = ''; it.path = path; } },
     performance: { now: () => now }, Date: { now: () => now },
     setTimeout: later, clearTimeout: id => { timers = timers.filter(t => t.id !== id); },
@@ -197,9 +210,21 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   };
   // The next picture of the open request, on every stream of it.
   it.show = async more => { it.shows = picture(more); for (const p of it.streams) p.put(packet(it.shows)); await it.run(20); };
-  // A finger or the mouse on the picture, at a place on the screen.
-  it.finger = (type, x, y, id = 1, pointerType = 'touch') => nodes.screen['onpointer' + type]({
-    type: 'pointer' + type, pointerType, pointerId: id, button: 0, clientX: x, clientY: y, preventDefault() {} });
+  // What Phantab says of the page's text fields.
+  it.fields = async (list, more = {}) => {
+    for (const p of it.streams) p.put(packet({ kind: 'fields', fields: { list, focus: list.some(f => f.focus), ...more } }, 0));
+    await it.run(20);
+  };
+  // The phone's own keyboard: up or down, and what it leaves in the input it types into.
+  it.keyboard = up => { it.viewport.height = up ? 330 : HIGH; it.resized(); };
+  it.typed = change => { const at = document.activeElement; at.value = change(at.value); at.oninput({}); };
+  // A finger or the mouse on the picture, at a place on the screen. As in a browser, the page hears of it
+  // first, and of the touch's end last.
+  it.finger = (type, x, y, id = 1, pointerType = 'touch', on = nodes.screen) => {
+    listeners['pointer' + type]?.();
+    on['onpointer' + type]({ type: 'pointer' + type, pointerType, pointerId: id, button: 0, clientX: x, clientY: y, preventDefault() {} });
+    if (type === 'up' && pointerType === 'touch') on.ontouchends({ cancelable: true, preventDefault() {} });
+  };
   it.tap = (x, y, how) => { it.finger('down', x, y, 1, how); it.finger('up', x, y, 1, how); };
   it.sent = () => acts.filter(a => !['stream', 'frame'].includes(a.action)).map(a => a.args.type ?? a.action);
   it.rows = () => nodes.rest.children.map(row => row.children[0].textContent);
@@ -303,22 +328,64 @@ test('a request that says it ended opens again while the list still has it', asy
   assert.equal(it.nodes.done.disabled, false);
 });
 
-test('a page open in Chrome comes here only when the owner asks', async () => {
-  const it = await live({ waiting: [request('r1', { kind: 'handoff' })], answer: action =>
-    action === 'select' ? { state: 'elsewhere', here: true }
-      : action === 'here' ? { state: 'inline', panel: 'here', request: 'r1b' } : undefined });
+const HERE = { state: 'inline', panel: 'here', request: 'r1b' };
+const inChrome = here => action => action === 'select' ? { state: 'elsewhere', here: true } : action === 'here' ? here() : undefined;
+
+test('a page open in Chrome comes to the phone by itself', async () => {
+  let it;
+  const answer = inChrome(() => { it.data.waiting = [request('r1b', { kind: 'handoff' })]; return HERE; });
+  it = await live({ answer });
   it.held.add('here');
-  await it.run(9000);
-  assert.match(it.nodes.hint.textContent, /open in Chrome on the computer/);
-  assert.deepEqual([it.nodes.here.hidden, it.nodes.stage.hidden, it.nodes.done.hidden], [false, true, true]);
-  assert.equal(it.calls.includes('here r1'), false);
-  it.data.waiting = [request('r1b', { kind: 'handoff' })];
-  await it.nodes.here.onclick();
-  await it.run(300);
+  it.data.waiting = [request('r1', { kind: 'handoff' })];
+  await it.run(1500);
+  assert.equal(it.calls.filter(c => c === 'here r1').length, 1);
   assert.deepEqual([it.nodes.here.hidden, it.nodes.stage.hidden, it.nodes.done.hidden], [true, false, false]);
   assert.equal(it.nodes.stage.classList.contains('away'), false);
   await it.run(3000);
   assert.deepEqual(it.rows(), []);
+  assert.equal(it.nodes.message.textContent, '');
+});
+
+test('with nobody at the phone the page stays in Chrome until someone touches it', async () => {
+  const it = await live({ answer: inChrome(() => HERE) });
+  it.held.add('here');
+  await it.run(180000);
+  it.data.waiting = [request('r1', { kind: 'handoff' })];
+  await it.run(9000);
+  assert.equal(it.calls.includes('here r1'), false);
+  assert.deepEqual([it.nodes.told.textContent, it.nodes.here.hidden, it.nodes.stage.hidden], ['Tap to open it here', true, false]);
+  it.listeners.pointerdown();
+  await it.run(300);
+  assert.equal(it.calls.includes('here r1'), true);
+  assert.equal(it.nodes.stage.classList.contains('away'), false);
+});
+
+test('a page Chrome does not bring here is asked for again only by the owner', async () => {
+  let works = false;
+  const it = await live({ waiting: [request('r1', { kind: 'handoff' })], answer: inChrome(() => works ? HERE : { state: 'unavailable' }) });
+  it.held.add('here');
+  await it.run(9000);
+  assert.equal(it.calls.filter(c => c === 'here r1').length, 1);
+  assert.match(it.nodes.hint.textContent, /Chrome would not bring it here/);
+  assert.deepEqual([it.nodes.here.hidden, it.nodes.chrome.hidden, it.nodes.stage.hidden, it.nodes.done.hidden], [false, false, true, true]);
+  works = true;
+  it.nodes.here.onclick();
+  await it.run(300);
+  assert.deepEqual([it.nodes.here.hidden, it.nodes.stage.hidden, it.nodes.done.hidden], [true, false, false]);
+});
+
+test('on the computer itself a page stays in Chrome unless the owner asks', async () => {
+  const start = inChrome(() => HERE);
+  const it = await live({ waiting: [request('r1', { kind: 'handoff' })], pathname: '/view/live', hash: '#launch',
+    answer: action => action === 'start' ? { session: 'here' } : start(action) });
+  it.held.add('here');
+  await it.run(9000);
+  assert.equal(it.calls.includes('here r1'), false);
+  assert.match(it.nodes.hint.textContent, /open in Chrome on the computer/);
+  assert.deepEqual([it.nodes.here.hidden, it.nodes.chrome.hidden, it.nodes.stage.hidden], [false, false, true]);
+  it.nodes.here.onclick();
+  await it.run(300);
+  assert.equal(it.nodes.stage.hidden, false);
 });
 
 test('a passkey stays on the computer', async () => {
@@ -506,17 +573,14 @@ test('only the host is shown, and the agent\'s note is literal', async () => {
 test('a phone starts close enough to read, and a tap lands on what is under it', async () => {
   const it = await live({ waiting: [request('r1')] });
   await it.run(700);
-  assert.equal(it.nodes.fit.textContent, 'Whole page');
   near(it.nodes.screen.getBoundingClientRect().width, 780);
+  assert.equal(it.nodes.fit.hidden, true, 'two fingers zoom it');
   it.tap(...MIDDLE);
   await it.run(200);
   assert.deepEqual(it.sent(), ['down', 'up']);
   near(it.acts.at(-1).args.x, 550);
   near(it.acts.at(-1).args.y, 320);
   assert.match(it.acts.at(-1).args.controller, /^\d+(-\d+){3}$/);
-  it.nodes.fit.onclick();
-  near(it.nodes.screen.getBoundingClientRect().width, 390);
-  assert.equal(it.nodes.fit.textContent, 'Closer');
 });
 
 test('one finger scrolls, a held press drags and two fingers zoom', async () => {
@@ -568,6 +632,10 @@ test('a check gets every touch as it is, cropped to it, and says when it is not 
   it.finger('up', at.left + at.width * .75, from[1]);
   await it.run(300);
   assert.deepEqual(it.acts.slice(-3).map(a => [a.args.type, a.args.x, a.args.y]), [['down', 80, 100], ['move', 130, 100], ['up', 180, 100]]);
+  // It goes back by itself once it passes. **Done** is there for one that did not notice.
+  assert.deepEqual([it.nodes.done.hidden, it.nodes.itself.hidden, it.nodes.skip.hidden], [true, false, false]);
+  await it.run(8000);
+  assert.deepEqual([it.nodes.done.hidden, it.nodes.itself.hidden], [false, true]);
   await it.nodes.done.onclick();
   assert.equal(it.nodes.hint.textContent, 'Check still visible');
   assert.equal(it.nodes.card.inert, false);
@@ -728,33 +796,289 @@ test('a press that began on one request ends there when another opens', async ()
   assert.deepEqual(it.acts.filter(a => a.action === 'pointer').map(a => [a.args.type, a.key]), [['down', key], ['up', key]]);
 });
 
+// ---- Typing. A tap on a field brings the keyboard up, and it goes when no field is in use.
+
+const FIELD = { box: [500, 300, 200, 40], kind: 'text' }, SECRET = { box: [500, 380, 200, 40], kind: 'password' };
+const PAD = '\u200b';
+// The screen place of a spot of the page.
+const spot = (it, x, y) => {
+  const b = it.nodes.screen.getBoundingClientRect();
+  return [b.left + x / PAGE.width * b.width, b.top + y / PAGE.height * b.height];
+};
+const middle = ({ box: [x, y, w, h] }) => [x + w / 2, y + h / 2];
+async function form(more = {}, list = [FIELD, SECRET]) {
+  const it = await live({ waiting: [request('r1')], ...more });
+  await it.run(700);
+  await it.fields(list);
+  it.typing = () => it.document.body.classList.contains('typing');
+  it.touch = async (field, on) => {
+    const at = spot(it, ...middle(field));
+    it.finger('down', ...at, 1, 'touch', on);
+    it.finger('up', ...at, 1, 'touch', on);
+  };
+  return it;
+}
+const typedOut = it => it.acts.filter(a => ['type', 'press'].includes(a.action)).map(a => a.args.text ?? a.args.key);
+
+test('a tap on a field brings up the keyboard while the touch ends, over the field', async () => {
+  const it = await form(), { entry, secret, stage } = it.nodes;
+  assert.equal(it.acts.find(a => a.action === 'stream').args.fields, true);
+  it.touch(FIELD);
+  // At once: Safari allows it at no other time.
+  assert.equal(it.document.activeElement, entry);
+  assert.deepEqual([entry.hidden, secret.hidden, it.typing()], [false, true, true]);
+  await it.run(300);
+  assert.deepEqual(it.sent(), ['down', 'up']);
+  it.keyboard(true);
+  assert.equal(stage.style.height, '290px');
+  await it.fields([{ ...FIELD, focus: true }, SECRET]);
+  const [x, y] = spot(it, ...middle(FIELD));
+  near(parseFloat(entry.style.left) + parseFloat(entry.style.width) / 2, x);
+  near(parseFloat(entry.style.top) + parseFloat(entry.style.height) / 2, y - STAGE.top);
+  assert.ok(y - STAGE.top > 40 && y - STAGE.top < 250);
+  it.typed(v => v + 'h');
+  it.typed(v => v + 'i');
+  await it.run(200);
+  it.nodes.typing.onsubmit({ preventDefault() {} });
+  await it.run(200);
+  assert.deepEqual(typedOut(it).join(''), 'hiEnter');
+});
+
+test('a tap beside the fields clicks and brings up nothing; one on a label does', async () => {
+  const it = await form({}, [{ ...FIELD, near: [[380, 300, 80, 40]] }]);
+  it.tap(...spot(it, 550, 450));
+  await it.run(300);
+  assert.deepEqual([it.typing(), it.nodes.tip.hidden, it.sent().join()], [false, true, 'down,up']);
+  // A finger's near miss counts.
+  it.tap(...spot(it, 600, 345));
+  assert.equal(it.typing(), true);
+  it.document.activeElement.blur();
+  await it.run(100);
+  assert.equal(it.typing(), false);
+  it.tap(...spot(it, 420, 320));
+  assert.equal(it.typing(), true);
+});
+
+test('scrolling, zooming and holding bring up no keyboard', async () => {
+  const it = await form(), [x, y] = spot(it, ...middle(FIELD));
+  it.finger('down', x, y);
+  it.finger('move', x, y - 60);
+  it.finger('up', x, y - 60);
+  assert.equal(it.typing(), false);
+  const [a, b] = spot(it, ...middle(FIELD));
+  it.finger('down', a, b, 1);
+  it.finger('down', a + 40, b, 2);
+  it.finger('up', a + 40, b, 2);
+  it.finger('up', a, b, 1);
+  assert.equal(it.typing(), false);
+  it.finger('down', ...spot(it, ...middle(FIELD)));
+  await it.run(700);
+  it.finger('up', ...spot(it, ...middle(FIELD)));
+  assert.equal(it.typing(), false);
+});
+
+test('Backspace reaches text the page already had, and corrections and pastes come out right', async () => {
+  const it = await form();
+  await it.touch(FIELD);
+  await it.run(200);
+  it.typed(() => '');
+  assert.equal(it.nodes.entry.value, PAD);
+  await it.run(200);
+  it.typed(() => PAD + 'teh');
+  await it.run(200);
+  it.typed(() => PAD + 'the cat');
+  await it.run(400);
+  assert.deepEqual(typedOut(it), ['Backspace', 'teh', 'Backspace', 'Backspace', 'he cat']);
+  // Autofill puts its own text in place of everything.
+  it.typed(() => 'the cat sat');
+  await it.run(200);
+  assert.equal(typedOut(it).at(-1), ' sat');
+  assert.equal(it.nodes.entry.value, PAD + 'the cat sat');
+});
+
+test('each kind of field gets its own keyboard, and a password hides what is typed', async () => {
+  const kinds = [[{ kind: 'email' }, 'email', 'go'], [{ kind: 'code', digits: true }, 'numeric', 'go'], [{ kind: 'number' }, 'decimal', 'go'],
+    [{ kind: 'tel', digits: true }, 'tel', 'go'], [{ kind: 'search' }, 'search', 'search'], [{ kind: 'text', lines: true }, 'text', 'enter']];
+  for (const [more, mode, key] of kinds) {
+    const it = await form({}, [{ ...FIELD, ...more }]);
+    await it.touch(FIELD);
+    assert.deepEqual([it.nodes.entry.inputMode, it.nodes.entry.enterKeyHint], [mode, key]);
+    assert.equal(it.nodes.entry.autocomplete, more.kind === 'code' ? 'one-time-code' : 'off');
+  }
+  const it = await form();
+  await it.touch(SECRET);
+  assert.equal(it.document.activeElement, it.nodes.secret);
+});
+
+test('the keyboard follows the page to its next field and goes when no field is in use', async () => {
+  const it = await form();
+  await it.touch(FIELD);
+  await it.run(1300);
+  await it.fields([{ ...FIELD, focus: true }, SECRET]);
+  await it.run(9000);
+  assert.equal(it.typing(), true, 'a field in use keeps it');
+  it.typed(v => v + 'me');
+  it.nodes.typing.onsubmit({ preventDefault() {} });
+  // The page moves the focus on by itself, or after a moment.
+  await it.fields([]);
+  await it.run(2500);
+  assert.equal(it.typing(), true);
+  await it.fields([{ ...SECRET, focus: true }]);
+  assert.deepEqual([it.document.activeElement, it.nodes.entry.hidden], [it.nodes.secret, true]);
+  it.typed(v => v + 'pw');
+  await it.run(200);
+  assert.equal(typedOut(it).at(-1), 'pw');
+  it.nodes.hiding.onsubmit({ preventDefault() {} });
+  await it.fields([]);
+  await it.run(4500);
+  assert.equal(it.typing(), false);
+  assert.equal(it.document.activeElement, it.document.body);
+});
+
+test('old news of the focus does not undo a tap on another field', async () => {
+  const it = await form({}, [{ ...FIELD, focus: true }, SECRET]);
+  await it.touch(SECRET);
+  await it.fields([{ ...FIELD, box: [500, 301, 200, 40], focus: true }, SECRET]);
+  assert.equal(it.document.activeElement, it.nodes.secret);
+  await it.fields([FIELD, { ...SECRET, focus: true }]);
+  await it.run(3000);
+  assert.equal(it.document.activeElement, it.nodes.secret);
+});
+
+test('closing the keyboard puts the picture back, and it stays closed', async () => {
+  for (const close of [it => it.document.activeElement.blur(), it => it.keyboard(false)]) {
+    const it = await form({ agent: 'Android' });
+    const { transform } = it.nodes.screen.style, { height } = it.nodes.stage.style;
+    await it.touch(FIELD);
+    it.keyboard(true);
+    await it.fields([{ ...FIELD, focus: true }, SECRET]);
+    assert.notEqual(it.nodes.screen.style.transform, transform);
+    close(it);
+    await it.run(100);
+    assert.equal(it.typing(), false);
+    it.viewport.height = HIGH;
+    await it.fields([{ ...FIELD, box: [500, 310, 200, 40], focus: true }, SECRET]);
+    assert.equal(it.typing(), false);
+    assert.deepEqual([it.nodes.screen.style.transform, it.nodes.stage.style.height], [transform, height]);
+  }
+});
+
+test('a field Phantab could not foresee shows the way to the keyboard', async () => {
+  const late = { ...FIELD, focus: true };
+  const it = await form({}, []);
+  it.tap(...MIDDLE);
+  await it.fields([late]);
+  assert.deepEqual([it.typing(), it.nodes.tip.hidden, it.nodes.tip.classList.contains('small')], [false, false, false]);
+  it.nodes.tip.onclick();
+  assert.deepEqual([it.typing(), it.nodes.tip.hidden, it.document.activeElement], [true, true, it.nodes.entry]);
+  // Android opens it without asking.
+  const other = await form({ agent: 'Android' }, []);
+  other.tap(...MIDDLE);
+  await other.fields([late]);
+  assert.equal(other.typing(), true);
+  // A page that puts the focus in a field by itself brings up nothing.
+  const idle = await form({}, [late]);
+  assert.deepEqual([idle.typing(), idle.nodes.tip.hidden], [false, true]);
+  // Nobody can say what a check's own frame holds.
+  await idle.fields([], { focus: true, check: true });
+  assert.deepEqual([idle.nodes.tip.hidden, idle.nodes.tip.classList.contains('small')], [false, true]);
+});
+
+test('a desktop page opens on what there is to fill in', async () => {
+  const far = { box: [900, 40, 150, 30], kind: 'password' };
+  const it = await form({}, [{ box: [20, 20, 200, 30], kind: 'search' }, far]);
+  const [x] = spot(it, ...middle(far));
+  assert.ok(x > 0 && x < WIDE, String(x));
+  const { transform } = it.nodes.screen.style;
+  await it.fields([{ box: [20, 500, 150, 30], kind: 'password' }]);
+  assert.equal(it.nodes.screen.style.transform, transform, 'only once');
+});
+
+// ---- A sign-in that went through hands itself back.
+
+async function signedIn() {
+  const it = await form({ shows: picture({ url: 'https://shop.example/login' }) });
+  await it.touch(SECRET);
+  await it.run(200);
+  it.typed(v => v + 'pw');
+  it.nodes.hiding.onsubmit({ preventDefault() {} });
+  await it.run(200);
+  return it;
+}
+
+test('a sign-in that went through hands itself back, and says so first', async () => {
+  const it = await signedIn();
+  await it.fields([]);
+  await it.show({ url: 'https://shop.example/home' });
+  await it.run(9500);
+  assert.equal(it.nodes.told.textContent, 'Signed in. Handing it back. Touch anything to stay.');
+  assert.ok(it.nodes.stage.classList.contains('told') && it.nodes.stage.classList.contains('going'));
+  assert.equal(it.nodes.hint.textContent, '', 'nothing moves the buttons');
+  assert.match(it.nodes.done.textContent, /^Done · \d$/);
+  assert.equal(it.sent().includes('handback'), false);
+  await it.run(6500);
+  assert.equal(it.sent().at(-1), 'handback');
+  assert.equal(it.nodes.message.textContent, 'Done. Your agent has it back.');
+});
+
+test('a touch keeps the page, for good', async () => {
+  const it = await signedIn();
+  await it.fields([]);
+  await it.show({ url: 'https://shop.example/home' });
+  await it.run(9500);
+  it.listeners.pointerdown();
+  assert.equal(it.nodes.done.textContent, 'Done');
+  assert.equal(it.nodes.stage.classList.contains('told') || it.nodes.stage.classList.contains('going'), false);
+  await it.run(60000);
+  assert.equal(it.sent().includes('handback'), false);
+});
+
+test('a sign-in still under way is never handed back by itself', async () => {
+  const cases = [
+    [[], 'https://shop.example/login?failed'], [[], 'https://shop.example/two-factor'], [[], 'https://accounts.example/oauth/consent'],
+    [[{ ...FIELD, kind: 'code' }], 'https://shop.example/next'], [[SECRET], 'https://shop.example/next']
+  ];
+  for (const [list, url] of cases) {
+    const it = await signedIn();
+    await it.fields(list);
+    await it.show({ url });
+    await it.run(40000);
+    assert.equal(it.sent().includes('handback'), false, url);
+  }
+  // Nor is a page nobody signed in to.
+  const it = await form();
+  await it.fields([]);
+  await it.show({ url: 'https://shop.example/home' });
+  await it.run(40000);
+  assert.equal(it.sent().includes('handback'), false);
+});
+
 test('handing back waits for the typing before it, and twice is once', async () => {
   const hold = Promise.withResolvers();
-  const it = await live({ waiting: [request('r1')], reply: ({ action }) => action === 'type' ? hold.promise : undefined });
-  await it.run(700);
-  it.nodes.keys.onclick();
-  it.nodes.entry.value = 'sample';
-  it.nodes.entry.oninput();
+  const it = await form({ reply: ({ action }) => action === 'type' ? hold.promise : undefined });
+  await it.touch(FIELD);
+  await it.run(200);
+  it.typed(v => v + 'sample');
   const done = it.nodes.done.onclick();
   it.nodes.done.onclick();
   await it.run(300);
-  assert.deepEqual(it.sent(), ['type']);
+  assert.deepEqual(it.sent(), ['down', 'up', 'type']);
   hold.resolve();
   await it.run(300);
   await done;
-  assert.deepEqual(it.sent(), ['type', 'handback']);
+  assert.deepEqual(it.sent(), ['down', 'up', 'type', 'handback']);
 });
 
 test('typing that may be lost stops what was queued behind it, and the handing back', async () => {
-  const it = await live({ waiting: [request('r1')], reply: ({ action }) => { if (action === 'type') throw new Error('gone'); } });
-  await it.run(700);
-  it.nodes.keys.onclick();
-  it.nodes.entry.value = 'sample';
+  const it = await form({ reply: ({ action }) => { if (action === 'type') throw new Error('gone'); } });
+  await it.touch(FIELD);
+  await it.run(200);
+  it.typed(v => v + 'sample');
   it.nodes.typing.onsubmit({ preventDefault() {} });
   const done = it.nodes.done.onclick();
   await it.run(500);
   await done;
-  assert.deepEqual(it.sent(), ['type']);
+  assert.deepEqual(it.sent(), ['down', 'up', 'type']);
   assert.equal(it.nodes.needs.hidden, false);
   assert.match(it.nodes.hint.textContent, /Take a look, then try again/);
 });

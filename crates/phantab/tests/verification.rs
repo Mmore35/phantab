@@ -935,6 +935,107 @@ async fn a_link_hands_the_check_to_another_device_and_opens_nothing_else() {
     lane.finish().await;
 }
 
+/// Where a page's text fields are, for a phone's keyboard (THREAT-MODEL SR-101): places and kinds of what a
+/// tap can reach, in the page and its frames, never what they hold and never inside a check's frame.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_phone_view_says_where_the_text_fields_are() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start_remote(&chrome).await;
+    let (_, _, tab) = lane.open("a", "/handoff/fields").await;
+
+    // The owner takes the page on a phone.
+    let origin = format!("http://{REMOTE_HOST}");
+    let link = lane.ok("watch", json!({ "phone": "connect" }), "operator").await["link"].clone();
+    let ask = |action: &str, cookie: &str, id: &str| {
+        let headers = [("Origin", origin.as_str()), ("Cookie", cookie), ("X-Phantab-Request", id)];
+        lane.remote("POST", &format!("/view/live/{action}"), &headers, b"")
+    };
+    let connected = ask("connect", "", link.as_str().unwrap().rsplit_once('-').unwrap().1);
+    let cookie = connected.header("set-cookie").unwrap().split(';').next().unwrap().to_owned();
+    let id = ask("list", &cookie, "").json()["active"][0]["id"].as_str().unwrap().to_owned();
+    let auth = format!("Bearer {}", ask("take", &cookie, &id).json()["panel"].as_str().unwrap());
+
+    let port = lane.viewer_ports.unwrap().live;
+    let owner = [("Origin", origin.as_str()), ("Cookie", cookie.as_str()), ("Authorization", auth.as_str())];
+    let relay = |action: &str, args: &Value| {
+        let reply = lane.remote(
+            "POST",
+            "/viewer",
+            &owner,
+            json!({ "action": action, "args": args }).to_string().as_bytes(),
+        );
+        assert_eq!(reply.status, 200, "{action}: {}", String::from_utf8_lossy(&reply.body));
+        reply.json()
+    };
+    let mut headers = vec![("Host", REMOTE_HOST), IDENTITY, ("Content-Type", "application/json")];
+    headers.extend(owner);
+    let body = json!({ "action": "stream", "args": { "fields": true } }).to_string();
+    let live = tokio::task::block_in_place(|| common::stream(port, "/viewer", &headers, body.as_bytes()))
+        .unwrap_or_else(|r| panic!("{} {}", r.status, String::from_utf8_lossy(&r.body)));
+    let last =
+        || live.all().iter().rev().find_map(|p| p.header.get("fields").cloned()).unwrap_or(Value::Null);
+    let list = |fields: &Value| fields["list"].as_array().cloned().unwrap_or_default();
+    assert!(lane.until(Duration::from_secs(5), async || list(&last()).len() == 7).await, "{}", last());
+    let fields = last();
+    assert_eq!(fields["focus"], json!(false), "{fields}");
+    let near = |v: &Value, x: f64| v.as_f64().is_some_and(|n| (n - x).abs() < 0.5);
+    let kinds: Vec<_> = list(&fields).iter().map(|f| f["kind"].as_str().unwrap().to_owned()).collect();
+    for kind in ["password", "code", "email"] {
+        assert_eq!(kinds.iter().filter(|k| *k == kind).count(), 1, "{kinds:?}");
+    }
+    let of = |kind: &str, y: f64| {
+        let found = list(&fields).into_iter().find(|f| f["kind"] == json!(kind) && near(&f["box"][1], y));
+        found.unwrap_or_else(|| panic!("no {kind} at {y}: {fields}"))
+    };
+    let name = of("text", 20.0);
+    assert!(near(&name["box"][0], 240.0) && near(&name["box"][2], 200.0), "{name}");
+    assert!(near(&name["near"][0][0], 20.0), "its label: {name}");
+    assert_eq!(of("code", 100.0)["digits"], json!(true));
+    assert!(of("number", 140.0).get("digits").is_none(), "an amount has a decimal point");
+    assert_eq!(of("text", 180.0)["lines"], json!(true));
+    of("email", 220.0);
+    // In its frame: past the frame's place and border.
+    let card = of("number", 273.0);
+    assert!(near(&card["box"][0], 263.0), "{card}");
+    let told: String = live.all().iter().map(|p| p.header.to_string()).collect();
+    assert!(!told.contains("hunter2") && !told.contains("kept to itself"), "a value was told");
+
+    // The focus, at the owner's own tap and as the page moves it, down into a frame.
+    let (left, top, width, height) = lane.box_of(tab, "document.getElementById('secret')").await;
+    let (x, y) = (left + width / 2.0, top + height / 2.0);
+    for kind in ["down", "up"] {
+        relay("pointer", &json!({ "type": kind, "x": x, "y": y }));
+    }
+    let focused = || list(&last()).into_iter().find(|f| f["focus"] == json!(true)).unwrap_or(Value::Null);
+    let soon = Duration::from_secs(3);
+    assert!(lane.until(soon, async || focused()["kind"] == json!("password")).await, "{}", last());
+    assert_eq!(last()["focus"], json!(true));
+    lane.ext
+        .eval(tab, "document.getElementById('card').contentDocument.getElementById('card').focus(); true")
+        .await;
+    assert!(lane.until(soon, async || near(&focused()["box"][1], 273.0)).await, "{}", last());
+    // Inside a check's frame nobody looks: only that the focus is there is told.
+    lane.ext
+        .eval(tab, "document.getElementById('check').contentDocument.getElementById('card').focus(); true")
+        .await;
+    assert!(lane.until(soon, async || last()["check"] == json!(true)).await, "{}", last());
+    assert_eq!((list(&last()).len(), focused()), (7, Value::Null));
+    // Scrolled, what was in sight is gone and what was below is there.
+    lane.ext.eval(tab, "document.activeElement.blur(); scrollTo(0, 1900); true").await;
+    assert!(
+        lane.until(soon, async || list(&last()).len() == 1 && near(&list(&last())[0]["box"][1], 100.0)).await,
+        "{}",
+        last()
+    );
+    // A view that only asks for pictures one at a time is told as well, and only when it asks.
+    let frame = relay("frame", &json!({ "fields": true }));
+    assert_eq!(list(&frame["result"]["fields"]).len(), 1, "{}", frame["result"]["fields"]);
+    assert!(relay("frame", &json!({}))["result"].get("fields").is_none());
+    drop(live);
+    lane.finish().await;
+}
+
 /// The phone's live view streams the page (THREAT-MODEL SR-101): a sharp picture at once, then each
 /// repaint as Chrome paints it, keeping up with the page while it moves, the owner's press seen within
 /// a moment, at most four views of one page, and the stream over when the check is.

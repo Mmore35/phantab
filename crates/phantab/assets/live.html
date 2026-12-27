@@ -34,27 +34,37 @@ button:disabled{cursor:wait;opacity:.6}
 .site{font-weight:680;font-size:18px;overflow-wrap:anywhere}
 .what{color:var(--sub);margin:1px 0 0;overflow-wrap:anywhere;white-space:pre-wrap;max-height:8.4em;overflow:auto}
 #stage{position:relative;box-sizing:content-box;border:solid var(--line);border-width:1px 0;height:240px;overflow:hidden;background:#dde8e1;transition:height .2s;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
-#stage.typing{transition:none}
 #screen{position:absolute;left:0;top:0;transform-origin:0 0;touch-action:none;outline-offset:-3px;transition:opacity .2s}
 #stage.away #screen{opacity:.45;transition-delay:.6s}
 #cover{position:absolute;inset:0;display:grid;place-items:center;padding:16px;text-align:center;font-weight:600;pointer-events:none;opacity:0}
 #cover span{padding:7px 15px;border-radius:12px;background:#05291fdd;color:white}
 #stage.away #cover{opacity:1;transition:opacity .2s .6s}
 #stage.told #cover{opacity:1;transition:none}
+#stage.going #cover{place-items:end center}
 #fit{position:absolute;right:8px;bottom:8px;min-height:38px;padding:5px 14px;border-radius:10px;background:#05291fdd;font-size:14px}
 .tap{position:absolute;width:38px;height:38px;margin:-19px;border-radius:50%;background:#0cde7566;pointer-events:none;animation:tap .45s ease-out forwards}
 @keyframes tap{from{transform:scale(.3)}to{opacity:0}}
-#typing{display:flex;gap:8px;padding:10px 12px 0}
-#typing input{flex:1;min-width:0;height:46px;padding:0 14px;font:inherit;color:inherit;border:2px solid var(--line);border-radius:12px;background:white}
-#typing button{padding:9px 15px}
+/* What takes the phone's typing lies unseen over the field in the picture, which shows what was typed. */
+#stage form{margin:0}
+#stage input{position:absolute;min-width:0;margin:0;padding:0 8px;border:0;border-radius:0;outline:0;background:none;color:transparent;-webkit-text-fill-color:transparent;caret-color:transparent;font:16px/1 sans-serif;touch-action:none;user-select:text;-webkit-user-select:text;appearance:none;transition:background-color 1s 99999s}
+#stage input::selection{background:none}
+#tip{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 18px;border-radius:22px;background:#05291fee;white-space:nowrap}
+#tip svg{width:24px;height:24px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#tip.small{left:8px;bottom:8px;transform:none;padding:6px 10px;border-radius:10px;opacity:.8}
+#tip.small span{display:none}
+/* With the keyboard up there is the site's name, the picture and nothing else. */
+.typing header,.typing h1,.typing #note{display:none}
+.typing main{padding-top:env(safe-area-inset-top)}
+.typing .ask{padding:3px 16px}
+.typing .site{font-size:14px;line-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.typing #stage{transition:none}
 #hint{margin:0;padding:10px 16px 0;color:#7a4a00;font-weight:600;overflow-wrap:anywhere}
 #hint.calm{color:var(--sub);font-weight:400}
 #hint:empty{display:none}
 .acts{display:flex;align-items:center;gap:8px;padding:10px 12px 12px}
 .acts .main{flex:1;max-width:320px}
 @media(max-width:480px){.acts .main{max-width:none}}
-#keys{padding:8px 13px;line-height:0}
-#keys svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#itself{color:var(--sub);padding:0 4px}
 .link{background:none;color:var(--sub);padding:9px 12px}
 #chrome{margin-left:auto}
 #more{margin:0;padding:0 16px 12px;color:var(--sub);font-size:14px}
@@ -89,19 +99,21 @@ code{color:var(--ink);font-size:15px;white-space:nowrap}
     <div class="ask" aria-live="polite"><div class="site" id="site"></div><p class="what" id="note"></p></div>
     <div id="stage" class="away">
       <canvas id="screen" width="0" height="0" tabindex="0" role="img" aria-label="Live browser page. Click a field to type. Shift plus Tab leaves it."></canvas>
-      <div id="cover"><span id="told"></span></div>
+      <div id="cover"><span id="told" role="status"></span></div>
+      <form id="typing" autocomplete="off">
+        <input id="entry" hidden aria-label="Type into the page" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" enterkeyhint="go">
+      </form>
+      <form id="hiding" autocomplete="off">
+        <input id="secret" hidden type="password" aria-label="Type a password into the page" autocomplete="off" enterkeyhint="go">
+      </form>
+      <button id="tip" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8"/></svg><span>Tap to type</span></button>
       <button id="fit" hidden>Whole page</button>
     </div>
-    <form id="typing" autocomplete="off" hidden>
-      <input id="entry" aria-label="Type into the page" placeholder="Type into the page" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" enterkeyhint="go">
-      <button type="button" id="mask" class="quiet" aria-pressed="false" aria-label="Hide what I type">Hide</button>
-      <button>Enter</button>
-    </form>
     <p id="hint" role="status"></p>
     <div class="acts">
       <button id="here" class="main" hidden>Do it here</button>
       <button id="done" class="main">Done</button>
-      <button id="keys" class="quiet" aria-label="Keyboard" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M10 12h.01M14 12h.01M18 12h.01M8 15.5h8"/></svg></button>
+      <span id="itself" class="main" hidden>Goes back by itself once it passes.</span>
       <button id="skip" class="link">Skip</button>
       <button id="chrome" class="link">Open in Chrome</button>
     </div>
@@ -122,6 +134,8 @@ const secrets = {'signing in':'Signing in…', checking:'Site check…'};
 const computer = location.hostname === '127.0.0.1';
 // The computer's own page holds its key in memory. Any other device holds a cookie no script can read.
 const local = location.pathname === '/view/live';
+// A finger may be used here, so where the page's text fields are matters.
+const coarse = matchMedia('(pointer:coarse)'), touchy = coarse.matches || navigator.maxTouchPoints > 0;
 const hash = location.hash.slice(1);
 let launch = local ? hash : '';
 let code = !local && hash.startsWith('connect-') ? hash.slice(8) : '';
@@ -260,8 +274,8 @@ $('count').onclick = () => toTop();
 
 function pick(item,extra={}) {
   leave();
-  current = {id:item?.id,item,key:'',mode:'',clip:null,site:'',note:'',whole:false,high:0,generation:0,
-    queue:[],streamAfter:0,tries:0,acted:false,opened:performance.now(),...extra};
+  current = {id:item?.id,item,key:'',mode:'',clip:null,site:'',at:'',note:'',whole:false,high:0,generation:0,
+    queue:[],streamAfter:0,tries:0,acted:false,opened:performance.now(),fields:null,tip:'',over:0,...extra};
   const mine = current;
   clean();
   arrange();
@@ -278,6 +292,7 @@ function pick(item,extra={}) {
 function leave() {
   const old = current;
   if (!old) return;
+  shut();
   release();
   current = null;
   old.control?.abort();
@@ -299,12 +314,11 @@ function finished(text) {
 function clean() {
   $('screen').width = $('screen').height = 0;
   $('site').textContent = $('note').textContent = '';
-  typing(false);
   hint();
   cover();
   $('stage').className = 'away';
   $('stage').style.height = '';
-  view.tapped = -1;
+  $('tip').hidden = true;
 }
 let hintTimer;
 function hint(text='',stay=false) {
@@ -318,21 +332,27 @@ function cover(text='') {
   $('told').textContent = text || (current?.mode ? 'Reconnecting…' : 'Opening…');
   $('stage').classList.toggle('told',!!text);
 }
-const coarse = matchMedia('(pointer:coarse)');
 function arrange() {
   const mine = current;
   if (!mine) return;
-  const away = !!mine.elsewhere;
-  $('stage').hidden = $('done').hidden = away;
+  // A page that comes here by itself is only still opening.
+  const away = !!mine.elsewhere && (local || !mine.elsewhere.here || !!mine.failed);
+  const check = mine.mode === 'check' && !mine.slow;
+  $('stage').hidden = away;
+  $('done').hidden = away || check;
   $('done').disabled = !mine.key || !mine.mode;
-  $('keys').hidden = away || !coarse.matches;
+  $('done').classList.toggle('quiet',mine.mode === 'check');
+  $('done').textContent = 'Done';
+  $('itself').hidden = away || !check;
   $('skip').hidden = away || !mine.mode || mine.mode === 'page';
   $('skip').disabled = !mine.key;
   $('here').hidden = !away || !mine.elsewhere.here;
+  $('here').disabled = !!mine.asked;
   $('here').classList.toggle('quiet',local);
-  $('chrome').hidden = !mine.id || !(local || away && !mine.elsewhere.here);
+  $('chrome').hidden = !mine.id || !(local || away);
   $('chrome').textContent = local ? 'Open in Chrome' : 'Show it on the computer';
   $('chrome').className = away && (local || !mine.elsewhere.here) ? 'main' : 'link';
+  offer(mine);
 }
 
 const ENDED = ['This handoff has ended.','Control has been returned to the agent.'];
@@ -375,6 +395,10 @@ async function run(mine) {
         if (panel) mine.key = panel;
         arrange();
         if (!panel) {
+          if (mine.elsewhere?.here && (mine.asked || !local && !mine.failed && attended())) {
+            await fetchHere(mine);
+            continue;
+          }
           if (mine.elsewhere && was !== JSON.stringify(mine.elsewhere)) elsewhere(mine);
           // Ended or gone: the list says so next.
           await nap(mine,mine.elsewhere ? 4000 : 1000);
@@ -402,8 +426,49 @@ async function run(mine) {
 }
 function elsewhere(mine) {
   mine.mode = '';
+  // Nobody is at this phone: the page stays an ordinary tab until someone is.
+  if (!local && mine.elsewhere.here && !mine.failed) return cover('Tap to open it here');
   hint(mine.item?.kind === 'passkey' ? 'Approve this one on the computer, in its Chrome window.' :
     mine.elsewhere.here ? 'This page is open in Chrome on the computer.' : 'Finish this one in Chrome on the computer.',true);
+}
+// Whether someone is using this page, or was a moment ago: opening it counts.
+let used = performance.now();
+const attended = () => !document.hidden && performance.now()-used < 120000;
+document.addEventListener('pointerdown',() => {
+  used = performance.now();
+  if (current?.elsewhere?.here && !local && !current.failed) current.wake?.();
+  stay();
+},true);
+document.addEventListener('keydown',() => { used = performance.now(); stay(); },true);
+// Brings a page that is open in Chrome on the computer into this one.
+async function fetchHere(mine) {
+  mine.mode = '';
+  hint();
+  cover();
+  arrange();
+  // The list drops the old request before this answers.
+  mine.opened = Infinity;
+  let reply;
+  try { reply = await call('here',mine.id,30000); }
+  catch { if (mine.asked) hint('Could not reach Phantab. Try again.'); }
+  mine.opened = performance.now();
+  mine.asked = false;
+  if (mine !== current) { if (reply?.panel) call('close',reply.panel).catch(() => {}); return; }
+  if (reply?.state === 'inline') {
+    // On this page it is a new request, with its own id.
+    gone.set(mine.id,performance.now());
+    Object.assign(mine,{id:reply.request || mine.id,key:reply.panel,elsewhere:null,failed:false,taken:true});
+    arrange();
+    requests();
+  } else {
+    if (reply?.state === 'unavailable') {
+      mine.failed = true;
+      hint('Chrome would not bring it here. Finish it on the computer, or try again.',true);
+    }
+    arrange();
+    await nap(mine,reply ? 4000 : 1000);
+  }
+  refresh();
 }
 // The last picture stays, dimmed, and takes no input until a fresh one arrives.
 function lost(mine) {
@@ -411,17 +476,18 @@ function lost(mine) {
   release();
   drop();
   mine.live = false;
+  mine.over = 0;
   cover();
   $('stage').classList.add('away');
   arrange();
 }
 async function stream(mine) {
-  const {whole} = mine, control = mine.control = new AbortController();
+  const {whole} = mine, wants = touchy ? {whole,fields:true} : {whole}, control = mine.control = new AbortController();
   let silence;
   const heard = () => { clearTimeout(silence); silence = setTimeout(() => control.abort(),SILENCE); };
   heard();
   try {
-    const response = await viewer(mine,'stream',{whole},control.signal);
+    const response = await viewer(mine,'stream',wants,control.signal);
     if (response.headers.get('Content-Type') !== 'application/octet-stream') {
       try { await answer(response); }
       catch (error) {
@@ -435,11 +501,13 @@ async function stream(mine) {
     for (let packet; (packet = await next());) {
       if (mine !== current || control.signal.aborted) return;
       heard();
-      if (!packet.jpeg.length) continue;
+      const {fields} = packet.header;
+      if (!packet.jpeg.length) { if (fields) noticed(mine,fields); continue; }
       const picture = await decode(packet.jpeg);
       if (mine !== current || control.signal.aborted) return picture.close();
       if (whole === mine.whole) show(mine,packet.header,picture,packet.header.image);
       else picture.close();
+      if (fields) noticed(mine,fields);
     }
   } finally {
     clearTimeout(silence);
@@ -448,10 +516,11 @@ async function stream(mine) {
   }
 }
 async function poll(mine) {
-  const {whole} = mine, view = await rpc(mine,'frame',{whole});
+  const {whole} = mine, view = await rpc(mine,'frame',touchy ? {whole,fields:true} : {whole});
   const picture = await decode(Uint8Array.from(atob(view.image),c => c.charCodeAt(0)));
   if (mine === current && whole === mine.whole) show(mine,view,picture,view.clip);
   else picture.close();
+  if (view.fields) noticed(mine,view.fields);
 }
 
 // Only the origin belongs on the card: paths, user info, queries and fragments may contain secrets.
@@ -481,19 +550,24 @@ function show(mine,frame,picture,part) {
     // Input still queued for the page before this one is never sent to it.
     forget(mine);
     Object.assign(mine,{mode,site:at,high:0});
-    if (mode !== 'check') mine.whole = false;
+    if (mode !== 'check') mine.whole = mine.slow = false;
+    mine.over = 0;
     $('site').textContent = at;
-    if (!$('typing').hidden) { sent = $('entry').value = ''; }
+    if (mode === 'passkey') shut();
+    // The keyboard stays for a sign-in's next step. Where it was before no longer means anything.
+    else if (typing) { fresh(); typing.was = null; }
     hint(mode === 'passkey' ? 'Answer the pop-up on your computer. Away from it? Pick another way to sign in on the page.' : '',true);
   }
   const note = typeof frame.handoffNote === 'string' ? frame.handoffNote : '';
   if (note && mine.note !== note) $('note').textContent = mine.note = note;
   // A close-up of a check starts from its own size, however near its page was shown before.
-  const fresh = changed || !!mine.clip && mine.zoomed !== !!frame.zoomed;
-  const resized = fresh || !mine.clip || ['width','height','scale'].some(k => frame.clip[k] !== mine.clip[k]);
+  const first = !mine.clip, anew = changed || !!mine.clip && mine.zoomed !== !!frame.zoomed;
+  const resized = anew || !mine.clip || ['width','height','scale'].some(k => frame.clip[k] !== mine.clip[k]);
   mine.clip = frame.clip;
   mine.zoomed = !!frame.zoomed;
-  if (fresh) Object.assign(mine,{own:false,closer:false,box:null});
+  // What was last said of the fields may still be of the page before.
+  if (anew) Object.assign(mine,{own:false,closer:false,box:null,met:false,read:first && mine.read});
+  mine.at = frame.url;
   mine.tries = 0;
   mine.live = true;
   const {canvas} = view, crop = frame.clip, kx = picture.width/part.width, ky = picture.height/part.height;
@@ -501,23 +575,25 @@ function show(mine,frame,picture,part) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   view.paint.drawImage(picture,(crop.x-part.x)*kx,(crop.y-part.y)*ky,crop.width*kx,crop.height*ky,0,0,w,h);
   picture.close();
-  if (resized) layout(fresh);
+  if (resized) layout(anew);
   reaim(mine);
+  meet(mine);
   $('stage').classList.remove('away');
   if (mine.resetting !== !!frame.resetting) {
     mine.resetting = !!frame.resetting;
     cover(mine.resetting ? 'That didn’t go through. Setting it up again…' : '');
   }
   if (changed) arrange();
+  else offer(mine);
 }
 
 // ---- How the picture sits on the stage. Zooming never resizes the agent's browser or scrolls the site.
 const view = {canvas:$('screen'),paint:$('screen').getContext('2d',{alpha:false}),scale:1,start:1,x:0,y:0,w:0,h:0};
 const clamp = (n,low,high) => Math.max(low,Math.min(high,n));
+const seenHigh = () => { const v = window.visualViewport; return v ? v.height*v.scale : innerHeight; };
 function room() {
-  const seen = window.visualViewport?.height || innerHeight;
-  // An on-screen keyboard leaves this much, under the header and over the field.
-  if (!$('typing').hidden && document.activeElement === $('entry')) return clamp(seen-150,150,innerHeight*.56);
+  // An on-screen keyboard leaves this much, under the site's name.
+  if (typing) return clamp(seenHigh()-40,150,innerHeight*.56);
   return innerWidth < 700 ? clamp(innerHeight*.56,200,innerHeight-250) : Math.max(220,Math.min(innerHeight*.66,innerHeight-370));
 }
 function layout(fresh=false) {
@@ -542,6 +618,7 @@ function layout(fresh=false) {
   view.x = width/2-middle[0]*view.w*view.scale;
   view.y = mine.high/2-middle[1]*view.h*view.scale;
   if (far(mine) && !mine.own && !pointer && !touch) aim(mine,contents());
+  if (typing && !typing.own) bring();
   place();
 }
 // A check Phantab did not find on its page is shown with the whole page, where it may be too small to touch.
@@ -613,8 +690,10 @@ function place() {
   view.x = hold(view.x,view.w*view.scale,width);
   view.y = hold(view.y,view.h*view.scale,high);
   view.canvas.style.transform = 'translate('+view.x+'px,'+view.y+'px) scale('+view.scale+')';
+  over();
   const found = framed(current);
-  $('fit').hidden = !found && view.start === 1 && view.scale === 1;
+  // Fingers zoom a page by themselves. A check's close-up gets every touch, so it has the button.
+  $('fit').hidden = !!typing || !found && (coarse.matches && current?.mode !== 'check' || view.start === 1 && view.scale === 1);
   $('fit').textContent = (found ? current.whole : view.scale === 1) ? 'Closer' : 'Whole page';
 }
 // `x` and `y`, from the stage's corner, stay over the same spot of the page.
@@ -684,7 +763,7 @@ function pump(mine) {
         // What followed was meant for the page as this would have left it.
         forget(mine);
         if (mine !== current) continue;
-        sent = $('entry').value = '';
+        shut();
         if (error.ended) { if (!mine.linked) mine.key = ''; restart(mine); }
         else hint(error.said ? error.message : 'That may not have reached the page. Take a look before you go on.');
       }
@@ -696,6 +775,7 @@ function pump(mine) {
 async function finish(action) {
   const mine = current;
   if (!mine?.key || !mine.mode || mine.finishing) return;
+  shut();
   release();
   const {generation} = mine;
   mine.finishing = $('card').inert = true;
@@ -727,16 +807,11 @@ async function ask(button,action,then) {
   } catch { if (mine === current) hint('Could not reach Phantab. Try again.'); }
   finally { button.disabled = false; refresh(); }
 }
-$('here').onclick = () => ask($('here'),'here',(mine,{state,panel,request}) => {
-  if (state !== 'inline') return hint(state === 'ended' ? '' : 'Chrome would not bring it here. Finish it on the computer.');
-  // On this page it is a new request, with its own id.
-  gone.set(mine.id,performance.now());
-  Object.assign(mine,{id:request || mine.id,key:panel,elsewhere:null,taken:true,opened:performance.now()});
-  hint();
+$('here').onclick = () => {
+  current.asked = true;
   arrange();
-  requests();
-  mine.wake?.();
-});
+  current.wake?.();
+};
 $('chrome').onclick = () => ask($('chrome'),'focus',(mine,{state}) => {
   if (state === 'unavailable') hint('Chrome could not open it. Try again.');
   else if (state === 'opened' && !local) hint('It is in front on the computer.',true);
@@ -754,9 +829,6 @@ function ripple(e) {
   dot.onanimationend = () => dot.remove();
   setTimeout(() => dot.remove(),600);
   $('stage').append(dot);
-  // The next words are for whatever was touched.
-  view.tapped = (e.clientY-view.canvas.getBoundingClientRect().top)/(view.h*view.scale);
-  sent = $('entry').value = '';
 }
 // On a phone one finger scrolls, as in any app: first what is out of sight, then the site. A tap clicks, a
 // press held still picks up what is under it, and two fingers zoom. A check gets every touch as it is,
@@ -800,6 +872,7 @@ function slid(e) {
     view.y += y-pinch.y;
     Object.assign(pinch,{x,y});
     current.own = true;
+    if (typing) typing.own = true;
     return magnify(pinch.scale*spread()/pinch.from,x,y);
   }
   if (touch?.id !== e.pointerId || touch.held) return;
@@ -817,6 +890,8 @@ function slid(e) {
   const y = view.y;
   view.x += dx;
   view.y += dy;
+  current.own = true;
+  if (typing) typing.own = true;
   place();
   const rest = view.y-y-dy;
   if (Math.abs(rest) >= 1) act('scroll',{deltaY:rest*current.clip.height/(view.h*view.scale)});
@@ -855,33 +930,56 @@ function release(e) {
   else parked.picture.close();
 }
 const byTouch = e => e.pointerType === 'touch' && !framed(current);
-view.canvas.onpointerdown = e => {
-  if (!current?.live || e.button !== 0) return;
-  e.preventDefault();
-  view.canvas.setPointerCapture(e.pointerId);
-  if (byTouch(e)) return touched(e);
-  if (pointer) return;
-  if (e.pointerType !== 'touch') view.canvas.focus({preventScroll:true});
-  press(e.pointerId,point(e));
-  if (e.pointerType === 'touch') ripple(e);
-};
-view.canvas.onpointermove = e => {
-  if (!current?.clip) return;
-  if (byTouch(e)) slid(e);
-  if (pointer?.id !== e.pointerId || pointer.page !== current) return;
-  pointer.at = point(e);
-  const now = performance.now();
-  if (now-lastMove < 30) return;
-  lastMove = now;
-  act('pointer',{type:'move',...pointer.at});
-};
-view.canvas.onpointerup = view.canvas.onpointercancel = view.canvas.onlostpointercapture = e => {
-  release(e);
-  lifted(e);
-};
+// A touch that comes and goes in one place, whatever else it is to the page.
+let tap = null;
+const surfaces = [view.canvas,$('entry'),$('secret')];
+for (const on of surfaces) {
+  const picture = on === view.canvas;
+  on.onpointerdown = e => {
+    if (!current?.live || e.button !== 0) return;
+    if (picture) e.preventDefault();
+    on.setPointerCapture(e.pointerId);
+    tap = e.pointerType === 'touch' && !touch && !pointer ? {id:e.pointerId,x:e.clientX,y:e.clientY,since:performance.now(),at:point(e),page:current,batch:current.generation} : null;
+    if (byTouch(e)) {
+      touched(e);
+      // Held on the field, the phone offers its own Paste.
+      if (!picture && touch) clearTimeout(touch.timer);
+      return;
+    }
+    if (pointer) return;
+    if (e.pointerType !== 'touch') view.canvas.focus({preventScroll:true});
+    press(e.pointerId,point(e));
+    if (e.pointerType === 'touch') ripple(e);
+  };
+  on.onpointermove = e => {
+    if (!current?.clip) return;
+    if (tap?.id === e.pointerId && Math.hypot(e.clientX-tap.x,e.clientY-tap.y) >= 9) tap = null;
+    if (byTouch(e)) slid(e);
+    if (pointer?.id !== e.pointerId || pointer.page !== current) return;
+    pointer.at = point(e);
+    const now = performance.now();
+    if (now-lastMove < 30) return;
+    lastMove = now;
+    act('pointer',{type:'move',...pointer.at});
+  };
+  on.onpointerup = on.onpointercancel = on.onlostpointercapture = e => {
+    release(e);
+    lifted(e);
+    if (tap?.id !== e.pointerId) return;
+    if (e.type === 'pointerup' && tap.page === current && tap.batch === current.generation && performance.now()-tap.since < 450) tapped(tap.at);
+    tap = null;
+  };
+  // Touching the picture leaves the keyboard open, so the next field is one tap and more typing. Safari
+  // opens it only from here, while the touch ends.
+  on.addEventListener('touchstart',e => { if (picture && e.cancelable) e.preventDefault(); },{passive:false});
+  on.addEventListener('touchend',e => {
+    if (picture && e.cancelable) e.preventDefault();
+    const next = wanted;
+    wanted = null;
+    if (next && next.page === current) open(next.field);
+  },{passive:false});
+}
 window.addEventListener('blur',() => release());
-// Touching the picture leaves the keyboard open, so the next field is one tap and more typing.
-for (const kind of ['touchstart','touchend']) view.canvas.addEventListener(kind,e => { if (e.cancelable) e.preventDefault(); },{passive:false});
 view.canvas.onwheel = e => {
   const mine = current;
   // A close-up of a check has nothing to scroll: the wheel moves this page.
@@ -901,50 +999,275 @@ document.addEventListener('paste',e => {
   if (text) { e.preventDefault(); act('type',{text}); }
 });
 
-// ---- Typing from a phone: what is in the field is what the page gets, as it is typed.
-const entry = $('entry');
-let sent = '';
-function typing(on) {
-  $('typing').hidden = !on;
-  $('stage').classList.toggle('typing',on);
-  $('keys').setAttribute('aria-pressed',on);
-  sent = entry.value = '';
-  if (entry.type === 'password') $('mask').onclick();
-  if (on) entry.focus({preventScroll:true});
-  layout();
+// ---- Typing from a phone. A tap on a text field in the picture brings up the keyboard, as it does on any
+// page: Phantab says where the page's fields are. An unseen input over the field takes the typing, and what
+// is in it is what the page gets, as it is typed. The keyboard goes by itself once no field has the focus.
+const android = /android/i.test(navigator.userAgent);
+// Something for Backspace to take away when the page's field holds what this one never saw.
+const PAD = '\u200b';
+// `typing` is the field in use, `wanted` one just tapped, `sent` what the page has of what is typed.
+let typing = null, wanted = null, sent = '', lastTap = -1e9, shutTimer, laterTimer;
+const middle = ([x,y,w,h]) => [x+w/2,y+h/2];
+const alike = (a,b) => !!a?.box && !!b?.box && a.kind === b.kind && middle(a.box).every((n,i) => Math.abs(n-middle(b.box)[i]) < 6);
+const focused = mine => mine.fields?.list.find(field => field.focus);
+// The field under a finger, or its label. A finger is wide: a near miss counts too.
+function under(mine,{x,y}) {
+  if (!mine.fields || mine.mode === 'check' && mine.zoomed) return null;
+  const slack = 8*mine.clip.width/(view.w*view.scale);
+  let best = null, least = Infinity;
+  for (const field of mine.fields.list) for (const [left,top,w,h] of [field.box,...(field.near || [])]) {
+    const off = Math.hypot(Math.max(left-x,0,x-left-w),Math.max(top-y,0,y-top-h));
+    const rank = off*1e6+field.box[2]*field.box[3];
+    if (off <= slack && rank < least) { best = field; least = rank; }
+  }
+  return best;
 }
-function level() {
-  if (!current || $('typing').hidden) return;
-  layout();
-  // The field last touched shows over the keyboard, with the stage right under the header.
-  if (view.tapped >= 0) { view.y = current.high/2-view.tapped*view.h*view.scale; place(); }
-  if (document.activeElement === entry) scrollTo(0,scrollY+$('stage').getBoundingClientRect().top-62);
+function tapped(at) {
+  const mine = current;
+  lastTap = performance.now();
+  // The next words are for whatever was touched.
+  fresh();
+  if (!mine.live || !touchy) return;
+  const field = under(mine,at);
+  wanted = field && {field,page:mine};
+  settle(3500);
+  if (!mine.fields) mine.tip = 'type';
+  offer(mine);
 }
-window.visualViewport?.addEventListener('resize',level);
-$('keys').onclick = () => typing($('typing').hidden);
-$('mask').onclick = () => {
-  const hide = entry.type !== 'password';
-  entry.type = hide ? 'password' : 'text';
-  $('mask').textContent = hide ? 'Show' : 'Hide';
-  $('mask').setAttribute('aria-pressed',hide);
-};
+function fresh() {
+  sent = '';
+  for (const id of ['entry','secret']) $(id).value = PAD;
+}
+function open(field) {
+  const mine = current;
+  if (!mine?.live || mine.finishing) return;
+  const input = $(field?.kind === 'password' ? 'secret' : 'entry'), old = typing?.input;
+  typing ??= {was:{scale:view.scale,x:view.x,y:view.y,clip:mine.clip},top:scrollY,full:seenHigh(),small:false};
+  Object.assign(typing,{field,input,own:false,hold:performance.now()+1200});
+  mine.tip = '';
+  fresh();
+  input.inputMode = field?.digits && field.kind !== 'tel' ? 'numeric' : field?.kind === 'number' ? 'decimal' : ['email','tel','url','search'].includes(field?.kind) ? field.kind : 'text';
+  input.enterKeyHint = field?.lines ? 'enter' : field?.kind === 'search' ? 'search' : 'go';
+  input.autocomplete = field?.kind === 'code' ? 'one-time-code' : 'off';
+  input.hidden = false;
+  document.body.classList.add('typing');
+  // Everything is in place first: a browser moves the page about for an input the keyboard would cover.
+  scrollTo(0,0);
+  layout();
+  offer(mine);
+  // The keyboard was put away without this input hearing of it.
+  if (document.activeElement === input && !typing.small) input.blur();
+  input.focus({preventScroll:true});
+  // Only now, or the keyboard would go down and up again.
+  if (old && old !== input) old.hidden = true;
+  settle(3500);
+}
+// Puts the keyboard away, and the picture back as it was.
+function shut() {
+  if (!typing) return;
+  const {was,top,input} = typing, mine = current;
+  typing = wanted = null;
+  clearTimeout(shutTimer);
+  clearTimeout(laterTimer);
+  sent = '';
+  document.body.classList.remove('typing');
+  input.blur();
+  for (const id of ['entry','secret']) { $(id).value = ''; $(id).hidden = true; }
+  if (!mine) return;
+  layout(!was);
+  if (was && mine.clip && ['width','height'].every(k => was.clip[k] === mine.clip[k])) {
+    Object.assign(view,{scale:was.scale,x:was.x,y:was.y});
+    place();
+  }
+  scrollTo(0,top);
+  const {fields} = mine;
+  mine.tip = fields?.check ? 'small' : fields?.focus && !focused(mine) ? 'type' : '';
+  offer(mine);
+}
+// The owner put it away: it comes back only with another tap.
+function dismissed() {
+  lastTap = -1e9;
+  shut();
+}
+// Keeps the keyboard for `ms` more at least, and then for as long as the page has a field in use.
+function settle(ms=0) {
+  if (!typing) return;
+  typing.until = Math.max(typing.until || 0,performance.now()+ms);
+  clearTimeout(shutTimer);
+  const {fields} = current;
+  if (!fields || fields.focus || fields.check) return;
+  const wait = typing.until-performance.now();
+  if (wait <= 0) shut();
+  else shutTimer = setTimeout(settle,wait);
+}
+// Where the page's text fields are now, and which has the focus.
+function noticed(mine,fields) {
+  mine.fields = fields;
+  mine.read = true;
+  if (mine !== current) return;
+  const field = focused(mine), recent = performance.now()-lastTap < 5000;
+  if (typing) {
+    clearTimeout(laterTimer);
+    const wait = typing.hold-performance.now();
+    if (field && wait > 0 && !alike(field,typing.field)) {
+      // The tap has not reached the page yet.
+      laterTimer = setTimeout(() => { if (mine === current && mine.fields) noticed(mine,mine.fields); },wait+10);
+    } else if (field && (field.kind === 'password') !== (typing.input === $('secret'))) {
+      sync();
+      open(field);
+    } else if (field) {
+      const moved = !alike(field,typing.field);
+      typing.field = field;
+      if (moved && !pointer && !touch) { typing.own = false; layout(); }
+      else over();
+    }
+    return settle();
+  }
+  if (fields.check) mine.tip = 'small';
+  else if (!fields.focus) mine.tip = '';
+  // Elsewhere than on an iPhone the keyboard may follow a tap by a moment.
+  else if (recent && android && mine.live) return open(field);
+  else if (recent || !field && mine.acted) mine.tip = 'type';
+  meet(mine);
+  offer(mine);
+}
+// Shows the way to the keyboard where a tap alone could not bring it up.
+function offer(mine) {
+  $('tip').hidden = !touchy || !!typing || !mine.live || !mine.tip || mine.finishing || mine.mode === 'passkey';
+  $('tip').classList.toggle('small',mine.tip === 'small');
+}
+$('tip').onclick = () => { const field = current && focused(current); if (current) open(field); };
+// A desktop page on an upright phone opens on what there is to fill in.
+function meet(mine) {
+  if (mine.met || mine.own || typing || pointer || touch || mine !== current || mine.mode !== 'page' || view.start === 1 || !mine.read) return;
+  const {list} = mine.fields, field = focused(mine) || ['password','code'].map(k => list.find(f => f.kind === k)).find(Boolean) || list.find(f => f.kind !== 'search');
+  if (!field) return;
+  mine.met = true;
+  const near = view.w*view.scale/mine.clip.width, [x,y] = middle(field.box);
+  view.x = $('stage').clientWidth/2-(x-mine.clip.x)*near;
+  view.y = mine.high/2-(y-mine.clip.y)*near;
+  place();
+}
+// Brings the field in use near enough to read, above the keyboard.
+function bring() {
+  const {clip,high} = current;
+  if (!typing.field?.box) return;
+  const [left,top,w,h] = typing.field.box, width = $('stage').clientWidth, whole = view.w/clip.width;
+  const line = Math.min(h,48)*whole, fits = .94*width/(w*whole), least = Math.max(Math.min(28/line,fits),22/line);
+  view.scale = clamp(clamp(view.scale,least,Math.max(least,fits)),1,4);
+  const k = whole*view.scale;
+  // Too wide or too high, it shows from where its text begins.
+  view.x = (w*k <= width-24 ? (width-w*k)/2 : 12)-(left-clip.x)*k;
+  view.y = Math.max(12,high*.45-h*k/2)-(top-clip.y)*k;
+  place();
+}
+// Keeps the unseen input over its field.
+function over() {
+  if (!typing) return;
+  const {input,field} = typing, {clip,high} = current, width = $('stage').clientWidth;
+  let [left,top,w,h] = [0,high/3,width,40];
+  if (field?.box && clip) {
+    const k = view.w*view.scale/clip.width, x = view.x+(field.box[0]-clip.x)*k, y = view.y+(field.box[1]-clip.y)*k;
+    left = clamp(x,0,width-40);
+    top = clamp(y,0,high-20);
+    w = clamp(x+field.box[2]*k,left+40,width)-left;
+    h = clamp(y+field.box[3]*k,top+20,high)-top;
+  }
+  Object.assign(input.style,{left:left+'px',top:top+'px',width:w+'px',height:h+'px',pointerEvents:field?.box ? '' : 'none'});
+}
+window.visualViewport?.addEventListener('resize',() => {
+  if (!typing) return;
+  if (seenHigh() < typing.full-120) typing.small = true;
+  // Android's Back puts the keyboard away and leaves the input as it is.
+  else if (typing.small) return dismissed();
+  scrollTo(0,0);
+  layout();
+});
 function sync() {
-  if (!current?.live) { entry.value = sent; return; }
-  const was = [...sent], now = [...entry.value];
+  const {input} = typing;
+  if (!current?.live) { input.value = PAD+sent; return; }
+  const whole = input.value.includes(PAD), text = input.value.replaceAll(PAD,'');
+  if (!whole && !text && !sent) act('press',{key:'Backspace'});
+  const was = [...sent], now = [...text];
   let same = 0;
   while (same < was.length && was[same] === now[same]) same++;
   for (let n = was.length; n > same; n--) act('press',{key:'Backspace'});
   if (now.length > same) act('type',{text:now.slice(same).join('')});
-  sent = entry.value;
+  sent = text;
+  if (text && ['password','code'].includes(typing.field?.kind)) current.secret = current.at;
+  if (!whole && !typing.composing) input.value = PAD+text;
+  settle(1500);
 }
-entry.oninput = sync;
-entry.onkeydown = e => { if (e.key === 'Backspace' && !entry.value && !e.isComposing) act('press',{key:'Backspace'}); };
-$('typing').onsubmit = e => {
+const KEYS = ['Tab','Escape','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'];
+for (const input of [$('entry'),$('secret')]) {
+  input.oninput = e => {
+    if (typing?.input !== input) return;
+    typing.composing = !!e?.isComposing;
+    sync();
+  };
+  input.addEventListener('compositionend',() => { if (typing?.input === input) { typing.composing = false; sync(); } });
+  input.onkeydown = e => {
+    if (!typing || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || !KEYS.includes(e.key)) return;
+    e.preventDefault();
+    act('press',{key:e.key});
+    fresh();
+    settle(3500);
+  };
+  // The owner put the keyboard away. A window that only lost the front keeps its input.
+  input.addEventListener('blur',() => setTimeout(() => { if (typing?.input === input && document.activeElement !== input) dismissed(); }));
+  // The page has its own place in the text. This one only ever adds to the end of what it holds.
+  input.addEventListener('click',() => { const {length} = input.value; input.setSelectionRange(length,length); });
+}
+$('typing').onsubmit = $('hiding').onsubmit = e => {
   e.preventDefault();
+  if (!typing) return;
   sync();
   act('press',{key:'Enter'});
-  sent = entry.value = '';
+  fresh();
+  settle(4000);
 };
+
+// ---- What ends by itself. A check does once it passes: **Done** is there for one that did not notice. A
+// sign-in that went through hands itself back, unless the owner touches anything while it says so.
+const DOOR = /log.?in|sign.?(in|up|on)|auth|sso|session|verif|challenge|factor|2fa|mfa|otp|checkpoint|password|captcha|consent|recover/i;
+const HOLDS = 4, COUNTS = 6;
+function through(mine) {
+  return mine.live && mine.mode === 'page' && !mine.finishing && !typing && !mine.queue.length && !document.hidden
+    && !!mine.secret && mine.at !== mine.secret && !DOOR.test(mine.at)
+    && !!mine.fields && !mine.fields.check && !mine.fields.list.some(field => ['password','code'].includes(field.kind));
+}
+// Over the picture, so that nothing moves under a finger about to stop it.
+function going(left) {
+  $('stage').classList.toggle('going',!!left);
+  cover(left ? 'Signed in. Handing it back. Touch anything to stay.' : '');
+  $('done').textContent = left ? 'Done · '+left : 'Done';
+}
+// The owner is still at it.
+function stay() {
+  const mine = current;
+  if (!mine) return;
+  if (mine.over > HOLDS) {
+    mine.secret = '';
+    going(false);
+  }
+  mine.over = 0;
+}
+function tick() {
+  setTimeout(tick,1000);
+  const mine = current, now = performance.now();
+  if (!mine) return;
+  if (mine.mode === 'check' && !mine.slow && now-Math.max(used,mine.opened) > 6000) {
+    mine.slow = true;
+    arrange();
+  }
+  const counted = mine.over > HOLDS;
+  mine.over = !through(mine) ? 0 : mine.over && mine.still !== mine.at ? 1 : mine.over+1;
+  mine.still = mine.at;
+  if (mine.over > HOLDS+COUNTS) return finish('handback');
+  if (mine.over > HOLDS) going(HOLDS+COUNTS+1-mine.over);
+  else if (counted) going(false);
+}
+tick();
 
 // ---- The agents' pages. One reader and one decoded picture per visible tile. A packet without a picture
 // moves only the pointer.
@@ -1274,10 +1597,14 @@ async function refresh() {
 function back() {
   if (document.hidden) {
     if (current) {
+      shut();
       lost(current);
       restart(current);
     }
-  } else if (current) {
+    return schedule();
+  }
+  used = performance.now();
+  if (current) {
     current.tries = 0;
     current.wake?.();
   }

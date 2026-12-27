@@ -107,6 +107,8 @@ pub(crate) struct RecState {
     pub viewer_actions: VecDeque<Instant>,
     /// Viewer pointer moves in the last second, counted apart: a drag sends many.
     pub viewer_moves: VecDeque<Instant>,
+    /// When the owner last sent the page input from a view (`super::fields`).
+    pub owner_input: Option<Instant>,
     /// Where the owner's relayed pointer is held down, until its release arrives.
     pub pointer_held: Option<(f64, f64)>,
     /// The verification check on the page: live, or ended and not yet reported (`super::verify`).
@@ -322,6 +324,7 @@ impl Rec {
                 viewer_controller: None,
                 viewer_actions: VecDeque::new(),
                 viewer_moves: VecDeque::new(),
+                owner_input: None,
                 pointer_held: None,
                 verification: None,
                 wake: None,

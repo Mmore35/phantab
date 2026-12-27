@@ -12,7 +12,7 @@ use base64::Engine as _;
 use bytes::{BufMut, Bytes, BytesMut};
 use phantab_cdp::BoundingBox;
 use serde_json::{Value, json};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -414,11 +414,15 @@ impl Engine {
         let view = View::take(self.cast_for(&r.profile, tab, Purpose::Handoff).await?);
         let (tx, rx) = mpsc::channel(1);
         let whole = args.get("whole").is_some_and(truthy);
+        let touch = args.get("fields").is_some_and(truthy);
         let token = token.to_owned();
         tokio::spawn(async move {
+            // Beside the pictures, which never wait for it.
+            let (found, fields) = watch::channel(None);
             tokio::select! {
                 () = view.over() => {}
-                () = me.stream_pictures(&r, &view, &token, remote, whole, &tx) => {}
+                () = super::fields::follow(&r, found), if touch => {}
+                () = me.stream_pictures(&r, &view, &token, remote, whole, fields, &tx) => {}
             }
         });
         Ok(rx)
@@ -427,6 +431,9 @@ impl Engine {
     /// The stream's loop: a still at once, then each new picture, the window's size and the check's box read
     /// again every [`BOX_EVERY`], and a sharp still once a check's picture holds still for [`STILL_AFTER`].
     /// The link is checked again before each picture goes, however long the reader took to make room.
+    /// `fields` is where the page's text fields are (`super::fields`): each change goes out by itself when
+    /// the reader has room, else with the next picture.
+    #[allow(clippy::too_many_arguments, reason = "the view's link and what it shows, one each")]
     async fn stream_pictures(
         &self,
         r: &Arc<Rec>,
@@ -434,8 +441,10 @@ impl Engine {
         token: &str,
         remote: bool,
         whole: bool,
+        mut fields: watch::Receiver<Option<Value>>,
         tx: &mpsc::Sender<Bytes>,
     ) {
+        let mut found: Option<Value> = None;
         let mut frames = view.frames();
         let mut zoom: Option<BoundingBox> = None;
         let mut size: Option<(f64, f64)> = None;
@@ -452,6 +461,13 @@ impl Engine {
         loop {
             if !self.view_live(token, remote, &r.id) {
                 return;
+            }
+            if let Some(f) = &found
+                && let Some(c) = chunk(&json!({ "kind": "fields", "fields": f }), &[])
+                && tx.try_send(c).is_ok()
+            {
+                found = None;
+                sent = Instant::now();
             }
             let check = check_state(r);
             let ViewCheck { checking, passkey, .. } = check;
@@ -487,7 +503,7 @@ impl Engine {
                     // the page has left the address it was taken on. The next one asks for a still again.
                     seen = Seen::default();
                     let f = answer.filter(|(_, url)| *url == r.page().url());
-                    f.and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom))
+                    f.and_then(|(f, _)| self.cast_chunk(r, token, remote, check, &f, size, zoom, &mut found))
                 };
                 if let Some(c) = c {
                     permit.send(c);
@@ -522,7 +538,7 @@ impl Engine {
                     let Some(permit) = self.room(tx, token, remote, &r.id).await else { return };
                     // The newest by the time the reader had room.
                     let f = newest(&mut frames, view, size).unwrap_or(f);
-                    if let Some(c) = self.cast_chunk(r, token, remote, check, &f, size, zoom) {
+                    if let Some(c) = self.cast_chunk(r, token, remote, check, &f, size, zoom, &mut found) {
                         permit.send(c);
                         sent = Instant::now();
                     }
@@ -542,6 +558,8 @@ impl Engine {
                         self.ask_again(r, view, || self.view_live(token, remote, &r.id)).await;
                     }
                 }
+                // Closed, it has none to tell: a view that asked for no fields.
+                Ok(()) = fields.changed() => found.clone_from(&fields.borrow_and_update()),
                 () = tx.closed() => return,
             }
         }
@@ -607,8 +625,12 @@ impl Engine {
         f: &CastFrame,
         size: Option<(f64, f64)>,
         zoom: Option<BoundingBox>,
+        fields: &mut Option<Value>,
     ) -> Option<Bytes> {
         let mut header = cast_header(f, size, zoom);
+        if let Some(fields) = fields.take() {
+            header["fields"] = fields;
+        }
         self.tell_view(r, token, remote, check, None, &mut header);
         chunk(&header, &f.jpeg)
     }

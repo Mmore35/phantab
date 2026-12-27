@@ -48,6 +48,17 @@ pub const REJECTED: &str = include_str!("rejected.js");
 /// document it is given, so that reload asks no "Leave site?" (THREAT-MODEL SR-102).
 pub const QUIET_UNLOAD: &str = include_str!("quiet_unload.js");
 
+/// Where a frame's text fields are, for the owner's phone (THREAT-MODEL SR-101): `fields`, each with its
+/// `box` in the frame's view as `[x, y, width, height]`, the boxes of its labels (`near`), the `kind` of
+/// keyboard it wants, `digits` when letters are no use, `lines` when it takes more than one and `focus` when
+/// it is the focused one; `focus`, `"field"` when some text field has the focus (listed or not), `"frame"`
+/// when a frame has it, else empty; and `view`, the window's width and height. It only reads, and never what
+/// a field holds.
+pub const FIELDS: &str = include_str!("fields.js");
+/// On a frame's element in its parent: from the element's corner to where the frame's own view starts, as
+/// `x, y`, and whether the element is the focused one of its document.
+pub const FRAME_AIM: &str = include_str!("frame_aim.js");
+
 /// The engine's page functions, pinned by [`tests`]. The sign-in page functions (`signin_*.js`) are
 /// pinned by `signin::page`'s own test.
 pub const SOURCES: &[(&str, &str)] = &[
@@ -62,6 +73,8 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("combobox.js", COMBOBOX),
     ("rejected.js", REJECTED),
     ("quiet_unload.js", QUIET_UNLOAD),
+    ("fields.js", FIELDS),
+    ("frame_aim.js", FRAME_AIM),
 ];
 
 /// The hardened reads, each `(file, the plain read, phantab's text)`: reads through
@@ -163,6 +176,8 @@ pub(crate) mod tests {
         ("combobox.js", "9e138e3e9329e047ca8ec20894ec2226dfff5aeeddab9541710b713c27792576"),
         ("rejected.js", "888b27065bd9e38fa08ff436af0f605cd1d435edf27d5b90ca79de7fa675eec6"),
         ("quiet_unload.js", "de2fe18dace80385b54ebb60df67a933028c6f22800e625c9aa56d4d70442b8f"),
+        ("fields.js", "e4b1bb8611854c18ccccba4de560d45b31db91082bfc7a194f101ecfa56cce59"),
+        ("frame_aim.js", "74bdcdb6ab380c9865ef590aec7158623c081af4e01f330d299e447909070c35"),
     ];
 
     /// `(name, SHA-256)` of each `(name, body)`, after checking each body is one expression's text.

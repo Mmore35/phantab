@@ -15,6 +15,7 @@ mod combobox;
 mod dashboard;
 mod devtools;
 mod echo;
+mod fields;
 mod files;
 mod follow;
 mod guardrails;
