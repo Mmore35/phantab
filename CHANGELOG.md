@@ -7,9 +7,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Changed
 - Phantab Live works at the plain address Tailscale gives, with no HTTPS certificate: `phantab watch --phone`
-  prints a link that connects a phone with one tap, and `phantab watch --forget-phones` disconnects them all. It
-  replaces the typed pairing code and the **Paired browsers** panel; browsers paired before stay connected,
-  except on the computer Phantab runs on, where `phantab watch` opens the same page. [179]
+  prints a link that connects a phone or a computer, this one too, with one tap, and
+  `phantab watch --forget-phones` disconnects them all. It replaces the typed pairing code and the **Paired
+  browsers** panel; browsers paired before stay connected. Agents cannot open that address. [179]
 - Phantab Live is one page. A request opens by itself at the top, live and ready to use, and goes away when it
   is done; others wait in rows under it, and the agents' moving pictures are below. There is no second page to
   open, reload or go back from, and a link to one check opens the same page. **Done** hands a page back,

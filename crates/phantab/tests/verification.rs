@@ -2365,19 +2365,16 @@ async fn phone_connects(scheme: &str) {
         assert!(cookie.starts_with(&format!("{name}=")));
         cookie
     };
-    // The computer's own Chrome is no device: agents' pages share it. The link stays good for the phone.
-    let here = |action: &str, id: &str, from: &str| {
-        let path = format!("/view/live/{action}");
-        let headers = [("Origin", origin.as_str()), ("X-Phantab-Request", id), ("X-Forwarded-For", from)];
-        lane.remote("POST", &path, &headers, b"").status
-    };
-    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
-    let code = link.as_str().unwrap().rsplit('-').next().unwrap();
-    assert_eq!(here("connect", code, "127.0.0.1"), 421);
-    assert_eq!(here("list", "", "127.0.0.1"), 421);
-    assert_eq!(here("connect", code, "192.0.2.7"), 200);
     let phone = connect().await;
     let desktop = connect().await;
+    // The same address works on the computer itself, which is told that it is the one.
+    for (from, computer) in [("127.0.0.1", true), ("192.0.2.7", false)] {
+        let headers = [("Origin", origin.as_str()), ("Cookie", &desktop), ("X-Forwarded-For", from)];
+        let resumed = lane.remote("POST", "/view/live/resume", &headers, b"");
+        assert_eq!((resumed.status, resumed.json()), (200, json!({"computer":computer})));
+        assert_eq!(lane.remote("POST", "/view/live/list", &headers, b"").status, 200);
+        assert_eq!(resumed.header("x-frame-options").as_deref(), Some("DENY"));
+    }
     for device in [&phone, &desktop] {
         assert_eq!(live("resume", device, "").status, 200);
         assert_eq!(live("list", device, "").json(), json!({"waiting":[],"active":[]}));

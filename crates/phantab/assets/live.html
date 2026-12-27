@@ -134,6 +134,8 @@ const secrets = {'signing in':'Signing in…', checking:'Site check…'};
 const computer = location.hostname === '127.0.0.1';
 // The computer's own page holds its key in memory. Any other device holds a cookie no script can read.
 const local = location.pathname === '/view/live';
+// This is the computer Phantab runs on, at either address: a page open in its Chrome is already at hand.
+let near = local;
 // A finger may be used here, so where the page's text fields are matters.
 const coarse = matchMedia('(pointer:coarse)'), touchy = coarse.matches || navigator.maxTouchPoints > 0;
 const hash = location.hash.slice(1);
@@ -165,7 +167,6 @@ function headers(id) {
 async function call(action,id,wait=10000) {
   const response = await fetch('/view/live/'+action,{method:'POST',headers:headers(id),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(wait)});
   if (response.status === 403) throw Error('refused');
-  if (response.status === 421) throw Error('here');
   if (!response.ok) throw Error('offline');
   return response.json();
 }
@@ -336,7 +337,7 @@ function arrange() {
   const mine = current;
   if (!mine) return;
   // A page that comes here by itself is only still opening.
-  const away = !!mine.elsewhere && (local || !mine.elsewhere.here || !!mine.failed);
+  const away = !!mine.elsewhere && (near || !mine.elsewhere.here || !!mine.failed);
   const check = mine.mode === 'check' && !mine.slow;
   $('stage').hidden = away;
   $('done').hidden = away || check;
@@ -348,10 +349,10 @@ function arrange() {
   $('skip').disabled = !mine.key;
   $('here').hidden = !away || !mine.elsewhere.here;
   $('here').disabled = !!mine.asked;
-  $('here').classList.toggle('quiet',local);
-  $('chrome').hidden = !mine.id || !(local || away);
-  $('chrome').textContent = local ? 'Open in Chrome' : 'Show it on the computer';
-  $('chrome').className = away && (local || !mine.elsewhere.here) ? 'main' : 'link';
+  $('here').classList.toggle('quiet',near);
+  $('chrome').hidden = !mine.id || !(near || away);
+  $('chrome').textContent = near ? 'Open in Chrome' : 'Show it on the computer';
+  $('chrome').className = away && (near || !mine.elsewhere.here) ? 'main' : 'link';
   offer(mine);
 }
 
@@ -395,7 +396,7 @@ async function run(mine) {
         if (panel) mine.key = panel;
         arrange();
         if (!panel) {
-          if (mine.elsewhere?.here && (mine.asked || !local && !mine.failed && !mine.offered && attended())) {
+          if (mine.elsewhere?.here && (mine.asked || !near && !mine.failed && !mine.offered && attended())) {
             await fetchHere(mine);
             continue;
           }
@@ -428,7 +429,7 @@ async function run(mine) {
 function elsewhere(mine) {
   mine.mode = '';
   // Nobody is at this phone: the page stays an ordinary tab until someone is, and asks for it.
-  if (!local && mine.elsewhere.here && !mine.failed) { mine.offered = true; return cover('Tap to open it here'); }
+  if (!near && mine.elsewhere.here && !mine.failed) { mine.offered = true; return cover('Tap to open it here'); }
   hint(mine.item?.kind === 'passkey' ? 'Approve this one on the computer, in its Chrome window.' :
     mine.elsewhere.here ? 'This page is open in Chrome on the computer.' : 'Finish this one in Chrome on the computer.',true);
 }
@@ -840,7 +841,7 @@ $('here').onclick = () => {
 };
 $('chrome').onclick = () => ask($('chrome'),'focus',(mine,{state}) => {
   if (state === 'unavailable') hint('Chrome could not open it. Try again.');
-  else if (state === 'opened' && !local) hint('It is in front on the computer.',true);
+  else if (state === 'opened' && !near) hint('It is in front on the computer.',true);
 });
 
 function point(e) {
@@ -1627,7 +1628,7 @@ function draw(data,asked,key) {
   $('connect').hidden = true;
   $('empty').hidden = !!current || !!groups.size;
 }
-function disconnected(text,here=computer) {
+function disconnected(text) {
   session = null;
   drawn = false;
   waiting = [];
@@ -1639,8 +1640,8 @@ function disconnected(text,here=computer) {
   $('recent').hidden = $('empty').hidden = true;
   const box = $('connect');
   box.replaceChildren(el('b','',text));
-  box.append(here ? 'Run ' : 'On the computer, run ',el('code','',here ? 'phantab watch' : 'phantab watch --phone'),
-    here ? ' to open Phantab Live.' : ' and open its link here once.');
+  box.append(computer ? 'Run ' : 'On the computer, run ',el('code','',computer ? 'phantab watch' : 'phantab watch --phone'),
+    computer ? ' to open Phantab Live.' : ' and open its link here once.');
   // The one request a link opens needs none of that.
   box.hidden = !!linked;
   $('status').textContent = '';
@@ -1652,16 +1653,18 @@ async function connect() {
     launch = '';
     return;
   }
-  try { await call('resume'); }
+  let known;
+  try { known = await call('resume'); }
   catch (error) {
     if (error.message !== 'refused' || !code) throw error;
-    try { await call('connect',code); }
+    try { known = await call('connect',code); }
     catch (failed) {
       if (failed.message === 'refused') code = '';
       throw failed;
     }
   }
   code = '';
+  near = !!known.computer;
   session = true;
   renewed = Date.now();
 }
@@ -1694,9 +1697,6 @@ async function refresh() {
     if (error.message === 'refused') {
       disconnected(computer ? 'This page has ended' : hadCode ? 'This link was used or is too old' : 'This device is not connected');
       delay = computer ? Infinity : 15000;
-    } else if (error.message === 'here') {
-      disconnected('This address is for your other devices',true);
-      delay = Infinity;
     } else {
       // Everything stays as it was: one lost answer on a phone is ordinary.
       if (++misses > 1 || !drawn) $('status').textContent = 'Reconnecting…';

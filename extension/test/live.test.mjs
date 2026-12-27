@@ -507,12 +507,18 @@ test('a page left open renews its device once a day', async () => {
   assert.equal(renewals(), 2);
 });
 
-test('the computer itself is sent to its own page', async () => {
-  const { nodes, calls, run } = await live({ answer: () => ({ ok: false, status: 421 }) });
-  assert.equal(nodes.connect.hidden, false);
-  assert.equal(nodes.connect.children[1].textContent, 'phantab watch');
-  await run(60000);
-  assert.equal(calls.length, 1);
+test('the one address works on the computer too, and leaves what is open in its Chrome there', async () => {
+  const start = inChrome(() => HERE);
+  const it = await live({ waiting: [request('r1', { kind: 'handoff' })],
+    answer: action => action === 'resume' ? { computer: true } : start(action) });
+  it.held.add('here');
+  await it.run(9000);
+  assert.equal(it.nodes.connect.hidden, true);
+  assert.equal(it.calls.includes('here r1'), false);
+  assert.deepEqual([it.nodes.here.hidden, it.nodes.chrome.textContent], [false, 'Open in Chrome']);
+  it.nodes.here.onclick();
+  await it.run(300);
+  assert.equal(it.nodes.stage.hidden, false);
 });
 
 test('a dropped connection keeps everything in place, takes no input and comes back by itself', async () => {

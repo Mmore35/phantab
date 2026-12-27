@@ -15,11 +15,10 @@ The agents' pages move underneath. Both change by themselves, and there is no se
 [computer view](images/live-desktop.png), both with example data.
 
 1. On the computer run `phantab watch --phone`. It prints a link that works once, within an hour.
-2. Open the link on the phone and bookmark the page. That browser stays connected: 30 days from its last
-   use, also across service restarts. Clearing its cookies takes a new link. The computer Phantab runs on
-   is refused here, because agents' pages share its Chrome. This needs the proxy to set `X-Forwarded-For`, as
-   Tailscale Serve does; behind one that does not, never open the link in that Chrome. Nor on another
-   computer in a Chrome that agents use.
+2. Open the link on the phone, or on any computer, this one too, and bookmark the page. That browser stays
+   connected: 30 days from its last use, also across service restarts. Clearing its cookies takes a new link.
+   Agents share this computer's Chrome, so Phantab keeps their pages off Live's address. It cannot do that for
+   agents of another computer: there, connect a browser they do not use.
 3. A request opens by itself at the top: do it there and press **Done**, or **Skip** a check. Others wait in
    rows under it; tap one to do it first. A page that is open in Chrome on the computer comes to the phone by
    itself when you open Live. Tap a text field to type in it. Once you have signed in there, the page hands itself back
@@ -30,8 +29,8 @@ Up to eight browsers stay connected; a ninth replaces the one unused longest. A 
 what the agents see and can control what waits for you, so when a device is lost run
 `phantab watch --forget-phones` on the computer. It disconnects every device and ends an unused link.
 
-On the computer itself `phantab watch` opens the same page in Chrome. It holds its key in memory only, so
-agents' pages in the same Chrome cannot use it, and it ends with the tab, the service or after eight hours.
+Without a private network, `phantab watch` opens the same page in Chrome on the computer itself. It holds its
+key in memory only, so it ends with the tab, a reload, the service or after eight hours.
 
 A lost connection keeps the last pictures and the page comes back by itself. How smooth they move from
 outside depends on the route: when `tailscale ping <phone>` answers `via DERP`, Tailscale relays the

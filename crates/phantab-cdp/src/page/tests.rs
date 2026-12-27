@@ -183,6 +183,7 @@ fn quick_options() -> PageOptions {
         popups_as_tabs: false,
         watch_passkeys: false,
         quiet_passkeys: false,
+        off_limits: None,
     }
 }
 
@@ -271,6 +272,26 @@ async fn attach_fails_when_an_init_command_fails() {
     let transport: Arc<dyn Transport> = mock;
     let err = Page::attach(transport, None, rx, quick_options()).await.unwrap_err();
     assert!(err.to_string().contains("nope"));
+}
+
+/// Whichever of the two events Chrome sends first ends the page before a command can reach the document.
+#[tokio::test]
+async fn a_page_off_its_limits_closes_at_once() {
+    let context = |origin: &str| json!({"context": {"id": 9, "origin": origin, "auxData": {"frameId": "MAIN", "isDefault": true}}});
+    let document = |origin: &str| json!({"frame": {"id": "MAIN", "url": "x:", "securityOrigin": origin}});
+    for event in ["Page.frameNavigated", "Runtime.executionContextCreated"] {
+        let of = |origin| if event == "Page.frameNavigated" { document(origin) } else { context(origin) };
+        let opts = PageOptions { off_limits: Some("http://live:1".into()), ..quick_options() };
+        let rig = Rig::with_options(eval_handler(), opts).await;
+        rig.event(None, event, of("http://live:2"));
+        rig.settle().await;
+        assert!(!rig.page.is_closed(), "{event}");
+        rig.event(None, event, of("http://live:1"));
+        rig.settle().await;
+        assert_eq!(rig.page.closed().borrow().as_deref(), Some(OFF_LIMITS), "{event}");
+        let main = FrameId::from("MAIN");
+        assert!(rig.page.evaluate(&main, "() => 42", vec![]).await.is_err(), "{event}");
+    }
 }
 
 #[tokio::test]

@@ -2254,10 +2254,18 @@ they apply; these are its own.
     machine that takes over the name on another network. Neither can use it alone: the listener is on
     loopback, and the owner's proxy must name the owner's own login. What is left is a program on the
     computer itself, which R1 already covers.
-  - The computer's own Chrome never gets or uses a device cookie: agents' pages share that profile. A
-    request whose `X-Forwarded-For` holds an address of this computer is refused (421) before the cookie or
-    link is read. Tailscale Serve sets that header itself. Behind a proxy that does not set it, the owner
-    must not open a connect link in that Chrome, nor on any other computer in a Chrome that agents use.
+  - The computer's own Chrome may be a device, and agents' pages share its profile and so its cookie. They
+    are kept off Live's origin, whatever the path. `browser_open` and a navigation to it are refused, and its
+    tabs are not listed or attached. A page that gets there by a link, a redirect or a script ends the moment
+    Chrome names a document or script context of that origin: its commands fail, what a call was reading is
+    withheld, the debugger lets go, and the agent no longer has the page. This also holds while the owner has
+    the page; one handed over without a debugger ends when it is given back. A tab nobody can see is closed;
+    any other stays open, as the owner's. A popup a page opens there is not listed and cannot be attached,
+    and its opener cannot read it, being of another origin. No answer from the
+    remote listener may be framed. An isolated page has a profile and cookies of its own. Agents of another
+    computer's Phantab are not covered, so the owner should not connect a Chrome those use.
+  - `X-Forwarded-For` holding an address of this computer only tells the page to leave a page open in
+    Chrome there until asked, as the local page does. It grants and refuses nothing.
   - A failed read of the devices file, or a failed write of a new device, answers 503 and does not use up
     the link. A failed write of a renewal is ignored: the device stays connected until its saved deadline.
   - The optional legacy HTTP socket has no Live routes. It checks the previous Host,

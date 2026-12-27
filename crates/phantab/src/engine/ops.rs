@@ -371,6 +371,7 @@ impl Engine {
     /// `open(owner, {url, mode, profile, initiative})`.
     pub(crate) async fn open(&self, owner: &str, args: &Value) -> EngineResult {
         let (url, mode) = Self::open_args(args)?;
+        self.off_live(&url)?;
         let target = self.open_target(args, &mode)?;
         if mode == "isolated-headless" {
             let executable = self.chrome_executable().ok_or_else(|| {
@@ -482,8 +483,28 @@ impl Engine {
     }
 
     fn is_viewer(&self, url: &str) -> bool {
-        url.starts_with(&format!("http://127.0.0.1:{}/view", self.setup.port))
-            || self.setup.remote_base.as_ref().is_some_and(|b| url.starts_with(&format!("{b}/view")))
+        url.starts_with(&format!("http://127.0.0.1:{}/view", self.setup.port)) || self.is_live(url)
+    }
+
+    /// The origin of the address the owner's devices open Live at. Every page there is sent the owner's
+    /// device cookie, and agents' pages share the owner's Chrome, so an agent there would act as the owner:
+    /// its page ends on arrival (`PageOptions::off_limits`, SR-105).
+    pub(super) fn live_origin(&self) -> Option<String> {
+        website_origin(self.setup.remote_base.as_ref()?)
+    }
+
+    fn is_live(&self, url: &str) -> bool {
+        self.live_origin().is_some_and(|live| website_origin(url) == Some(live))
+    }
+
+    /// Refuses to send an agent's page to Live.
+    pub(super) fn off_live(&self, url: &str) -> EngineResult<()> {
+        if self.is_live(url) {
+            return Err(EngineError(
+                "That is Phantab Live, the owner's own page. An agent cannot use it.".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn assigned(&self, profile: &Profile, tab: TabId) -> bool {
@@ -1231,7 +1252,7 @@ impl Engine {
         }
         // A page handed with no debugger is attached again now, before the agent's next call needs it; a
         // hidden one gets its keepRendering and viewport from the re-attach. Should it fail, the page stays
-        // detached, given back, and its next call tries again, as after any detach.
+        // detached, given back, and its next call tries again, as after any detach. One on Live ends (SR-105).
         if handed {
             return self.recover(r).await;
         }

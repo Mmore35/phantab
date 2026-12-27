@@ -286,7 +286,7 @@ pub async fn run(args: &[String]) -> i32 {
             Ok(answer) => {
                 if let Some(link) = answer["link"].as_str() {
                     println!(
-                        "Open this link once on the phone, not on this computer, within an hour:\n{link}"
+                        "Open this link once on the phone or computer to connect, within an hour:\n{link}"
                     );
                 } else if answer["forgotten"] == true {
                     println!("Every connected phone is disconnected.");

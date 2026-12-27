@@ -152,6 +152,7 @@ impl Engine {
         match s.action.as_str() {
             "navigate" => {
                 let url = Self::validate_url(arg(s.args, "url")).map_err(Failed::Settled)?;
+                self.off_live(&url).map_err(Failed::Settled)?;
                 self.lock_site(r, Some(&url)).map_err(Failed::Settled)?;
                 p.goto(&url, NAVIGATE_TIMEOUT).await?;
             }

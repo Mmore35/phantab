@@ -334,13 +334,13 @@ Hiding Live stops them, and a lost connection keeps the last ones until it is ba
 Personal tabs are excluded, and a page that signs in shows only that. Previews can still show private
 page content. Check the address in Chrome before acting.
 
-**On your phone.** Live has one address on your private network, the same page as on the computer.
-[Set it up once](docs/REMOTE.md#setup-with-tailscale), run `phantab watch --phone` and open the link it
-prints on the phone. Bookmark the page: it stays connected. `phantab watch --forget-phones` disconnects
-every phone. See [remote access](docs/REMOTE.md).
+**On your phone and every computer.** Live has one address on your private network, and it works on all of
+them, this computer too. [Set it up once](docs/REMOTE.md#setup-with-tailscale), run `phantab watch --phone` and
+open the link it prints, a new one for each device. Bookmark the page: it stays connected.
+`phantab watch --forget-phones` disconnects them all. See [remote access](docs/REMOTE.md).
 
 Opening another local dashboard replaces only the previous local session.
-On the computer, run `phantab watch` again after a reload, a restart or eight hours. A connected phone
+The page `phantab watch` opens needs it again after a reload, a restart or eight hours. A connected device
 needs none of that: it reloads as often as you like and picks up where it was.
 
 **Using a page in Live.** It moves as it does in Chrome, about 30 pictures a second, and the line above it

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use phantab_cdp::{CdpError, Page};
+use phantab_cdp::{CdpError, OFF_LIMITS, Page};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -97,6 +97,16 @@ fn unattached(d: &Detached, hidden: bool, error: Option<&str>, scan: Option<Stri
     }
 }
 
+/// What keeps detaching the page, and what clearing it is called. They name another extension only where
+/// one was seen: a hand-off had none behind it.
+fn blamed(d: &Detached) -> (String, String) {
+    let Some(name) = &d.name else {
+        return ("the page keeps detaching".to_owned(), "clearing the page for the re-attach".to_owned());
+    };
+    let menu = d.menu;
+    (format!("{name}'s {menu} keeps coming back"), format!("removing {name}'s {menu}"))
+}
+
 impl Engine {
     pub(crate) fn alive(&self, r: &Arc<Rec>) -> bool {
         self.st().records.iter().any(|x| Arc::ptr_eq(x, r))
@@ -122,14 +132,14 @@ impl Engine {
         let engine = self.me.clone();
         let r = Arc::clone(r);
         tokio::spawn(async move {
-            let _ = closed.wait_for(Option::is_some).await;
+            let live = closed.wait_for(Option::is_some).await.is_ok_and(|c| c.as_deref() == Some(OFF_LIMITS));
             let Some(engine) = engine.upgrade() else { return };
             let current = {
                 let s = r.lock();
                 s.generation == generation && s.detached.is_none()
             };
             if current && engine.alive(&r) {
-                engine.forget(&r.id);
+                if live { engine.ended_on_live(&r) } else { engine.forget(&r.id) }
             }
         });
     }
@@ -189,6 +199,12 @@ impl Engine {
             });
         }
         self.forget(&r.id);
+    }
+
+    /// A page that reached Live ends (SR-105). Its tab is still there: one nobody can see is closed, any
+    /// other stays the owner's, with no debugger.
+    fn ended_on_live(&self, r: &Arc<Rec>) {
+        if r.hidden_workspace() { self.ended(r, true) } else { self.forget(&r.id) }
     }
 
     /// `detach(r, message, foreign)`: keeps the record, detached, for its next call to re-attach. Fails
@@ -372,15 +388,7 @@ impl Engine {
     async fn recover_once(&self, r: &Arc<Rec>) -> Result<(), String> {
         let Some(why) = r.lock().detached.clone() else { return Ok(()) };
         let message = &why.message;
-        // Failures name another extension only where one was seen: a hand-off had none behind it.
-        let (again, sweep) = match (&why.name, why.menu) {
-            (Some(name), menu) => {
-                (format!("{name}'s {menu} keeps coming back"), format!("removing {name}'s {menu}"))
-            }
-            (None, _) => {
-                ("the page keeps detaching".to_owned(), "clearing the page for the re-attach".to_owned())
-            }
-        };
+        let (again, sweep) = blamed(&why);
         let hidden = r.hidden_workspace();
         let tab = r.lock().tab_id;
         // An attach right after the detach gets in before the other extension's page has loaded and
@@ -459,6 +467,11 @@ impl Engine {
                     p = None;
                 }
             }
+            // It went there while no debugger watched it.
+            if error.as_deref().is_some_and(|e| e.contains(OFF_LIMITS)) {
+                self.ended_on_live(r);
+                return Err(OFF_LIMITS.to_owned());
+            }
         }
         if !self.alive(r) {
             if let Some(linked) = p {
@@ -505,8 +518,13 @@ impl Engine {
                 s.calls.insert(key, tx);
                 (s.detaches, key, s.page.clone())
             };
+            let closed = page.closed();
             let result = f(page, rx).await;
             r.lock().calls.remove(&key);
+            // What it read may be Live's (SR-105).
+            if closed.borrow().as_deref() == Some(OFF_LIMITS) {
+                return Err(EngineError(OFF_LIMITS.to_owned()));
+            }
             let e = match result.map_err(Into::into) {
                 Ok(v) => return Ok(v),
                 Err(Failed::Settled(e)) => e,

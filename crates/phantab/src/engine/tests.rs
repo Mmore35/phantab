@@ -5049,6 +5049,118 @@ async fn dashboard_brings_a_page_from_chrome_only_when_the_owner_asks() {
     assert_eq!(e.dashboard(&key, "here", first).await.unwrap()["state"], "ended");
 }
 
+/// A page that answers its first read once it has gone to Live by itself, as Chrome reports the move.
+async fn page_leaving_for_live(e: &Engine) -> Page {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = RelayTransport::from_fn(move |_session, method: String, _params| {
+        let tx = tx.clone();
+        let event = move |method: &str, params: Value| {
+            let _ = tx.send(TransportEvent::Event { session: None, method: method.into(), params });
+        };
+        async move {
+            match method.as_str() {
+                "Page.getFrameTree" => {
+                    return Ok(json!({ "frameTree": { "frame": { "id": "F", "url": FIXTURE } } }));
+                }
+                "Runtime.enable" => event(
+                    "Runtime.executionContextCreated",
+                    json!({ "context": { "id": 1, "auxData": { "frameId": "F", "isDefault": true } } }),
+                ),
+                "Page.captureScreenshot" => {
+                    let live = json!({ "id": "F", "url": "http://live.test:8490/view",
+                        "securityOrigin": "http://live.test:8490" });
+                    event("Page.frameNavigated", json!({ "frame": live }));
+                    return Ok(json!({ "data": "TGl2ZQ==" }));
+                }
+                _ => {}
+            }
+            Ok(json!({}))
+        }
+    });
+    let options = PageOptions { off_limits: e.live_origin(), ..PageOptions::default() };
+    Page::attach(Arc::new(transport), None, rx, options).await.unwrap()
+}
+
+/// SR-105: the owner's Chrome may be connected to Live, and agents' pages share it. None opens Live, and one
+/// that gets there by itself, also while the owner has it, ends at once: what was being read is withheld.
+#[tokio::test]
+async fn no_agent_page_stays_on_live() {
+    let f = fixture_at(Recording::new(), Some("http://LIVE.test:8490".into()));
+    let e = &f.engine;
+    let ext = Ext::connect(e.bridge()).await;
+    let refused = "An agent cannot use it";
+    for url in ["http://live.test:8490/view", "http://LIVE.test:8490/other#x"] {
+        assert!(err(e.open("a", &json!({"url":url,"mode":"visible"})).await).contains(refused));
+    }
+    let r = rec(e, "a", FIXTURE, hidden(6)).await;
+    let go = json!({"pageId":r.id,"action":"navigate","url":"http://live.test:8490/view"});
+    assert!(err(e.act("a", &go, false).await).contains(refused));
+
+    let unseen = e.record(page_leaving_for_live(e).await, "a", hidden(8)).unwrap();
+    let mine =
+        Fields { owned: Some(false), mode: "existing-tab".into(), tab_id: Some(9), ..Fields::default() };
+    // Attached for its route, so that what ends it must also let the debugger go.
+    let link = e.page_for(&usual(), 9, false).await.unwrap().link;
+    let mine = e.record(page_leaving_for_live(e).await, "b", Fields { link: Some(link), ..mine }).unwrap();
+    mine.lock().paused = true;
+    for page in [&unseen, &mine] {
+        let shot = e
+            .cdp(page, None, |p, _| async move {
+                let shot = p.send("Page.captureScreenshot", json!({})).await;
+                p.closed().wait_for(Option::is_some).await.expect("the page ends");
+                shot
+            })
+            .await;
+        assert_eq!(shot.unwrap_err().0, phantab_cdp::OFF_LIMITS);
+    }
+    assert!(until_true(Duration::from_secs(5), || !has(e, &unseen) && !has(e, &mine)).await);
+    let closed = |tab: i64| ext.calls().iter().any(|(op, a)| op == "closeTab" && a["tabId"] == tab);
+    assert!(until_true(Duration::from_secs(5), || closed(8)).await, "a tab nobody can see is closed");
+    let let_go = || ext.calls().iter().any(|(op, a)| op == "detach" && a["tabId"] == 9);
+    assert!(until_true(Duration::from_secs(5), let_go).await, "the debugger leaves a tab that stays");
+    assert!(!closed(9), "the owner's own tab stays open");
+    assert!(has(e, &r));
+}
+
+/// SR-105: a page its owner has with no debugger is not watched. One found on Live when it is given back
+/// ends there, after one try.
+#[tokio::test]
+async fn a_page_given_back_on_live_ends() {
+    let windows = Recording::new().with_arm_answer(Some(NativeHandle(7)));
+    let f = fixture_at(windows, Some("http://live.test:8490".into()));
+    let e = &f.engine;
+    let ext = Ext::connect(e.bridge()).await;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    let unseen = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    let seen = Fields { mode: "visible".into(), tab_id: Some(9), ..Fields::default() };
+    let seen = rec(e, "a", FIXTURE, seen).await;
+    for r in [&unseen, &seen] {
+        e.show("a", &json!({ "pageId": r.id })).await.unwrap();
+        assert!(r.lock().handed, "shown with no debugger");
+    }
+    let out = ext.out.clone();
+    ext.set_handler(move |op, a| {
+        (op == "send" && a["method"] == "Runtime.enable").then(|| {
+            let context = json!({ "id": 1, "origin": "http://live.test:8490", "name": "",
+                "auxData": { "frameId": "F", "isDefault": true } });
+            let _ = out.send(json!({ "event": "cdp", "tabId": a["tabId"],
+                "method": "Runtime.executionContextCreated", "params": { "context": context } }));
+            Ok(json!({}))
+        })
+    });
+    for (r, tab, closes) in [(&unseen, 11, true), (&seen, 9, false)] {
+        let from = ext.calls().len();
+        let back = e.resume("a", &json!({ "pageId": r.id, "ownerConfirmed": true })).await;
+        assert_eq!(err(back), phantab_cdp::OFF_LIMITS);
+        assert!(!has(e, r));
+        let calls =
+            |op: &str| ext.calls()[from..].iter().filter(|(o, a)| o == op && a["tabId"] == tab).count();
+        assert!(until_true(Duration::from_secs(5), || calls("detach") == 1).await, "{tab}");
+        assert_eq!(calls("attach"), 1, "{tab}");
+        assert_eq!(until_true(Duration::from_secs(1), || calls("closeTab") == 1).await, closes, "{tab}");
+    }
+}
+
 /// A phone that locks drops what it asked for: the page is still brought to Live, never left between
 /// Chrome and Live, and a press that was on its way is still ended.
 #[tokio::test]

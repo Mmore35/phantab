@@ -383,6 +383,8 @@ pub(super) async fn handle_remote(svc: Arc<Service>, req: Request<Incoming>, red
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    // An agent's page could reach into a frame of this address that Live's own CSP does not cover (SR-105).
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     res
 }
 
@@ -474,9 +476,9 @@ fn device_cookie<'a>(svc: &Service, h: &'a HeaderMap) -> Option<&'a str> {
     })
 }
 
-/// Whether the owner's proxy says the request came from this computer. Agents' pages share its Chrome, so
-/// a device cookie there would let one of them open Live as the owner (SR-105). Tailscale Serve sets the
-/// header itself. Only an address of this computer can be bound.
+/// Whether the owner's proxy says the request came from this computer, where a page open in Chrome is
+/// already in front of the owner. It decides nothing else. Tailscale Serve sets the header itself. Only an
+/// address of this computer can be bound.
 fn from_this_computer(h: &HeaderMap) -> bool {
     h.get_all("x-forwarded-for")
         .iter()
@@ -509,9 +511,6 @@ async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
     if restarting(svc) {
         return unavailable();
     }
-    if from_this_computer(h) {
-        return error(StatusCode::MISDIRECTED_REQUEST, "Run phantab watch on this computer.");
-    }
     let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
     let fresh = if action == "connect" { crate::util::random_hex(24).ok() } else { None };
     let Some(cookie) = fresh.as_deref().or_else(|| device_cookie(svc, h)) else { return forbidden() };
@@ -529,7 +528,7 @@ async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
         Err(e) if e.0.starts_with(SAVED_DEVICES) => return unsaved(),
         Err(_) => return forbidden(),
     }
-    let mut res = finish(StatusCode::OK, &json!({}));
+    let mut res = finish(StatusCode::OK, &json!({"computer": from_this_computer(h)}));
     if let RemoteState::Listening(route) = &svc.remote {
         let secure = if route.origin.starts_with("https://") { " Secure;" } else { "" };
         let name = cookie_name(&route.origin);

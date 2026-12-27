@@ -100,7 +100,15 @@ pub struct PageOptions {
     /// Reserve an empty `WebAuthn` environment before navigating a hidden Windows tab. The
     /// browser's native picker can otherwise surface on the desktop even in headless Chrome.
     pub quiet_passkeys: bool,
+    /// phantab: an origin the page may never be on, as Chrome writes one (`http://host:port`). The page
+    /// closes ([`OFF_LIMITS`]) the moment Chrome names a document or script context of it, before any
+    /// command can reach that document; the tab itself stays open.
+    pub off_limits: Option<String>,
 }
+
+/// Why a page closed that reached [`PageOptions::off_limits`].
+pub const OFF_LIMITS: &str =
+    "The page went to Phantab Live, the owner's own page, which an agent cannot use. It is no longer yours.";
 
 /// `window.open` with a features string asks for a popup window; `popup=0` last overrides any earlier
 /// `popup` or size keys (HTML's "check if a popup window is requested"), so it opens a tab instead,
@@ -334,6 +342,7 @@ impl Default for PageOptions {
             popups_as_tabs: false,
             watch_passkeys: false,
             quiet_passkeys: false,
+            off_limits: None,
         }
     }
 }
@@ -1001,6 +1010,16 @@ impl Inner {
                     self.bump();
                 }
             }
+            return;
+        }
+        // Chrome gives a document's origin in both, and either may come first.
+        let of = match method {
+            "Page.frameNavigated" => &params["frame"]["securityOrigin"],
+            "Runtime.executionContextCreated" => &params["context"]["origin"],
+            _ => &Value::Null,
+        };
+        if of.is_string() && of.as_str() == self.opts.off_limits.as_deref() {
+            self.mark_closed(OFF_LIMITS);
             return;
         }
         let action = {
