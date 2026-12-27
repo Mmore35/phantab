@@ -640,7 +640,7 @@ password manager does, `logins`: the usernames saved for this site, and an item'
 
 | Status | What it means | What the agent does next |
 |---|---|---|
-| `submitted` | The login was typed and sent, and what the page shows next is not a sign-in step phantab can go on with. It may be the signed-in page, or a human check. | Read the page to see where it landed; the answer ends with its snapshot. phantab never claims "signed in". |
+| `submitted` | The login was typed and sent, and what the page shows next is not a sign-in step phantab can go on with. It may be the signed-in page, or a human check. | Read the page to see where it landed; the answer ends with its snapshot. phantab never claims "signed in". With `form-still-shown`, wait and read it again first, as its `next` says. |
 | `next-step` | It was sent, and the page now asks for the next part: a password after the email, or a code. | Call `browser_sign_in` again, whatever the next step asks (its `next` says so). The answer ends with the page's snapshot. |
 | `still-asking` | The password was sent and the page asks for it again. The site most likely rejected it. | Stop and tell the owner. Do not retry. |
 | `unknown` | It was sent, and phantab could not tell what the page did. | Read the page before anything else. |
@@ -667,6 +667,7 @@ Reasons, by status:
 
 | Status | Reason | What it means |
 |---|---|---|
+| `submitted` | `form-still-shown` | A saved passkey was given to the site, and its page still shows the sign-in form. The site may still be signing in: read the page again after a few seconds, before another call. |
 | `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault, or the login holds only a passkey (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. Use `browser_show` for the owner to complete it. |
 | `wall` | `code-not-saved` | The saved login cannot supply the one-time code. `browser_sign_in` cannot read email. Use `browser_show` for the owner to enter the code. |

@@ -49,7 +49,7 @@ use super::super::seal::Request;
 use super::super::secret::{Passkey, Secret};
 use super::super::source;
 use super::super::web::{host_of, same_document, secure, strip};
-use super::{HELD, Thrown, is_passkey_wall, passkey_wall, refusal, scan, top_href, unpressed};
+use super::{HELD, Scan, Thrown, is_passkey_wall, passkey_wall, refusal, scan, top_href, unpressed};
 use crate::sign_in_guard::{
     account_stopped, host_stopped, now_millis, read_guard, record_send, stop_account,
 };
@@ -85,6 +85,19 @@ enum Press<'a> {
 /// change `performance`. Same-origin ones only: Chrome counts none across origins.
 const REDIRECTS: &str =
     "() => { const n = performance.getEntriesByType('navigation')[0]; return n ? n.redirectCount : 0; }";
+
+/// The tab's main document: the same number however often phantab re-attaches to it, and new for every
+/// document the tab loads, one on the same path included. `None` where it did not say within a second.
+async fn document_of(page: &Page, main: &FrameId) -> Option<u64> {
+    let read = page.evaluate(main, "() => performance.timeOrigin", vec![]);
+    timeout(ms(1000), read).await.ok()?.ok()?.as_f64().map(f64::to_bits)
+}
+
+/// Whether the tab shows another document than `given`, one on the same path included. Not where either
+/// is unknown.
+async fn replaced(page: &Page, main: &FrameId, given: Option<u64>) -> bool {
+    matches!((given, document_of(page, main).await), (Some(given), Some(now)) if given != now)
+}
 
 /// Whether the tab's main frame is still `main`, on the document `top` names.
 fn on(page: &Page, main: &FrameId, top: &str) -> bool {
@@ -249,7 +262,7 @@ async fn with_control(
     }
     r.set_account(key.clone());
     let queued = Box::pin(arm_and_press(host, r, main, press, &top, saved, &key, &hosts, start));
-    let (armed, before) = match host.serializer().run(queued).await {
+    let (armed, before, mut document) = match host.serializer().run(queued).await {
         Ok(Ok(armed)) => armed,
         Ok(Err(why)) => return Ok(Err(why)),
         Err(out) => return Ok(Ok(out)),
@@ -271,18 +284,22 @@ async fn with_control(
             }
             return Ok(Ok(Outcome::with("failed", "page-ended")));
         }
+        document = document_of(&page, main).await;
     }
-    let outcome = observe(host, r, main, &top, armed, before, saved.no_handle, start).await;
+    let outcome = observe(host, r, main, &top, document, armed, before, saved.no_handle, start).await;
     if outcome.status == "unknown" {
         drop(stop_account(&guard_file, &key, &hosts, "unknown").await);
     }
     Ok(Ok(outcome))
 }
 
+/// The armed key, and from before the press the page's passkey counts and its document ([`document_of`]).
+type Given = (VirtualKey, PasskeyAsks, Option<u64>);
+
 /// The queued part, as a fill and click are: the page unchanged since it was read, the send recorded
 /// (a passkey is no password, so it does not count towards the limit), the key armed, the control
-/// pressed or the waiting request asked again. The armed key and the page's passkey counts before the
-/// press, once the press may have gone; `Err(why)` for the owner's wall, nothing armed.
+/// pressed or the waiting request asked again. What it gave once the press may have gone; `Err(why)` for
+/// the owner's wall, nothing armed.
 #[expect(clippy::too_many_arguments, reason = "what the call learned, as `Asked` carries for a fill")]
 async fn arm_and_press(
     host: &dyn Host,
@@ -294,7 +311,7 @@ async fn arm_and_press(
     key: &str,
     hosts: &[String],
     start: Instant,
-) -> Result<Result<(VirtualKey, PasskeyAsks), &'static str>, Outcome> {
+) -> Result<Result<Given, &'static str>, Outcome> {
     if !r.is_current() {
         return Err(Outcome::with("failed", "page-ended"));
     }
@@ -314,6 +331,7 @@ async fn arm_and_press(
     if !matches!(record_send(&host.guard_file(), key, hosts, false, now_millis()).await, Ok(None)) {
         return Ok(Err("guard"));
     }
+    let document = document_of(&page, main).await;
     let Some(before) = passkey::read(&page).await else { return Ok(Err("no-watch")) };
     let loaded = VirtualPasskey {
         credential_id: saved.credential_id.expose(),
@@ -326,11 +344,13 @@ async fn arm_and_press(
         Press::Control(control) => control,
         Press::Reopen => {
             return Ok(match page.arm_passkey_on_load(main, &loaded).await {
-                Ok(armed) => Ok((armed, PasskeyAsks::default())),
+                Ok(armed) => Ok((armed, PasskeyAsks::default(), document)),
                 Err(e) => Err(arm_refused(&e)),
             });
         }
         Press::Reask => {
+            // Only the main document's request is asked again, so only its counts say how that went.
+            let Some(own) = own_asks(&page, main).await else { return Ok(Err("no-watch")) };
             let armed = match page.arm_passkey(main, &loaded).await {
                 Ok(armed) => armed,
                 Err(e) => return Ok(Err(arm_refused(&e))),
@@ -339,6 +359,13 @@ async fn arm_and_press(
             // inside this call's last step, with the key armed: nothing left in the page reaches Chrome's
             // own WebAuthn later, so never the OS's own dialog.
             let reasked = page.passkey_reask(main).await;
+            // `Unsure`: the page did not say, and can no longer ask; whatever it asked has had the key.
+            // `No` with the page's request answered meanwhile (the first call gave it a credential): the
+            // page is signing in, and handing it over would be a wall it is not. Each time the page's
+            // request settles, and what it shows next is the answer. A page that took the credential has
+            // usually left the document by now, whose counts went with it; `observe` then reports it as
+            // moved, with the key taken down first.
+            let given = reasked != Reasked::No || answered_meanwhile(r, main, top, document, own).await;
             if reasked != Reasked::Asked && (r.paused() || !r.is_current()) {
                 // The owner took the page, or it ended, while it was asked again: say so, as before the
                 // press, rather than read a page that is no longer the sign-in's.
@@ -349,23 +376,10 @@ async fn arm_and_press(
                     Outcome::with("failed", "page-ended")
                 });
             }
-            match reasked {
-                // `Unsure`: the page did not say, and can no longer ask; whatever it asked has had the
-                // key. Either way the page's request settles, and what it shows next is the answer.
-                Reasked::Asked | Reasked::Unsure => return Ok(Ok((armed, before))),
-                // Not asked again, but the page's request was answered meanwhile (the first call gave it
-                // a credential): the page is signing in, and handing it over would be a wall it is not.
-                // A page that took the credential has usually left the document by now, whose counts
-                // went with it; `observe` then reports it as moved, with the key taken down first.
-                Reasked::No
-                    if !on(&page, main, top)
-                        || passkey::read(&page).await.is_some_and(|now| now.answered > before.answered) =>
-                {
-                    return Ok(Ok((armed, before)));
-                }
-                // Not asked again: the wall is the owner's.
-                Reasked::No => {}
+            if given {
+                return Ok(Ok((armed, before, document)));
             }
+            // Not asked again: the wall is the owner's.
             armed.remove().await;
             return Ok(Err("asked-late"));
         }
@@ -384,7 +398,51 @@ async fn arm_and_press(
             let _ = page.mouse_reset().await;
         }
     }
-    Ok(Ok((armed, before)))
+    Ok(Ok((armed, before, document)))
+}
+
+/// The main document's own passkey counts, or `None` where it did not say within a second.
+async fn own_asks(page: &Page, main: &FrameId) -> Option<PasskeyAsks> {
+    timeout(ms(1000), page.passkey_asks(main)).await.ok()?.ok()?
+}
+
+/// Whether the page's request was answered while it was asked again: by the main document's counts, or by
+/// having left that document. A page between two documents answers no read, so silence is asked again
+/// rather than taken for a no.
+async fn answered_meanwhile(
+    r: &dyn SignInRecord,
+    main: &FrameId,
+    top: &str,
+    document: Option<u64>,
+    before: PasskeyAsks,
+) -> bool {
+    let until = Instant::now() + ms(2000);
+    while r.is_current() && !r.paused() {
+        // A lost link says nothing of the request: only the page, attached again, does.
+        if r.detached() {
+            let _ = timeout(ms(4000), r.recover()).await;
+            if r.detached() {
+                return false;
+            }
+        }
+        let page = r.page();
+        // Read before the document is looked at: counts of a new one are never taken for the old one's.
+        let now = own_asks(&page, main).await;
+        let left = !on(&page, main, top) || replaced(&page, main, document).await;
+        if !r.detached() {
+            if left {
+                return true;
+            }
+            if let Some(now) = now {
+                return now.answered > before.answered;
+            }
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        sleep(ms(100)).await;
+    }
+    false
 }
 
 /// The wall's word for a step of arming the key that failed: `extension-refused` only for a method the
@@ -416,15 +474,17 @@ fn arm_refused(e: &ArmError) -> &'static str {
 /// forge them; that only changes what this page's own sign-in reports. `no_handle` is why the key was
 /// loaded without its user handle: where the page asked and still shows a passkey wall, that is the
 /// word, as the likeliest cause and the one that can be mended. A page that moved on and asks again most
-/// likely took the key and wants another, so it keeps its own word.
+/// likely took the key and wants another, so it keeps its own word. `document` is the one the key was
+/// given on ([`document_of`]): a site can bring its next step on the same path.
 #[expect(clippy::too_many_arguments, reason = "what the call learned, as `arm_and_press` takes")]
 async fn observe(
     host: &dyn Host,
     r: &dyn SignInRecord,
     main: &FrameId,
     top: &str,
+    mut document: Option<u64>,
     armed: VirtualKey,
-    before: PasskeyAsks,
+    mut before: PasskeyAsks,
     no_handle: Option<&'static str>,
     start: Instant,
 ) -> Outcome {
@@ -435,8 +495,9 @@ async fn observe(
         None => wall,
     };
     let end = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
-    let (mut moved, mut asked, mut answered) = (false, false, None);
-    while Instant::now() < end && r.is_current() {
+    let (mut moved, mut renewed, mut asked, mut answered) = (false, false, false, None);
+    let (mut seen, mut until) = (document, end);
+    while Instant::now() < until && r.is_current() {
         if r.detached() || !on(&page, main, top) {
             moved = true;
             break;
@@ -445,10 +506,19 @@ async fn observe(
             && now.asked > before.asked
         {
             asked = true;
+            until = end;
             if now.pending == 0 {
                 answered = Some(now.answered > before.answered);
+                // The document that took the key, where the button opened its page again to ask.
+                document = seen;
                 break;
             }
+        } else if replaced(&page, main, seen).await {
+            // Another document on the same path, whose counts start at none: the old one's are gone. It may
+            // be the next step, or ask for the key itself as it loads, so the key stays a little longer.
+            (renewed, asked, before) = (true, false, PasskeyAsks::default());
+            seen = document_of(&page, main).await;
+            until = (Instant::now() + ms(2000)).min(end);
         }
         sleep(ms(200)).await;
     }
@@ -457,7 +527,7 @@ async fn observe(
         return Outcome::of("unknown");
     }
     // Never asked in time, or asked and not answered with the key: the owner's to give.
-    if !moved && answered.is_none() {
+    if !moved && answered.is_none() && (asked || !renewed) {
         let wall = passkey_wall().why("not-asked");
         return if asked { or_no_handle(wall) } else { wall };
     }
@@ -465,16 +535,47 @@ async fn observe(
         return or_no_handle(passkey_wall().why("not-accepted"));
     }
     let mut next = None;
-    let stop = (Instant::now() + ms(t.settle_ms)).min(start + ms(t.call_ms));
+    // The document the key was given on, still showing how it asked: a site that signs in on its server
+    // leaves it up meanwhile (PayPal, for several seconds), so it is no step to go on with, and no refusal,
+    // until it has stayed for as long as a password's form may. Another document gets the settle time.
+    let mut same = false;
+    let last = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
+    let mut stop = (Instant::now() + ms(t.settle_ms)).min(last);
     loop {
-        if let Some(read) = timeout(ms(4000), scan(r)).await.ok().flatten().filter(|s| s.main_read) {
-            next = Some(read);
+        if r.detached() {
+            let _ = timeout(ms(4000), r.recover()).await;
         }
-        if next.as_ref().is_some_and(|n| n.chosen.is_some()) || Instant::now() >= stop || !r.is_current() {
+        // Fresh each time, as a link lost and made again is another `Page`; and asked before the read, so
+        // a page that moves on during it is read once more.
+        let page = r.page();
+        let here = on(&page, main, top) && !replaced(&page, main, document).await;
+        // Still not attached: `page` is the lost link's, which cannot say what document a read would find.
+        let read = if r.detached() {
+            None
+        } else {
+            timeout(ms(4000), scan(r)).await.ok().flatten().filter(|s| s.main_read)
+        };
+        let unread = read.is_none();
+        if let Some(read) = read {
+            same = here && !passkey::waiting(&page).await && still_asks(&read, host.refuses_pay());
+            next = Some(read);
+            if same {
+                stop = (Instant::now() + ms(t.settle_ms)).min(last);
+            }
+        }
+        let moved_on = !same && next.as_ref().is_some_and(|n| n.chosen.is_some());
+        // One look without an answer does not end the wait for a form that was still up before it.
+        let until = if same { last } else { stop };
+        if moved_on || Instant::now() >= until || !r.is_current() {
+            // The last look got no answer: what the page shows now is not known to be that form.
+            if same && unread {
+                return Outcome::of("submitted");
+            }
             break;
         }
         sleep(ms(400)).await;
     }
+    let page = r.page();
     let Some(next) = next else { return Outcome::of("unknown") };
     let refused = refusal(&next, host.refuses_pay());
     // After navigation the destination can be a feed linking to a discussion of passkeys.
@@ -488,8 +589,27 @@ async fn observe(
         return if moved { wall } else { or_no_handle(wall) };
     }
     match (&next.chosen, refused) {
+        (Some(_), _) if same => Outcome::with("submitted", "form-still-shown"),
         (Some(_), None) => Outcome::of("next-step"),
         _ => Outcome::of("submitted"),
+    }
+}
+
+/// Whether the document the key was given on still shows what it may have shown before: a passkey button,
+/// or a login form, one phantab could not send included (`passkeyOnly` presses the passkey button beside
+/// it) or one the site locks meanwhile. A form that asks for a code is the next step, on the same document.
+fn still_asks(read: &Scan, refuses_pay: bool) -> bool {
+    let form = read.chosen.as_ref().is_some_and(|c| !super::flag(&c.report, "code"));
+    match refusal(read, refuses_pay) {
+        None => form,
+        Some(refused) => {
+            is_passkey_wall(&refused)
+                || form
+                    && matches!(
+                        refused.reason,
+                        Some("no-clear-submit" | "not-sign-in-step" | "field-not-editable")
+                    )
+        }
     }
 }
 
