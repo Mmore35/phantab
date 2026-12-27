@@ -474,7 +474,7 @@ exists.
 
 | Hostile input | Where the tests are |
 |---|---|
-| A caller forges proxy headers, replays a connect link or uses another device’s control panel | `lib`, `verification` (real Chrome) |
+| A caller forges proxy headers, uses an expired or replaced connect link or another device’s control panel | `lib`, `verification` (real Chrome) |
 | A web page calls the local service: a foreign `Origin`, a rebound `Host`, no token or a near-miss token, a body before the key is known | `daemon` |
 | Another user or program on the machine reads the endpoint, the runtime folder or the binary folder, or links the runtime folder elsewhere | `daemon` |
 | A program posing as the service, or as our extension, asks the native host for the token | `cli_host` |

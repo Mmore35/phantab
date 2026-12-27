@@ -14,7 +14,7 @@ Phantab Live has one address on your private network, `/view` on the host you se
 The agents' pages move underneath. Both change by themselves, and there is no second page. See the [phone view](images/live-phone.png) and the
 [computer view](images/live-desktop.png), both with example data.
 
-1. On the computer run `phantab watch --phone`. It prints a link that works for an hour.
+1. On the computer run `phantab watch --phone`. It prints a link that works for an hour, or until you run it again.
 2. Open the link on every phone and computer you use, this one too, and bookmark the page. Each browser stays
    connected: 30 days from its last use, also across service restarts. Clearing its cookies takes a new link.
    Agents share this computer's Chrome, so Phantab keeps their pages off Live's address. It cannot do that for
