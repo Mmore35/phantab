@@ -1331,9 +1331,46 @@ async fn bridge_update_until(svc: &Service, within: Duration, done: impl Fn(&Val
     }
 }
 
+async fn open_on_old_worker(svc: &Service, url: &str) -> Value {
+    // Hidden Windows tabs require WebAuthn.enable, which 0.6.2 refuses. A regular tab in the
+    // test Chrome also holds off the reload. The open after the upgrade still tests a hidden tab.
+    let mode = if cfg!(windows) { "visible" } else { "shared-hidden" };
+    ok(svc, "open", json!({ "url": url, "mode": mode })).await
+}
+
+// Exercise the upgrade's first open even on Windows runners without Chrome or release tags.
+#[cfg(windows)]
+#[tokio::test]
+async fn old_worker_setup_opens_a_page_without_webauthn() {
+    const URL: &str = "https://example.com/";
+    let rt = Runtime::new();
+    rt.install_extension_in_profile();
+    let child = rt.command(&["serve"]).env("PHANTAB_TEST_WINDOWS", "none").spawn().unwrap();
+    let svc = rt.adopt(child);
+    let auth = format!("Bearer {}", svc.endpoint.token);
+    let (_, stream) = common::upgrade(svc.endpoint.port, &[("Authorization", &auth)], "/bridge");
+    let _ext = common::fake_extension(stream.unwrap(), "old", |m| {
+        let result = match m["op"].as_str() {
+            Some("createWindow" | "createTab") => json!({ "tabId": 11, "windowId": 3 }),
+            Some("send") => match m["args"]["method"].as_str() {
+                Some("WebAuthn.enable") => {
+                    return json!({ "id": m["id"], "error": "CDP method not allowed: WebAuthn.enable" });
+                }
+                Some("Page.getFrameTree") => json!({ "frameTree": { "frame": { "id": "F", "url": URL } } }),
+                _ => json!({}),
+            },
+            _ => json!({}),
+        };
+        json!({ "id": m["id"], "result": result })
+    });
+    let opened = open_on_old_worker(&svc, URL).await;
+    assert!(opened["pageId"].is_string(), "{opened}");
+    ok(&svc, "close", json!({ "pageId": opened["pageId"] })).await;
+}
+
 /// The upgrade Chrome 158 got wrong, end to end: the bridge worker of 0.6.2 keeps running under this
-/// version's files, an agent page open, while `phantab handover` passes the page to the next service.
-/// The page keeps working and is never reloaded under. Once it is closed, the service reloads the
+/// version's files and refuses handover while an agent page is open. The page keeps working and is
+/// never reloaded under. Once it is closed, the handover can proceed and the service reloads the
 /// bridge by itself, with no click, through the files' `reload.html`, and `phantab update --health` says
 /// `current` only when the new worker's handshake names this version's code. Then an open works on it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1426,7 +1463,7 @@ async fn an_old_bridge_worker_is_reloaded_to_this_version_with_no_click() {
     assert_eq!(update["code"], Value::Null, "0.6.2's hello names no code: {update}");
 
     // An agent page on the old worker, with work in it.
-    let opened = ok(&svc, "open", json!({ "url": fixtures.url("/engine/basic") })).await;
+    let opened = open_on_old_worker(&svc, &fixtures.url("/engine/basic")).await;
     let page = opened["pageId"].as_str().unwrap().to_owned();
     ok(&svc, "act", json!({ "pageId": page, "action": "fill", "selector": "#name", "text": "kept work" }))
         .await;
