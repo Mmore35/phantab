@@ -175,9 +175,10 @@ listed_profile() {
   local key
   while IFS= read -r key; do
     case "$key" in ''|.|..|*/*) continue ;; esac
-    if [ "$key" = "$1" ] || { [ ! -L "$user_data/$key" ] && [ "$user_data/$key" -ef "$user_data/$1" ]; }; then
-      return 0
-    fi
+    if [ "$key" = "$1" ]; then return 0; fi
+    # -ef follows links, but a link is a different entry, not a spelling change.
+    if [ ! -L "$user_data/$key" ] && [ ! -L "$user_data/$1" ] &&
+       [ "$user_data/$key" -ef "$user_data/$1" ]; then return 0; fi
   done <<<"$listed"
   return 1
 }

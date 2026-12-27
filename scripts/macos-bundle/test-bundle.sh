@@ -113,12 +113,15 @@ check '--check-only installs nothing' [ ! -e "$runtime" ]
 check 'the downloaded-file mark is cleared' bash -c "! xattr -p com.apple.quarantine '$folder/phantab' >/dev/null 2>&1"
 
 echo '--- install.sh'
+ln -s Default "$user_data/Unlisted Alias" || exit 1
 said="$(run "$script" --chrome "$chrome" 2>&1)"; rc=$?
 echo "$said"
 check 'install.sh exits 0' [ "$rc" = 0 ]
 check 'a first install uses the Store bridge' [ "$(jget "$runtime/config.json" d.storeBridge)" = true ]
 check 'and sends the user to the Chrome Web Store' lacks 'Load unpacked' "$said"
 check "only Local State's profiles are offered" lacks 'Guest Profile|System Profile' "$said"
+check 'a link to a listed profile is not a second profile' lacks 'Unlisted Alias' "$said"
+unlink "$user_data/Unlisted Alias" || exit 1
 check 'the installed binary is the bundled one' [ "$(hash_of "$bin")" = "$(hash_of "$folder/phantab")" ]
 check 'the extension is installed' test -f "$runtime/extension/manifest.json"
 manifest="$user_data/NativeMessagingHosts/dev.phantab.bridge.json"
