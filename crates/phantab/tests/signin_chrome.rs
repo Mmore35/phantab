@@ -1317,6 +1317,21 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         }
     });
 
+    case!("a passkey button that opens its page again to ask is still waited for", async {
+        // The new document asks as it loads, of a stand-in that never answers (docs/TESTING.md § 4 rule 8):
+        // the wall tells that its request was seen and waited on, not taken for a second prompt.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &key_site).await;
+        let again = "()=>{ document.querySelector('button').onclick = () => { location.search = '?onload=1'; }; \
+            return true; }";
+        r.eval_main(again).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({"passkeyOnly":true})).await, passkey_wall("not-asked"));
+        assert_eq!(r.eval_main("()=>location.search").await, "?onload=1");
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+    });
+
     case!("direct passkey followed by an actual security key prompt still says asked-again", async {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));

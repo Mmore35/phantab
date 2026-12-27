@@ -418,14 +418,24 @@ async fn answered_meanwhile(
 ) -> bool {
     let until = Instant::now() + ms(2000);
     while r.is_current() && !r.paused() {
+        // A lost link says nothing of the request: only the page, attached again, does.
+        if r.detached() {
+            let _ = timeout(ms(4000), r.recover()).await;
+            if r.detached() {
+                return false;
+            }
+        }
         let page = r.page();
         // Read before the document is looked at: counts of a new one are never taken for the old one's.
         let now = own_asks(&page, main).await;
-        if r.detached() || !on(&page, main, top) || replaced(&page, main, document).await {
-            return true;
-        }
-        if let Some(now) = now {
-            return now.answered > before.answered;
+        let left = !on(&page, main, top) || replaced(&page, main, document).await;
+        if !r.detached() {
+            if left {
+                return true;
+            }
+            if let Some(now) = now {
+                return now.answered > before.answered;
+            }
         }
         if Instant::now() >= until {
             return false;
@@ -472,9 +482,9 @@ async fn observe(
     r: &dyn SignInRecord,
     main: &FrameId,
     top: &str,
-    document: Option<u64>,
+    mut document: Option<u64>,
     armed: VirtualKey,
-    before: PasskeyAsks,
+    mut before: PasskeyAsks,
     no_handle: Option<&'static str>,
     start: Instant,
 ) -> Outcome {
@@ -486,7 +496,8 @@ async fn observe(
     };
     let end = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
     let (mut moved, mut renewed, mut asked, mut answered) = (false, false, false, None);
-    while Instant::now() < end && r.is_current() {
+    let (mut seen, mut until) = (document, end);
+    while Instant::now() < until && r.is_current() {
         if r.detached() || !on(&page, main, top) {
             moved = true;
             break;
@@ -495,14 +506,19 @@ async fn observe(
             && now.asked > before.asked
         {
             asked = true;
+            until = end;
             if now.pending == 0 {
                 answered = Some(now.answered > before.answered);
+                // The document that took the key, where the button opened its page again to ask.
+                document = seen;
                 break;
             }
-        } else if replaced(&page, main, document).await {
-            // Another document on the same path, whose counts start at none: the old one's are gone.
-            renewed = true;
-            break;
+        } else if replaced(&page, main, seen).await {
+            // Another document on the same path, whose counts start at none: the old one's are gone. It may
+            // be the next step, or ask for the key itself as it loads, so the key stays a little longer.
+            (renewed, asked, before) = (true, false, PasskeyAsks::default());
+            seen = document_of(&page, main).await;
+            until = (Instant::now() + ms(2000)).min(end);
         }
         sleep(ms(200)).await;
     }
@@ -511,7 +527,7 @@ async fn observe(
         return Outcome::of("unknown");
     }
     // Never asked in time, or asked and not answered with the key: the owner's to give.
-    if !moved && !renewed && answered.is_none() {
+    if !moved && answered.is_none() && (asked || !renewed) {
         let wall = passkey_wall().why("not-asked");
         return if asked { or_no_handle(wall) } else { wall };
     }
