@@ -86,6 +86,13 @@ enum Press<'a> {
 const REDIRECTS: &str =
     "() => { const n = performance.getEntriesByType('navigation')[0]; return n ? n.redirectCount : 0; }";
 
+/// The tab's main document: the same number however often phantab re-attaches to it, and new for every
+/// document the tab loads, one on the same path included. `None` where it did not say within a second.
+async fn document_of(page: &Page, main: &FrameId) -> Option<u64> {
+    let read = page.evaluate(main, "() => performance.timeOrigin", vec![]);
+    timeout(ms(1000), read).await.ok()?.ok()?.as_f64().map(f64::to_bits)
+}
+
 /// Whether the tab's main frame is still `main`, on the document `top` names.
 fn on(page: &Page, main: &FrameId, top: &str) -> bool {
     page.main_frame().ok().as_ref() == Some(main)
@@ -248,6 +255,7 @@ async fn with_control(
         return Ok(Err("guard"));
     }
     r.set_account(key.clone());
+    let mut document = document_of(&r.page(), main).await;
     let queued = Box::pin(arm_and_press(host, r, main, press, &top, saved, &key, &hosts, start));
     let (armed, before) = match host.serializer().run(queued).await {
         Ok(Ok(armed)) => armed,
@@ -271,8 +279,9 @@ async fn with_control(
             }
             return Ok(Ok(Outcome::with("failed", "page-ended")));
         }
+        document = document_of(&page, main).await;
     }
-    let outcome = observe(host, r, main, &top, armed, before, saved.no_handle, start).await;
+    let outcome = observe(host, r, main, &top, document, armed, before, saved.no_handle, start).await;
     if outcome.status == "unknown" {
         drop(stop_account(&guard_file, &key, &hosts, "unknown").await);
     }
@@ -416,13 +425,15 @@ fn arm_refused(e: &ArmError) -> &'static str {
 /// forge them; that only changes what this page's own sign-in reports. `no_handle` is why the key was
 /// loaded without its user handle: where the page asked and still shows a passkey wall, that is the
 /// word, as the likeliest cause and the one that can be mended. A page that moved on and asks again most
-/// likely took the key and wants another, so it keeps its own word.
+/// likely took the key and wants another, so it keeps its own word. `document` is the one the key was
+/// given on ([`document_of`]): a site can bring its next step on the same path.
 #[expect(clippy::too_many_arguments, reason = "what the call learned, as `arm_and_press` takes")]
 async fn observe(
     host: &dyn Host,
     r: &dyn SignInRecord,
     main: &FrameId,
     top: &str,
+    document: Option<u64>,
     armed: VirtualKey,
     before: PasskeyAsks,
     no_handle: Option<&'static str>,
@@ -465,28 +476,44 @@ async fn observe(
         return or_no_handle(passkey_wall().why("not-accepted"));
     }
     let mut next = None;
-    // The page the key was given on, still showing how it asked: a site that signs in on its server leaves
-    // it up meanwhile (PayPal, for several seconds), so it is no step to go on with, and no refusal, until
-    // it has stayed for as long as a password's form may. Once the page moves on, it gets the settle time.
+    // The document the key was given on, still showing how it asked: a site that signs in on its server
+    // leaves it up meanwhile (PayPal, for several seconds), so it is no step to go on with, and no refusal,
+    // until it has stayed for as long as a password's form may. Another document gets the settle time.
     let mut same = false;
     let last = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
     let mut stop = (Instant::now() + ms(t.settle_ms)).min(last);
     loop {
-        // Taken before the read: a page that moves on during it is read once more.
-        let here = on(&page, main, top);
-        if let Some(read) = timeout(ms(4000), scan(r)).await.ok().flatten().filter(|s| s.main_read) {
+        if r.detached() {
+            let _ = timeout(ms(4000), r.recover()).await;
+        }
+        // Fresh each time, as a link lost and made again is another `Page`; and asked before the read, so
+        // a page that moves on during it is read once more.
+        let page = r.page();
+        let here = on(&page, main, top)
+            && match (document, document_of(&page, main).await) {
+                (Some(given), Some(now)) => given == now,
+                _ => true,
+            };
+        let read = timeout(ms(4000), scan(r)).await.ok().flatten().filter(|s| s.main_read);
+        let unread = read.is_none();
+        if let Some(read) = read {
             same = here && !passkey::waiting(&page).await && still_asks(&read, host.refuses_pay());
             next = Some(read);
-        }
-        if same {
-            stop = (Instant::now() + ms(t.settle_ms)).min(last);
+            if same {
+                stop = (Instant::now() + ms(t.settle_ms)).min(last);
+            }
         }
         let step = !same && next.as_ref().is_some_and(|n| n.chosen.is_some());
         if step || Instant::now() >= stop || !r.is_current() {
+            // The last look got no answer: what the page shows now is not known to be that form.
+            if same && unread {
+                return Outcome::of("submitted");
+            }
             break;
         }
         sleep(ms(400)).await;
     }
+    let page = r.page();
     let Some(next) = next else { return Outcome::of("unknown") };
     let refused = refusal(&next, host.refuses_pay());
     // After navigation the destination can be a feed linking to a discussion of passkeys.
@@ -500,19 +527,23 @@ async fn observe(
         return if moved { wall } else { or_no_handle(wall) };
     }
     match (&next.chosen, refused) {
-        (Some(_), None) if same => Outcome::with("submitted", "form-still-shown"),
+        (Some(_), _) if same => Outcome::with("submitted", "form-still-shown"),
         (Some(_), None) => Outcome::of("next-step"),
         _ => Outcome::of("submitted"),
     }
 }
 
-/// Whether a page read after the key was given shows what it may have shown before: a login form or a
-/// passkey button. A code field is new: the next step, on the same page.
+/// Whether the document the key was given on still shows what it may have shown before: a passkey button,
+/// or a login form, one phantab could not send included (`passkeyOnly` presses the passkey button beside
+/// it). A form that asks for a code is the next step, on the same document.
 fn still_asks(read: &Scan, refuses_pay: bool) -> bool {
-    match (&read.chosen, refusal(read, refuses_pay)) {
-        (_, Some(refused)) => is_passkey_wall(&refused),
-        (Some(c), None) => !super::flag(&c.report, "code"),
-        (None, None) => false,
+    let form = read.chosen.as_ref().is_some_and(|c| !super::flag(&c.report, "code"));
+    match refusal(read, refuses_pay) {
+        None => form,
+        Some(refused) => {
+            is_passkey_wall(&refused)
+                || form && matches!(refused.reason, Some("no-clear-submit" | "not-sign-in-step"))
+        }
     }
 }
 
