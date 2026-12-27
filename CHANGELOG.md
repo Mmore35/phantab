@@ -15,6 +15,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ### Fixed
 - Windows and Mac Setup recognize Chrome profiles with custom folder names such as `Work`, so reopening
   Setup no longer reports a broken installation for those profiles.
+- Changing the Chrome profile or user data folder with `phantab install` now stops the idle service or explains why it kept running.
 - A saved passkey whose user handle phantab cannot use (seen with PayPal, `key-shape-user`) is no longer refused:
   white space in it is dropped, and one that still does not read or is over 64 bytes is left out. The passkey
   then signs in wherever the site names the passkey it wants. If the site does not take it, the wall says
