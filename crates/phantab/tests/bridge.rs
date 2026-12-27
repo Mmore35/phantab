@@ -392,6 +392,19 @@ fn profile_check_reads_the_configured_profile_only() {
     let ProfileCheck::Failed { final_, error } = check() else { panic!("listed twice passed") };
     assert!(final_);
     assert!(error.contains(r#"also installed in Chrome profile folder "Default"."#), "{error}");
+    // Removed there: Chrome leaves an empty record. One with anything in it still counts.
+    let left = |record: Value| {
+        let settings = json!({ (EXTENSION_ID.as_str()): record });
+        write(
+            &dir.path().join("Default").join("Preferences"),
+            &json!({ "extensions": { "settings": settings } }),
+        );
+    };
+    left(json!({}));
+    assert_eq!(check(), ProfileCheck::Ok);
+    assert!(!bridge::lists_extension(dir.path(), "Default", &EXTENSION_ID));
+    left(json!({ "location": 4 }));
+    assert!(matches!(check(), ProfileCheck::Failed { final_: true, .. }));
     // Review r4 R4-6: a planted profile folder name is shown escaped too.
     prefs("Default", "Preferences", &[]);
     prefs("Profile\u{202e}lmth.x", "Preferences", &[&EXTENSION_ID]);

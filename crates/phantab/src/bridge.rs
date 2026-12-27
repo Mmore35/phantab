@@ -303,12 +303,14 @@ fn file_setting(path: &Path, id: &str) -> Option<Value> {
 }
 
 /// Installed extensions are listed in the profile's (Secure) Preferences. Chrome writes them on a
-/// timer, so a just-installed bridge may not be listed for ~10 s.
+/// timer, so a just-installed bridge may not be listed for ~10 s. An extension removed at
+/// `chrome://extensions` leaves an empty record, `{}`, that stays over restarts (Chrome on Windows and
+/// macOS, 2026-12-26): it is read as no record. One with anything in it counts, also without its folder.
 pub(crate) fn settings(user_data_dir: &Path, dir: &str, id: &str) -> Vec<Value> {
     ["Secure Preferences", "Preferences"]
         .iter()
         .filter_map(|f| file_setting(&user_data_dir.join(dir).join(f), id))
-        .filter(truthy)
+        .filter(|s| truthy(s) && s.as_object().is_none_or(|record| !record.is_empty()))
         .collect()
 }
 

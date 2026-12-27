@@ -401,7 +401,8 @@ its anchored words and a test where it must not fire.
   `web_accessible_resources`, and the worker registers no `onMessageExternal` or `onConnectExternal`
   listener. The only channel is `connectNative`. *L1: manifest and source check in `npm test`; L4.*
 - **SR-19** The profile check accepts the bridge only when the configured profile lists the phantab ID
-  and no other profile does, subject to SR-76 for unpacked copies. In store mode the usual profile
+  and no other profile does, subject to SR-76 for unpacked copies. The empty record Chrome keeps for a
+  removed extension lists nothing; a record with anything in it does. In store mode the usual profile
   alone may list the configured store ID. That profile may have any plain folder name install takes
   (`paths::usual_profile_dir`), spelled as on disk, never a path or Chrome's Guest or System profile.
   Every entry must be an internal store installation whose relative path is exactly that ID and the
