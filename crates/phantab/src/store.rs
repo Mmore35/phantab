@@ -301,6 +301,16 @@ mod tests {
             error.contains(r#""Profile 1" (named "Home")"#) && error.contains(r#"in "Default" only"#),
             "{error}"
         );
+        // What Chrome leaves once the owner removed it there, as the error asks. A record with anything in
+        // it still counts, also without its folder.
+        let record = |record: Value| {
+            let prefs = json!({"extensions":{"settings":{(ID):record}}});
+            fs::write(other.join("Preferences"), prefs.to_string()).unwrap();
+        };
+        record(json!({}));
+        assert_eq!(result(), ProfileCheck::Ok);
+        record(json!({"location":1}));
+        assert!(matches!(result(), ProfileCheck::Failed { final_: true, .. }));
         fs::remove_file(other.join("Preferences")).unwrap();
         fs::write(dir.join("profile.json"), "{}").unwrap();
         assert_ne!(result(), ProfileCheck::Ok);

@@ -168,6 +168,53 @@ try {
         $bundle = $assembly.GetType('Bundle', $true)
         $choices = $bundle::Profiles()
         Check ($choices.Count -eq 2 -and $choices['Default'] -eq 'Personal  (Default)') 'setup offers named Chrome profiles only'
+        # Chrome can also create a custom folder with --profile-directory. Keep the
+        # original two-profile fixture for the manual installer tests below.
+        $statePath = Join-Path $userData 'Local State'
+        $original = Get-Content -LiteralPath $statePath -Raw
+        $state = $original | ConvertFrom-Json
+        $custom = "--Work Caf$([char]0xe9)"
+        foreach ($p in 'Work', $custom, 'Unlisted') {
+            New-Item -ItemType Directory -Path (Join-Path $userData $p) | Out-Null
+            Set-Content -LiteralPath (Join-Path $userData "$p\Preferences") -Value '{}' -Encoding Ascii
+        }
+        New-Item -ItemType Directory -Path (Join-Path $userData 'No Preferences') | Out-Null
+        # The cache can spell the same directory differently on a case-insensitive volume.
+        $cached = if (Test-Path -LiteralPath (Join-Path $userData 'work')) { 'work' } else { 'Work' }
+        foreach ($p in $cached, $custom, 'Guest Profile', 'System Profile', 'Missing', 'No Preferences', './Default', 'Default\') {
+            $state.profile.info_cache | Add-Member -NotePropertyName $p -NotePropertyValue @{name='Office'}
+        }
+        [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 6))
+        $choices = $bundle::Profiles()
+        Check ($choices.Count -eq 4 -and $choices['Work'] -eq 'Office  (Work)' -and $choices.ContainsKey($custom) -and
+            $choices.ContainsKey('Default') -and $choices.ContainsKey('Profile 7')) 'setup lists only real, listed user profiles, including custom folders'
+        $bundle::Install($custom, $false, $scratchKey)
+        Check ($bundle::ExistingProfile() -ceq $custom -and $bundle::Profiles().ContainsKey($bundle::ExistingProfile())) 'setup recognizes the installed custom profile on reopening'
+        # Exercise the real redirected pipe without starting a service. Doctor writes
+        # UTF-8 even when the calling console uses a different code page.
+        $doctorHome = Join-Path $tmp 'doctor'
+        $doctorBin = Join-Path $doctorHome 'phantab\bin'
+        New-Item -ItemType Directory -Path $doctorBin | Out-Null
+        Add-Type -OutputAssembly (Join-Path $doctorBin 'phantab.exe') -OutputType ConsoleApplication -TypeDefinition @'
+public class FakeDoctor {
+    public static void Main() {
+        byte[] json = System.Text.Encoding.UTF8.GetBytes(
+            "{\"connected\":true,\"profileVerified\":true,\"profile\":\"--Work Caf\u00e9\"}");
+        System.Console.OpenStandardOutput().Write(json, 0, json.Length);
+    }
+}
+'@
+        $encoding = [Console]::OutputEncoding
+        try {
+            $env:LOCALAPPDATA = $doctorHome
+            [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)
+            Check (!$bundle::Connection($bundle::Doctor(), $custom, $true)) 'setup recognizes a UTF-8 profile from doctor'
+        } finally {
+            [Console]::OutputEncoding = $encoding
+            $env:LOCALAPPDATA = $local
+        }
+        Invoke-Clm $script '-Uninstall -RemoveFiles'
+        Set-Content -LiteralPath $statePath -Encoding Ascii -Value $original
         $refused = $false
         try { $bundle::Install('Guest Profile', $false, $scratchKey) } catch { $refused = $true }
         Check ($refused -and !(Test-Path $runtime)) 'setup refuses a missing profile before install'

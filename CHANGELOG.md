@@ -13,6 +13,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   the built-in Bitwarden source lists them. [184]
 
 ### Fixed
+- Windows and Mac Setup recognize Chrome profiles with custom folder names such as `Work`, so reopening
+  Setup no longer reports a broken installation for those profiles.
 - Changing the Chrome profile or user data folder with `phantab install` now stops the idle service or explains why it kept running.
 - A saved passkey whose user handle phantab cannot use (seen with PayPal, `key-shape-user`) is no longer refused:
   white space in it is dropped, and one that still does not read or is over 64 bytes is left out. The passkey
@@ -30,6 +32,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   Chrome makes when it is started with `--profile-directory`. Install took such a profile, and then every page
   was refused with `select a standard Chrome profile`. [187]
 - When the Store bridge is also installed in another Chrome profile, the error names that profile. [187]
+- After the bridge is removed from a second Chrome profile, as the error asks, pages open again. Chrome keeps
+  an empty record of a removed extension, and phantab took it for an installed one, so every page stayed
+  refused. [190]
 - `phantab install --profile` saves the folder's name as it is on disk: `default` in place of `Default` was
   taken, and then every page was refused. It refuses Chrome's Guest and System profiles. [187]
 - Remote viewer tests no longer send requests to another test's service when it takes the same port. [186]
