@@ -20,6 +20,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - After a site takes a saved passkey, its login form still showing is no longer read as `next-step` (seen with
   PayPal, which keeps it up for seconds while it signs in). phantab waits for the page, up to 15 s; if the form
   stays, the answer is `submitted` with `form-still-shown`, whose `next` says to read the page before trying again.
+  On a page with only a passkey button that silently asks again, the wall now comes after up to 15 s. [190]
 - The wall `no-control` says that some sites show their passkey button only once they remember the account. [185]
 - The Chrome Web Store bridge works in a usual profile whose folder is not `Default` or `Profile <n>`, which
   Chrome makes when it is started with `--profile-directory`. Install took such a profile, and then every page

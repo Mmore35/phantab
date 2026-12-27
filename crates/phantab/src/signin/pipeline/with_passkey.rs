@@ -494,7 +494,12 @@ async fn observe(
                 (Some(given), Some(now)) => given == now,
                 _ => true,
             };
-        let read = timeout(ms(4000), scan(r)).await.ok().flatten().filter(|s| s.main_read);
+        // Still not attached: `page` is the lost link's, which cannot say what document a read would find.
+        let read = if r.detached() {
+            None
+        } else {
+            timeout(ms(4000), scan(r)).await.ok().flatten().filter(|s| s.main_read)
+        };
         let unread = read.is_none();
         if let Some(read) = read {
             same = here && !passkey::waiting(&page).await && still_asks(&read, host.refuses_pay());
@@ -504,7 +509,9 @@ async fn observe(
             }
         }
         let step = !same && next.as_ref().is_some_and(|n| n.chosen.is_some());
-        if step || Instant::now() >= stop || !r.is_current() {
+        // One look without an answer does not end the wait for a form that was still up before it.
+        let until = if same { last } else { stop };
+        if step || Instant::now() >= until || !r.is_current() {
             // The last look got no answer: what the page shows now is not known to be that form.
             if same && unread {
                 return Outcome::of("submitted");
@@ -535,14 +542,18 @@ async fn observe(
 
 /// Whether the document the key was given on still shows what it may have shown before: a passkey button,
 /// or a login form, one phantab could not send included (`passkeyOnly` presses the passkey button beside
-/// it). A form that asks for a code is the next step, on the same document.
+/// it) or one the site locks meanwhile. A form that asks for a code is the next step, on the same document.
 fn still_asks(read: &Scan, refuses_pay: bool) -> bool {
     let form = read.chosen.as_ref().is_some_and(|c| !super::flag(&c.report, "code"));
     match refusal(read, refuses_pay) {
         None => form,
         Some(refused) => {
             is_passkey_wall(&refused)
-                || form && matches!(refused.reason, Some("no-clear-submit" | "not-sign-in-step"))
+                || form
+                    && matches!(
+                        refused.reason,
+                        Some("no-clear-submit" | "not-sign-in-step" | "field-not-editable")
+                    )
         }
     }
 }

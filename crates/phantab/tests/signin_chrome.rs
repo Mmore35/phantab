@@ -1298,9 +1298,10 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
             r.eval_main(beside).await;
             let drop_link = async {
                 if lost {
-                    while r.eval_main("()=>document.getElementById('said').dataset.taken ?? null").await
-                        != "yes"
-                    {
+                    let taken = "()=>document.getElementById('said').dataset.taken ?? null";
+                    let until = Instant::now() + Duration::from_secs(20);
+                    while r.eval_main(taken).await != "yes" {
+                        assert!(Instant::now() < until, "the site never took the key");
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     // Past the look that sees the key taken (every 200 ms), and before the page moves on.
