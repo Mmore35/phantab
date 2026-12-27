@@ -49,7 +49,7 @@ use super::super::seal::Request;
 use super::super::secret::{Passkey, Secret};
 use super::super::source;
 use super::super::web::{host_of, same_document, secure, strip};
-use super::{HELD, Thrown, is_passkey_wall, passkey_wall, refusal, scan, top_href, unpressed};
+use super::{HELD, Scan, Thrown, is_passkey_wall, passkey_wall, refusal, scan, top_href, unpressed};
 use crate::sign_in_guard::{
     account_stopped, host_stopped, now_millis, read_guard, record_send, stop_account,
 };
@@ -465,12 +465,24 @@ async fn observe(
         return or_no_handle(passkey_wall().why("not-accepted"));
     }
     let mut next = None;
-    let stop = (Instant::now() + ms(t.settle_ms)).min(start + ms(t.call_ms));
+    // The page the key was given on, still showing how it asked: a site that signs in on its server leaves
+    // it up meanwhile (PayPal, for several seconds), so it is no step to go on with, and no refusal, until
+    // it has stayed for as long as a password's form may. Once the page moves on, it gets the settle time.
+    let mut same = false;
+    let last = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
+    let mut stop = (Instant::now() + ms(t.settle_ms)).min(last);
     loop {
+        // Taken before the read: a page that moves on during it is read once more.
+        let here = on(&page, main, top);
         if let Some(read) = timeout(ms(4000), scan(r)).await.ok().flatten().filter(|s| s.main_read) {
+            same = here && !passkey::waiting(&page).await && still_asks(&read, host.refuses_pay());
             next = Some(read);
         }
-        if next.as_ref().is_some_and(|n| n.chosen.is_some()) || Instant::now() >= stop || !r.is_current() {
+        if same {
+            stop = (Instant::now() + ms(t.settle_ms)).min(last);
+        }
+        let step = !same && next.as_ref().is_some_and(|n| n.chosen.is_some());
+        if step || Instant::now() >= stop || !r.is_current() {
             break;
         }
         sleep(ms(400)).await;
@@ -488,8 +500,19 @@ async fn observe(
         return if moved { wall } else { or_no_handle(wall) };
     }
     match (&next.chosen, refused) {
+        (Some(_), None) if same => Outcome::with("submitted", "form-still-shown"),
         (Some(_), None) => Outcome::of("next-step"),
         _ => Outcome::of("submitted"),
+    }
+}
+
+/// Whether a page read after the key was given shows what it may have shown before: a login form or a
+/// passkey button. A code field is new: the next step, on the same page.
+fn still_asks(read: &Scan, refuses_pay: bool) -> bool {
+    match (&read.chosen, refusal(read, refuses_pay)) {
+        (_, Some(refused)) => is_passkey_wall(&refused),
+        (Some(c), None) => !super::flag(&c.report, "code"),
+        (None, None) => false,
     }
 }
 

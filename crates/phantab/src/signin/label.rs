@@ -105,6 +105,8 @@ const OTHER_REASONS: &[&str] = &[
     "error",
     // A code step on a site the call opted in for (SR-97). The email may contain only a link.
     "emailed-code",
+    // `submitted`: a saved passkey was given to the site, and its page still shows the form.
+    "form-still-shown",
 ];
 
 /// A reason the label keeps (`REASONS`, or `unknown`), as a literal; `None` for any other text, which
@@ -261,6 +263,17 @@ impl Outcome {
 /// or the other extension said is in `browser_snapshot`'s own error, which tells an agent what to do.
 pub(crate) const DETACHED: &str = "phantab lost its connection to this page and was not reconnected during this call. Another extension's menu, such as a password manager's, may be open in the tab. Call browser_snapshot on this page: it reads the page if the connection is back, or says what is in the way. Then make this call again.";
 
+/// The `next` of a `submitted` / `form-still-shown`: pressed or called again now, a site that is still
+/// signing in is asked twice (PayPal, 2026-12-26).
+pub(crate) const FORM_STILL_SHOWN: &str = "The passkey was given to the site, and its page still shows the sign-in form. The site may still be signing in. Do not press its passkey button or call browser_sign_in again yet: wait a few seconds and read the page again. If the form is still there, open the page the task needs in this site: it shows whether the owner is signed in. Call again only if it does not, and once.";
+
+/// Adds [`FORM_STILL_SHOWN`] to its answer.
+fn form_next(v: &Outcome, out: &mut Map<String, Value>) {
+    if v.status == "submitted" && v.reason == Some("form-still-shown") {
+        out.insert("next".into(), FORM_STILL_SHOWN.into());
+    }
+}
+
 /// Adds [`DETACHED`] to a `failed` / `detached` answer.
 fn detached_next(v: &Outcome, out: &mut Map<String, Value>) {
     if v.status == "failed" && v.reason == Some("detached") {
@@ -304,6 +317,7 @@ pub(crate) fn label(v: &Outcome) -> Value {
         out.insert("count".into(), n.into());
     }
     detached_next(v, &mut out);
+    form_next(v, &mut out);
     if v.status == "not-a-sign-in" && v.reason.is_some_and(|r| SIGN_UP_SHAPED.contains(&r)) {
         out.insert("next".into(), "browser_sign_up".into());
     }

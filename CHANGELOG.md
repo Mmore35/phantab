@@ -17,6 +17,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   white space in it is dropped, and one that still does not read or is over 64 bytes is left out. The passkey
   then signs in wherever the site names the passkey it wants. If the site does not take it, the wall says
   `key-shape-user` or `key-shape-user-long`. [185]
+- After a site takes a saved passkey, its login form still showing is no longer read as `next-step` (seen with
+  PayPal, which keeps it up for seconds while it signs in). phantab waits for the page, up to 15 s; if the form
+  stays, the answer is `submitted` with `form-still-shown`, whose `next` says to read the page before trying again.
 - The wall `no-control` says that some sites show their passkey button only once they remember the account. [185]
 - The Chrome Web Store bridge works in a usual profile whose folder is not `Default` or `Profile <n>`, which
   Chrome makes when it is started with `--profile-directory`. Install took such a profile, and then every page

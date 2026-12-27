@@ -1236,6 +1236,55 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    // PayPal (2026-12-26): the site took the key and kept its login form up for seconds while it signed in.
+    // The form was read as another step, which sends an agent to press or call again.
+    let beside = r#"() => {
+        document.querySelector('button').insertAdjacentHTML('beforebegin',
+            '<form method="post" action="/post/wrong"><input name="user" autocomplete="username"><input name="pass" type="password"><button>Log in</button></form>');
+        return true;
+    }"#;
+    let direct = json!({"passkeyOnly":true});
+    case!("a passkey page that keeps its form up while the site signs in is waited for", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?slow=2500")).await;
+        r.eval_main(beside).await;
+        assert_eq!(cx.sign_on(&keyed, &r, direct.clone()).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]));
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+        // With no form beside it, the passkey button still showing is no second ask either.
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?slow=2500")).await;
+        assert_eq!(cx.sign_on(&keyed, &r, json!({})).await, status("submitted"));
+        assert_eq!(r.eval_main(said).await, json!(["/sign-in/landed", null]));
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey page whose form stays says to read it again before another call", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?slow=60000")).await;
+        r.eval_main(beside).await;
+        let said = cx.sign_on(&keyed, &r, direct.clone()).await;
+        assert_eq!((&said["status"], &said["reason"]), (&json!("submitted"), &json!("form-still-shown")));
+        assert!(said["next"].as_str().is_some_and(|n| n.contains("again yet")), "{said}");
+        assert_eq!(cx.requests().len(), 1);
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+    });
+
+    case!("a passkey page that asks for a code in place is a next step", async {
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?after=code&slow=1500")).await;
+        r.eval_main(beside).await;
+        let said = cx.sign_on(&keyed, &r, direct.clone()).await;
+        assert_eq!(said["status"], "next-step", "{said}");
+        cx.lane.close(&r).await;
+    });
+
     case!("direct passkey followed by an actual security key prompt still says asked-again", async {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));
