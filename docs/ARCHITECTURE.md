@@ -303,12 +303,15 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
     and this user's own `.lnk` shortcuts (the user Start menu, Quick Launch with its `User Pinned`
     folders, the user's Desktop) that start the configured Chrome, or the `chrome_proxy.exe` beside it
     (installed web apps); on, it changes only those on the configured user-data dir. It does the
-    same for the open command of Chrome's `ChromeHTML` and `ChromePDF` types (links,
-    web pages, PDFs), which starts Chrome when it is closed: the machine's command is read and a copy with the flags goes under HKCU `Software\Classes`, which Windows prefers; off
-    deletes that copy (`linkTypes` counts them).
+    same for the open command of Chrome's `ChromeHTML` and `ChromePDF` types (links, web pages, PDFs),
+    which starts Chrome when it is closed: the machine's command is read and a copy with the flags goes
+    under HKCU `Software\Classes`, which Windows prefers (`linkTypes` counts them). A `phantabCopy` value
+    beside it marks it as phantab's: each pass makes it anew from the machine's command, and deletes it
+    when that is gone, names another Chrome, or the flags are off. A command without that mark (a Chrome
+    installed for this user) only gains or loses the flags.
     All users' shortcuts (the `ProgramData` Start menu, the Public Desktop) and
     those on a `OneDrive` Desktop are read but never written: `sharedShortcuts` and `syncedShortcuts` list
-    the ones not in the asked mode. A shortcut it cannot write is reported (`unwritable`), and tried
+    the ones not in the asked mode. A shortcut or link type it cannot write is reported (`unwritable`), and tried
     again at each bridge connect while quiet is on. It then reads the running browser's command line:
     `running` is whether the browser on that user-data dir has the first flag, `runningPriority` the
     second. The second keeps the renderers of hidden windows at normal priority: Chrome otherwise runs

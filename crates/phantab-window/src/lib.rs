@@ -131,7 +131,7 @@ pub struct QuietState {
     /// Windows: how many of those this call rewrote; the rest were in the asked mode already.
     pub changed: usize,
     /// Windows: this user's shortcuts that start the browser but could not be rewritten (read-only, say),
-    /// by path. They still start Chrome as they did.
+    /// by path, and the link types that could not, as `HKCU\…`. They still start Chrome as they did.
     pub unwritable: Vec<String>,
     /// Windows: all users' shortcuts (the `ProgramData` Start menu, the Public Desktop) that start the
     /// browser and are not in the asked mode, by path. Reported, never written: another account's Chrome

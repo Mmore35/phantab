@@ -134,7 +134,14 @@ fn report_windows(on: bool, state: &QuietState, out: &mut dyn Write) -> Result<(
         writeln!(out, "Chrome has no sign-in entry in the Run key yet, so none was changed.")?;
     }
     for path in &state.unwritable {
-        if on {
+        if path.starts_with("HKCU") {
+            let left = if on {
+                "Chrome started by a link or file of that type still shows the bar"
+            } else {
+                "it still has the flags phantab gave it"
+            };
+            writeln!(out, "Could not change how links open at {path}: {left}.")?;
+        } else if on {
             writeln!(
                 out,
                 "Could not change the shortcut {path} (read-only, or it needs administrator rights): Chrome \
@@ -272,7 +279,7 @@ mod tests {
             shortcuts: 3,
             changed: 1,
             link_types: 2,
-            unwritable: vec!["C:/ro.lnk".into()],
+            unwritable: vec!["C:/ro.lnk".into(), r"HKCU\Software\Classes\ChromePDF".into()],
             shared_shortcuts: vec!["C:/Users/Public/Desktop/Chrome.lnk".into()],
             synced_shortcuts: vec!["C:/o/Desktop/Chrome.lnk".into()],
             ..QuietState::default()
@@ -287,6 +294,7 @@ mod tests {
         assert!(on.contains("never changes another account's Chrome"), "{on}");
         assert!(on.contains("C:/o/Desktop/Chrome.lnk alone: it is on a OneDrive Desktop"), "{on}");
         assert!(on.contains("C:/ro.lnk (read-only"), "{on}");
+        assert!(on.contains(r"open at HKCU\Software\Classes\ChromePDF: Chrome started by a link"), "{on}");
         assert!(!on.contains(TAKE_IT_OFF), "{on}");
         let off = reported(false, &QuietState { run_value: None, ..state });
         assert!(off.contains("Quiet debugging off: phantab took the flags off 1 shortcut."), "{off}");

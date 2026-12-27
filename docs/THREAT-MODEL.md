@@ -1649,8 +1649,10 @@ they apply; these are its own.
   path, and on Windows this user's own `.lnk` shortcuts that target that path or the `chrome_proxy.exe`
   beside it (on, only those on the configured user-data dir), and this user's own open command
   (HKCU `Software\Classes`) for Chrome's `ChromeHTML` and `ChromePDF` types when it, or the machine's it
-  is copied from, starts with that path. The machine's (HKLM) is read, never written; off deletes a copy
-  that differs from it only by the flags, and takes only the flags from any other; on macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without
+  is copied from, starts with that path. The machine's (HKLM) is read, never written. A copy is
+  marked as phantab's, is made anew from the machine's at each pass, and is deleted when that one is gone
+  or names another Chrome, or the flags are off, so it never outlives the command it stands for by more
+  than one pass; any other command only gains or loses the flags; on macOS only the `dev.phantab.chrome` LaunchAgent, never a plist without
   that label. phantab never changes another account's Chrome: all users' shortcuts (the `ProgramData`
   Start menu, the Public Desktop) are only reported, as are `OneDrive` Desktop shortcuts, whose change
   would sync to the owner's other PCs. Uninstall takes the flags off before any other write and forgets

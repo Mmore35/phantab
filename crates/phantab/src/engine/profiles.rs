@@ -258,7 +258,8 @@ impl Engine {
         }
         let Some(chrome) = self.setup.config.chrome_executable.clone() else {
             return Err(EngineError(format!(
-                "Chrome profile {label} is not open, and config.json names no chromeExecutable to start it with. Open a Chrome window in {label}."
+                "Chrome profile {label} is not open, and config.json names no chromeExecutable to start it with. Open a Chrome window in {label}.{}",
+                self.open_with_flags()
             )));
         };
         let args =

@@ -27,7 +27,7 @@ pub(crate) const PRIORITY_PENDING: &str = "Agent pages may answer slowly, or not
 /// Added to [`QUIET_PENDING`] when that Chrome lacks [`phantab_window::PRIORITY_FLAG`] too.
 pub(crate) const PRIORITY_TOO: &str = "`phantab chrome restart-quiet` also puts hidden agent pages at normal priority. Until Chrome restarts they may answer slowly, or not at all, while other programs keep this computer busy.";
 /// Added to the note when some shortcut could not be changed.
-const UNWRITABLE: &str = "Some shortcuts that start Chrome could not be changed (`unwritable`): a Chrome started from one of them shows the bar again.";
+const UNWRITABLE: &str = "Some shortcuts or link types that start Chrome could not be changed (`unwritable`): a Chrome started from one of them shows the bar again.";
 /// Added, while quiet debugging is on, to each error that has someone open Chrome. An agent that started a
 /// closed Chrome by its bare path brought the bar back for as long as that Chrome ran.
 pub(crate) const OPEN_WITH_FLAGS: &str = " If Chrome is closed, start it with the switches --silent-debugger-extension-api --disable-renderer-backgrounding: the owner turned Chrome's debugging bar off, and a Chrome started without them shows it until it restarts.";

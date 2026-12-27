@@ -54,6 +54,9 @@ const LONGEST: usize = 32_768;
 /// user adds a suffix (`ChromeHTML.ABC…`).
 const LINK_TYPES: [&str; 2] = ["ChromeHTML", "ChromePDF"];
 const CLASSES: &str = r"Software\Classes";
+/// The value beside an open command that phantab copied from the machine's: the command it wrote. While the
+/// two are the same the command is phantab's to refresh or delete; once they differ, another program's.
+const COPY_MARK: &str = "phantabCopy";
 
 pub(crate) fn quiet(request: &QuietRequest) -> Result<QuietState> {
     let browser = &request.browser;
@@ -63,9 +66,9 @@ pub(crate) fn quiet(request: &QuietRequest) -> Result<QuietState> {
     let run_key = request.run_key.as_deref().unwrap_or(DEFAULT_RUN_KEY);
     let run_value = run_entries(request.mode_on, &browser.chrome_path, run_key)?;
     let dirs = shortcut_dirs(request);
-    let found =
+    let mut found =
         if dirs.is_empty() { Shortcuts::default() } else { shortcuts(&dirs, request.mode_on, browser)? };
-    let link_types = link_types(request)?;
+    let link_types = link_types(request, &mut found.unwritable)?;
     let running = browsers(browser)?;
     let has = |flag| running_state(running.iter().map(|(_, _, line)| line.as_str()), flag);
     Ok(QuietState {
@@ -122,14 +125,20 @@ fn run_entries(mode_on: bool, chrome_path: &str, run_key: &str) -> Result<Option
 
 // ---- links and files Chrome opens --------------------------------------------------------------------------
 
-/// [`rewrite_link_types`] on the real registry. Never in a test build, nor for a request on a scratch Run
-/// key: those must not touch how this user's links open.
-fn link_types(request: &QuietRequest) -> Result<usize> {
-    if cfg!(feature = "test-seams") || request.run_key.is_some() {
+/// [`rewrite_link_types`] on the real registry.
+fn link_types(request: &QuietRequest, unwritable: &mut Vec<String>) -> Result<usize> {
+    if !real_link_types(request, cfg!(feature = "test-seams")) {
         return Ok(0);
     }
     let user = CURRENT_USER.create(CLASSES).map_err(link_error("open this user's link types"))?;
-    rewrite_link_types(request.mode_on, &request.browser, &user, LOCAL_MACHINE.open(CLASSES).ok().as_ref())
+    let machine = LOCAL_MACHINE.open(CLASSES).ok();
+    rewrite_link_types(request.mode_on, &request.browser, &user, machine.as_ref(), unwritable)
+}
+
+/// Never in a test build, nor for a request on a scratch Run key: those must not touch how this user's
+/// links open.
+fn real_link_types(request: &QuietRequest, test_build: bool) -> bool {
+    !test_build && request.run_key.is_none()
 }
 
 fn link_error(context: &'static str) -> impl Fn(windows::core::Error) -> WindowError {
@@ -138,13 +147,15 @@ fn link_error(context: &'static str) -> impl Fn(windows::core::Error) -> WindowE
 
 /// Puts this user's open command of each of Chrome's [`LINK_TYPES`] in the asked mode, and says how many
 /// carry the flags now. A link or a page opened from another program while Chrome is closed starts Chrome by
-/// that command, so without the flags it brings the bar back until Chrome's next start.
-///
-/// Chrome installed for all users has the command only under `machine`, which is every account's: it is read,
-/// never written. This user gets a copy with the flags under `user`, which Windows prefers. Off deletes a
-/// command that is `machine`'s but for the flags, with the keys that leaves empty, so nothing phantab added
-/// stays; from any other it takes only the flags.
-fn rewrite_link_types(on: bool, browser: &Browser, user: &Key, machine: Option<&Key>) -> Result<usize> {
+/// that command, so without the flags it brings the bar back until Chrome's next start. One that cannot be
+/// written is named in `unwritable`, like a shortcut.
+fn rewrite_link_types(
+    on: bool,
+    browser: &Browser,
+    user: &Key,
+    machine: Option<&Key>,
+    unwritable: &mut Vec<String>,
+) -> Result<usize> {
     let is_link_type = |name: &String| {
         LINK_TYPES.iter().any(|ty| name.get(..ty.len()).is_some_and(|head| head.eq_ignore_ascii_case(ty)))
     };
@@ -158,31 +169,76 @@ fn rewrite_link_types(on: bool, browser: &Browser, user: &Key, machine: Option<&
     }
     let mut flagged = 0;
     for name in names {
-        let path = format!(r"{name}\shell\open\command");
-        let shared = machine.and_then(|key| open_command(key, &path));
-        let own = open_command(user, &path);
-        let Some((ty, text)) = own.as_ref().or(if on { shared.as_ref() } else { None }) else { continue };
-        // As for shortcuts: another user-data dir is another browser, but off leaves no flag behind.
-        if on && !on_user_data_dir(text, &browser.user_data_dir, browser.default_dir, true) {
-            continue;
+        match rewrite_link_type(on, browser, user, machine, &name) {
+            Ok(has_flags) => flagged += usize::from(has_flags),
+            Err(_) => unwritable.push(format!(r"HKCU\{CLASSES}\{name}")),
         }
-        let Some(new) = rewrite_run_value(text, &browser.chrome_path, on) else { continue };
-        flagged += usize::from(on);
-        if own.is_some() && new == *text {
-            continue;
-        }
-        if !on && shared.as_ref().is_some_and(|(_, shared)| *shared == new) {
-            remove_command(user, &name, &path).map_err(link_error("remove a link type's command"))?;
-            continue;
-        }
-        let write = || {
-            let key = user.create(&path)?;
-            // Kept as the type it was, as in `run_entries`.
-            if *ty == Type::ExpandString { key.set_expand_string("", &new) } else { key.set_string("", &new) }
-        };
-        write().map_err(link_error("write a link type's command"))?;
     }
     Ok(flagged)
+}
+
+/// One link type; whether it carries the flags now.
+///
+/// Chrome installed for all users has the command only under `machine`, which is every account's: it is read,
+/// never written. This user gets a copy with the flags under `user`, which Windows prefers. Being preferred,
+/// a copy that outlived a change to `machine`'s would break links, so each pass makes it anew from there, and
+/// deletes it when there is no longer one to copy or the flags are off. A command that is not phantab's copy
+/// (a Chrome installed for this user) only gains or loses the flags.
+fn rewrite_link_type(
+    on: bool,
+    browser: &Browser,
+    user: &Key,
+    machine: Option<&Key>,
+    name: &str,
+) -> windows::core::Result<bool> {
+    let path = format!(r"{name}\shell\open\command");
+    // As for shortcuts: another user-data dir is another browser.
+    let with_flags = |(ty, text): &(Type, String)| {
+        on_user_data_dir(text, &browser.user_data_dir, browser.default_dir, true)
+            .then(|| rewrite_run_value(text, &browser.chrome_path, true))
+            .flatten()
+            .map(|text| (*ty, text))
+    };
+    let own = open_command(user, &path);
+    let mark = user.open(&path).and_then(|key| key.get_string(COPY_MARK)).ok();
+    match own {
+        Some(own) if mark.as_ref() != Some(&own.1) => {
+            if mark.is_some() {
+                user.options().read().write().open(&path)?.remove_value(COPY_MARK)?;
+            }
+            let new = if on {
+                with_flags(&own)
+            } else {
+                rewrite_run_value(&own.1, &browser.chrome_path, false).map(|text| (own.0, text))
+            };
+            let Some(new) = new else { return Ok(false) };
+            if new != own {
+                set_command(&user.create(&path)?, &new)?;
+            }
+            Ok(on)
+        }
+        own => {
+            let shared = machine.and_then(|key| open_command(key, &path));
+            let new = if on { shared.as_ref().and_then(with_flags) } else { None };
+            if new.is_some() && new == own {
+                return Ok(true);
+            }
+            if own.is_some() || mark.is_some() {
+                remove_copy(user, name, &path)?;
+            }
+            let Some(new) = new else { return Ok(false) };
+            let key = user.create(&path)?;
+            // The mark first: a pass cut short here leaves a mark with no command, which is still phantab's.
+            key.set_string(COPY_MARK, &new.1)?;
+            set_command(&key, &new)?;
+            Ok(true)
+        }
+    }
+}
+
+/// Writes a key's default value as the type it was, as in [`run_entries`].
+fn set_command(key: &Key, (ty, text): &(Type, String)) -> windows::core::Result<()> {
+    if *ty == Type::ExpandString { key.set_expand_string("", text) } else { key.set_string("", text) }
 }
 
 /// The default value of `path` under `classes`, when it is text.
@@ -193,22 +249,33 @@ fn open_command(classes: &Key, path: &str) -> Option<(Type, String)> {
     Some((ty, String::try_from(value).ok()?))
 }
 
-/// Deletes the command at `path` and then each key above it, up to the type itself, that holds nothing else.
-fn remove_command(user: &Key, name: &str, path: &str) -> windows::core::Result<()> {
-    user.options().read().write().open(path)?.remove_value("")?;
+/// Deletes phantab's command and mark at `path`, then each key from there up to the type itself that holds
+/// nothing else.
+fn remove_copy(user: &Key, name: &str, path: &str) -> windows::core::Result<()> {
+    let key = user.options().read().write().open(path)?;
+    let ours = |value: &str| value.is_empty() || value == COPY_MARK;
+    if key.keys()?.next().is_some() || key.values()?.any(|(value, _)| !ours(&value)) {
+        for value in ["", COPY_MARK] {
+            if key.get_value(value).is_ok() {
+                key.remove_value(value)?;
+            }
+        }
+        return Ok(());
+    }
+    drop(key);
+    // With its values, so no moment leaves the key without them.
+    user.remove_tree(path)?;
     let mut path = path;
-    loop {
-        let key = user.open(path)?;
+    while let Some((parent, _)) = path.rsplit_once('\\').filter(|(parent, _)| parent.len() >= name.len()) {
+        let key = user.open(parent)?;
         if key.keys()?.next().is_some() || key.values()?.next().is_some() {
-            return Ok(());
+            break;
         }
         drop(key);
-        user.remove_tree(path)?;
-        match path.rsplit_once('\\') {
-            Some((parent, _)) if parent.len() >= name.len() => path = parent,
-            _ => return Ok(()),
-        }
+        user.remove_tree(parent)?;
+        path = parent;
     }
+    Ok(())
 }
 
 // ---- the running browser ----------------------------------------------------------------------------------
@@ -982,25 +1049,37 @@ mod tests {
         open_command(classes, path).map(|(_, text)| text)
     }
 
+    /// One pass that can write everything.
+    fn pass(on: bool, browser: &Browser, user: &Key, machine: &Key) -> usize {
+        let mut unwritable = Vec::new();
+        let flagged = rewrite_link_types(on, browser, user, Some(machine), &mut unwritable).unwrap();
+        assert!(unwritable.is_empty(), "{unwritable:?}");
+        flagged
+    }
+
+    fn flags() -> String {
+        format!(" {}", crate::START_FLAGS.join(" "))
+    }
+
     /// The debugging bar came back when a link clicked in another program started a closed Chrome.
     #[test]
     fn links_open_chrome_with_the_flags_for_this_user_only_and_off_leaves_nothing() {
         let (_gone, user, machine) = Classes::new("shared");
-        let (plain, flags) = (command_with(""), format!(" {}", crate::START_FLAGS.join(" ")));
+        let plain = command_with("");
         put(&machine, HTML, &plain);
-        put(&machine, PDF, &plain);
+        machine.create(PDF).unwrap().set_expand_string("", &plain).unwrap();
         put(&user, r"OtherHTML\shell\open\command", &plain);
         for _ in 0..2 {
-            assert_eq!(rewrite_link_types(true, &chrome(), &user, Some(&machine)).unwrap(), 2);
-            assert_eq!(read(&user, HTML), Some(command_with(&flags)), "the flags before --single-argument");
-            assert_eq!(read(&user, PDF), Some(command_with(&flags)));
+            assert_eq!(pass(true, &chrome(), &user, &machine), 2);
+            assert_eq!(read(&user, HTML), Some(command_with(&flags())), "the flags before --single-argument");
+            assert_eq!(open_command(&user, PDF), Some((Type::ExpandString, command_with(&flags()))));
         }
         assert_eq!(read(&machine, HTML), Some(plain.clone()), "every account's is never written");
 
         // What someone else keeps under the same type stays, and only then does the type.
         user.create("ChromePDF").unwrap().set_string("mine", "kept").unwrap();
         for _ in 0..2 {
-            assert_eq!(rewrite_link_types(false, &chrome(), &user, Some(&machine)).unwrap(), 0);
+            assert_eq!(pass(false, &chrome(), &user, &machine), 0);
             assert_eq!(user.keys().unwrap().collect::<Vec<_>>(), ["ChromePDF", "OtherHTML"]);
             assert_eq!(user.open("ChromePDF").unwrap().keys().unwrap().count(), 0);
         }
@@ -1008,20 +1087,65 @@ mod tests {
         assert_eq!(read(&user, r"OtherHTML\shell\open\command"), Some(plain));
     }
 
+    /// Windows prefers the copy, so one that named a Chrome no longer there would break every link.
+    #[test]
+    fn a_copied_link_command_follows_the_machines() {
+        let (_gone, user, machine) = Classes::new("follow");
+        put(&machine, HTML, &command_with(""));
+        put(&machine, PDF, &command_with(""));
+        pass(true, &chrome(), &user, &machine);
+        put(&machine, HTML, &format!("\"{CHROME}\" --new-argument %1"));
+        machine.remove_tree("ChromePDF").unwrap();
+        assert_eq!(pass(true, &chrome(), &user, &machine), 1);
+        assert_eq!(read(&user, HTML), Some(format!("\"{CHROME}\"{} --new-argument %1", flags())));
+        assert_eq!(user.keys().unwrap().collect::<Vec<_>>(), ["ChromeHTML"], "none left to copy");
+
+        // Chrome installed again elsewhere, before and after phantab is told so.
+        let moved = r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe";
+        put(&machine, HTML, &format!("\"{moved}\" --single-argument %1"));
+        assert_eq!(pass(true, &chrome(), &user, &machine), 0);
+        assert_eq!(user.keys().unwrap().count(), 0, "the machine's own command opens links again");
+        let told = Browser { chrome_path: moved.into(), ..chrome() };
+        assert_eq!(pass(true, &told, &user, &machine), 1);
+        assert_eq!(read(&user, HTML), Some(format!("\"{moved}\"{} --single-argument %1", flags())));
+
+        // Off deletes the copy with Chrome gone, and whatever Chrome phantab is on.
+        machine.remove_tree("ChromeHTML").unwrap();
+        pass(false, &chrome(), &user, &machine);
+        assert_eq!(user.keys().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_link_pass_cut_short_is_finished_by_the_next() {
+        let (_gone, user, machine) = Classes::new("cut");
+        put(&machine, HTML, &command_with(""));
+        for on in [true, false] {
+            user.create(HTML).unwrap().set_string(COPY_MARK, command_with(&flags())).unwrap();
+            assert_eq!(pass(on, &chrome(), &user, &machine), usize::from(on));
+            assert_eq!(read(&user, HTML), on.then(|| command_with(&flags())));
+        }
+        assert_eq!(user.keys().unwrap().count(), 0);
+    }
+
     /// A Chrome installed for this user has its command here already, under a suffixed type.
     #[test]
     fn a_link_command_of_this_users_own_is_kept_but_for_the_flags() {
         let (_gone, user, machine) = Classes::new("own");
-        let flags = format!(" {}", crate::START_FLAGS.join(" "));
         let suffixed = r"ChromeHTML.ABC123\shell\open\command";
+        let other = r#""C:\Other\app.exe" "%1""#;
         put(&user, suffixed, &command_with(""));
-        put(&user, PDF, r#""C:\Other\app.exe" "%1""#);
+        put(&user, PDF, other);
         put(&machine, PDF, &command_with(""));
-        assert_eq!(rewrite_link_types(true, &chrome(), &user, Some(&machine)).unwrap(), 1);
-        assert_eq!(read(&user, suffixed), Some(command_with(&flags)));
-        assert_eq!(read(&user, PDF).unwrap(), r#""C:\Other\app.exe" "%1""#, "another program's choice");
-        assert_eq!(read(&user, HTML), None, "none to copy");
-        rewrite_link_types(false, &chrome(), &user, Some(&machine)).unwrap();
+        put(&machine, HTML, &command_with(""));
+        assert_eq!(pass(true, &chrome(), &user, &machine), 2);
+        assert_eq!(read(&user, suffixed), Some(command_with(&flags())));
+        assert_eq!(read(&user, PDF).unwrap(), other, "another program's choice");
+        // Another program took over the type phantab had copied: it is not phantab's to delete any more.
+        put(&user, HTML, other);
+        assert_eq!(pass(true, &chrome(), &user, &machine), 1);
+        assert!(user.open(HTML).unwrap().get_string(COPY_MARK).is_err());
+        pass(false, &chrome(), &user, &machine);
+        assert_eq!(read(&user, HTML).unwrap(), other);
         assert_eq!(read(&user, suffixed), Some(command_with("")), "its own command stays");
     }
 
@@ -1030,16 +1154,33 @@ mod tests {
         let (_gone, user, machine) = Classes::new("dir");
         put(&machine, HTML, &command_with(""));
         let elsewhere = Browser { user_data_dir: r"C:\scratch".into(), default_dir: false, ..chrome() };
-        assert_eq!(rewrite_link_types(true, &elsewhere, &user, Some(&machine)).unwrap(), 0);
+        assert_eq!(pass(true, &elsewhere, &user, &machine), 0);
         assert_eq!(user.keys().unwrap().count(), 0);
-        rewrite_link_types(true, &chrome(), &user, Some(&machine)).unwrap();
-        rewrite_link_types(false, &elsewhere, &user, Some(&machine)).unwrap();
-        assert_eq!(user.keys().unwrap().count(), 0, "off takes the flags away whatever the dir is now");
+        pass(true, &chrome(), &user, &machine);
+        pass(false, &elsewhere, &user, &machine);
+        assert_eq!(user.keys().unwrap().count(), 0, "off deletes the copy whatever the dir is now");
+    }
+
+    /// One link type that cannot be written is reported, as a shortcut is, and does not stop the rest.
+    #[test]
+    fn a_link_type_that_cannot_be_written_is_reported() {
+        let (_gone, user, machine) = Classes::new("locked");
+        put(&machine, HTML, &command_with(""));
+        put(&machine, PDF, &command_with(""));
+        // Windows refuses a lasting key under one that ends with the session.
+        user.options().read().write().create().volatile().open("ChromeHTML").unwrap();
+        let mut unwritable = Vec::new();
+        let flagged = rewrite_link_types(true, &chrome(), &user, Some(&machine), &mut unwritable).unwrap();
+        assert_eq!((flagged, unwritable), (1, vec![r"HKCU\Software\Classes\ChromeHTML".to_owned()]));
+        assert_eq!(read(&user, PDF), Some(command_with(&flags())));
     }
 
     #[test]
     fn a_test_build_and_a_scratch_run_key_change_no_real_link_type() {
-        assert_eq!(link_types(&QuietRequest::new(true, chrome())).unwrap(), 0);
+        let real = QuietRequest::new(true, chrome());
+        let scratch = QuietRequest { run_key: Some(r"HKCU\Software\scratch".into()), ..real.clone() };
+        assert!(real_link_types(&real, false));
+        assert!(!real_link_types(&real, true) && !real_link_types(&scratch, false));
     }
 
     /// All users' shortcuts and `OneDrive` ones are another account's Chrome or the owner's other PCs: they
