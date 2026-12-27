@@ -301,9 +301,10 @@ fn execute(
     // the answer included, as it was, so the next uninstall tries again. The answer goes only once it is off.
     let quiet_off = if args.uninstall && quiet::answered(&runtime) == Some(true) {
         let browser = quiet::browser_of(&runtime)?;
-        Some(quiet::apply(false, browser, &places).context(
+        let state = quiet::apply(false, browser.clone(), &places).context(
             "Quiet debugging could not be turned off, so nothing was uninstalled; run phantab uninstall again",
-        )?)
+        )?;
+        Some((state, browser))
     } else {
         None
     };
@@ -325,13 +326,12 @@ fn execute(
         if let (Some(saved), Some(site)) = (&host_saved, &site) {
             site.write(saved["original"].as_str())?;
         }
-        let quiet_browser = quiet_off.is_some().then(|| quiet::browser_of(&runtime)).transpose()?;
         quiet::remove_markers(&runtime)?;
-        if let (Some(state), Some(browser)) = (&quiet_off, quiet_browser) {
+        if let Some((state, browser)) = quiet_off {
             // Again, now that no connect turns it on: one since the first off has put the flags back, and
             // nothing would be left to keep a link command in step with Chrome's.
             let _ = quiet::apply(false, browser, &places);
-            quiet::report(false, state, out)?;
+            quiet::report(false, &state, out)?;
         }
     } else {
         write_host(site.as_ref(), registered.as_deref(), &host_value, &manifest_path, &manifest)?;
