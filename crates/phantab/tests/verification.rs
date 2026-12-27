@@ -1038,7 +1038,8 @@ async fn the_phone_view_says_where_the_text_fields_are() {
     lane.ext
         .eval(
             tab,
-            "document.getElementById('goto').setAttribute('aria-label', 'Find your account'); \
+            "const who = document.getElementById('goto'); who.id = 'who'; \
+             who.setAttribute('aria-label', 'Find your account'); \
              const id = document.getElementById('news'); id.placeholder = 'Subscriber ID'; \
              id.form.setAttribute('action', '/member'); true",
         )

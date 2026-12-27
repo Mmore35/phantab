@@ -71,7 +71,7 @@
   }
   if (self === top) {
     const heads = [get(Document.prototype, 'title').call(document), ...[...qsa(document, 'h1')].slice(0, 5).map(h => get(Node.prototype, 'textContent').call(h))];
-    asks ||= heads.some(text => /\b(log|sign)(ging)?[ -]?(in|on)\b|\bverif(y|ication)\b|\b(two|2|multi)[ -]?(step|factor)|authenticat|\bapprove\b|captcha|passkey|confirm (it|that|your)|(check|open) your (phone|email|device)|recover|security check|stay signed in|your (device|pin)\b|\blocked\b|unusual|suspicious|rules of use|terms of/i.test(text.slice(0, 300)));
+    asks ||= heads.some(text => /\b(log|sign)(ging)?[ -]?(in|on)\b|\bverif(y|ying|ication)\b|\b(two|2|multi)[ -]?(step|factor)|authenticat|\bapprov(e|al)\b|captcha|passkey|confirm (it|that|your)|(check|open) your (phone|email|device)|recover|security check|stay signed in|your (device|pin)\b|\blocked\b|unusual|suspicious|rules of use|terms of/i.test(text.slice(0, 300)));
   }
   return { fields, focus, asks, view: [innerWidth, innerHeight] };
 }
