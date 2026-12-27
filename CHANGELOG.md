@@ -9,7 +9,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A link you click in another app (your mail, a chat) no longer opens unseen in a hidden agent window. Chrome
   opens such a link in the window used last, which could be an agent's; it now comes to your own window, in
   front. Links to the Chrome Web Store, and now and then one whose page forwards by script the instant it
-  loads, are still missed. [PRNUM]
+  loads, are still missed. [194]
 
 ## 0.6.26 (2026-12-27)
 
