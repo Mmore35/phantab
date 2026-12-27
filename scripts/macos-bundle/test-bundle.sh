@@ -168,10 +168,12 @@ if [ "${2:-}" = --setup ]; then
     echo '{}' >"$user_data/$p/Preferences"
   done
   mkdir -p "$user_data/Not a file/Preferences"
-  cat >"$user_data/Local State" <<'EOF'
+  cached='--Work Space'
+  if [ -d "$user_data/--work space" ]; then cached='--work space'; fi
+  cat >"$user_data/Local State" <<EOF
 {"profile":{"last_used":"Profile 7","info_cache":{
   "Default":{"name":"Personal"},"Profile 7":{"name":"Work"},"Work":{"name":"Office"},
-  "--Work Space":{},".Office":{},"Guest Profile":{},"System Profile":{},
+  "$cached":{},".Office":{},"Guest Profile":{},"System Profile":{},
   "Missing":{},"Not a file":{},"./Default":{},"Default/":{}
 }}}
 EOF

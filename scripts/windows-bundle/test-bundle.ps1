@@ -179,7 +179,9 @@ try {
             Set-Content -LiteralPath (Join-Path $userData "$p\Preferences") -Value '{}' -Encoding Ascii
         }
         New-Item -ItemType Directory -Path (Join-Path $userData 'No Preferences') | Out-Null
-        foreach ($p in 'Work', $custom, 'Guest Profile', 'System Profile', 'Missing', 'No Preferences', './Default', 'Default\') {
+        # The cache can spell the same directory differently on a case-insensitive volume.
+        $cached = if (Test-Path -LiteralPath (Join-Path $userData 'work')) { 'work' } else { 'Work' }
+        foreach ($p in $cached, $custom, 'Guest Profile', 'System Profile', 'Missing', 'No Preferences', './Default', 'Default\') {
             $state.profile.info_cache | Add-Member -NotePropertyName $p -NotePropertyValue @{name='Office'}
         }
         [IO.File]::WriteAllText($statePath, ($state | ConvertTo-Json -Depth 6))

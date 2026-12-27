@@ -31,8 +31,14 @@ struct Installer {
         // Match Chrome's cache against actual children, including custom folders
         // from --profile-directory, without treating cache keys as paths.
         let folders = try FileManager.default.contentsOfDirectory(atPath: chrome.path)
+        let foldsCase = (try? chrome.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            .volumeSupportsCaseSensitiveNames) == false
         return folders.sorted().compactMap { folder in
-            guard let info = cache[folder],
+            // Keep the spelling on disk, as the installer does when saving the binding.
+            let entry = cache[folder] ?? (foldsCase ? cache.first {
+                folder.caseInsensitiveCompare($0.key) == .orderedSame
+            }?.value : nil)
+            guard let info = entry,
                   folder.caseInsensitiveCompare("Guest Profile") != .orderedSame,
                   folder.caseInsensitiveCompare("System Profile") != .orderedSame,
                   !folder.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
