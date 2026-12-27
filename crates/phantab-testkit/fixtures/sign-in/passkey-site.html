@@ -58,6 +58,19 @@ async function signIn() {
     const signed = new Uint8Array([...auth, ...new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON))]);
     if (fits && await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw(r.signature), signed)) {
       const after = new URLSearchParams(location.search).get('after');
+      said.dataset.taken = 'yes';
+      // `?slow=<ms>`: the page stays as it is while the site signs in. `?after=code`: a code step in place.
+      // `?after=same`: another document on the same path, which asks for a password.
+      await new Promise((go) => setTimeout(go, Number(new URLSearchParams(location.search).get('slow') ?? 0)));
+      if (after === 'code') {
+        document.querySelector('form')?.remove();
+        said.insertAdjacentHTML('beforebegin', '<form method="post" action="/post/wrong"><label>Code<input name="otp" autocomplete="one-time-code" inputmode="numeric"></label><button>Continue</button></form>');
+        return;
+      }
+      if (after === 'same') {
+        location.search = '?step=password';
+        return;
+      }
       location.href = after === 'key' ? '/sign-in/securitykey' : after === 'feed' ? '/sign-in/landed?feed' : '/sign-in/landed';
     } else {
       said.textContent = 'That passkey did not sign you in';
@@ -72,3 +85,9 @@ if (new URLSearchParams(location.search).get('onload') === '1') addEventListener
 <h1>Sign in</h1>
 <button type="button" onclick="signIn()">Sign in with a passkey</button>
 <p id="said"></p>
+<script>
+if (new URLSearchParams(location.search).get('step') === 'password') {
+  document.querySelector('button').remove();
+  document.getElementById('said').insertAdjacentHTML('beforebegin', '<form method="post" action="/post/wrong"><input name="user" autocomplete="username"><input name="pass" type="password"><button>Log in</button></form>');
+}
+</script>

@@ -113,6 +113,13 @@ macOS as a manifest in the temp Chrome user-data dir's `NativeMessagingHosts`, w
 custom `--user-data-dir`, so nothing outside the temp dir is written. The extension tests need Node 22
 or later (`engines` in `extension/package.json`).
 
+To try a build no release holds yet in your own Chrome, on your real pages: keep a copy of the installed
+`phantab` program, run the new one's `install` (with the `--server-name` the install had, if any), then
+`phantab handover`, which carries open pages over. The updater leaves that build alone while its version is
+the latest release's, and the next release replaces it. An agent chat already open keeps the MCP program it
+started with, so test through a new `phantab mcp` process. To go back, run the copy's `install`, then
+`handover` again (done this way on Windows, 2026-12-26).
+
 ### macOS
 Same commands without the dev-env step. Chrome:
 `PHANTAB_TEST_CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`. The window lane
