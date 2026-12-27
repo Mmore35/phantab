@@ -140,6 +140,10 @@ impl Engine {
                     let paired = key.starts_with("device-");
                     let owner = r.lock().owner.clone();
                     let shown = engine.show_for(&owner, &json!({"pageId":r.id}), paired).await;
+                    if shown.is_ok() {
+                        let mut s = r.lock();
+                        s.taken = s.reveal.map(|(serial, _)| serial);
+                    }
                     if shown.is_ok() && paired {
                         return engine
                             .taken_panel(&key, &r)

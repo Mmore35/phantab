@@ -17,9 +17,16 @@
   const named = e => say(e, 'name') + ' ' + say(e, 'id');
   // A payment card's: what is asked of it is no sign-in, whatever its name says of a code.
   const card = e => /(^| )cc-/.test(say(e, 'autocomplete')) || /(^|[^a-z])(cc|cvv|cvc|csc)([^a-z]|$)|card|credit/.test(named(e));
+  const seen = e => say(e, 'aria-label') + ' ' + say(e, 'placeholder');
   // For looking something up, which no page waits for.
   const searches = e => say(e, 'role') === 'searchbox' || !!closest.call(e, 'search,[role=search]') || [say(e, 'name'), say(e, 'id')].includes('q')
-    || /(?<!re)search|query/.test(named(e) + ' ' + say(e, 'aria-label') + ' ' + say(e, 'placeholder'));
+    || /(?<!re)search|query|filter|(^|[^a-z])(find(?! (my|your))|look.?up|(go|jump).?to)([^a-z]|$)/.test(named(e) + ' ' + seen(e));
+  // Nor does one wait for an address for its newsletter, or for what else is in its footer. A password or a code it does.
+  const aside = e => {
+    if (kind(e) === 'password' || kind(e) === 'code') return false;
+    const form = closest.call(e, 'form'), about = form ? ['id', 'name', 'class', 'action', 'aria-label'].map(k => say(form, k)).join(' ') : '';
+    return !!closest.call(e, 'footer,[role=contentinfo]') || /newsletter|subscri|mailing.?list/.test(named(e) + ' ' + seen(e) + ' ' + about);
+  };
   const kind = e => {
     const type = e instanceof HTMLInputElement ? typeOf.call(e) : 'text', mode = say(e, 'inputmode'), fill = say(e, 'autocomplete');
     if (type === 'password') return 'password';
@@ -60,7 +67,7 @@
     if (kind(e) === 'password' || kind(e) === 'code') asks = true;
     if (fields.length >= 60 || !inView(b) || !onTop(e, b)) continue;
     const near = labels(e).slice(0, 2).map(l => boxOf.call(l)).filter(inView).map(round);
-    fields.push({ box: round(b), kind: kind(e), ...(card(e) ? { card: true } : {}), ...(digits(e) ? { digits: true } : {}), ...(near.length ? { near } : {}), ...(e instanceof HTMLInputElement ? {} : { lines: true }), ...(e === active ? { focus: true } : {}) });
+    fields.push({ box: round(b), kind: kind(e), ...(card(e) ? { card: true } : {}), ...(aside(e) ? { aside: true } : {}), ...(digits(e) ? { digits: true } : {}), ...(near.length ? { near } : {}), ...(e instanceof HTMLInputElement ? {} : { lines: true }), ...(e === active ? { focus: true } : {}) });
   }
   return { fields, focus, asks, view: [innerWidth, innerHeight] };
 }

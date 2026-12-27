@@ -41,6 +41,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   phone also comes back by itself after a service restart; the computer's own page is opened again. [179]
 - A picture on Phantab Live, or in a view of a page you were handed, no longer stays one change behind the page
   until it changes again: now and then Chrome kept sending the old one, seen in tests on a Mac. [179]
+- Several lines pasted into a page on Phantab Live go in as they are. Each line's end pressed Enter, so a chat
+  sent the first line alone. [179]
 - A check the site turned down for good now says so inside Phantab Live, where it said only that it ended. [179]
 - A check Phantab Live does not find on its page opens near enough to touch, where it showed the whole page with
   the check too small for a finger. [179]

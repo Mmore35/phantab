@@ -91,6 +91,8 @@ pub(crate) struct RecState {
     pub next_call: u64,
     /// Identifies a successful ordinary reveal until handback, independently of check ids.
     pub reveal: Option<(u64, Instant)>,
+    /// The reveal by which the owner took the page from its agent, in Live: it waits for their **Done**.
+    pub taken: Option<u64>,
     pub task_note: Option<super::ops::HandoffNote>,
     pub closed: bool,
     pub sign_in: Option<Phase>,
@@ -314,6 +316,7 @@ impl Rec {
                 calls: HashMap::new(),
                 next_call: 0,
                 reveal: None,
+                taken: None,
                 task_note: None,
                 closed: false,
                 sign_in: None,

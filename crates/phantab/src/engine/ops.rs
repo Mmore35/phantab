@@ -1422,6 +1422,10 @@ impl Engine {
         let num = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(f64::NAN);
         match action {
             Some("click") => page.mouse_click(num("x"), num("y")).await?,
+            // Several lines pasted at once: typed, each line's end would press Enter.
+            Some("type") if args.get("paste").is_some_and(truthy) => {
+                page.insert_text(&js_string(args.get("text"))).await?;
+            }
             Some("type") => page.type_text(&js_string(args.get("text"))).await?,
             Some("press") => page.key_press(&js_string(args.get("key"))).await?,
             Some("scroll") => page.mouse_wheel(num("deltaY")).await?,

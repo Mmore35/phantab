@@ -113,6 +113,8 @@ struct Request {
     since: Instant,
     site: String,
     note: Option<String>,
+    /// The owner took the page from its agent ([`super::record`]'s `taken`).
+    taken: bool,
 }
 
 impl Engine {
@@ -244,14 +246,14 @@ impl Engine {
                 agent
             };
             let Some(item) = self.pending_request(&r) else { continue };
-            tasks.push((
-                item.since,
-                item.group,
-                json!({
-                    "id":item.id, "site":item.site, "kind":item.kind, "note":item.note,
-                    "agent":agent, "seconds":item.since.elapsed().as_secs()
-                }),
-            ));
+            let mut task = json!({
+                "id":item.id, "site":item.site, "kind":item.kind, "note":item.note,
+                "agent":agent, "seconds":item.since.elapsed().as_secs()
+            });
+            if item.taken {
+                task["taken"] = json!(true);
+            }
+            tasks.push((item.since, item.group, task));
         }
         tasks.sort_by_key(|(since, _, _)| *since);
         let mut groups = HashMap::<Group, usize>::new();
@@ -323,7 +325,8 @@ impl Engine {
             } else {
                 None
             };
-            (Request { group, id, kind, since, site, note }, url, s.viewer_token.is_some())
+            let taken = s.reveal.is_some_and(|(serial, _)| s.taken == Some(serial));
+            (Request { group, id, kind, since, site, note, taken }, url, s.viewer_token.is_some())
         };
         // Take the engine and page locks separately. A note belongs only to that reveal.
         if local {

@@ -2645,6 +2645,12 @@ impl Page {
         Ok(())
     }
 
+    /// Puts `text` in at once, as an input method or a paste does: no key is pressed, so a line's end is a
+    /// new line where there can be one, and never Enter.
+    pub async fn insert_text(&self, text: &str) -> Result<(), CdpError> {
+        self.send("Input.insertText", json!({"text": text})).await.map(drop)
+    }
+
     /// [`Self::key_press`] with the up sent beside the down (`send` queues on its first poll, and `join`
     /// polls the down first). Both are on the wire whatever the down's answer, and Chrome runs a session's
     /// input in order, so the keyboard state is the one after both: the key is released even when its

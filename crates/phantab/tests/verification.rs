@@ -976,7 +976,7 @@ async fn the_phone_view_says_where_the_text_fields_are() {
     let told =
         || live.all().iter().rev().find_map(|p| p.header.get("fields").cloned()).unwrap_or(Value::Null);
     let list = |fields: &Value| fields["list"].as_array().cloned().unwrap_or_default();
-    assert!(lane.until(Duration::from_secs(5), async || list(&told()).len() == 8).await, "{}", told());
+    assert!(lane.until(Duration::from_secs(5), async || list(&told()).len() == 10).await, "{}", told());
     let fields = told();
     assert_eq!(fields["focus"], json!(false), "{fields}");
     let near = |v: &Value, x: f64| v.as_f64().is_some_and(|n| (n - x).abs() < 0.5);
@@ -1000,6 +1000,10 @@ async fn the_phone_view_says_where_the_text_fields_are() {
     assert!(near(&card["box"][0], 263.0), "{card}");
     assert_eq!(card["card"], json!(true), "a payment card's own code is no sign-in's: {card}");
     of("search", 340.0);
+    of("search", 380.0);
+    // Below the frame, in a form for a newsletter: no page waits for that.
+    assert_eq!(of("text", 360.0)["aside"], json!(true));
+    assert!(of("email", 220.0).get("aside").is_none() && name.get("aside").is_none(), "{fields}");
     let all: String = live.all().iter().map(|p| p.header.to_string()).collect();
     assert!(!all.contains("hunter2") && !all.contains("kept to itself"), "a value was told");
 
@@ -1017,12 +1021,25 @@ async fn the_phone_view_says_where_the_text_fields_are() {
         .eval(tab, "document.getElementById('card').contentDocument.getElementById('card').focus(); true")
         .await;
     assert!(lane.until(soon, async || near(&focused()["box"][1], 273.0)).await, "{}", told());
+    // Several lines pasted into a chat box go in as they are: an Enter would send the first.
+    lane.ext
+        .eval(
+            tab,
+            "window.enters = 0; const note = document.getElementById('note'); note.textContent = ''; \
+             note.addEventListener('keydown', e => { if (e.key === 'Enter') enters++; }); note.focus(); true",
+        )
+        .await;
+    relay("type", &json!({ "text": "one\ntwo", "paste": true }));
+    let pasted = lane.ext.eval(tab, "[enters, document.getElementById('note').innerText]").await;
+    assert_eq!(pasted, json!([0, "one\ntwo"]));
+    relay("type", &json!({ "text": "\n" }));
+    assert_eq!(lane.ext.eval(tab, "enters").await, json!(1), "typed, it is a key");
     // Inside a check's frame nobody looks: only that the focus is there is told.
     lane.ext
         .eval(tab, "document.getElementById('check').contentDocument.getElementById('card').focus(); true")
         .await;
     assert!(lane.until(soon, async || told()["check"] == json!(true)).await, "{}", told());
-    assert_eq!((list(&told()).len(), focused()), (8, Value::Null));
+    assert_eq!((list(&told()).len(), focused()), (10, Value::Null));
     // Scrolled, what was in sight is gone and what was below is there.
     lane.ext.eval(tab, "document.activeElement.blur(); scrollTo(0, 1900); true").await;
     assert!(

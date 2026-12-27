@@ -482,6 +482,8 @@ impl Engine {
             st.handed = true;
             // Rebuild the waiting row from the hold. No task note or key crosses a restart.
             st.reveal = Some((0, tokio::time::Instant::now()));
+            // Nobody wrote down whether the owner took it, so Live does not hand it back by itself.
+            st.taken = Some(0);
             st.handback = held.handback;
             st.detached = Some(Detached {
                 message: super::recover::HANDED_BACK.to_owned(),

@@ -354,7 +354,8 @@ it is; **Whole page** shows what is around it.
 **It hands itself back.** A check does once it passes. So does a sign-in you type on a phone: a few seconds
 after your password or code got you in, Live says "Signed in" and counts down. Touch anything then to keep the
 page, and press **Done** yourself when you are through. A page that still asks for something, a payment, and a
-page you took with **Take control** always wait for your **Done**.
+page you took with **Take control** always wait for your **Done**. So does a page whose address may still be part
+of the sign-in, and any page after Phantab restarted.
 
 **The line under the site** explains the task when the agent includes a short note. For example, call
 `browser_show` with `{"pageId":"…","handoffNote":"Sign in so I can find your March invoice."}`.

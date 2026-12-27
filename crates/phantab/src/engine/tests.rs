@@ -4207,6 +4207,7 @@ async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
     {
         let s = back.lock();
         assert!(s.paused && s.handed && s.handback && s.shown_once, "still the owner's");
+        assert_eq!(s.taken, s.reveal.map(|(serial, _)| serial), "Live waits for their Done");
         assert!(s.link.is_none() && s.detached.is_some(), "no debugger");
         assert_eq!(
             s.page.url(),
@@ -5006,6 +5007,13 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
     let taken = e.dashboard(&session, "take", second).await.unwrap();
     assert_eq!(taken["state"], "opened", "on this computer its own window opens");
     assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "ended");
+    // The list says who took it, for as long as they have it, so Live waits for their Done.
+    let waiting = async || e.dashboard(&session, "list", "").await.unwrap()["waiting"][0].clone();
+    assert_eq!(waiting().await["taken"], json!(true));
+    let id = waiting().await["id"].as_str().unwrap().to_owned();
+    assert_eq!(e.dashboard(&session, "here", &id).await.unwrap()["state"], "inline");
+    let now = waiting().await;
+    assert!(now["id"] != json!(id) && now["taken"] == json!(true), "{now}");
     assert!(other.lock().paused);
     assert!(e.get(&other.id, "b", true).is_err());
     assert!(e.get(&page.id, "a", true).is_ok());
@@ -5029,6 +5037,8 @@ async fn dashboard_brings_a_page_from_chrome_only_when_the_owner_asks() {
         assert_eq!(state, json!({"state":"elsewhere","here":true}));
     }
     assert!(r.lock().handed, "looking at it takes nothing");
+    let row = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0].clone();
+    assert!(row.get("taken").is_none(), "its agent handed it over: {row}");
     let here = e.dashboard(&key, "here", first).await.unwrap();
     assert_eq!(here["state"], "inline");
     assert!(!r.lock().handed && r.lock().paused, "it stays the owner's");

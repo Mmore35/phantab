@@ -23,8 +23,8 @@ const BUSY: Duration = Duration::from_millis(2500);
 /// A page that takes longer to say is asked again later, and what its frames said by then is all there is.
 const WAIT: Duration = Duration::from_secs(2);
 /// A frame that takes longer holds up what the rest of the page said, so it is left out for a while. Each
-/// time it did, the next look at it waits twice as long, since a frame may just be slow (a page still
-/// loading, a busy computer), and comes twice as late, up to [`SLOWEST`] times.
+/// time it did, the next look at it comes twice as late, up to [`SLOWEST`] times, and waits twice as long
+/// from the second on, since a frame may just be slow (a page still loading, a busy computer).
 const FRAME_WAIT: Duration = Duration::from_millis(400);
 const LEFT_OUT: Duration = Duration::from_millis(500);
 const SLOWEST: u32 = 4;
@@ -103,7 +103,7 @@ pub(super) async fn read(page: &Page, slow: &mut Slow) -> Option<Value> {
         }
         seen += 1;
         let heard = ask(page, &f.id, website && !check);
-        let limit = until.min(now + FRAME_WAIT * 2u32.pow(late.min(2)));
+        let limit = until.min(now + FRAME_WAIT * 2u32.pow(late.min(1)));
         let Ok(heard) = tokio::time::timeout_at(limit, heard).await else {
             slow.insert(f.id.clone(), ((late + 1).min(SLOWEST), Instant::now() + LEFT_OUT * 2u32.pow(late)));
             asking = true;

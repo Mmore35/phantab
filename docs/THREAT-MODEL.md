@@ -1156,8 +1156,8 @@ its anchored words and a test where it must not fire.
   handed with no debugger attached, and only the owner's hand-back attaches it. The one other way is `here`
   in Phantab Live, which attaches it to show the page there. On another device, where Chrome's window is out of
   reach, opening Live or touching it is what asks: the request at the top comes over by itself while the page is in
-  front and was opened or touched within 2 minutes. A page left lying open brings nothing over until it is
-  touched. On the computer, where the window is in reach, only **Do it here** does. A page that could not be
+  front and was opened or touched within 2 minutes. Once Live has been left alone longer it says **Tap to open it
+  here**, and only a touch on the request or a return to Live brings the page over. On the computer, where the window is in reach, only **Do it here** does. A page that could not be
   brought waits for a press. The page stays the owner's. *L1
   (`dashboard_brings_a_page_from_chrome_only_when_the_owner_asks`); L3.*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
@@ -2109,12 +2109,13 @@ they apply; these are its own.
     keyboard only while the tap is under way (`engine/fields.rs`). Every 500 ms, or 150 ms just after the owner's
     input, `fields.js` runs in phantab's isolated world of the page and of up to 16 of its frames, and less
     often on a page slow to answer. It tells each field's place, its labels' places, the kind of keyboard it wants,
-    whether it is a payment card's and which has the focus, and whether a password or a code is asked for anywhere:
+    whether it is a payment card's or a newsletter's or the footer's (`aside`) and which has the focus, and whether a password or a code is asked for anywhere:
     120 fields at most, never what a field holds, its name or its label's text. It writes nothing, and it is no
-    user gesture. The whole read ends after 2 s. A frame that has not answered in 0.4 s is left out for a while,
-    longer each time up to 8 s, so that it holds up nothing of the page around it; the page then counts as one that
+    user gesture. The whole read ends after 2 s. A frame that has not answered in 0.4 s, or 0.8 s when it was late
+    before, is left out for a while, longer each time up to 8 s, so that it seldom holds up the page around it; the page then counts as one that
     may ask for a password. A check's own frame is not read, only whether its element has the focus (SR-68). The page's answer is a hint: it
-    decides which keyboard opens and where, never where a press or a letter goes, which is the page as ever.
+    decides which keyboard opens and where, and moves a touch that ended just above or below a field (8 CSS pixels
+    at most) into it, as the keyboard then says. No other press, and no letter, goes by it.
   - **Still there.** A page that holds still sends an empty packet every 2 s (`{"kind":"alive"}`), which says
     only that the connection lives.
   *L1: `tests/bridge.rs` (`live_cast_frames_go_to_their_sink_and_not_the_broadcast`: a tab's
@@ -2195,11 +2196,13 @@ they apply; these are its own.
     input, so an unattended Live changes nothing a site could see beyond SR-101. A page that is in Chrome's own
     window comes over only for someone who is there (SR-69).
   - A sign-in typed on a phone hands itself back. It takes all of: the owner typed into a password or code field of a
-    form that looks like a sign-in's (no payment card's, no payment address, at most two fields in sight, codes and
-    search boxes aside), the agent handed the page over and the owner did not take it, the page has since left that
-    address for one that reads neither like a step of a sign-in nor like a payment, nothing but a search box is there
-    to fill in, no password, code or check is left anywhere on it, every frame included, and it stayed so for 5
-    seconds. Then the page counts down 6 seconds in sight. Any touch or key once the sign-in went through stops it for
+    form that looks like a sign-in's (no payment card's, no checkout or payment address, at most two fields in sight
+    besides codes and the ones no page waits for: search boxes, newsletters, the footer's, places to write several
+    lines), the agent handed the page over and the owner did not take it (`taken`; after a restart Phantab cannot
+    tell, and counts it as taken), the page has since gone to another host or path, not just another query, whose
+    words are neither a sign-in step's nor a checkout's or payment's, no field a page waits for is in sight, no
+    password, code or check is left anywhere on it, every frame included, and it stayed so for 5 seconds. A plain
+    question further down the page is not seen. Then the page counts down 6 seconds in sight. Any touch or key once the sign-in went through stops it for
     good, and the touch that stops a countdown does nothing else. What cannot be told, such as a frame that did not
     answer, counts against it. It is the owner's **Done** and gives the agent nothing more than that does. A page not
     in front never does it.

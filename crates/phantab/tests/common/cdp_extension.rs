@@ -322,8 +322,9 @@ impl CdpExtension {
                 if m["op"] == "send" {
                     // chrome.debugger answers one session's commands in the order they were sent, and the page
                     // relies on that (its input state settles in answer order). So a send is written to
-                    // Chrome here, in arrival order, and its session's answers go back in that order. A frame
-                    // of another site has its own session, in its own process: when it hangs, only it does.
+                    // Chrome here, in arrival order, and its session's answers go back in that order (in Chrome one
+                    // that waits on a promise may be overtaken). A frame of another site has its own session,
+                    // in its own process: when it hangs, only it does.
                     let args = m.get("args").cloned().unwrap_or_else(|| json!({}));
                     {
                         let mut s = lock(&ext.state);

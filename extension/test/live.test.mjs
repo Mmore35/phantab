@@ -880,12 +880,34 @@ test('a tap beside the fields clicks and brings up nothing; one on a label does'
   it.tap(...spot(it, 550, 450));
   await it.run(300);
   assert.deepEqual([it.typing(), it.nodes.tip.hidden, it.sent().join()], [false, true, 'down,up']);
-  // Nor does a near miss: the page would not have the focus there either.
-  it.tap(...spot(it, 600, 345));
-  await it.run(300);
-  assert.equal(it.typing(), false);
   it.tap(...spot(it, 420, 320));
   assert.equal(it.typing(), true);
+});
+
+test('a tap that just misses a field above or below goes into it, click and keyboard alike', async () => {
+  const pressed = it => it.acts.findLast(a => a.args.type === 'up').args;
+  for (const [y, to] of [[344, 338], [296, 302]]) {
+    const it = await form({}, [FIELD]);
+    it.tap(...spot(it, 600, y));
+    assert.equal(it.typing(), true, 'at ' + y);
+    await it.run(300);
+    near(pressed(it).x, 600);
+    near(pressed(it).y, to);
+  }
+  // Farther off, at its side, and beside the field in use, where suggestions are, it is a tap like any other.
+  for (const [x, y, more] of [[600, 352], [496, 320], [600, 344, { focus: true }]]) {
+    const it = await form({}, [{ ...FIELD, ...more }]);
+    it.tap(...spot(it, x, y));
+    assert.equal(it.typing(), false, x + ', ' + y);
+    await it.run(300);
+    near(pressed(it).y, y);
+  }
+  // A finger on one field is never taken for the next one.
+  const it = await form({}, [FIELD, { ...SECRET, box: [500, 343, 200, 40] }]);
+  it.tap(...spot(it, 600, 339));
+  assert.equal(it.document.activeElement, it.nodes.entry);
+  await it.run(300);
+  near(pressed(it).y, 339);
 });
 
 test('scrolling, zooming and holding bring up no keyboard', async () => {
@@ -1036,7 +1058,12 @@ test('an emoji is one piece, and a paste keeps its lines', async () => {
   assert.equal(paste(it, 'one'), true, 'left to the input');
   assert.equal(paste(it, 'one\ntwo'), false);
   await it.run(300);
-  assert.equal(typedOut(it).join(''), 'to: one\ntwo');
+  assert.deepEqual(typedOut(it), ['to: ', 'one\ntwo'], 'nothing joins it');
+  // Whole, or the end of the first line would press Enter and send it.
+  assert.deepEqual(it.acts.filter(a => a.action === 'type').map(a => !!a.args.paste), [false, true]);
+  assert.equal(paste(it, 'three\r\nfour'), false);
+  await it.run(300);
+  assert.equal(typedOut(it).at(-1), 'three\nfour');
   const single = await form();
   await single.touch(FIELD);
   assert.equal(paste(single, 'one\ntwo'), true);
@@ -1110,6 +1137,26 @@ test('typing cut off on its way is said to be in doubt, and never sent later', a
   hold.resolve();
   await it.run(6000);
   assert.deepEqual(typedOut(it), ['ab']);
+});
+
+test('nor is it lost in silence when the keyboard was closed meanwhile', async () => {
+  const hold = Promise.withResolvers();
+  let gone = false;
+  const it = await form({ reply: ({ action, args }) => { if (action === 'pointer' && args.type === 'down') return hold.promise; if (gone) throw new Error('offline'); } });
+  await it.touch(FIELD);
+  it.typed(v => v + 'ab');
+  it.document.activeElement = it.document.body;
+  it.nodes.entry.onblurs();
+  await it.run(100);
+  assert.equal(it.typing(), false);
+  gone = true;
+  for (const p of [...it.streams]) p.end();
+  await it.run(300);
+  assert.match(it.nodes.hint.textContent, /may not have reached the page/);
+  gone = false;
+  hold.resolve();
+  await it.run(6000);
+  assert.deepEqual(typedOut(it), []);
 });
 
 test('closing the keyboard puts the picture back, and it stays closed', async () => {
@@ -1252,6 +1299,17 @@ test('a sign-in still under way is never handed back by itself', async () => {
     await it.run(40000);
     assert.equal(it.sent().includes('handback'), false, url);
   }
+  // A code box Phantab did not know for one: using it ends nothing, and what follows is the sign-in's end.
+  const box = { ...FIELD, kind: 'number', digits: true }, step = await signedIn();
+  await step.show({ url: 'https://shop.example/next' });
+  await step.fields([box]);
+  await step.touch(box);
+  await step.run(40000);
+  assert.equal(step.sent().includes('handback'), false);
+  await step.fields([]);
+  await step.show({ url: 'https://shop.example/home' });
+  await step.run(20000);
+  assert.equal(step.sent().at(-1), 'handback');
   // Somewhere to search is no question.
   const home = await signedIn({ agent: 'Android' });
   await home.show({ url: 'https://shop.example/home' });
@@ -1265,6 +1323,37 @@ test('a sign-in still under way is never handed back by itself', async () => {
   await it.show({ url: 'https://shop.example/home' });
   await it.run(40000);
   assert.equal(it.sent().includes('handback'), false);
+});
+
+test('where a sign-in usually ends is not taken for a step of it', async () => {
+  const cases = [
+    ['https://accounts.shop.example/v3/signin/challenge/pwd', 'https://myaccount.shop.example/?utm_source=sign_in_no_continue'],
+    ['https://www.shop.example/ap/signin?return_to=%2Fcheckout%2Forder', 'https://www.shop.example/?ref_=nav_ya_signin'],
+    ['https://shop.example/account/login', 'https://shop.example/account/orders'],
+    ['https://secure.bank.example/login', 'https://secure.bank.example/accounts/overview'],
+    ['https://leetcode.example/accounts/login/', 'https://leetcode.example/problemset/'],
+    ['https://instacart.example/login', 'https://instacart.example/store'],
+    ['https://shop.example/login', 'https://shop.example/accessories'], ['https://shop.example/login', 'https://shop.example/blog/online/designing'],
+    ['https://app.example/#/login', 'https://app.example/#/home'], ['https://shop.example/login', 'https://shop.example/cart']
+  ];
+  // What its page may have to type in: nobody waits for that.
+  const idle = [{ ...FIELD, kind: 'email', aside: true }, { ...FIELD, lines: true }, { ...FIELD, kind: 'search' }];
+  for (const [from, to] of cases) {
+    const it = await signedIn({ shows: picture({ url: from }) });
+    await it.show({ url: to });
+    await it.fields(idle);
+    await it.run(16000);
+    assert.equal(it.sent().at(-1), 'handback', to);
+  }
+  // The same place with another ending may be the sign-in itself, and some hosts do nothing else.
+  for (const to of ['https://shop.example/login?step=2', 'https://login.shop.example/next', 'https://app.example/ServiceLogin', 'https://shop.example/twoFactor',
+    'https://shop.example/user_verification', 'https://app.example/#/login/device', 'https://pay.shop.example/next']) {
+    const it = await signedIn({ shows: picture({ url: 'https://shop.example/login' }) });
+    await it.show({ url: to });
+    await it.fields([]);
+    await it.run(40000);
+    assert.equal(it.sent().includes('handback'), false, to);
+  }
 });
 
 test('what is typed for another reason than to sign in hands nothing back', async () => {
@@ -1290,7 +1379,7 @@ test('what is typed for another reason than to sign in hands nothing back', asyn
   const it = await live({ pages: 1, shows: picture({ url: 'https://a0.example/login' }),
     answer: action => action === 'take' ? { state: 'inline', panel: 'mine', request: 't1' } : undefined });
   it.held.add('mine');
-  it.data.waiting = [request('t1', { kind: 'handoff' })];
+  it.data.waiting = [request('t1', { kind: 'handoff', taken: true })];
   it.nodes.active.children[0].children.flatMap(function all(n) { return [n, ...n.children.flatMap(all)]; }).find(n => n.textContent === 'Take control').onclick();
   await it.run(1000);
   await it.fields([SECRET]);
@@ -1304,6 +1393,12 @@ test('what is typed for another reason than to sign in hands nothing back', asyn
   await it.show({ url: 'https://a0.example/home' });
   await it.run(40000);
   assert.equal(it.sent().includes('handback'), false);
+  // Nor once the page was loaded anew, or another request was open in between: the list says whose idea it was.
+  const again = await signedIn({ waiting: [request('t1', { kind: 'handoff', taken: true })] });
+  await again.fields([]);
+  await again.show({ url: 'https://shop.example/home' });
+  await again.run(40000);
+  assert.equal(again.sent().includes('handback'), false);
 });
 
 test('handing back waits for the typing before it, and twice is once', async () => {

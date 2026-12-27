@@ -486,7 +486,7 @@ const UNSURE = 'That may not have reached the page. Take a look before you go on
 function lost(mine) {
   // Typing that never left is not sent later, to a page that may have moved on: the owner looks first.
   // Without any, the keyboard stays, and what is typed meanwhile waits in it (`caught`).
-  const cut = typing && mine.queue.some(({action}) => action === 'type' || action === 'press');
+  const cut = mine.queue.some(({action}) => action === 'type' || action === 'press');
   if (typing) { typing.lost ||= mine.at; typing.heard = false; }
   forget(mine);
   release();
@@ -762,7 +762,7 @@ function act(action,args={}) {
   if (!mine?.live || mine.finishing) return;
   mine.acted = true;
   const last = mine.queue.at(-1);
-  if (last?.action === action && action === 'type') last.args.text += args.text;
+  if (last?.action === action && action === 'type' && !last.args.paste && !args.paste) last.args.text += args.text;
   else if (last?.action === action && action === 'scroll') last.args.deltaY += args.deltaY;
   else if (args.type === 'move' && last?.args.type === 'move') last.args = args;
   else mine.queue.push({action,args});
@@ -934,8 +934,9 @@ function lifted(e) {
   touch = null;
   if (moved || held || page !== current || batch !== current.generation || e.type !== 'pointerup') return;
   ripple(e);
-  act('pointer',{type:'down',...at});
-  act('pointer',{type:'up',...at});
+  const to = under(page,at)?.at || at;
+  act('pointer',{type:'down',...to});
+  act('pointer',{type:'up',...to});
 }
 function press(id,at) {
   if (!current?.live || current.finishing) return;
@@ -1020,9 +1021,14 @@ view.canvas.onkeydown = e => {
   if ([...e.key].length === 1) act('type',{text:e.key});
   else act('press',{key:e.key});
 };
+// Several lines go in whole, as pasted: typed, each line's end would press Enter, which sends a chat's message.
+function paste(text) {
+  const lines = text.replace(/\r\n?/g,'\n');
+  act('type',lines.includes('\n') ? {text:lines,paste:true} : {text});
+}
 document.addEventListener('paste',e => {
   const text = document.activeElement === view.canvas && e.clipboardData?.getData('text');
-  if (text) { e.preventDefault(); act('type',{text}); }
+  if (text) { e.preventDefault(); paste(text); }
 });
 
 // ---- Typing from a phone. A tap on a text field in the picture brings up the keyboard, as it does on any
@@ -1036,13 +1042,23 @@ let typing = null, wanted = null, sent = '', lastTap = -1e9, shutTimer, laterTim
 const middle = ([x,y,w,h]) => [x+w/2,y+h/2];
 const alike = (a,b) => !!a?.box && !!b?.box && a.kind === b.kind && middle(a.box).every((n,i) => Math.abs(n-middle(b.box)[i]) < 6);
 const focused = mine => mine.fields?.list.find(field => field.focus);
-// The field under a finger, or its label. Only there: the keyboard says that the page got the tap in it.
-function under(mine,{x,y}) {
+// The field a finger is on, or whose label it is on, and where the press goes. A finger that just missed a
+// field above or below it means it too, and the press then goes into the field: the keyboard says that the
+// page got the tap there. Not beside the field in use, where its suggestions are.
+function under(mine,at) {
   if (!mine.fields || mine.mode === 'check' && mine.zoomed) return null;
+  const {x,y} = at;
   let best = null, least = Infinity;
   for (const field of mine.fields.list) for (const [left,top,w,h] of [field.box,...(field.near || [])]) {
     const size = field.box[2]*field.box[3];
     if (x >= left && x <= left+w && y >= top && y <= top+h && size < least) { best = field; least = size; }
+  }
+  if (best) return {field:best,at};
+  if (mine.mode !== 'page') return null;
+  least = Math.min(8,6*mine.clip.width/(view.w*view.scale));
+  for (const field of mine.fields.list) {
+    const [left,top,w,h] = field.box, off = Math.max(top-y,y-top-h);
+    if (!field.focus && x >= left && x <= left+w && off <= least) { best = {field,at:{x,y:clamp(y,top+2,top+h-2)}}; least = off; }
   }
   return best;
 }
@@ -1053,7 +1069,7 @@ function tapped(at) {
   // The next words are for whatever was touched.
   fresh();
   if (!mine.live || !touchy) return;
-  const field = under(mine,at);
+  const field = under(mine,at)?.field;
   wanted = field && {field,page:mine};
   settle(3500);
   if (!mine.fields) mine.tip = 'type';
@@ -1150,8 +1166,8 @@ function noticed(mine,fields) {
     if (!mine.live) { typing.heard = true; return; }
     caught(mine.at === typing.lost && (typing.field?.box ? alike(field,typing.field) : fields.focus && !field));
   }
-  // The page behind a sign-in put the focus in its search by itself: nobody asked for the keyboard there.
-  const idle = field?.kind === 'search' && past(mine);
+  // The page behind a sign-in put the focus in its search or its chat by itself: nobody asked for the keyboard there.
+  const idle = !!field && idly(field) && past(mine);
   if (idle) shut();
   if (typing) {
     clearTimeout(laterTimer);
@@ -1189,7 +1205,7 @@ $('tip').onclick = () => { const field = current && focused(current); if (curren
 // A desktop page on an upright phone opens on what there is to fill in.
 function meet(mine) {
   if (mine.met || mine.own || typing || pointer || touch || mine !== current || mine.mode !== 'page' || view.start === 1 || !mine.read) return;
-  const {list} = mine.fields, field = focused(mine) || ['password','code'].map(k => list.find(f => f.kind === k)).find(Boolean) || list.find(f => f.kind !== 'search');
+  const {list} = mine.fields, field = focused(mine) || ['password','code'].map(k => list.find(f => f.kind === k)).find(Boolean) || list.find(f => f.kind !== 'search' && !f.aside);
   if (!field) return;
   mine.met = true;
   const near = view.w*view.scale/mine.clip.width, [x,y] = middle(field.box);
@@ -1272,7 +1288,7 @@ for (const input of [$('entry'),$('secret')]) {
     if (typing?.input !== input || !typing.field?.lines || !/[\r\n]/.test(text) || !current?.live || typing.lost) return;
     e.preventDefault();
     sync();
-    act('type',{text});
+    paste(text);
     fresh();
     settle(1500);
   });
@@ -1293,18 +1309,37 @@ $('typing').onsubmit = $('hiding').onsubmit = e => {
 // ---- What ends by itself. A check does once it passes: **Done** is there for one that did not notice. A
 // sign-in typed here hands itself back once it has gone through, unless the owner touches anything first.
 // In doubt it does not: an address that may be one more step of it, or a page that asks for anything.
-const DOOR = /log.?in|sign.?(in|up|on)|auth|sso|session|verif|challenge|factor|2fa|mfa|otp|checkpoint|password|passkey|captcha|consent|recover|approv|cvf|question|step|device|confirm|identity|trust|proof|secur|code|pin\b|regist|enrol/i;
-const PAY = /checkout|payment|\bpay\b|billing|order|cart|basket|purchase/i;
-const HOLDS = 4, COUNTS = 6;
-// Whether what is typed into `field` signs in: not to a page that sells, nor in a longer form, nor on a page
-// the owner took from its agent for reasons of their own.
-function signing(mine,field) {
-  return !!field && ['password','code'].includes(field.kind) && !field.card && !mine.took && !PAY.test(mine.at)
-    && mine.fields?.list.filter(({kind}) => kind !== 'search' && kind !== 'code').length <= 2;
+// The words of an address: `twoFactor`, `two_factor` and `two-factor` are `-two-factor-`.
+const dashed = text => '-'+text.replace(/([a-z\d])([A-Z])/g,'$1-$2').toLowerCase().replace(/[^a-z\d]+/g,'-')+'-';
+const DOOR = /log[io]n(?!g)|(?<!de|as|re)sign(in|on|up)(?!g)|-(log-[io]n|sign-(in|on|up))-|oauth|passw|verif|authent|authori[sz]|captcha|passkey|-(auth\d*|sso|saml\d*|sessions?|challenges?|\w*factors?|2fa|mfa|t?otp|checkpoint|webauthn|consent|recover\w*|approv\w*|cvf|question|step|device|confirm\w*|identity|trust|proofs?|security|code|pin|regist(er|ration)|enrol\w*)-/;
+const DOORS = /log[io]n|sign-?[io]n|-(sso|o?auth\d*|accounts|idp?|identity|passport|adfs|sts|verify|mfa)-/;
+const PAY = /-(checkouts?|payments?|pay)-/;
+// Where an address leads, `dashed`. What follows its `?` says where a visit came from as often as where it
+// is, so a change of that alone does not count as another place.
+function leads(at) {
+  try {
+    const {hostname,pathname,hash} = new URL(at), route = /^#!?\//.test(hash) ? hash.split('?')[0] : '';
+    return {on:hostname+pathname+route,host:dashed(hostname.split('.').slice(0,-2).join('-')),path:dashed(pathname+route)};
+  } catch { return null; }
 }
-// Whether the page still wants something typed. A place to search is no question.
-const asks = ({list,focus,check,asks}) => !!check || !!asks || list.some(({kind}) => kind !== 'search') || focus && !list.some(field => field.focus);
-const past = mine => !!mine.secret && mine.at !== mine.secret && !DOOR.test(mine.at) && !PAY.test(mine.at);
+const pays = ({host,path}) => PAY.test(host) || PAY.test(path);
+const HOLDS = 4, COUNTS = 6;
+// A field no page waits for: to look something up, to write to somebody in, to get its newsletter.
+const idly = ({kind,aside,lines}) => kind === 'search' || !!aside || !!lines;
+// Whether what is typed into `field` signs in: not to a page that sells, nor in a longer form, nor on a page
+// the owner took from its agent for reasons of their own, which Phantab keeps in its list (`taken`).
+function signing(mine,field) {
+  const at = leads(mine.at), item = everyone().find(({id}) => id === mine.id) || mine.item;
+  return !!at && !!field && ['password','code'].includes(field.kind) && !field.card && !item?.taken && !pays(at)
+    && mine.fields?.list.filter(field => field.kind !== 'code' && !idly(field)).length <= 2;
+}
+// Whether the page still wants something typed.
+const asks = ({list,focus,check,asks}) => !!check || !!asks || list.some(field => !idly(field)) || focus && !list.some(field => field.focus);
+function past(mine) {
+  if (!mine.secret) return false;
+  const at = leads(mine.at);
+  return !!at && at.on !== leads(mine.secret).on && !DOOR.test(at.path) && !DOORS.test(at.host) && !pays(at);
+}
 function through(mine) {
   return mine.live && mine.mode === 'page' && !mine.finishing && !typing && !mine.queue.length && !document.hidden
     && past(mine) && !!mine.fields && !asks(mine.fields);
@@ -1315,13 +1350,13 @@ function going(left) {
   cover(left ? 'Signed in. Handing it back. Touch anything to stay.' : '');
   $('done').textContent = left ? 'Done · '+left : 'Done';
 }
-// The owner is still at it. Once on the page behind the sign-in, they keep it for good. Says whether this
-// stopped a countdown.
+// The owner is still at it. Once on the page behind the sign-in, they keep it for good; one that asks for
+// something may be a step of it yet. Says whether this stopped a countdown.
 function stay() {
   const mine = current;
   if (!mine) return false;
   const counting = mine.over > HOLDS;
-  if (counting || past(mine)) mine.secret = '';
+  if (counting || past(mine) && mine.fields && !asks(mine.fields)) mine.secret = '';
   if (counting) going(false);
   mine.over = 0;
   return counting;
@@ -1554,7 +1589,7 @@ async function takeOver(g) {
     const {state,panel,request} = await call('take',item.id,30000);
     if (request) {
       expand(null);
-      pick({id:request,site:item.site,kind:'handoff',note:'You have control. Its agent is paused.'},{key:panel || '',taken:true,took:true});
+      pick({id:request,site:item.site,kind:'handoff',note:'You have control. Its agent is paused.',taken:true},{key:panel || '',taken:true});
       toTop('now');
     } else if (state === 'opened') {
       expand(null);
