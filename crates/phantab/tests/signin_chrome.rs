@@ -1609,6 +1609,21 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         }
     );
 
+    case!("a page its stand-in signs in to another document on the same path is a next step", async {
+        // The new document's counts start at none, and its path is the old one's: neither says "no".
+        cx.fx.reset();
+        cx.control(&saved(PASSKEY_USER, 0));
+        let r = cx.lane.open_counted("a", &format!("{key_site}?answers=1&after=same")).await;
+        r.wait_loaded("/sign-in/passkey-site").await;
+        r.eval_main("()=>{ document.querySelector('button').click(); return true; }").await;
+        let said = cx.sign_on(&keyed, &r, json!({})).await;
+        assert_eq!(said["status"], "next-step", "{said}");
+        assert_eq!(r.eval_main("()=>location.search").await, "?step=password");
+        assert_eq!(cx.requests().len(), 1);
+        assert!(cx.posts().is_empty());
+        cx.lane.close(&r).await;
+    });
+
     case!(
         "a passkey request a frame made as it loaded is the owner's: the page is not opened again",
         async {
