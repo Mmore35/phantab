@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.26 (2026-12-27)
 
 ### Changed
 - When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
