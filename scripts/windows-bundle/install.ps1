@@ -447,7 +447,7 @@ if ($why) { Stop-Install "phantab is installed, but Chrome will not be able to s
 
 Say ''
 Say 'Installed. Two steps left, both yours:'
-if ((Get-Content -LiteralPath $runtimeConfig -Raw | ConvertFrom-Json).storeBridge) {
+if ((Get-Content -LiteralPath $runtimeConfig -Raw -Encoding UTF8 | ConvertFrom-Json).storeBridge) {
     Say "  1. In Chrome ($ChromeProfile): open this page and click Add to Chrome (skip it if it is already added)."
     Say '     https://chromewebstore.google.com/detail/pfkhlgghhmahofkhjapdddkjjbfadlak'
 } else {
