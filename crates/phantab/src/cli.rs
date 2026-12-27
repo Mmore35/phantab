@@ -285,9 +285,7 @@ pub async fn run(args: &[String]) -> i32 {
         return match rpc("watch", ask, "operator", true).await {
             Ok(answer) => {
                 if let Some(link) = answer["link"].as_str() {
-                    println!(
-                        "Open this link once on the phone or computer to connect, within an hour:\n{link}"
-                    );
+                    println!("Open this link on each phone or computer to connect, within an hour:\n{link}");
                 } else if answer["forgotten"] == true {
                     println!("Every connected phone is disconnected.");
                 } else {

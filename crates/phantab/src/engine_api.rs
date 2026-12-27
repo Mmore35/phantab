@@ -559,7 +559,7 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
     async fn open_dashboard(&self) -> EngineResult {
         Err(EngineError("Phantab Live is unavailable.".into()))
     }
-    /// The one-use link that connects a phone to Phantab Live, or with `forget` the end of every one
+    /// The link that connects a device to Phantab Live, or with `forget` the end of every one
     /// connected. Only the owner's own command line reaches it.
     async fn phone(&self, _forget: bool) -> EngineResult {
         Err(EngineError("Phantab Live is unavailable.".into()))

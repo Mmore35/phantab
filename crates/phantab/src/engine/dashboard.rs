@@ -208,7 +208,7 @@ impl Engine {
         }
     }
 
-    /// The one-use link that connects a phone, for the owner's own command line only.
+    /// The link that connects the owner's devices, for the owner's own command line only.
     pub(super) fn connect_link(&self) -> EngineResult {
         let base = self.setup.remote_base.as_ref().ok_or_else(denied)?;
         let code = self.st().dashboard.devices.invite()?;

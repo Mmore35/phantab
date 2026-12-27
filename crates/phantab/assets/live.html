@@ -1641,7 +1641,7 @@ function disconnected(text) {
   const box = $('connect');
   box.replaceChildren(el('b','',text));
   box.append(computer ? 'Run ' : 'On the computer, run ',el('code','',computer ? 'phantab watch' : 'phantab watch --phone'),
-    computer ? ' to open Phantab Live.' : ' and open its link here once.');
+    computer ? ' to open Phantab Live.' : ' and open its link here.');
   // The one request a link opens needs none of that.
   box.hidden = !!linked;
   $('status').textContent = '';
@@ -1695,7 +1695,7 @@ async function refresh() {
     draw(data,asked,key);
   } catch (error) {
     if (error.message === 'refused') {
-      disconnected(computer ? 'This page has ended' : hadCode ? 'This link was used or is too old' : 'This device is not connected');
+      disconnected(computer ? 'This page has ended' : hadCode ? 'This link no longer works' : 'This device is not connected');
       delay = computer ? Infinity : 15000;
     } else {
       // Everything stays as it was: one lost answer on a phone is ordinary.

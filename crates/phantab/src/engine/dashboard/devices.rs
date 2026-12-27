@@ -13,7 +13,7 @@ use crate::util::{hex, unix_ms};
 
 const DAY: u64 = 24 * 3600 * 1000;
 const MONTH: u64 = 30 * DAY;
-/// How long a connect link waits for its one use.
+/// How long a connect link works, on as many devices as the owner opens it on.
 const INVITED: Duration = Duration::from_hours(1);
 /// Devices kept connected. One more replaces the one unused longest.
 const DEVICES: usize = 8;
@@ -87,13 +87,10 @@ impl Devices {
             devices.remove(oldest);
         }
         devices.push((hash, now + MONTH));
-        // The link is used up only once the device is saved.
-        self.store(path, devices)?;
-        self.invite = None;
-        Ok(json!({}))
+        self.store(path, devices)
     }
 
-    /// Disconnects every device and ends a link not yet used.
+    /// Disconnects every device and ends the last link.
     pub(super) fn forget(&mut self, path: &Path) -> EngineResult {
         self.invite = None;
         self.store(path, Vec::new())
@@ -116,29 +113,32 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
-    async fn dashboard_pairing_expires_is_single_use_and_survives_restart_until_revoked() {
+    async fn dashboard_one_link_connects_every_device_until_it_expires_is_replaced_or_revoked() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("paired.json");
         let mut d = Devices::default();
         let old = d.invite().unwrap();
         tokio::time::advance(INVITED).await;
         assert!(d.connect(&path, "device-phone", &old).is_err());
+        let replaced = d.invite().unwrap();
+        let code = d.invite().unwrap();
+        assert!(d.connect(&path, "device-phone", &replaced).is_err());
         for key in ["device-phone", "device-desktop"] {
-            let code = d.invite().unwrap();
             assert!(d.connect(&path, key, &"0".repeat(48)).is_err());
             d.connect(&path, key, &code).unwrap();
-            assert!(d.connect(&path, "device-other", &code).is_err());
             let file = std::fs::read_to_string(&path).unwrap();
             assert!(!file.contains(key) && !file.contains(&code));
         }
+        tokio::time::advance(INVITED).await;
+        assert!(d.connect(&path, "device-other", &code).is_err());
         let mut fresh = Devices::default();
         fresh.connect(&path, "device-phone", "").unwrap();
         assert!(fresh.accepts("device-desktop"));
         assert!(!fresh.accepts("device-other"));
-        let unused = fresh.invite().unwrap();
+        let last = fresh.invite().unwrap();
         fresh.forget(&path).unwrap();
         assert!(!fresh.accepts("device-phone"));
-        assert!(fresh.connect(&path, "device-phone", &unused).is_err());
+        assert!(fresh.connect(&path, "device-phone", &last).is_err());
         assert!(Devices::default().connect(&path, "device-phone", "").is_err());
     }
 
@@ -160,7 +160,7 @@ mod tests {
         assert!(fresh.accepts("device-0") && fresh.accepts("device-2") && fresh.accepts("device-new"));
         assert!(!fresh.accepts("device-1"));
         assert_eq!(fresh.paired.as_ref().unwrap().len(), 8);
-        // A disk that cannot be written neither disconnects a device in use nor uses up a link.
+        // A disk that cannot be written neither disconnects a device in use nor ends a link.
         let lost = dir.path().join("gone").join("paired.json");
         fresh.paired = Some(vec![(verifier("device-0"), days(2))]);
         fresh.connect(&lost, "device-0", "").unwrap();

@@ -336,7 +336,7 @@ page content. Check the address in Chrome before acting.
 
 **On your phone and every computer.** Live has one address on your private network, and it works on all of
 them, this computer too. [Set it up once](docs/REMOTE.md#setup-with-tailscale), run `phantab watch --phone` and
-open the link it prints, a new one for each device. Bookmark the page: it stays connected.
+open the link it prints on each of them within the hour. Bookmark the page: it stays connected.
 `phantab watch --forget-phones` disconnects them all. See [remote access](docs/REMOTE.md).
 
 Opening another local dashboard replaces only the previous local session.

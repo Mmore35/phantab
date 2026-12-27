@@ -14,8 +14,8 @@ Phantab Live has one address on your private network, `/view` on the host you se
 The agents' pages move underneath. Both change by themselves, and there is no second page. See the [phone view](images/live-phone.png) and the
 [computer view](images/live-desktop.png), both with example data.
 
-1. On the computer run `phantab watch --phone`. It prints a link that works once, within an hour.
-2. Open the link on the phone, or on any computer, this one too, and bookmark the page. That browser stays
+1. On the computer run `phantab watch --phone`. It prints a link that works for an hour.
+2. Open the link on every phone and computer you use, this one too, and bookmark the page. Each browser stays
    connected: 30 days from its last use, also across service restarts. Clearing its cookies takes a new link.
    Agents share this computer's Chrome, so Phantab keeps their pages off Live's address. It cannot do that for
    agents of another computer: there, connect a browser they do not use.
@@ -27,7 +27,7 @@ The agents' pages move underneath. Both change by themselves, and there is no se
 
 Up to eight browsers stay connected; a ninth replaces the one unused longest. A connected browser sees
 what the agents see and can control what waits for you, so when a device is lost run
-`phantab watch --forget-phones` on the computer. It disconnects every device and ends an unused link.
+`phantab watch --forget-phones` on the computer. It disconnects every device and ends the link.
 
 Without a private network, `phantab watch` opens the same page in Chrome on the computer itself. It holds its
 key in memory only, so it ends with the tab, a reload, the service or after eight hours.

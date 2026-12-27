@@ -2243,8 +2243,8 @@ they apply; these are its own.
 - **SR-105** Live on another device. A local caller can forge proxy headers. Remote dashboard POSTs
   require exact Host, mandatory matching Origin, configured identity and an independent device
   credential. Only the authenticated operator RPC (`phantab watch --phone`, `--forget-phones`) can issue a
-  connect link (24 random bytes in a stripped fragment, one hour, consumed once, one at a time) or
-  disconnect every device; no page can. The server chooses
+  connect link (24 random bytes in a stripped fragment, one hour, one at a time, for any number of the
+  owner's devices) or disconnect every device; no page can. The server chooses
   24 random bytes for an HttpOnly, SameSite=Strict, host-only cookie. Its verifier
   binds the origin and identity. Only hashes and deadlines persist in the private runtime
   directory. Use renews a device for 30 days. A stolen cookie
@@ -2266,8 +2266,8 @@ they apply; these are its own.
     computer's Phantab are not covered, so the owner should not connect a Chrome those use.
   - `X-Forwarded-For` holding an address of this computer only tells the page to leave a page open in
     Chrome there until asked, as the local page does. It grants and refuses nothing.
-  - A failed read of the devices file, or a failed write of a new device, answers 503 and does not use up
-    the link. A failed write of a renewal is ignored: the device stays connected until its saved deadline.
+  - A failed read of the devices file, or a failed write of a new device, answers 503. A failed
+    write of a renewal is ignored: the device stays connected until its saved deadline.
   - The optional legacy HTTP socket has no Live routes. It checks the previous Host,
     supplied Origin and proxy identity and issues a non-cacheable 302 for exact GET /view
     only. Location uses the configured HTTPS origin alone. The browser inherits any

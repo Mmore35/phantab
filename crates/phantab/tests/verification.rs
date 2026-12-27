@@ -2350,12 +2350,11 @@ async fn phone_connects(scheme: &str) {
     assert!(
         lane.call("watch", json!({"phone":"connect"}), "mcp:a").await.is_err_and(|e| e.contains("locally"))
     );
-    let connect = async || {
-        let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
-        let code = link.as_str().unwrap().strip_prefix(&format!("{origin}/view#connect-")).unwrap();
+    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
+    let code = link.as_str().unwrap().strip_prefix(&format!("{origin}/view#connect-")).unwrap();
+    let connect = || {
         let reply = live("connect", "", code);
         assert_eq!(reply.status, 200);
-        assert_eq!(live("connect", "", code).status, 403, "a link connects once");
         let cookie = reply.header("set-cookie").unwrap();
         for flag in ["HttpOnly", "SameSite=Strict", "Path=/"] {
             assert!(cookie.contains(flag));
@@ -2365,8 +2364,9 @@ async fn phone_connects(scheme: &str) {
         assert!(cookie.starts_with(&format!("{name}=")));
         cookie
     };
-    let phone = connect().await;
-    let desktop = connect().await;
+    // One link connects them all.
+    let (phone, desktop) = (connect(), connect());
+    assert_ne!(phone, desktop);
     // The same address works on the computer itself, which is told that it is the one.
     for (from, computer) in [("127.0.0.1", true), ("192.0.2.7", false)] {
         let headers = [("Origin", origin.as_str()), ("Cookie", &desktop), ("X-Forwarded-For", from)];
