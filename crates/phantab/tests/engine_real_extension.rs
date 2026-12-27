@@ -5,7 +5,7 @@
 //! driven through `profile`. Last, the service is killed and the extension's cleanup closes a hidden page.
 //!
 //! Everything is the test's own: a temp runtime and Chrome user-data dir, a Chrome it starts, and a
-//! test-only native host name, `dev.phantab.bridge_test_<pid>`. On Windows that name is registered under
+//! test-only native host name, `dev.phantab.bridge_test_<pid>_<test>`. On Windows that name is registered under
 //! HKCU for the run and deleted after. On macOS its manifest goes in the temp user-data dir's own
 //! `NativeMessagingHosts`, which Chrome reads for a custom `--user-data-dir`, so nothing outside the temp
 //! dir is written. The owner's `dev.phantab.bridge`, Chrome and profile are never touched.
