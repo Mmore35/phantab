@@ -61,9 +61,51 @@ pub(crate) fn profiles(user_data_dir: &Path) -> Vec<String> {
     found
 }
 
+/// `profile` as `user_data_dir` spells it. The file system may take another spelling (letter case; on a Mac
+/// composed accents; on Windows a dot at the end), but the bridge's check compares the names exactly.
+pub(crate) fn on_disk(user_data_dir: &Path, profile: &str) -> Option<String> {
+    let found = profiles(user_data_dir);
+    if found.iter().any(|f| f == profile) {
+        return Some(profile.to_owned());
+    }
+    let typed = user_data_dir.join(profile);
+    found.into_iter().find(|f| same_folder(&user_data_dir.join(f), &typed))
+}
+
+#[cfg(windows)]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(not(windows))]
+fn same_folder(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    matches!((a.metadata(), b.metadata()), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profile_gets_the_spelling_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Default", "Work Stuff"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+            std::fs::write(dir.path().join(name).join("Preferences"), "{}").unwrap();
+        }
+        let on_disk = |name: &str| on_disk(dir.path(), name);
+        assert_eq!(on_disk("Work Stuff").as_deref(), Some("Work Stuff"));
+        assert_eq!(on_disk("Profile 1"), None);
+        // Another case names the same folder only where the file system says so (Windows, and most Macs).
+        let folds = dir.path().join("default").is_dir();
+        assert_eq!(on_disk("default").as_deref(), folds.then_some("Default"));
+        assert_eq!(on_disk("work stuff").as_deref(), folds.then_some("Work Stuff"));
+        if cfg!(windows) {
+            assert!(folds);
+            assert_eq!(on_disk("Default.").as_deref(), Some("Default"));
+        }
+    }
 
     #[test]
     fn profiles_are_folders_with_preferences() {

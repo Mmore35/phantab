@@ -757,7 +757,8 @@ fn prepare(args: &args::Args, exe: &Path, runtime: &Path, binary: &str) -> Resul
     {
         config.insert("userDataDir".to_owned(), path_text(&found));
     }
-    let user_data_dir = check_binding(&config)?;
+    let (user_data_dir, profile) = check_binding(&config)?;
+    config.insert("profileDirectory".to_owned(), Value::String(profile));
     let profiles = other_profiles(args, &mut config, &user_data_dir)?;
     config.insert("installedSource".to_owned(), Value::String(binary.to_owned()));
     set_sign_in_providers(&mut config, args)?;
@@ -969,8 +970,8 @@ fn text<'a>(config: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     config.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-/// The browser binding's checks; returns the user-data dir.
-fn check_binding(config: &Map<String, Value>) -> Result<PathBuf> {
+/// The browser binding's checks; returns the user-data dir and the profile's folder, spelled as on disk.
+fn check_binding(config: &Map<String, Value>) -> Result<(PathBuf, String)> {
     let (Some(profile), Some(user_data_dir), Some(chrome)) =
         (text(config, "profileDirectory"), text(config, "userDataDir"), text(config, "chromeExecutable"))
     else {
@@ -985,22 +986,29 @@ fn check_binding(config: &Map<String, Value>) -> Result<PathBuf> {
         }
         bail!(message);
     };
+    let own = "Chrome's Guest and System profiles take no extension: select another profile with --profile.";
+    if paths::chromes_own_profile(profile) {
+        bail!(own);
+    }
     let user_data_dir = PathBuf::from(user_data_dir);
     let profile_dir = user_data_dir.join(profile);
-    let single = {
-        let mut parts = Path::new(profile).components();
-        matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None))
-    };
     let inside = fsops::resolve(&profile_dir)
         .parent()
         .is_some_and(|parent| fsops::same_path(parent, &fsops::resolve(&user_data_dir)));
-    if !single || !inside || !profile_dir.join("Preferences").is_file() {
+    if !paths::usual_profile_dir(profile) || !inside || !profile_dir.join("Preferences").is_file() {
         bail!("Select an existing profile directly inside the user-data directory.");
+    }
+    let Some(profile) = discover::on_disk(&user_data_dir, profile) else {
+        bail!("Select an existing profile directly inside the user-data directory.");
+    };
+    // Windows opens `Guest Profile.` too.
+    if paths::chromes_own_profile(&profile) {
+        bail!(own);
     }
     if !Path::new(chrome).is_file() {
         bail!("Chrome executable does not exist.");
     }
-    Ok(user_data_dir)
+    Ok((user_data_dir, profile))
 }
 
 /// The built extension: `--extension-dir`; else `extension/` beside the binary (a release), or beside its
