@@ -110,13 +110,14 @@ async fn serve() -> anyhow::Result<()> {
     crate::runtime::lock_binary_folder()?; // SR-48: the installed binary's folder too.
     // SR-59: no core file holding the token (macOS).
     let _ = phantab_window::process::disable_core_dumps();
-    let lock_path = paths::lock_path();
-    let Some(service_lock) = ServiceLock::acquire(&lock_path)? else {
+    let publication = crate::runtime::profile_publication(&runtime)?;
+    let Some(service_lock) = ServiceLock::acquire(&paths::lock_path())? else {
         // Another service holds this runtime; the client that started us will find it.
         eprintln!("phantab service already running");
         return Ok(());
     };
     let config = crate::runtime::read_config()?;
+    drop(publication);
     let token = random_hex(32)?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();

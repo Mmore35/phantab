@@ -44,6 +44,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A check the site turned down for good now says so inside Phantab Live, where it said only that it ended. [179]
 - A check Phantab Live does not find on its page opens near enough to touch, where it showed the whole page with
   the check too small for a finger. [179]
+- Changing the Chrome profile or user data folder with `phantab install` now stops the idle service or explains why it kept running.
 - A saved passkey whose user handle phantab cannot use (seen with PayPal, `key-shape-user`) is no longer refused:
   white space in it is dropped, and one that still does not read or is over 64 bytes is left out. The passkey
   then signs in wherever the site names the passkey it wants. If the site does not take it, the wall says
