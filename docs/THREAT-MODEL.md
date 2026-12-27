@@ -807,26 +807,35 @@ its anchored words and a test where it must not fire.
   *L1: extension and engine units; L4: a hidden page's close and navigation do not wait on
   "Leave site?", its close opens no dialog and (macOS) leaves its window minimized throughout, and
   confirm and alert are reported.*
-- **SR-61** A page in an agent window opens its popups as tabs of that window, with `opener` and the
-  window name kept, and a closed hidden agent page takes its window and those tabs with it. A tab in a
-  hidden agent window is muted, and a new one there does not take the agent page's place as the active
-  tab. A shown window has its sound back. The owner's own tabs get neither change. A hidden agent
-  window stays hidden when Chrome shows it for a new tab: on Windows the hide is applied again at every
-  show until the owner is shown the window, and a destroyed window is forgotten; the hook that does it
-  sees only the windows of the Chrome process that owns a kept window, and only while one is kept and
-  that process runs (held open, so its id is not reused while hooked). On macOS the extension
-  minimizes it again, for 2 s after each new tab, until the window is shown (briefly visible while
-  it animates). *L1: extension, page and engine units, `win32.rs` units `keeper_scope_and_lifetime` and
-  `an_ended_process_takes_its_windows_and_hook`; L4: a hidden page's popup lands in its own
-  window, keeps its opener, shows no window (Windows) or leaves it minimized (macOS), and goes with
-  the close; L5: a kept window's show is undone, a released one stays shown, a popup, a tab and an
-  alert from its page leave it hidden, and a killed browser's hook is dropped.* The popup script
-  wraps `window.open` and the three-argument `document.open(url, name, features)`, which Blink sends
-  to the native `open` past a replaced `window.open`. It runs in the page's own world, and a page can
-  tell it is there (a Proxy's `toString` has no name); phantab does not try to hide that it drives a
-  page. Chrome injects it into every new main-world context, a new iframe's initial `about:blank`
-  included, so an `open` taken from a fresh same-origin iframe is wrapped too. *The real-Chrome lane
-  (`phantab-cdp/tests/chrome.rs`) opens a popup each way and checks it is a tab of the page's window.*
+- **SR-61** A page in an agent window opens its popups as tabs of that window, with `opener` and the window
+  name kept, and a closed hidden agent page takes its window and those tabs with it. A tab in a hidden agent
+  window is muted, and a new one there does not take the agent page's place as the active tab. A link the
+  owner clicks in another app, which Chrome opens in its last used window, does not stay in a hidden agent
+  window: it moves to the owner's own window, in front, with its sound. Only Chrome's own mark in the tab's
+  history (`auto_toplevel`) counts, which nothing a page or an agent's click opens gets, so a page cannot
+  reach the owner's screen this way. The mark is read through a debugger session of the extension's own,
+  which ends with the first answer, the window's close, a badge click or the service's attach, and after 60
+  s at most. A link whose mark is not read by then stays hidden, muted, and goes with the agent's page: one
+  whose page redirects by script the instant it loads (now and then), one a badge click or a slow answer cut
+  off, and one Chrome lets no extension debug (its Web Store; a local file, when the extension may not read
+  files). A shown window has its sound back. The owner's own tabs get neither change. A hidden agent window
+  stays hidden when Chrome shows it for a new tab: on Windows the hide is applied again at every show until
+  the owner is shown the window, and a destroyed window is forgotten; the hook that does it sees only the
+  windows of the Chrome process that owns a kept window, and only while one is kept and that process runs
+  (held open, so its id is not reused while hooked). On macOS the extension minimizes it again, for 2 s
+  after each new tab, until the window is shown (briefly visible while it animates). *L1: extension (a
+  clicked link moves, a tab the page opened stays), page and engine units, `win32.rs` units
+  `keeper_scope_and_lifetime` and `an_ended_process_takes_its_windows_and_hook`; L4: a hidden page's popup
+  lands in its own window, keeps its opener, shows no window (Windows) or leaves it minimized (macOS), and
+  goes with the close, and (Windows) a link clicked in another app comes to the owner's window; L5: a kept
+  window's show is undone, a released one stays shown, a popup, a tab and an alert from its page leave it
+  hidden, and a killed browser's hook is dropped.* The popup script wraps `window.open` and the
+  three-argument `document.open(url, name, features)`, which Blink sends to the native `open` past a
+  replaced `window.open`. It runs in the page's own world, and a page can tell it is there (a Proxy's
+  `toString` has no name); phantab does not try to hide that it drives a page. Chrome injects it into every
+  new main-world context, a new iframe's initial `about:blank` included, so an `open` taken from a fresh
+  same-origin iframe is wrapped too. *The real-Chrome lane (`phantab-cdp/tests/chrome.rs`) opens a popup
+  each way and checks it is a tab of the page's window.*
 - **SR-37** `shutdown` refuses while records remain; the service refuses to stop during a takeover.
   The refusal names how many remain and the first five pageIds, marking an orphaned hand-off, with no
   URL or title. Any holder of the service's token can ask, so it lists other sessions' live pageIds:

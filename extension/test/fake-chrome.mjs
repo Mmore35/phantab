@@ -180,17 +180,29 @@ export async function startWorker({ windows = [], tabs = [], session = {}, local
       // Like Chrome: the tab closes with its events, and its window with its last tab.
       remove: call('tabs.remove', async id => { if (!state.tabs.has(id)) throw noTab(id); closeTab(id); }),
       update: call('tabs.update', async (id, info = {}) => { const t = state.tabs.get(id); if (!t) throw noTab(id); if ('muted' in info) t.muted = info.muted; return { ...t, active: true }; }),
+      // Like Chrome: a window goes with the last tab moved out of it.
+      move: call('tabs.move', async (id, { windowId }) => {
+        const t = state.tabs.get(id);
+        if (!t) throw noTab(id);
+        const from = t.windowId;
+        t.windowId = windowId;
+        if (![...state.tabs.values()].some(o => o.windowId === from) && state.windows.delete(from)) chrome.windows.onRemoved.fire(from);
+        return { ...t };
+      }),
       onCreated: new FakeEvent(),
       onRemoved: new FakeEvent(),
     },
     windows: {
-      create: call('windows.create', async ({ url, focused, state: windowState = 'normal', ...bounds }) => {
+      WINDOW_ID_NONE: -1,
+      onFocusChanged: new FakeEvent(),
+      create: call('windows.create', async ({ url, tabId, focused, state: windowState = 'normal', ...bounds }) => {
         if (windowState !== 'normal' && Object.keys(bounds).some(k => bounds[k] !== undefined)) throw Error("The 'minimized', 'maximized' and 'fullscreen' states cannot be combined with 'left', 'top', 'width' or 'height'.");
         // Like Chrome on macOS: a window created minimized lands normal, on screen. With focused: false
         // ShowInactive drops the state; unset, focused is true and the activation cancels the miniaturize.
         const shown = windowState === 'minimized' ? 'normal' : windowState;
         const w = { id: state.nextId++, type: 'normal', incognito: false, focused: focused ?? true, state: shown };
         state.windows.set(w.id, w);
+        if (tabId !== undefined) { state.tabs.get(tabId).windowId = w.id; return windowInfo(w); }
         const t = { id: state.nextId++, windowId: w.id, url, title: '' };
         state.tabs.set(t.id, t);
         return windowInfo(w);
