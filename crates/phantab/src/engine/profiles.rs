@@ -203,7 +203,8 @@ impl Engine {
                 && let Some((at, reason)) = self.st().checks.get(profile).and_then(|c| c.link_down.clone())
             {
                 return Err(EngineError(format!(
-                    "The phantab bridge disconnected at {at}: {reason}. While Chrome runs it reconnects by itself, usually within a minute; try again then (phantab status says connected once it is back). If Chrome was closed, open it."
+                    "The phantab bridge disconnected at {at}: {reason}. While Chrome runs it reconnects by itself, usually within a minute; try again then (phantab status says connected once it is back). If Chrome was closed, open it.{}",
+                    self.open_with_flags()
                 )));
             }
             if bridge.wait_connected_in(USUAL, Duration::from_secs(10)).await {
@@ -211,13 +212,15 @@ impl Engine {
             }
             if self.setup.config.store_bridge() {
                 return Err(EngineError(format!(
-                    "The phantab bridge is not connected. In the usual Chrome profile open {} and click Add to Chrome; if it is already added, open Chrome with that profile and check that the extension is on.",
-                    crate::store::page()
+                    "The phantab bridge is not connected. In the usual Chrome profile open {} and click Add to Chrome; if it is already added, open Chrome with that profile and check that the extension is on.{}",
+                    crate::store::page(),
+                    self.open_with_flags()
                 )));
             }
             return Err(EngineError(format!(
-                "{NOT_CONNECTED}{} (once). Headless tools do not inherit this login.",
-                self.setup.extension_path.display()
+                "{NOT_CONNECTED}{} (once). Headless tools do not inherit this login.{}",
+                self.setup.extension_path.display(),
+                self.open_with_flags()
             )));
         }
         if bridge.connected_in(profile) {
@@ -249,12 +252,14 @@ impl Engine {
                 return Ok(());
             }
             return Err(EngineError(format!(
-                "Chrome profile {label} is not open. Open a Chrome window in {label}, or set guardrails to light or parity so phantab starts it without a window."
+                "Chrome profile {label} is not open. Open a Chrome window in {label}, or set guardrails to light or parity so phantab starts it without a window.{}",
+                self.open_with_flags()
             )));
         }
         let Some(chrome) = self.setup.config.chrome_executable.clone() else {
             return Err(EngineError(format!(
-                "Chrome profile {label} is not open, and config.json names no chromeExecutable to start it with. Open a Chrome window in {label}."
+                "Chrome profile {label} is not open, and config.json names no chromeExecutable to start it with. Open a Chrome window in {label}.{}",
+                self.open_with_flags()
             )));
         };
         let args =

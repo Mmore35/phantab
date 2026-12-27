@@ -299,14 +299,7 @@ fn execute(
     }
     // Uninstall takes the flag off again, before any other write: a failed off then leaves everything,
     // the answer included, as it was, so the next uninstall tries again. The answer goes only once it is off.
-    let quiet_off = if args.uninstall && quiet::answered(&runtime) == Some(true) {
-        let browser = quiet::browser_of(&runtime)?;
-        Some(quiet::apply(false, browser, &places).context(
-            "Quiet debugging could not be turned off, so nothing was uninstalled; run phantab uninstall again",
-        )?)
-    } else {
-        None
-    };
+    let quiet_off = if args.uninstall { quiet::uninstall_off(&runtime, &places)? } else { None };
 
     // Everything is checked; write. The recovery record first, so a failure later can still be undone.
     // R15: lock_down creates a missing runtime owner-only in the create call, never open first.
@@ -326,8 +319,11 @@ fn execute(
             site.write(saved["original"].as_str())?;
         }
         quiet::remove_markers(&runtime)?;
-        if let Some(state) = &quiet_off {
-            quiet::report(false, state, out)?;
+        if let Some((state, browser)) = quiet_off {
+            // Again, now that no connect turns it on: one since the first off has put the flags back, and
+            // nothing would be left to keep a link command in step with Chrome's.
+            let _ = quiet::apply(false, browser, &places);
+            quiet::report(false, &state, out)?;
         }
     } else {
         write_host(site.as_ref(), registered.as_deref(), &host_value, &manifest_path, &manifest)?;

@@ -215,8 +215,10 @@ back either.
 
 Quiet debugging adds Chrome's `--silent-debugger-extension-api` and `--disable-renderer-backgrounding`
 switches to the places your Chrome is started from, and nothing else:
-- **Windows**: Chrome's sign-in entry in your Run key, and your own Chrome shortcuts in the Start menu,
-  the taskbar's pinned items and your Desktop (each checked again at every bridge connect). Shortcuts
+- **Windows**: Chrome's sign-in entry in your Run key, your own Chrome shortcuts in the Start menu,
+  the taskbar's pinned items and your Desktop (web apps you installed from Chrome included), and the
+  command Windows opens your links, web pages and PDFs in Chrome with, as an entry for your account only
+  (each checked again at every bridge connect). Shortcuts
   shared by every account on the PC (the all-users Start menu, the Public Desktop) and those on a
   OneDrive Desktop, which syncs to your other PCs, are named but never changed: phantab never changes
   another account's Chrome or another PC's shortcuts. A Chrome started from one of those shows the bar.
