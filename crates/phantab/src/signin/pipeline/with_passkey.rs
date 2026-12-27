@@ -366,10 +366,7 @@ async fn arm_and_press(
                 // a credential): the page is signing in, and handing it over would be a wall it is not.
                 // A page that took the credential has usually left the document by now, whose counts
                 // went with it; `observe` then reports it as moved, with the key taken down first.
-                Reasked::No
-                    if !on(&page, main, top)
-                        || passkey::read(&page).await.is_some_and(|now| now.answered > before.answered) =>
-                {
+                Reasked::No if answered_meanwhile(&page, main, top, before).await => {
                     return Ok(Ok((armed, before)));
                 }
                 // Not asked again: the wall is the owner's.
@@ -394,6 +391,24 @@ async fn arm_and_press(
         }
     }
     Ok(Ok((armed, before)))
+}
+
+/// Whether the page's request was answered while it was asked again, by its counts or by having left. A page
+/// on its way to another document answers no read, so silence is asked again rather than taken for a no.
+async fn answered_meanwhile(page: &Page, main: &FrameId, top: &str, before: PasskeyAsks) -> bool {
+    let until = Instant::now() + ms(2000);
+    loop {
+        if !on(page, main, top) {
+            return true;
+        }
+        if let Some(now) = passkey::read(page).await {
+            return now.answered > before.answered;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        sleep(ms(100)).await;
+    }
 }
 
 /// The wall's word for a step of arming the key that failed: `extension-refused` only for a method the
@@ -508,10 +523,10 @@ async fn observe(
                 stop = (Instant::now() + ms(t.settle_ms)).min(last);
             }
         }
-        let step = !same && next.as_ref().is_some_and(|n| n.chosen.is_some());
+        let moved_on = !same && next.as_ref().is_some_and(|n| n.chosen.is_some());
         // One look without an answer does not end the wait for a form that was still up before it.
         let until = if same { last } else { stop };
-        if step || Instant::now() >= until || !r.is_current() {
+        if moved_on || Instant::now() >= until || !r.is_current() {
             // The last look got no answer: what the page shows now is not known to be that form.
             if same && unread {
                 return Outcome::of("submitted");

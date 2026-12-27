@@ -264,7 +264,7 @@ impl Outcome {
 pub(crate) const DETACHED: &str = "phantab lost its connection to this page and was not reconnected during this call. Another extension's menu, such as a password manager's, may be open in the tab. Call browser_snapshot on this page: it reads the page if the connection is back, or says what is in the way. Then make this call again.";
 
 /// The `next` of a `submitted` / `form-still-shown`: pressed or called again now, a site that is still
-/// signing in is asked twice (PayPal, 2026-12-26).
+/// signing in is asked twice (`PayPal`, 2026-12-26).
 pub(crate) const FORM_STILL_SHOWN: &str = "The passkey was given to the site, and its page still shows the sign-in form. The site may still be signing in. Do not press its passkey button or call browser_sign_in again yet: wait a few seconds and read the page again. If the form is still there, open the page the task needs in this site: it shows whether the owner is signed in. Call again only if it does not: once, with passkeyOnly true, never with a password instead.";
 
 /// Adds [`FORM_STILL_SHOWN`] to its answer.
