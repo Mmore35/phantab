@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## 0.6.26 (2026-12-27)
+## Unreleased
 
 ### Changed
 - Phantab Live works at the plain address Tailscale gives, with no HTTPS certificate: `phantab watch --phone`
@@ -23,11 +23,6 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   touch it. On the computer it stays an ordinary tab until you press **Do it here**. [179]
 - A sign-in you type on a phone in Phantab Live hands itself back a few seconds after it went through, unless
   you touch the page. **Done** is there for everything else. [179]
-- When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
-  `browser_save_authenticator` list the site's logins in `logins`: each one's username, whether it holds a
-  passkey, and its name in the vault where the username alone does not tell it apart. Before, agents got only a
-  count and tried one spelling after another. Passwords, codes, keys and other sites' logins stay hidden. Only
-  the built-in Bitwarden source lists them. [184]
 
 ### Performance
 - The agents' pictures on Phantab Live move at up to 20 a second, from about 6. [179]
@@ -46,6 +41,17 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A check the site turned down for good now says so inside Phantab Live, where it said only that it ended. [179]
 - A check Phantab Live does not find on its page opens near enough to touch, where it showed the whole page with
   the check too small for a finger. [179]
+
+## 0.6.26 (2026-12-27)
+
+### Changed
+- When several saved logins fit the site, or the `account` given matches none of them, `browser_sign_in` and
+  `browser_save_authenticator` list the site's logins in `logins`: each one's username, whether it holds a
+  passkey, and its name in the vault where the username alone does not tell it apart. Before, agents got only a
+  count and tried one spelling after another. Passwords, codes, keys and other sites' logins stay hidden. Only
+  the built-in Bitwarden source lists them. [184]
+
+### Fixed
 - Windows and Mac Setup recognize Chrome profiles with custom folder names such as `Work`, so reopening
   Setup no longer reports a broken installation for those profiles.
 - Changing the Chrome profile or user data folder with `phantab install` now stops the idle service or explains why it kept running.
