@@ -1311,7 +1311,7 @@ $('typing').onsubmit = $('hiding').onsubmit = e => {
 // In doubt it does not: an address that may be one more step of it, or a page that asks for anything.
 // The words of an address: `twoFactor`, `two_factor` and `two-factor` are `-two-factor-`.
 const dashed = text => '-'+text.replace(/([a-z\d])([A-Z])/g,'$1-$2').toLowerCase().replace(/[^a-z\d]+/g,'-')+'-';
-const DOOR = /log[io]n(?!g)|(?<!de|as|re)sign(in|on|up)(?!g)|-(log-[io]n|sign-(in|on|up))-|passw|verif|authori[sz]|captcha|passkey|-\w*auth-|-auth(?!or)\w*-|-(sso|saml\d*|sessions?|challenges?|\w*factors?|2fa|mfa|t?otp|checkpoint|webauthn|consent|recover\w*|approv\w*|cvf|question|step|device|confirm\w*|identity|trust|proofs?|security|code|pin|regist(er|ration)|enrol\w*)-/;
+const DOOR = /log[io]n(?!g)|(?<!de|as|re)sign(in|on|up)(?!g)|-(log-[io]n|sign-(in|on|up))-|passw|verif|authori[sz]|captcha|passkey|oauth|-\w*auth-|-auth(?!or)\w*-|-(sso|saml\d*|sessions?|challenges?|\w*factors?|2fa|mfa|t?otp|checkpoint|webauthn|consent|recover\w*|approv\w*|cvf|question|step|device|confirm\w*|identity|trust|proofs?|security|code|pin|regist(er|ration)|enrol\w*)-/;
 const DOORS = /log[io]n|sign-?[io]n|-(sso|o?auth\d*|accounts|idp?|identity|passport|adfs|sts|verify|mfa)-/;
 const HOUSES = /log[io]n|okta|duosecurity|auth0/, STEP = /[?&][^=&]*=(2fa|mfa|t?otp|two.?(factor|step)|verif\w*|challenge)(&|$)/i;
 const PAY = /-(checkouts?|payments?|pay)-/;
@@ -1357,8 +1357,9 @@ function stay(at) {
   const mine = current;
   if (!mine) return false;
   const counting = mine.over > HOLDS, field = at ? under(mine,at)?.field : typing?.field;
+  const box = field && field.digits && field.kind === 'number' && !field.aside;
   if (counting || past(mine)) {
-    if (counting || !(field ? field.digits : mine.step === mine.at)) mine.secret = '';
+    if (counting || !(field ? box : mine.step === mine.at)) mine.secret = '';
     else mine.step = mine.at;
   }
   if (counting) going(false);

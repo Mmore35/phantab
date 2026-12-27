@@ -2202,10 +2202,10 @@ they apply; these are its own.
     lines), the agent handed the page over and the owner did not take it (`taken`; after a restart Phantab cannot
     tell, and counts it as taken), the page has since gone to another host or path, not just another query, whose
     words are neither a sign-in step's nor a checkout's or payment's, no field a page waits for is in sight, its
-    title and main heading do not name a sign-in step, no password, code or check is left anywhere on it, every
+    title and main heading do not name a sign-in step (in English), no password, code or check is left anywhere on it, every
     frame included, and it stayed so for 5 seconds. A plain
     question further down the page is not seen. Then the page counts down 6 seconds in sight. Any touch or key once the sign-in went through stops it for
-    good (one in a box for digits does not, which may be a code's), and the touch that stops a countdown does nothing else. What cannot be told, such as a frame that did not
+    good (one in a box for a number does not, which may be a code's, nor what follows on that page to send it), and the touch that stops a countdown does nothing else. What cannot be told, such as a frame that did not
     answer, counts against it. It is the owner's **Done** and gives the agent nothing more than that does. A page not
     in front never does it.
   - The owner never waits for the agents. A picture or a touch waits only for calls on its own page

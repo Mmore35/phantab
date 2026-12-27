@@ -1320,7 +1320,7 @@ test('a sign-in still under way is never handed back by itself', async () => {
   await kept.run(40000);
   assert.equal(kept.sent().includes('handback'), false);
   // And brings the keyboard for what it is on, a search or a chat too.
-  for (const extra of [{ kind: 'search' }, { lines: true }, { aside: true }]) for (const more of [{}, { asks: true }]) {
+  for (const extra of [{ kind: 'search' }, { lines: true }, { aside: true }, { kind: 'tel', aside: true, digits: true }]) for (const more of [{}, { asks: true }]) {
     const it = await signedIn(), box = { ...FIELD, ...extra };
     await it.show({ url: 'https://shop.example/home' });
     await it.fields([box, SECRET], more);
@@ -1370,7 +1370,7 @@ test('where a sign-in usually ends is not taken for a step of it', async () => {
   }
   // The same place with another ending may be the sign-in itself, and some hosts do nothing else.
   for (const to of ['https://shop.example/login?step=2', 'https://login.shop.example/next', 'https://app.example/ServiceLogin', 'https://shop.example/twoFactor',
-    'https://shop.example/user_verification', 'https://shop.example/authflow/entry/', 'https://api.shop.example/frame/v4/preauth/healthcheck',
+    'https://shop.example/user_verification', 'https://shop.example/authflow/entry/', 'https://shop.example/oauth2/start', 'https://api.shop.example/frame/v4/preauth/healthcheck',
     'https://secure.login.example/rules_of_use', 'https://shop.example/index.php?action=2fa', 'https://app.example/#/login/device', 'https://pay.shop.example/next']) {
     const it = await signedIn({ shows: picture({ url: 'https://shop.example/login' }) });
     await it.show({ url: to });
