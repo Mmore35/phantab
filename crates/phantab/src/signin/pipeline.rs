@@ -13,12 +13,12 @@ use phantab_cdp::{Arg, CdpError, ClickError, FrameId, FrameInfo, JsHandle, Page}
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
 
-use super::host::{Host, Phase, SignInRecord};
-use super::label::{Echoed, Outcome, label, reason};
+use super::host::{Host, Phase, SignInRecord, Turn};
+use super::label::{Echoed, Outcome, another_sign_in, label, reason};
 use super::options::{debug_logging_on, ms};
 use super::page::{
     AIM_AT, BLANK, BLANK_INPUTS, CONTROL, FILL_FIELDS, FIND_SIGN_IN, HOLDS, HREF, INPUT_SEEN, LANDED,
-    READ_INPUTS, REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
+    OTHER_FIELD, READ_INPUTS, REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
 };
 use super::passkey;
 use super::passwordless;
@@ -168,6 +168,22 @@ pub(crate) async fn challenge_shows(page: &Page, frame: &FrameId) -> bool {
     match page.frame_element_evaluate(frame, CHALLENGE_SHOWS).await {
         Ok(Some(v)) => v.as_bool() != Some(false),
         Ok(None) | Err(_) => true,
+    }
+}
+
+/// Whether the page's own document asks for a sign-in: a password, account or code field, and no sign of
+/// another kind of form: nothing sign-in would refuse, and no other field in it to fill, as a contact
+/// form's message or a sign-up's name. A page that cannot be read does not.
+pub(crate) async fn asks_to_sign_in(page: &Page) -> bool {
+    let Ok(main) = page.main_frame() else { return false };
+    match read_one(page, &main, true).await {
+        Ok(Some(f)) => {
+            ["password", "username", "code"].iter().any(|k| flag(&f.report, k))
+                && not_a_sign_in(&f.report).is_none()
+                && word(&f.report, "refuse").is_none()
+                && matches!(f.handle.evaluate(OTHER_FIELD, vec![]).await, Ok(v) if v == false)
+        }
+        Ok(None) | Err(_) => false,
     }
 }
 
@@ -1376,6 +1392,19 @@ impl Drop for Running {
     }
 }
 
+/// The site's turn, for as long as the call runs: every way out of it ends the turn, a cancelled call too.
+struct SiteTurn<'a> {
+    host: &'a dyn Host,
+    r: Arc<dyn SignInRecord>,
+    keep: bool,
+}
+
+impl Drop for SiteTurn<'_> {
+    fn drop(&mut self) {
+        self.host.end_turn(self.r.as_ref(), self.keep);
+    }
+}
+
 /// `signIn(engine,owner,args)`: the `browser_sign_in` call. Answers a label, or one of three errors
 /// (an unknown page, a page a script ran on, a held site).
 ///
@@ -1390,7 +1419,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     }
     passwordless::opt_in(args).map_err(EngineError)?;
     let Some(r) = host.record(page_id, client) else {
-        return Err(EngineError("Unknown page or page belongs to another agent session.".into()));
+        return Err(host.unknown_page(page_id, client));
     };
     // No password goes where an agent's script ran (THREAT-MODEL SR-90): before anything is asked.
     if let Some(refused) = host.scripted(r.as_ref(), "sign-in") {
@@ -1414,6 +1443,13 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     if debug_logging_on() && !host.options().ignore_debug_logging() {
         return Ok(label(&Outcome::with("failed", "debug-logging")));
     }
+    // Last, so a call that could not run anyway keeps nobody waiting.
+    match host.take_turn(r.as_ref()) {
+        Turn::Taken => {}
+        Turn::Wait => return Ok(another_sign_in(false)),
+        Turn::Reopen => return Ok(another_sign_in(true)),
+    }
+    let mut turn = SiteTurn { host, r: Arc::clone(&r), keep: false };
     host.lock(r.as_ref())?;
     let start = Instant::now();
     r.touch();
@@ -1438,6 +1474,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         outcome
     };
     let outcome = unread(r.as_ref(), outcome).await;
+    turn.keep = matches!(outcome.status, "next-step" | "wall");
     let mut out = label(&outcome);
     // The caller chose one method. No owner popup, password suggestion or automatic hand-off.
     if args["passkeyOnly"] == true {
@@ -1470,6 +1507,8 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         && let Some(v) = host.passkey_hand_off(r.as_ref()).await
         && let Value::Object(m) = &mut out
     {
+        // The hand-off holds the site from here, and lets go of it when the owner has answered.
+        turn.keep = false;
         m.insert("verification".into(), v);
     }
     Ok(out)

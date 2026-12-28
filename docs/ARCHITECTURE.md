@@ -206,6 +206,11 @@ Every byte a tool returns costs the agent tokens, so the MCP surface is built to
 - `browser_wait` and `browser_show` take `verification` (README § When a site asks if you're human);
   `browser_connect`, `browser_open`, `browser_tabs` and `browser_attach` take `profile` (README § Another
   Chrome profile, THREAT-MODEL SR-76). Every result may carry `verification`.
+- `engine/site_turn.rs` gives a site's check or sign-in to one session at a time; the others' `verification`
+  says they wait (README § One check or sign-in per site, THREAT-MODEL SR-107). There is no queue and no
+  stored owner: a page has the turn while its own record holds a live check or a running sign-in, so a page
+  that goes takes its turn with it. A waiting page remembers the document it showed when the other one
+  ended, and asks for a check of its own only once it shows a newer one.
 
 ## CDP layer (`phantab-cdp`)
 This crate is the subset of puppeteer-core that the engine uses, written for exactly one page and any

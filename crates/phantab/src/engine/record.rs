@@ -119,6 +119,10 @@ pub(crate) struct RecState {
     pub wake: Option<super::handoff_wake::Armed>,
     /// When this page last popped a check up for the owner by itself (the per-page rate limit).
     pub verify_history: VecDeque<Instant>,
+    /// The page's turn at its site's sign-in or check, and its wait for another session's
+    /// (`super::site_turn`).
+    pub site_turn: Option<super::site_turn::Turn>,
+    pub site_wait: Option<super::site_turn::SiteWait>,
     /// What `browser_emulate` set on the page, as the page list shows it (THREAT-MODEL SR-91); empty
     /// when none. A re-attach starts a new debugging session, which has none.
     pub emulation: serde_json::Map<String, Value>,
@@ -229,6 +233,13 @@ pub(crate) struct Verification {
     /// The document the last reset's reload brought. Only this one may be reset again though Chrome calls
     /// its history entry `reload`.
     pub reset_to: Option<String>,
+    /// When the last reset reloaded the page: its check may still be drawing.
+    pub reset_at: Option<Instant>,
+    /// The site's other sessions wait for it (`super::site_turn`): it is in front of the whole page, asks
+    /// for the passkey, or is on a page that asks for a sign-in. A check in an ordinary form is not.
+    pub holds: bool,
+    /// It ended unanswered and its page was closed.
+    pub closed_page: bool,
 }
 
 impl Verification {
@@ -332,6 +343,8 @@ impl Rec {
                 verification: None,
                 wake: None,
                 verify_history: VecDeque::new(),
+                site_turn: None,
+                site_wait: None,
                 emulation: serde_json::Map::new(),
                 follows: VecDeque::new(),
             }),

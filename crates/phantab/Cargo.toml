@@ -96,6 +96,8 @@ phantab-testkit = { path = "../phantab-testkit" }
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 # Paused time: the service's own tests measure its real 30 s and 120 s header waits without waiting them.
 tokio = { version = "1", features = ["test-util"] }
+# An isolated page's own browser, for the engine's tests: a socket that answers nothing. phantab-cdp's copy.
+tokio-tungstenite = "0.27"
 
 [target.'cfg(windows)'.dev-dependencies]
 # tests/install.rs: reads and cleans up its scratch HKCU keys.

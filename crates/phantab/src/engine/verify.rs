@@ -25,9 +25,10 @@ use tokio::time::Instant;
 
 use super::Engine;
 use super::record::{CheckKind, CheckState, PasskeyFrom, Rec, Verification};
+use super::site_turn::{Asker, Standing, TURN_POLL};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::page_js::{QUIET_UNLOAD, REJECTED, VERIFY_STATE};
-use crate::signin::{challenge_frame, challenge_shows, passkey};
+use crate::signin::{asks_to_sign_in, challenge_frame, challenge_shows, passkey};
 use crate::util::{iso_now, random_hex, same_secret};
 
 /// How long a check gets to clear by itself before the owner sees it. Turnstile on the owner's real,
@@ -39,6 +40,8 @@ const POLL: Duration = Duration::from_millis(500);
 /// A check counts as cleared once it has stayed gone this long: a wall reloads itself between steps, and
 /// a single clear reading in the middle would hand the page back too early (POC 7).
 const STEADY: Duration = Duration::from_millis(1500);
+/// The last look before an unanswered check's page closes gives a page on its way somewhere this long.
+const LAST_LOOK: Duration = Duration::from_secs(3);
 /// A hand-off nobody finishes ends by itself, and its link stops working.
 pub(crate) const EXPIRY: Duration = Duration::from_mins(15);
 /// What the detector may add to a call's time. Past it the call reports nothing; its next call looks again.
@@ -48,7 +51,7 @@ const WATCH_BUDGET: Duration = Duration::from_secs(2);
 /// Rate limits against a hostile page faking checks to make the owner's window pop up: one pop-up per
 /// page per 10 minutes and three per site per hour. Checks that cleared by themselves cost the owner
 /// nothing, so they do not count.
-const PAGE_WINDOW: Duration = Duration::from_secs(600);
+pub(super) const PAGE_WINDOW: Duration = Duration::from_secs(600);
 const PAGE_LIMIT: usize = 1;
 const SITE_WINDOW: Duration = Duration::from_secs(3600);
 const SITE_LIMIT: usize = 3;
@@ -187,6 +190,17 @@ async fn resettable(r: &Rec, page: &Page, budget: Duration) -> bool {
         "reload" => ours,
         _ => true,
     })
+}
+
+/// At a check's time limit: whether it was solved in its last moment, so it gets the time to hold still.
+/// Ending it `expired` could close the page the owner has just passed. One the site rejected is not solved.
+async fn just_solved(page: &Page, seen: Seen, passkey: bool) -> bool {
+    seen == Seen::Nothing && (passkey || !rejected(page, WATCH_BUDGET).await)
+}
+
+/// Whether the form on the page is a sign-in's. One that does not answer in time is not.
+async fn signs_in(page: &Page) -> bool {
+    tokio::time::timeout(WATCH_BUDGET, asks_to_sign_in(page)).await.unwrap_or(false)
 }
 
 /// Whether the reload of a rejection seen at `since` is due. A page on its way somewhere, as when the owner
@@ -345,6 +359,8 @@ impl Engine {
             && s.page.options().quiet_passkeys
         {
             "The site wants your passkey. This Windows tab keeps the system picker off. Use Bitwarden if offered or another sign-in option on the page. For a hardware key, use a regular owner tab."
+        } else if state == CheckState::Expired && v.closed_page {
+            closed_line(v.kind)
         } else if state == CheckState::Cleared
             && v.resets > 0
             && !v.still_rejected
@@ -367,6 +383,15 @@ impl Engine {
             s.verification = None;
         }
         Some(Value::Object(m))
+    }
+
+    /// The report of a check whose page was closed with it, for a call that waited on it.
+    fn closed_report(&self, r: &Rec) -> Option<Value> {
+        let owner = r.lock().owner.clone();
+        let kind = self.closed_kind(&r.id, &owner)?;
+        Some(
+            json!({ "state": CheckState::Expired.name(), "kind": kind_name(kind), "next": closed_line(kind) }),
+        )
     }
 
     /// Adds [`Self::verification_field`] to a result.
@@ -424,21 +449,37 @@ impl Engine {
 
     /// [`Self::look`]; `consume` as in [`Self::verification_report`].
     async fn look_reporting(&self, r: &Arc<Rec>, consume: bool) -> Option<Value> {
-        let (page, live, closed) = {
+        let (page, live, closed, paused) = {
             let s = r.lock();
-            (s.page.clone(), s.verification.as_ref().is_some_and(|v| v.current().live()), s.closed)
+            let live = s.verification.as_ref().is_some_and(|v| v.current().live());
+            (s.page.clone(), live, s.closed, s.paused)
         };
         if !live && !closed && is_website(&page.url()) {
             match self.look_now(r, &page, CALL_BUDGET).await {
-                Seen::Check(CheckKind::Wall) => self.begin(r, CheckKind::Wall, false),
+                Seen::Check(CheckKind::Wall) => {
+                    // Another session's page may have this site's check already, or have just had it. A page
+                    // the owner holds is before them anyway.
+                    if !paused && self.take_site(r, Asker::Page) != Standing::Free {
+                        return self.site_report(r);
+                    }
+                    self.begin(r, CheckKind::Wall, false);
+                }
                 Seen::Check(CheckKind::Widget) => {
+                    // Asked for now, a sign-in form's check would only wait for what another session has.
+                    // Another form's waits for nobody, whatever this page waited for before.
+                    if let Some(waits) = self.site_report(r)
+                        && signs_in(&page).await
+                    {
+                        return Some(waits);
+                    }
                     return Some(json!({
                         "state": "widget",
                         "kind": "widget",
                         "next": "This page's form has a verification check. Finish your own form work, then call browser_show {pageId, verification: true} so the owner can solve it; the page comes back to you by itself once it clears.",
                     }));
                 }
-                Seen::Check(CheckKind::Passkey) | Seen::Nothing | Seen::Unknown => {}
+                Seen::Nothing => Self::no_check_shows(r),
+                Seen::Check(CheckKind::Passkey) | Seen::Unknown => {}
             }
         }
         self.verification_report(r, consume)
@@ -457,17 +498,25 @@ impl Engine {
     pub(crate) async fn explain(&self, r: &Arc<Rec>, e: EngineError) -> EngineError {
         // An error carries no `verification`, so an ended check stays for the next result to report.
         let _ = self.look_reporting(r, false).await;
-        self.verification_refusal(r).unwrap_or(e)
+        self.verification_refusal(r).or_else(|| self.site_refusal(r)).unwrap_or(e)
     }
 
     /// Starts a hand-off. `asked` is the agent's `browser_show {verification:true}`: the owner sees it at
     /// once and the rate limits do not apply, since the agent, not the page, chose to ask.
     pub(crate) fn begin(&self, r: &Arc<Rec>, kind: CheckKind, asked: bool) {
-        self.begin_with(r, kind, asked, None);
+        self.begin_with(r, kind, asked, None, kind != CheckKind::Widget);
     }
 
-    /// [`Self::begin`], with where a passkey hand-off started.
-    fn begin_with(&self, r: &Arc<Rec>, kind: CheckKind, asked: bool, passkey: Option<PasskeyFrom>) {
+    /// [`Self::begin`], with where a passkey hand-off started, and whether the site's other sessions wait
+    /// for it (`holds`, `super::site_turn`).
+    fn begin_with(
+        &self,
+        r: &Arc<Rec>,
+        kind: CheckKind,
+        asked: bool,
+        passkey: Option<PasskeyFrom>,
+        holds: bool,
+    ) {
         let Ok(origin) = url::Url::parse(&r.page().url()).map(|u| u.origin().ascii_serialization()) else {
             return;
         };
@@ -508,7 +557,14 @@ impl Engine {
                 still_rejected: false,
                 replacing: None,
                 reset_to: None,
+                reset_at: None,
+                holds,
+                closed_page: false,
             });
+            // The hand-off holds the site from here, and frees it as it ends. A sign-in's own turn goes on.
+            if s.site_turn.as_ref().is_some_and(|t| !t.sign_in) {
+                s.site_turn = None;
+            }
             id
         };
         tracing::info!(page = %r.id, ?kind, asked, "verification check found");
@@ -539,7 +595,7 @@ impl Engine {
             if !self.alive(&r) {
                 return;
             }
-            if let Some(outcome) = over {
+            if let Some(outcome) = over.filter(|o| *o != CheckState::Expired) {
                 self.end_as(&r, id, &page, outcome).await;
                 return;
             }
@@ -547,6 +603,11 @@ impl Engine {
                 Some(from) => passkey_seen(&page, from, WATCH_BUDGET).await,
                 None => self.look_now(&r, &page, WATCH_BUDGET).await,
             };
+            let resetting = rejected_at.is_some() || reloaded_at.is_some_and(|t| t.elapsed() < RELOAD_SETTLE);
+            if over.is_some() && (resetting || !just_solved(&page, seen, from.is_some()).await) {
+                self.end_as(&r, id, &page, CheckState::Expired).await;
+                return;
+            }
             match seen {
                 // A check the owner had on an open link, gone, and the page saying the site said no: set
                 // it up again on the same link (SR-102), never by pressing the site's retry (SR-68).
@@ -571,8 +632,7 @@ impl Engine {
                 }
                 // A reset waits for its reload, and a reloaded page for its check to draw; nothing seen
                 // meanwhile ends it.
-                Seen::Nothing
-                    if rejected_at.is_some() || reloaded_at.is_some_and(|t| t.elapsed() < RELOAD_SETTLE) => {}
+                Seen::Nothing if resetting => {}
                 Seen::Nothing => {
                     let since = *clear_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= STEADY {
@@ -846,6 +906,10 @@ impl Engine {
                     }
                 }
             }
+            // Also when its time ran out before the new page had loaded, or the reload failed.
+            if reloads && let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                v.reset_at = Some(Instant::now());
+            }
         }
         Self::set_resetting(r, id, false);
         reloads
@@ -870,19 +934,24 @@ impl Engine {
     /// check, and the owner's Done is no proof either). So is a page whose reload has not arrived: Phantab
     /// emptied it, so it reads as nothing.
     async fn end_as(&self, r: &Arc<Rec>, id: u64, page: &Page, outcome: CheckState) {
+        if outcome == CheckState::Cleared {
+            Self::note_rejected(r, id, page).await;
+        }
+        self.end_check(r, id, outcome).await;
+    }
+
+    async fn note_rejected(r: &Rec, id: u64, page: &Page) {
         let replacing = {
             let s = r.lock();
             let v = s.verification.as_ref().filter(|v| v.id == id && v.resets > 0);
             v.and_then(|v| v.replacing.clone())
         };
-        if outcome == CheckState::Cleared
-            && let Some(old) = replacing
+        if let Some(old) = replacing
             && (page.document() == old || rejected(page, WATCH_BUDGET).await)
             && let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id)
         {
             v.still_rejected = true;
         }
-        self.end_check(r, id, outcome).await;
     }
 
     /// The site rejected the check once more than Phantab resets it: the open view says so, then the
@@ -898,15 +967,38 @@ impl Engine {
     /// Ends a hand-off. A hand-off Phantab started gives the page back to the agent; one the owner already
     /// held stays with him (SR-69). Either way the link stops working.
     async fn end_check(&self, r: &Arc<Rec>, id: u64, outcome: CheckState) {
-        let (prior_paused, shown, token) = {
+        let (prior_paused, shown, token, held_site, closes) = {
             let mut s = r.lock();
+            // An isolated page's sign-ins go with it, so it stays.
+            let own = s.owned && !s.orphaned && s.isolated.is_none();
             let Some(v) = s.verification.as_mut().filter(|v| v.id == id) else { return };
-            (v.prior_paused, v.shown, v.link_token.take())
+            // A page left on an unanswered check or sign-in asks the site again each time it reloads itself,
+            // and its session can do nothing on it. A form's check stays, a sign-in form's too: a form may
+            // hold typed work, and what it is for is only a guess.
+            let closes = outcome == CheckState::Expired
+                && v.holds
+                && v.kind != CheckKind::Widget
+                && !v.prior_paused
+                && own;
+            (v.prior_paused, v.shown, v.link_token.take(), v.holds.then(|| v.origin.clone()), closes)
         };
         if let Some(t) = token {
             self.st().viewers.retain(|v| v.token != t);
         }
         Self::release_held(r);
+        let outcome = if closes {
+            match self.close_unanswered(r, id, held_site.as_deref()).await {
+                Some(answered) => {
+                    if answered == CheckState::Cleared {
+                        Self::note_rejected(r, id, &r.page()).await;
+                    }
+                    answered
+                }
+                None => return,
+            }
+        } else {
+            outcome
+        };
         if !prior_paused {
             let back = if shown {
                 self.setup
@@ -931,10 +1023,92 @@ impl Engine {
                 tracing::warn!(page = %r.id, error = %e.0, "verification hand-back failed");
             }
         }
+        self.tell_end(r, id, held_site.as_deref(), outcome);
+    }
+
+    /// Ends a hand-off for its waiters, once the pages that wait for its site are marked.
+    fn tell_end(&self, r: &Rec, id: u64, held_site: Option<&str>, outcome: CheckState) {
+        if let Some(origin) = held_site {
+            self.end_site_check(r, origin, outcome);
+        }
         if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
             v.state.send_replace(outcome);
         }
         tracing::info!(page = %r.id, state = outcome.name(), "verification check ended");
+    }
+
+    /// Ends a hand-off nobody answered by closing its page, which the agent opened. In one slot of the
+    /// window queue, so no `show` finds the page given back and about to close. The waiters hear it before
+    /// the tab goes: the tab's own end would drop the check with no word of what became of it. The slot can
+    /// be a while coming: an answer that came meanwhile, a check solved on the page itself, or a session that
+    /// let go of the page, leaves it open, and the check's end by that is returned.
+    async fn close_unanswered(&self, r: &Arc<Rec>, id: u64, held_site: Option<&str>) -> Option<CheckState> {
+        let close = async {
+            let solved = self.solved_late(r, id).await;
+            let (viewer_tab, kind) = {
+                let mut s = r.lock();
+                let orphaned = s.orphaned;
+                let Some(v) = s.verification.as_mut().filter(|v| v.id == id) else { return Ok(None) };
+                let now = match Self::over(v).unwrap_or(CheckState::Expired) {
+                    CheckState::Expired if solved => CheckState::Cleared,
+                    now => now,
+                };
+                if orphaned || now != CheckState::Expired {
+                    return Ok(Some(now));
+                }
+                v.closed_page = true;
+                let kind = v.kind;
+                (s.viewer_tab.take(), kind)
+            };
+            self.note_closed(r, kind);
+            self.unpause(r);
+            self.tell_end(r, id, held_site, CheckState::Expired);
+            if let Some(t) = viewer_tab {
+                let _ = self.bridge().op_in(&r.profile, "closeTab", json!({ "tabId": t })).await;
+            }
+            // As `close` does: a trace ends before its tab (SR-91).
+            self.stop_trace_of(&r.id).await;
+            let closed = self.close_tab(r).await;
+            self.forget(&r.id);
+            closed.map(|()| None)
+        };
+        self.setup.serializer.run(close).await.unwrap_or_else(|e| {
+            tracing::warn!(page = %r.id, error = %e.0, "closing an unanswered check's page failed");
+            None
+        })
+    }
+
+    /// Whether the check an unanswered hand-off is about to close its page for is solved after all: gone for
+    /// [`STEADY`], and not since Phantab emptied the page for a reset or while the reloaded one may still be
+    /// drawing it.
+    async fn solved_late(&self, r: &Rec, id: u64) -> bool {
+        let (page, from, emptied, reloaded) = {
+            let s = r.lock();
+            let Some(v) = s.verification.as_ref().filter(|v| v.id == id) else { return false };
+            (s.page.clone(), v.passkey.clone(), v.replacing.clone(), v.reset_at)
+        };
+        let began = Instant::now();
+        let mut clear_since: Option<Instant> = None;
+        loop {
+            if emptied.as_ref().is_some_and(|d| *d == page.document()) {
+                return false;
+            }
+            let seen = match &from {
+                Some(from) => passkey_seen(&page, from, WATCH_BUDGET).await,
+                None => self.look_now(r, &page, WATCH_BUDGET).await,
+            };
+            match seen {
+                Seen::Check(_) => return false,
+                Seen::Unknown if began.elapsed() >= LAST_LOOK => return false,
+                Seen::Unknown => clear_since = None,
+                Seen::Nothing if reloaded.is_some_and(|t| t.elapsed() < RELOAD_SETTLE) => {}
+                Seen::Nothing if clear_since.get_or_insert_with(Instant::now).elapsed() >= STEADY => {
+                    return just_solved(&page, seen, from.is_some()).await;
+                }
+                Seen::Nothing => {}
+            }
+            tokio::time::sleep(POLL).await;
+        }
     }
 
     fn unpause(&self, r: &Rec) {
@@ -954,9 +1128,10 @@ impl Engine {
 
     /// Ends a live hand-off at once, with no window work: the page is closing or released.
     pub(crate) fn drop_check(&self, r: &Rec) {
-        let token = {
+        let (token, held_site) = {
             let mut s = r.lock();
             let Some(v) = s.verification.take() else { return };
+            let held_site = (v.holds && v.current().live()).then(|| v.origin.clone());
             if !v.prior_paused && v.current().live() {
                 s.paused = false;
                 s.reveal = None;
@@ -964,9 +1139,16 @@ impl Engine {
                 s.handback = false;
                 s.viewer_controller = None;
             }
-            v.state.send_replace(CheckState::Declined);
-            v.link_token
+            // An ended one keeps its end for whoever asks late by its wake token.
+            if v.current().live() {
+                v.state.send_replace(CheckState::Declined);
+            }
+            (v.link_token, held_site)
         };
+        // Its session left it, which says nothing about the owner: a waiting page may ask.
+        if let Some(origin) = held_site {
+            self.end_site_check(r, &origin, CheckState::Cleared);
+        }
         if let Some(t) = token {
             self.st().viewers.retain(|v| v.token != t);
         }
@@ -993,9 +1175,15 @@ impl Engine {
         let page = r.page();
         // A passkey request waiting (the agent clicked the site's passkey button): only the owner can
         // answer it, so it is handed to him the same way, whatever else the page shows.
+        let paused = r.lock().paused;
         if passkey::waiting(&page).await {
-            self.lock_site(r, None)?;
+            if !paused && self.take_site(r, Asker::SignIn) != Standing::Free {
+                return Ok(self.waiting_result(r));
+            }
+            self.lock_site(r, None).inspect_err(|_| self.end_turn_of(r, false))?;
             self.start_passkey(r).await;
+            // The hand-off holds the site now, or nothing was handed over.
+            self.end_turn_of(r, false);
             return Ok(Value::Object(self.with_verification(r, Self::describe(r))));
         }
         let kind = match self.look_now(r, &page, WATCH_BUDGET).await {
@@ -1008,10 +1196,24 @@ impl Engine {
                 ));
             }
         };
-        self.lock_site(r, None)?;
-        self.begin(r, kind, true);
+        // An ordinary form's check is that form's alone: nobody waits for it, and it waits for nobody.
+        let holds = kind != CheckKind::Widget || signs_in(&page).await;
+        if holds && !paused && self.take_site(r, Asker::Agent) != Standing::Free {
+            return Ok(self.waiting_result(r));
+        }
+        self.lock_site(r, None).inspect_err(|_| self.end_turn_of(r, false))?;
+        self.begin_with(r, kind, true, None, holds);
         Self::shown_soon(r).await;
         Ok(Value::Object(self.with_verification(r, Self::describe(r))))
+    }
+
+    /// The page, with why it waits for another session's check or sign-in.
+    fn waiting_result(&self, r: &Rec) -> Value {
+        let mut out = Self::describe(r);
+        if let Some(v) = self.site_report(r) {
+            out.insert("verification".into(), v);
+        }
+        Value::Object(out)
     }
 
     /// The pop-up runs in the hand-off's task; gives it a moment so the result can carry the link.
@@ -1043,23 +1245,37 @@ impl Engine {
             return false;
         }
         let from = PasskeyFrom { url: without_fragment(&url), asks: passkey::asks(&page).await };
-        self.begin_with(r, CheckKind::Passkey, true, Some(from));
+        self.begin_with(r, CheckKind::Passkey, true, Some(from), true);
         Self::shown_soon(r).await;
         r.lock().verification.as_ref().is_some()
     }
 
     /// `browser_wait {verification:true}`: until the check on the page reaches the owner (from `checking`)
-    /// or ends, or [`WAIT_LIMIT`].
+    /// or ends, or [`WAIT_LIMIT`]. On a page that waits for another session's check or sign-in on the site
+    /// (`super::site_turn`): until that one ends.
     pub(crate) async fn wait_check(&self, r: &Arc<Rec>, within: Duration) -> Value {
         // A wall found now starts its hand-off, which this then waits for. A widget only waits for the agent.
         // A check that ended before this call is reported by `look`, once; it is the result's fallback.
-        let looked = self.look(r).await;
+        let mut looked = self.look(r).await;
         let rx = r.lock().verification.as_ref().filter(|v| v.current().live()).map(|v| v.state.subscribe());
         if let Some(mut rx) = rx {
             // Woken as the owner gets it, the agent can post the link at once.
             let from_checking = *rx.borrow() == CheckState::Checking;
             let done = move |s: &CheckState| !s.live() || (from_checking && *s != CheckState::Checking);
             let _ = tokio::time::timeout(within.min(WAIT_LIMIT), rx.wait_for(done)).await;
+            // Its page, and the check with it, may be gone already.
+            looked = self.closed_report(r).or(looked);
+        } else if self.waits_for_site(r) {
+            let ended = async {
+                while self.waits_for_site(r) {
+                    tokio::time::sleep(TURN_POLL).await;
+                }
+            };
+            let _ = tokio::time::timeout(within.min(WAIT_LIMIT), ended).await;
+            // What the page shows now: still what it did, or a check of its own.
+            looked = self.look(r).await.or_else(|| self.site_report(r));
+        } else if looked.is_none() {
+            looked = self.site_report(r);
         }
         let mut out = self.with_verification(r, Self::describe(r));
         if let Some(v) =
@@ -1232,6 +1448,15 @@ fn next_line(kind: CheckKind, state: CheckState, link: bool) -> &'static str {
         (CheckState::Suspected, _) => {
             "This site keeps showing checks, more than a real site would, so nothing popped up. If the owner wants to solve it, call browser_show {pageId, verification: true}."
         }
+    }
+}
+
+/// What to do once an unanswered hand-off's page was closed ([`Engine::close_unanswered`]).
+fn closed_line(kind: CheckKind) -> &'static str {
+    if kind == CheckKind::Passkey {
+        "Nobody gave the passkey in 15 minutes, so Phantab closed the page and the link has stopped working. Tell the owner what is waiting on it, and open the site again only once they can answer."
+    } else {
+        "Nobody solved the check in 15 minutes, so Phantab closed the page and the link has stopped working. Tell the owner what is waiting on it, and open the site again only once they can answer."
     }
 }
 

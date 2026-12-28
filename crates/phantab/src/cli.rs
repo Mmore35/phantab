@@ -108,6 +108,9 @@ async fn check_wait(watch: &str, handoff: bool) -> i32 {
                         Some(page) if !handoff && state == "rejected" => format!(
                             "verification rejected on page {page}: the site rejected the check 4 times, and Phantab set it up again after each of the first 3 (resets: 3). Tell the owner in chat and ask before trying again."
                         ),
+                        Some(page) if !handoff && state == "expired" => format!(
+                            "verification expired on page {page}: nobody answered in 15 minutes. If the agent opened the page and the check was not part of a form, Phantab closed it; otherwise it is still open, with anything typed on it. Tell the owner in chat what is waiting on it, and open the site again only once they can answer."
+                        ),
                         Some(page) => format!("{label} {state} on page {page}"),
                         None => format!("{label} {state}"),
                     };

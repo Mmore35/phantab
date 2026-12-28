@@ -275,7 +275,7 @@ $('count').onclick = () => toTop();
 
 function pick(item,extra={}) {
   leave();
-  current = {id:item?.id,item,key:'',mode:'',clip:null,site:'',at:'',note:'',whole:false,high:0,generation:0,
+  current = {id:item?.id,item,from:Date.now()-item?.seconds*1000,key:'',mode:'',clip:null,site:'',at:'',note:'',whole:false,high:0,generation:0,
     queue:[],streamAfter:0,tries:0,acted:false,opened:performance.now(),fields:null,tip:'',over:0,...extra};
   const mine = current;
   clean();
@@ -299,6 +299,13 @@ function leave() {
   old.control?.abort();
   old.wake?.();
   if (old.key && !old.linked) call('close',old.key).catch(() => {});
+}
+// What to say when a request the owner touched went away by itself, maybe while this page was hidden (`from`
+// is when the request began). A check near its 15 minutes may have run out, and its page been closed: only
+// what is true either way is said of it.
+function settled(mine) {
+  const check = ['check','passkey'].includes(mine.mode) || ['verification','passkey'].includes(mine.item?.kind);
+  return check && !(Date.now()-mine.from < 885000) ? 'This check is over.' : 'Done. Your agent has it back.';
 }
 function finished(text) {
   const old = current;
@@ -412,7 +419,7 @@ async function run(mine) {
     } catch (error) {
       if (mine !== current) return;
       if (error.ended) {
-        if (mine.linked) return finished(mine.acted ? 'Done. Your agent has it back.' : 'This request has ended.');
+        if (mine.linked) return finished(mine.acted ? settled(mine) : 'This request has ended.');
         // It ended, or only this view of it did: the list knows.
         mine.key = '';
         lost(mine);
@@ -1615,11 +1622,12 @@ function draw(data,asked,key) {
     const item = everyone().find(w => w.id === mine.id);
     if (item) {
       mine.item = item;
+      mine.from = Date.now()-item.seconds*1000;
       // Its view lapsed while this page was away.
       if (data.panel === false && key && mine.key === key && !mine.finishing) { mine.key = ''; restart(mine); }
     } else if (asked > mine.opened+(mine.taken ? 3000 : 0)) {
-      const {acted} = mine, name = mine.site || site(mine.item);
-      finished(acted ? 'Done. Your agent has it back.' : name+' no longer needs you.');
+      const name = mine.site || site(mine.item);
+      finished(mine.acted ? settled(mine) : name+' no longer needs you.');
     }
   }
   requests();

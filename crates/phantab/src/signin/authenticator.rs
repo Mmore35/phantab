@@ -241,7 +241,7 @@ async fn save_from(
 ) -> EngineResult {
     let page_id = args.get("pageId").unwrap_or(&Value::Null);
     let Some(r) = host.record(page_id, client) else {
-        return Err(EngineError("Unknown page or page belongs to another agent session.".into()));
+        return Err(host.unknown_page(page_id, client));
     };
     // A key a script may have drawn is not the site's (THREAT-MODEL SR-90).
     if let Some(refused) = host.scripted(r.as_ref(), SCRIPTED) {

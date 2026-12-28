@@ -465,7 +465,8 @@ a page it reads, it can do as you, on every site you are signed in to. Read this
 - **Agents share a site.** By default, several agents, and you, can change one site at once
   (`siteLock: shared`). Agents signed in as one user also share the state a site keeps for the
   signed-in user, so one agent's switch of it moves the other's work too. Set `siteLock` to
-  `exclusive` for one writer per site (`docs/GUARDRAILS.md`).
+  `exclusive` for one writer per site (`docs/GUARDRAILS.md`). A site's sign-in and its human check are
+  the exception: one agent at a time has them, whatever `siteLock` says (§ One check or sign-in per site).
 - **The extension's permissions.** The bridge extension asks for `debugger` (to drive tabs) and
   `<all_urls>` (to reach every site), plus `tabs`, `nativeMessaging`, `alarms`, `storage` and
   `scripting`. Those are broad on purpose: they are what lets an agent act in any tab. It has no
@@ -505,6 +506,27 @@ A check only counts when a person could act on it. Invisible checks (reCAPTCHA s
 Turnstile in their invisible modes) sit in zero-size, hidden or offscreen frames on ordinary sign-in
 pages; they neither stop a sign-in nor pop the page up. A check you have solved keeps its box on the
 page, so once its own response field is filled the sign-in goes on.
+
+### One check or sign-in per site
+All agents' pages in one Chrome profile share its cookies, so a check you pass, or a sign-in that finishes,
+on one page counts for the others. While one agent's page has a site's check or sign-in, another agent's
+page on that site waits: it pops nothing up, types no login and presses nothing on a page that shows the
+check. Its agent is told so (`verification.state: "with-another-chat"`, or `busy` with `another-sign-in`
+from `browser_sign_in`), and `browser_wait` with `verification: true` returns when the other one ends. It
+then opens its page again (`another-chat-done`; a reload, on a site whose addresses differ only after `#`),
+and brings you a check of its own only if the site still shows one.
+
+- **If you do not answer.** After 15 minutes Phantab closes the page the agent had opened and tells the
+  agent why: left open, such a page can reload itself again and again, and the site counts each reload. A
+  tab of your own, a page you already held, an isolated page and any form with a check in it, a sign-in form
+  too, stay open. A check you solve in its last moment counts, and its page stays. After no answer, or
+  **Skip**, the pages that waited do not bring the same check for 10 minutes (`another-chat-unanswered`),
+  unless their agent asks for it with `browser_show`.
+- **What never waits.** Pages of the same agent, other sites, other Chrome profiles, isolated pages, and a
+  check that is part of an ordinary form. Subdomains of one site count as one site.
+- **It always ends**: with the check, the sign-in or the page that has it, and a check at the latest after
+  15 minutes. That is per check: a page that stays open and shows a new one can have the site again. An
+  agent is never told which page or chat it waits for.
 
 ## When a site wants your passkey
 For a direct passkey login, call `browser_sign_in` with `passkeyOnly: true` on the login page
@@ -661,7 +683,7 @@ password manager does, `logins`: the usernames saved for this site, and an item'
 | `refused` | The page or the login failed a safety check: a page not on HTTPS, a form phantab cannot trace, a login the password manager asks its own password for, a login other than the one this page already used, or a script (`browser_evaluate`) that ran on the page after the provider was asked. | Do not retry. Tell the owner and show them the page for review with `browser_show`. |
 | `ask-first` | The owner listed this site as one to be asked about first. | Ask the owner. |
 | `locked` | The password manager is locked. | Ask the owner to unlock it, then call again. |
-| `busy` | A sign-in or sign-up is already running on this page, or the call ran out of time before anything was typed (a slow password manager, for example). | Call again in a moment. |
+| `busy` | A sign-in or sign-up is already running on this page, or the call ran out of time before anything was typed (a slow password manager, for example). With `another-sign-in`, another agent has this site's sign-in. | Call again in a moment. With `another-sign-in`, do what its `next` says instead: wait with `browser_wait`, then open the page again. |
 | `provider-failed` | The password manager's command failed, or `vault` names one that is not configured. | Tell the owner; `phantab vaults status` shows each one's state. |
 | `no-provider` | No password manager is configured. | Tell the owner: `docs/BITWARDEN.md` or `docs/VAULTS.md`. |
 | `stopped` | Sign-in is stopped for this account, or for this site because a login used on it is stopped. Only under `guardrails: full`. | Tell the owner. The reasons below say what lifts it: mostly the owner, in a terminal of their own. |
@@ -692,6 +714,7 @@ Reasons, by status:
 | `not-a-sign-in` | `pay-button` | The form's button names a payment ("Pay now", "Place order", "Log in and pay now"), or checks out and says nothing of signing in ("Checkout"). A sign-in button whose only pay word is "check out" ("Sign in and check out") is refused only with `guardrails` `light` or `full`; at `parity` sign-in presses it, as the agent could. |
 | `not-a-sign-in` | `not-sign-in-step` | A lone text field that does not look like a sign-in's first step. |
 | `not-a-sign-in` | `no-field` | The page has no field to sign in with. |
+| `busy` | `another-sign-in` | Another agent is signing in to this site, or has its human check, in the same Chrome profile; or it has just finished and this page is from before that. Nothing was typed. `next` says which (§ One check or sign-in per site). |
 | `stopped` | `rejected` | An earlier sign-in with this account ended `still-asking`. The owner lifts it with `phantab sign-in-clear <host>`. |
 | `stopped` | `unknown` | An earlier sign-in with this account ended `unknown`. Lifted the same way. |
 | `stopped` | `limit` | 2 password sends in an hour, or 6 in a day, for this account. It ends by itself once the sends are older than that. `sign-in-clear <host>` does not lift it; `phantab sign-in-clear all` does, and resets every other stop and count with it. |

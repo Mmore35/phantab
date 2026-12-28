@@ -222,7 +222,7 @@ Columns: the threat, the requirement that answers it (§ Requirements), and the 
 | # | Threat | Requirement | Lane |
 |---|---|---|---|
 | T77 | Phantab gets past a check itself: clicks, focuses or scripts the challenge frame, uses a solving service, or hides the browser's identity. | SR-68 | L1, L3 |
-| T78 | A site or page shows check after check to keep the owner's attention, or a fake check pushes a page in front of them. | SR-68 limits; the pop-up shows the owner's own Chrome page, never a page's content of its choosing | L1 |
+| T78 | A site or page shows check after check to keep the owner's attention, or a fake check pushes a page in front of them. | SR-68 limits; SR-107; the pop-up shows the owner's own Chrome page, never a page's content of its choosing | L1 |
 | T79 | A check's end hands back a page the owner was using. | SR-69 | L3 |
 | T80 | The remote listener is reached by someone else on the route, another device, a web page (DNS rebinding) or a local process; or it opens `/rpc` or `/bridge`. | SR-70 | L1, L3 |
 | T81 | A link's token leaks (chat history, a proxy log, a referrer) and drives the page. | SR-71, SR-8; the chat is residual R19 | L3 |
@@ -1180,6 +1180,22 @@ its anchored words and a test where it must not fire.
   page. It works only on the remote listener and only while its check is live: a clear, Skip,
   expiry after 15 minutes, a close or a release ends it. It is never written to disk or into `status`.
   *L3: the token works only on its listener, dies with its check, and is in no runtime file.*
+- **SR-107** One session at a time has a site's check or sign-in (`engine/site_turn.rs`, README § One check
+  or sign-in per site). While a session's page has a live check that stands in front of the site (a wall, a
+  passkey, or a check in a form that asks for a sign-in and nothing else) or a `browser_sign_in` on it runs,
+  another session's page in the same Chrome profile on the same registrable site starts no hand-off, fetches
+  and types no login, and refuses writes while it shows the check. The turn is taken under the engine lock,
+  so two that ask at once never both get it. This passes no check and skips none (SR-68): the waiting page
+  is opened again, and brings its own check if the site still shows one. It cannot be used to hold others
+  for long: a check ends by expiry, a sign-in with its call (2 minutes more after a step that leads to
+  another), and either with its page. What the waiting session is told has its own site's name and a fixed
+  word, never the other's page id, link, token, address or chat (SR-29, SR-71); that another session is at
+  that site is all it learns. A check the owner declined, let expire or that the site rejected is not
+  brought again by a page that waited for it, for 10 minutes, unless its agent asks. At expiry Phantab
+  closes the page if the agent opened it, it was not the owner's before the check, it is not isolated and
+  the check is not a form's, which may hold typed work; an answer that comes before the close keeps it. Its
+  id then answers why to its own session only. *L1: `engine/tests/site_turn.rs`, what is held and what never
+  is, each way a turn ends, and that no text names the other page.*
 - **SR-72** A hand-off's wake token is 24 CSPRNG bytes, made with the link, never the link's. It reads
   only its check's state name and page id, through `check_wait` on the endpoint token's `/rpc` (no
   remote listener takes it), compared in constant time; it opens no view, sends no input and reads no

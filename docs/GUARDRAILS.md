@@ -134,6 +134,15 @@ These are coordination and correctness. They protect your own work, not you from
   counts as a write there, `hover`, `dialog`, `back`, `forward` and `reload` included. Under `parity` and
   `light`, the agent can take it back with `resume` at any time.
 - A running sign-in holds its page until it answers.
+- One agent at a time has a site's human check or sign-in in a Chrome profile; another agent's page on
+  the site waits for it and shares what it gets, whatever `siteLock` says (README § One check or sign-in
+  per site). It protects you from the same question once per page, and your account from the site's
+  limit on tries. Meanwhile the waiting page brings no pop-up, `browser_sign_in` on it types nothing
+  (`busy` / `another-sign-in`), and while it shows the check itself it refuses writes. It reads only
+  pages of other agents in the same profile on the same site. Reading, closing and other sites go on
+  (THREAT-MODEL SR-107).
+- A check nobody answers in 15 minutes closes the page its agent opened, so the page stops asking the
+  site. Your own tabs, a page you already held, isolated pages and forms with a check in them stay open.
 - The remote viewer's input limit (20 actions a second) guards the viewer, not the agent.
 - Phantab never solves an "are you human" check for you.
 - Bitwarden's `askFirst` sites and policy file (`docs/BITWARDEN.md` § Ask first) are your own list,

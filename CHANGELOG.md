@@ -3,6 +3,17 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Changed
+- One agent at a time gets a site's human check or sign-in; the others wait and share the result. Before, every
+  agent's page brought you its own "are you human" check for the same site, and several could sign in at once,
+  which sites answer with "too many requests". A waiting agent is told to use `browser_wait`, then opens its page
+  again. Pages of one agent, other sites, other profiles and checks inside ordinary forms do not wait.
+- A human check or passkey request nobody answers in 15 minutes now closes the page the agent opened, and the
+  agent is told why. Left open, such a page could go on reloading itself. Your own tabs, pages you already
+  held, isolated pages and forms with a check in them stay open.
+
 ## 0.6.28 (2026-12-28)
 
 ### Changed

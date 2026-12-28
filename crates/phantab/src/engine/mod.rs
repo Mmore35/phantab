@@ -34,6 +34,7 @@ mod recover;
 mod relay;
 mod reload;
 mod signin_host;
+mod site_turn;
 mod steps;
 mod verify;
 mod window;
@@ -153,6 +154,10 @@ pub(crate) struct State {
     watches: Vec<Watch>,
     /// Verification pop-ups per site in the last hour (`verify`'s rate limit).
     verify_sites: Vec<(String, std::collections::VecDeque<tokio::time::Instant>)>,
+    /// Checks the owner did not answer, for the pages that waited for them ([`site_turn`]).
+    unanswered: Vec<site_turn::Unanswered>,
+    /// Pages closed with their unanswered check ([`site_turn`]).
+    closed_checks: std::collections::VecDeque<site_turn::ClosedCheck>,
     /// Per profile; a refused link's reason goes to the usual profile's.
     checks: HashMap<Profile, Check>,
     last_disconnect: Option<Value>,

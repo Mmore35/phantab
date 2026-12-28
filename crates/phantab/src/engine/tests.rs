@@ -2778,6 +2778,9 @@ fn check_on(r: &Rec, origin: &str) {
         still_rejected: false,
         replacing: None,
         reset_to: None,
+        reset_at: None,
+        holds: true,
+        closed_page: false,
     });
 }
 
@@ -3117,6 +3120,23 @@ async fn the_owners_answer_during_a_reset_ends_it() {
     }
 }
 
+/// Its time runs out while the reload is still loading: it ends unanswered, and the last look knows the page
+/// may still be drawing its check (SR-102, SR-107).
+#[tokio::test(start_paused = true)]
+async fn a_reset_still_loading_when_time_runs_out_is_known_to_the_last_look() {
+    let c = RejectedCheck::new("link", Reload::Hangs).await;
+    assert!(until_true(Duration::from_secs(5), || c.reloads() == 1).await);
+    let long_ago = tokio::time::Instant::now().checked_sub(super::verify::EXPIRY).unwrap();
+    {
+        let mut s = c.r.lock();
+        let v = s.verification.as_mut().unwrap();
+        // The page was the owner's already, so it stays open and its record can be read.
+        (v.started, v.prior_paused) = (long_ago, true);
+    }
+    c.reaches(super::record::CheckState::Expired).await;
+    assert!(c.r.lock().verification.as_ref().unwrap().reset_at.is_some());
+}
+
 /// The answer to a form is never loaded again, which would send the form again. A page whose history cannot
 /// be read is taken for one, and so is one somebody reloaded: Chrome no longer says what brought it
 /// (SR-102).
@@ -3312,7 +3332,9 @@ async fn a_check_ends_by_expiry_or_not_now_and_leaves_an_owners_page_with_him() 
     let long_ago = tokio::time::Instant::now().checked_sub(super::verify::EXPIRY).unwrap();
     r.lock().verification.as_mut().unwrap().started = long_ago;
     assert_eq!(ended(&r).await, CheckState::Expired);
-    assert!(!r.lock().paused, "an expired check gives the page back");
+    assert!(!r.lock().paused, "an expired check holds the page no longer");
+    // `tests/site_turn.rs` has the rest of it.
+    assert!(until_true(Duration::from_secs(5), || !has(e, &r)).await, "and closes it");
 
     let r = rec(e, "a", FIXTURE, Fields::default()).await;
     e.begin(&r, CheckKind::Wall, false);
@@ -3609,6 +3631,7 @@ async fn a_window_holding_a_tab_its_page_opened_closes_with_the_page() {
 
 mod queue;
 mod quiet;
+mod site_turn;
 
 /// SR-76, L3: two profiles' links side by side. Each call goes over the link of the profile it names (by
 /// Chrome's name or its folder), a tab ID means a tab in one profile only, `status` reports each profile,

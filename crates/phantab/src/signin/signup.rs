@@ -105,7 +105,7 @@ fn choose(s: Scan) -> Result<Found, Outcome> {
 /// suffix itself, a name without a dot) is only its own site. A host whose pages are other people's
 /// under the site's name (`script.google.com`) is no part of it, as when a saved login is matched
 /// (docs/BITWARDEN.md § Matching).
-fn same_site(action: &str, page: &str) -> bool {
+pub(crate) fn same_site(action: &str, page: &str) -> bool {
     action == page
         || matches!(
             (registrable(action), registrable(page)),
@@ -483,7 +483,7 @@ async fn sign_up_from(
 ) -> EngineResult {
     let page_id = args.get("pageId").unwrap_or(&Value::Null);
     let Some(r) = host.record(page_id, client) else {
-        return Err(EngineError("Unknown page or page belongs to another agent session.".into()));
+        return Err(host.unknown_page(page_id, client));
     };
     // No password goes where an agent's script ran (THREAT-MODEL SR-90): before anything is created.
     if let Some(refused) = host.scripted(r.as_ref(), "sign-up") {

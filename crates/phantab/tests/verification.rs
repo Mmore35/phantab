@@ -735,6 +735,35 @@ async fn a_widget_waits_for_the_agent_to_ask_and_a_closed_page_ends_its_check() 
     lane.finish().await;
 }
 
+/// Two agents' pages on one site, each with a check in its form. A contact form that asks for an email
+/// address beside its message is no sign-in, nor is its promo code a code step: each brings its own check.
+/// On an email step of a sign-in, whose other fields nobody can see, and on a code step with a box per digit,
+/// the second waits for the first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_contact_forms_check_waits_for_nobody_and_a_sign_in_steps_does() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    for (path, second) in [
+        ("/verify/contact", "with-owner"),
+        ("/verify/sign-in-widget", "with-another-chat"),
+        ("/verify/code-widget", "with-another-chat"),
+    ] {
+        let mut pages = Vec::new();
+        for (agent, expected) in [("a", "with-owner"), ("b", second)] {
+            let (opened, page, _) = lane.open(agent, path).await;
+            assert_eq!(opened["verification"]["state"], json!("widget"), "{path}: {opened}");
+            let shown = lane.ok("show", json!({ "pageId": page, "verification": true }), agent).await;
+            assert_eq!(shown["verification"]["state"], json!(expected), "{path}: {shown}");
+            pages.push((agent, page));
+        }
+        for (agent, page) in pages {
+            lane.ok("close", json!({ "pageId": page }), agent).await;
+        }
+    }
+    lane.finish().await;
+}
+
 /// Every file under `dir`, read whole.
 fn files_under(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
@@ -1809,12 +1838,18 @@ async fn a_passkey_request_goes_to_the_owner_at_once_and_its_answer_hands_the_pa
         )
     );
     let waiting = lane.spawn_call("wait", json!({ "pageId": p, "verification": true }), "a");
+    // Another agent's sign-in on the site waits for the passkey, and no longer than that.
+    let (_, other, _) = lane.open("b", "/sign-in/passkey-other").await;
+    let busy = lane.ok("sign_in", json!({ "pageId": other }), "b").await;
+    assert_eq!(busy["reason"], json!("another-sign-in"), "{busy}");
 
     // The owner confirms it in the pop-up: the page gets its answer and signs in.
     let answered = Instant::now();
     lane.ext.eval(tab, "window.answerPasskey(); true").await;
     let waited = waiting.await.unwrap().unwrap();
     assert_eq!(waited["verification"]["state"], json!("cleared"), "{waited}");
+    let freed = lane.ok("wait", json!({ "pageId": other, "verification": true }), "b").await;
+    assert_eq!(freed["verification"]["state"], json!("another-chat-done"), "{freed}");
     let hidden = lane.wait_logged("markShown false", answered, Duration::from_secs(5)).await;
     assert_eq!(lane.input_sent(tab, shown, hidden), Vec::<String>::new(), "the owner's alone");
     assert!(lane.text("a", &p).await.contains("Welcome back"), "{}", lane.text("a", &p).await);
