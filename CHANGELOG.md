@@ -13,6 +13,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A human check or passkey request nobody answers in 15 minutes now closes the page the agent opened, and the
   agent is told why. Left open, such a page could go on reloading itself. Your own tabs, pages you already
   held, isolated pages and forms with a check in them stay open.
+
+## 0.6.28 (2026-12-28)
+
+### Changed
 - Phantab Live works at the plain address Tailscale gives, with no HTTPS certificate: `phantab watch --phone`
   prints one link that connects every phone and computer, this one too, with one tap, and
   `phantab watch --forget-phones` disconnects them all. It replaces the typed pairing code and the **Paired
