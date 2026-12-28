@@ -120,6 +120,9 @@ comments `/release-approve FULL_HEAD_SHA` on that PR. A new head needs a fresh d
 Put user-facing changes under `## Unreleased` in CHANGELOG.md. Use `### Fixed` or `### Performance`
 for routine changes. A heading by itself never grants approval.
 
+After merging a release from `main` into an open branch, look at CHANGELOG.md: git merges it without a
+conflict and leaves the branch's bullets under the version just released. Move them back under `## Unreleased`.
+
 ### Tag builds and manual fallback
 
 Maintainers push a `v*` tag, and `.github/workflows/release.yml` builds both halves on GitHub's

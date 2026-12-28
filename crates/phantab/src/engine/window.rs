@@ -93,7 +93,7 @@ impl Engine {
     /// the caller closes it). One spare at a time.
     ///
     /// Only when agent windows are not hidden (strategy `None`). The blank is a navigation, so it runs the
-    /// closed page's beforeunload, and every call phantab makes into a page is a user gesture
+    /// closed page's beforeunload, and phantab's calls into a page are user gestures
     /// (`userGesture` in `Runtime.callFunctionOn`, the blank's own included), so any page may answer it
     /// with "Leave site?". Chrome draws that on the owner's screen: on macOS it restores the minimized
     /// window (lane 4, docs/MAC.md); on Windows it drew the dialog alone (THREAT-MODEL T67), and only

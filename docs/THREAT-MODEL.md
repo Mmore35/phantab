@@ -43,7 +43,7 @@ proves it. Lanes are the ones in `docs/ARCHITECTURE.md` § Test lanes:
 | B7 | Service ↔ sign-in provider | Request on stdin, sealed answer on stdout, public key in argv. | The service trusts only a sealed answer whose digest matches. The provider should trust only a parent that is the endpoint's service. |
 | B8 | Installer ↔ client configs, registry, Run key | Writes to `~/.claude.json`, Codex configs, HKCU NativeMessagingHosts, HKCU Run, macOS host manifest dir. | The installer trusts its arguments after validation. Everything it did not write stays untouched. |
 | B9 | Update path ↔ installed binary and extension | A new binary, a new extension folder, a protocol number. | A running service trusts its own code. A client trusts a service with its own protocol. |
-| B11 | Owner's other device ↔ their private route ↔ remote listener | `GET /view` and `POST /viewer` with a link's token, through the owner's route (for example Tailscale Serve), to a loopback port. | The listener trusts the identity header as the route's own: the route must set it and drop any the device sends (Tailscale Serve does). A link token or independent device pairing decides the rest (SR-105). The route is the owner's (SR-70). |
+| B11 | Owner's other device ↔ their private route ↔ remote listener | `GET /view` and `POST /viewer` with a link's token, through the owner's route (for example Tailscale Serve), to a loopback port. | The listener trusts the identity header as the route's own: the route must set it and drop any the device sends (Tailscale Serve does). A link token or an independent device credential decides the rest (SR-105). The route is the owner's (SR-70). |
 | B10 | Service ↔ Bitwarden CLI (built-in source) | argv and a minimal environment with `BW_SESSION`; vault JSON, a TOTP code or a session key on stdout. | phantab trusts the configured `bw` program as the owner's choice, and nothing it prints beyond the JSON fields it needs. `bw` trusts its environment and data folder. |
 
 ## Adversaries
@@ -293,7 +293,8 @@ its anchored words and a test where it must not fire.
   no hand-off is refused before its body is read, as `/rpc` checks its bearer first. Viewer actions
   are limited to 20 a second per page, and pointer moves apart from them to 30 a second; more get 429.
   A local hand-off's token works only on the local listener, a verification link's (SR-71) only on the
-  remote one. *L3.*
+  remote one. A connected device or the computer's own Live page may also send its listener's token with
+  `list`, which answers which of the waiting requests, already on that list, it views. *L3.*
   The optional `handoffNote` is untrusted agent text. The service keeps it in memory on the
   current viewer and sends it only in that viewer's frames. Observing a frame on another origin
   discards the note. The viewer labels it separately from the site and sets only text content.
@@ -1138,7 +1139,9 @@ its anchored words and a test where it must not fire.
   on the element in the parent document), `VERIFY_STATE` in the main frame and, once the
   check is gone, the page's rejection words and history (SR-102), the page's visual
   viewport in the main frame's isolated world when Chrome refuses its layout metrics, and, while a
-  live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world. `VERIFY_STATE`
+  live view streams (SR-101), the window's `innerWidth` and `innerHeight` in that isolated world and, for a
+  touch screen, where the text fields are outside the challenge frame. A live
+  view whose pictures stopped also has the main frame draw two frames there (SR-101). `VERIFY_STATE`
   also names a site's own "I am human" box (`humanCheck`), which Phantab never ticks or continues. It
   sends no input, focus or script to a challenge frame, and no input to the page at all except the
   owner's, through the viewer or their own window. No solving service, no change to the browser's
@@ -1160,15 +1163,21 @@ its anchored words and a test where it must not fire.
   attached, and so does a check `lookQuiet` could not see (a challenge frame inside another frame, or
   past the 100 frames it reads), so its "no check" never hands the page back while the owner is still
   on it. A handover keeps such a page with the owner (SR-92): the next service holds it paused and
-  handed with no debugger attached, and only the owner's hand-back attaches it. *L1; L3.*
+  handed with no debugger attached, and only the owner's hand-back attaches it. The one other way is `here`
+  in Phantab Live, which attaches it to show the page there. On another device, where Chrome's window is out of
+  reach, opening Live or touching it is what asks: the request at the top comes over by itself while the page is in
+  front and was opened or touched within 2 minutes. Once Live has been left alone longer it says **Tap to open it
+  here**, and only a touch on the request or a return to Live brings the page over. On the computer, where the window is in reach, only **Do it here** does. A page that could not be
+  brought waits for a press. The page stays the owner's. *L1
+  (`dashboard_brings_a_page_from_chrome_only_when_the_owner_asks`); L3.*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
-  address); Phantab opens no network listener of its own. The listener serves `GET /view`, the same-origin panel,
+  address); Phantab opens no network listener of its own. The listener serves `GET /view`,
   `POST /viewer` and the SR-105 allowlist. Everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no
   upgrade is served. It answers only the exact Host of `publicBaseUrl`, refuses any other Origin, and
   with `trustedIdentity` refuses a request whose header does not equal the owner's identity (constant
   time). A bad setting leaves it off. *L1: config checks; L3: each refusal.*
 - **SR-71** A link's token is 24 CSPRNG bytes, made at the pop-up, in the link's fragment only, for one
-  page. It works only on the remote listener and only while its check is live: a clear, Not now,
+  page. It works only on the remote listener and only while its check is live: a clear, Skip,
   expiry after 15 minutes, a close or a release ends it. It is never written to disk or into `status`.
   *L3: the token works only on its listener, dies with its check, and is in no runtime file.*
 - **SR-72** A hand-off's wake token is 24 CSPRNG bytes, made with the link, never the link's. It reads
@@ -2098,16 +2107,35 @@ they apply; these are its own.
     no room), when the reader goes or makes no room for 10 s, or when the page goes. The last view of
     a tab ends its cast, and the extension puts a hidden tab back on its tiny keep-alive screencast
     or stops it; a detach ends the cast too. After two seconds without a picture the cast is
-    restarted; the picture a page that holds still then sends is not sent on, but one the reader may
-    not have seen brings a fresh still.
+    restarted and the page is asked to draw two frames (`Page::draw_again`: a constant function in
+    phantab's isolated world that changes nothing in the page). Neither it nor the read of the window's
+    size is a user gesture, as phantab's other calls are, the reads for a check included: with one, a
+    page may open a pop-up. Without the frames Chrome can send the picture from before the last change
+    every time. The picture a page that holds still then sends is not sent on. It brings a fresh still,
+    sent only if it differs from the last, until two in a row are the same.
   - **What it costs.** A start is a viewer action (SR-8: 20 a second, then 429), at most 4 views
-    stream one tab at once (the 5th gets 429), the service paces its acks to about 30 pictures a
+    stream one tab at once (a 5th ends the oldest, so a phone that reloads is never locked out by the
+    streams it left behind), the service paces its acks to about 30 pictures a
     second, and a picture or header over 16 MiB is not sent. The page reads (the window's size and the
     check's box every 500 ms, the still) take the page's slot as the polled frame's do. During a check
-    the stream only reads (SR-68). An isolated page, or an extension from before `liveCast`, cannot
+    the stream only reads and asks for frames (SR-68). An isolated page, or an extension from before `liveCast`, cannot
     stream: the view polls `frame` instead, as before. A picture's size is in device independent
     pixels, which Chrome's page zoom sets apart from the CSS pixels taps land in: the header sizes it
     by the window instead.
+  - **Where the text fields are.** A view on a touch screen asks for them (`fields`), because a phone opens its
+    keyboard only while the tap is under way (`engine/fields.rs`). Every 500 ms, or 150 ms just after the owner's
+    input, `fields.js` runs in phantab's isolated world of the page and of up to 16 of its frames, and less
+    often on a page slow to answer. It tells each field's place, its labels' places, the kind of keyboard it wants,
+    whether it is a payment card's or a newsletter's or the footer's (`aside`) and which has the focus, and whether a password or a code is asked for anywhere or the title or main
+    heading is a sign-in step's:
+    120 fields at most, never what a field holds, its name or its label's text. It writes nothing, and it is no
+    user gesture. The whole read ends after 2 s. A frame that has not answered in 0.4 s, or 0.8 s when it was late
+    before, is left out for a while, longer each time up to 8 s, so that it seldom holds up the page around it; the page then counts as one that
+    may ask for a password. A check's own frame is not read, only whether its element has the focus (SR-68). The page's answer is a hint: it
+    decides which keyboard opens and where, and moves a touch that ended just above or below a field (8 CSS pixels
+    at most) into it, as the keyboard then says. No other press, and no letter, goes by it.
+  - **Still there.** A page that holds still sends an empty packet every 2 s (`{"kind":"alive"}`), which says
+    only that the connection lives.
   *L1: `tests/bridge.rs` (`live_cast_frames_go_to_their_sink_and_not_the_broadcast`: a tab's
   pictures reach its sink only, newest wins, none in the broadcast, no bytes in `Debug`, a stale end
   leaves a newer cast), `engine/cast.rs` (the wire form, the check's crop), `extension/test`
@@ -2144,7 +2172,7 @@ they apply; these are its own.
   so a page that merely reads "try again" is reloaded once at most; the report never says the site took
   the check, and says it may have rejected it when the page still reads as a rejection or the reload
   has not arrived. It resets whether the owner is in the view or at the computer: an open link is
-  enough. `resets` counts the reloads. The hand-off's 15 minutes, Not now, Done and the close end it as
+  enough. `resets` counts the reloads. The hand-off's 15 minutes, Skip, Done and the close end it as
   before, during a reload too. Agent writes stay refused throughout.
   *L1: `engine/verify.rs` and `engine/tests.rs`
   (`a_reset_keeps_the_check_live_and_its_report_counts_it`,
@@ -2172,29 +2200,55 @@ they apply; these are its own.
     Personal tabs, full URLs, client names, viewer keys and page content are excluded.
     A selection rechecks the session, request serial and record generation in the window
     queue. Shared windows and passkeys use Chrome. Only a pending isolated request with a
-    local viewer can open in the dashboard. The dashboard and ordinary viewer forbid
-    embedding. Only the dedicated panel allows a same-origin parent.
-  - The selected panel has a separate random 24-byte alias, delivered in a stripped fragment.
-    A local alias cannot list requests or use a remote listener. Only the active dashboard can renew its
-    20-second lease. Before body read and again inside the viewer queue the service checks
-    the alias, session lifetime and exact still-pending request. Closing, switching or
-    replacing the session revokes it. Closing a panel leaves the handoff pending.
+    local viewer, or a tab the debugger is already attached to, opens in the dashboard. Any other page is
+    `elsewhere`: a passkey is finished in Chrome, a page handed over in Chrome can be brought here (SR-69).
+    Nothing may embed the page.
+  - The one page shows the list and the open request; there is no second page to load or to leave. An open
+    request has a separate random 24-byte alias, held in the page's memory and never in an address. The page
+    renews its 20-second lease as it reads the list. An alias cannot list requests, and one made for a device
+    works only beside that device's cookie. Before body read and again in the
+    view's turn the service checks the alias, session lifetime and exact still-pending request. Closing or
+    replacing the session revokes it. A session holds at most 4; one more ends its oldest. Closing one leaves
+    the handoff pending.
+  - The page opens the oldest request by itself. That moves no window, attaches nothing and sends the page no
+    input, so an unattended Live changes nothing a site could see beyond SR-101. A page that is in Chrome's own
+    window comes over only for someone who is there (SR-69).
+  - A sign-in typed on a phone hands itself back. It takes all of: the owner typed into a password or code field of a
+    form that looks like a sign-in's (no payment card's, no checkout or payment address, at most two fields in sight
+    besides codes and the ones no page waits for: search boxes, newsletters, the footer's, places to write several
+    lines), the agent handed the page over and the owner did not take it (`taken`; after a restart Phantab cannot
+    tell, and counts it as taken), the page has since gone to another host or path, not just another query, whose
+    words are neither a sign-in step's nor a checkout's or payment's, no field a page waits for is in sight, its
+    title and main heading do not name a sign-in step (in English), no password, code or check is left anywhere on it, every
+    frame included, and it stayed so for 5 seconds. A plain
+    question further down the page is not seen. Then the page counts down 6 seconds in sight. Any touch or key once the sign-in went through stops it for
+    good (one in a box for a number does not, which may be a code's, nor what follows on that page to send it), and the touch that stops a countdown does nothing else. What cannot be told, such as a frame that did not
+    answer, counts against it. It is the owner's **Done** and gives the agent nothing more than that does. A page not
+    in front never does it.
+  - The owner never waits for the agents. A picture or a touch waits only for calls on its own page
+    (`Turn::View`). Work that moves a window or a debugger (`take`, `focus`, `here`, a check shown or given back) also
+    waits for other such work and for a page being opened, which hides the next window to appear
+    (`Turn::Owner`).
   - A second hidden check with the same owner, profile, origin and explicit initiative
     may wait in the visible list. Its own watcher still handles expiry, outcome and the
     normal reveal if the dashboard stops refreshing. No new agent input or shared answers.
-  - L1 exercises scope, expiry, repeated and concurrent requests, stale input, held pointers
-    and window fallback. L3 checks listener isolation, tab focus and inline handback in Chrome.
+  - L1 exercises scope, expiry, repeated and concurrent requests, stale input, held pointers,
+    window fallback and an owner's click beside another agent's slow navigation. L3 checks listener
+    isolation, tab focus and inline handback in Chrome.
 
-- **SR-104** Working now. A local or paired dashboard session may watch a recently active,
+- **SR-104** Working now. A local or connected dashboard session may watch a recently active,
   agent-created hidden shared workspace tab with a live bridge. Ordinary viewer keys and
-  panel aliases cannot do this. Page IDs for this view are opaque and bound to the owner,
-  record, origin, generation, tab and watch epoch. Personal, paused, abandoned, detached,
-  signing-in, signing-up and pending verification pages are excluded. Each preview
+  request aliases cannot do this. Page IDs for this view are opaque and bound to the owner,
+  record, origin, generation, tab and watch epoch. Personal, paused, abandoned and detached pages are
+  excluded. A signing-in, signing-up or pending verification page is listed by origin only, with no
+  picture, and can be neither watched nor taken. Each preview
   rechecks eligibility and session on frame delivery and on a 250 ms timer. Page content
   can include private data. The operator and the local machine remain trusted.
-  - Per device, up to four small views or one expanded view share the SR-101 cast machinery. The
+  - Per device, up to eight views, small or expanded, share the SR-101 cast machinery; one more ends the
+    oldest. The page itself plays four at once, or two beside an open request. The
     bridge buffer keeps the latest picture, with one queued packet per preview. A slow
-    reader can lose frames. After two seconds without a picture the cast is asked for again,
+    reader can lose frames. After two seconds without a picture the cast is asked for again, and the
+    page, if it is still eligible, for two frames (SR-101), the only call a preview makes in a page;
     then ever less often, down to every 30 seconds, until the page changes or the agent acts;
     everything is rechecked before a picture goes out. Cancellation drops its subscription.
     A preview cannot dispatch input. Only a separate take request in the operation queue can
@@ -2202,26 +2256,49 @@ they apply; these are its own.
   - L1 tests stale IDs, privacy transitions and conflicting subscriptions. L3 verifies
     pixels, cancellation and the scope of an explicit takeover with two Chrome tabs.
 
-- **SR-105** Paired Live. A local caller can forge proxy headers. Remote dashboard POSTs
-  require HTTPS at the proxy, exact Host, mandatory matching Origin, configured identity
-  and an independent device credential. Only a local dashboard can issue a 48-bit invite
-  (two minutes, five attempts, consumed once) or revoke all pairings. The server chooses
-  24 random bytes for a Secure, HttpOnly, SameSite=Strict, host-only cookie. Its verifier
+- **SR-105** Live on another device. A local caller can forge proxy headers. Remote dashboard POSTs
+  require exact Host, mandatory matching Origin, configured identity and an independent device
+  credential. Only the authenticated operator RPC (`phantab watch --phone`, `--forget-phones`) can issue a
+  connect link (24 random bytes in a stripped fragment, one hour, one at a time, for any number of the
+  owner's devices) or disconnect every device; no page can. The server chooses
+  24 random bytes for an HttpOnly, SameSite=Strict, host-only cookie. Its verifier
   binds the origin and identity. Only hashes and deadlines persist in the private runtime
-  directory. A dedicated hostname and a trusted TLS proxy are required. A stolen cookie
-  plus forged headers grants device access until expiry or revocation.
+  directory. Use renews a device for 30 days. A stolen cookie
+  plus forged headers grants device access until expiry or `--forget-phones`.
+  - Over HTTPS the cookie is also Secure with the `__Host-` prefix. Over HTTP the private network must
+    encrypt the route (Tailscale does). The cookie then goes to every port of that host name, and to a
+    machine that takes over the name on another network. Neither can use it alone: the listener is on
+    loopback, and the owner's proxy must name the owner's own login. What is left is a program on the
+    computer itself, which R1 already covers.
+  - The computer's own Chrome may be a device, and agents' pages share its profile and so its cookie. They
+    are kept off Live's origin, whatever the path. `browser_open` and a navigation to it are refused, and its
+    tabs are not listed or attached. A page that gets there by a link, a redirect or a script ends the moment
+    Chrome names a document or script context of that origin: its commands fail, what a call was reading is
+    withheld, the debugger lets go, and the agent no longer has the page. This also holds while the owner has
+    the page; one handed over without a debugger ends when it is given back. A tab nobody can see is closed;
+    any other stays open, as the owner's. A popup a page opens there is not listed and cannot be attached,
+    and its opener cannot read it, being of another origin. No answer from the
+    remote listener may be framed. An isolated page has a profile and cookies of its own. Agents of another
+    computer's Phantab are not covered, so the owner should not connect a Chrome those use.
+  - `X-Forwarded-For` holding an address of this computer only tells the page to leave a page open in
+    Chrome there until asked, as the local page does. It grants and refuses nothing.
+  - A failed read of the devices file, or a failed write of a new device, answers 503. A failed
+    write of a renewal is ignored: the device stays connected until its saved deadline.
   - The optional legacy HTTP socket has no Live routes. It checks the previous Host,
     supplied Origin and proxy identity and issues a non-cacheable 302 for exact GET /view
     only. Location uses the configured HTTPS origin alone. The browser inherits any
     fragment locally. Use a trusted private transport for that first hop since a network
     attacker able to rewrite HTTP could substitute a destination. L1 checks the config,
     daemon tests isolate the sockets and the optional Chrome test follows the redirect.
-  - The remote allowlist under `/view/live/` is pair, resume, list, preview, expand,
-    take, select, focus and close. No launch exchange or arbitrary dispatch. A check link
+  - The remote allowlist under `/view/live/` is connect, resume, list, preview, expand,
+    take, select, focus, here and close. No launch exchange or arbitrary dispatch. A check link
     grants only SR-71. A paired alias requires its owning cookie on every request.
-    A panel leases a request exclusively. Individual viewers claim a 20-second lease on input,
-    keyed by the link and a random in-memory browser identifier. Concurrent previews may share
-    one cast only for the same work generation. Revocation closes panels and stops previews.
+    Any number of devices may watch a request; one at a time may touch it. A touch claims it for 4
+    seconds, or up to 20 while its finger is down, and another device's input is refused meanwhile. A
+    device is told apart by its session or cookie, the browsers behind one check link by the link and a
+    random in-memory identifier. A press left down by a device that went away is released before the next
+    touch. Concurrent previews may share one cast only for the same work generation. Revocation closes open
+    requests and stops previews.
   - L1 covers invite expiry, reuse, persistence and revocation. L3 checks forged proxy
     headers, cookies, cross-origin refusal, concurrent devices and late handback.
 - **SR-106** Only `store-upload.yml` on `main`, in the `chrome-web-store` environment, can get a token for the

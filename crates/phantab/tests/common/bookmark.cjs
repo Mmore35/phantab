@@ -1,5 +1,5 @@
 // Driven by verification.rs. Only the proxies and the expired link are synthetic.
-// Chrome follows Phantab's actual Location and pairs with the temporary service.
+// Chrome follows Phantab's actual Location and connects to the temporary service.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -9,7 +9,7 @@ const https = require('node:https');
 const { join } = require('node:path');
 
 const [dir, old, live] = process.argv.slice(2);
-const code = readFileSync(0, 'utf8');
+const link = readFileSync(0, 'utf8');
 const bookmark = 'http://old.test:8490/view';
 const destination = 'https://mypc.test:8490/view';
 const fragment = 'expired-test-handoff';
@@ -58,20 +58,18 @@ async function run() {
     const page = await browser.newPage({ ignoreHTTPSErrors: true });
     page.setDefaultTimeout(10000);
     await page.goto(bookmark + '#' + fragment);
-    await page.locator('#code').waitFor();
+    await page.locator('#connect').waitFor();
     assert(linked);
     assert.equal(page.url(), destination);
     assert.equal(await page.locator('#active canvas').count(), 0);
-    await page.goto(bookmark);
-    await page.fill('#code', code);
-    await page.click('#pair button');
+    // The same tab, so only the hash changes.
+    await page.goto(link);
     await page.locator('#active canvas').waitFor();
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 850 });
       const response = await page.goto(bookmark);
       assert.equal(response.request().redirectedFrom().url(), bookmark);
       assert.equal(page.url(), destination);
-      await page.locator('#empty').waitFor();
       await page.locator('#active canvas').waitFor();
       assert(await page.evaluate(() => !document.cookie && document.documentElement.scrollWidth <= innerWidth));
     }

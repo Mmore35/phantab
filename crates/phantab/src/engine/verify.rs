@@ -708,7 +708,7 @@ impl Engine {
         let shown = self
             .setup
             .serializer
-            .run(async {
+            .owner(&r.id, async {
                 if self.queue_retry(r, id) {
                     return Ok(json!({}));
                 }
@@ -757,7 +757,7 @@ impl Engine {
     async fn reveal_unwatched(&self, r: &Arc<Rec>, id: u64) -> bool {
         self.setup
             .serializer
-            .run(async {
+            .owner(&r.id, async {
                 let unwatched = !self.dashboard_visible();
                 if unwatched {
                     self.reveal_queued(r, id).await;
@@ -791,7 +791,7 @@ impl Engine {
     /// A reset's reload, then the check is the owner's again on the same link. A reload is a navigation the
     /// agent may make itself; it sends the page no input (SR-68, SR-102). The page is looked at once more
     /// first: one that recovered, came from a form or set off elsewhere since is left alone ([`reset_due`],
-    /// for a rejection seen at `since`), and so is one the owner has answered (Done, Not now), who waits
+    /// for a rejection seen at `since`), and so is one the owner has answered (Done, Skip), who waits
     /// for no reload either. The reload names the document looked at, so a page that moves on meanwhile is
     /// not reloaded. Whether it reloaded.
     async fn reset_reload(r: &Rec, id: u64, page: &Page, since: Instant) -> bool {
@@ -911,7 +911,7 @@ impl Engine {
             let back = if shown {
                 self.setup
                     .serializer
-                    .run(async {
+                    .owner(&r.id, async {
                         let back = self.hand_back(r, true).await;
                         if back.is_err() {
                             // Unpaused anyway: the check is over, and a window left showing is the owner's
@@ -1123,7 +1123,7 @@ impl Engine {
         Ok(json!({ "ready": true }))
     }
 
-    /// The viewer's Not now.
+    /// The viewer's Skip.
     pub(crate) fn owner_declined(r: &Rec) -> Value {
         if let Some(v) = r.lock().verification.as_mut() {
             v.declined = true;

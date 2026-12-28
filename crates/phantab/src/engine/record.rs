@@ -91,6 +91,8 @@ pub(crate) struct RecState {
     pub next_call: u64,
     /// Identifies a successful ordinary reveal until handback, independently of check ids.
     pub reveal: Option<(u64, Instant)>,
+    /// The reveal by which the owner took the page from its agent, in Live: it waits for their **Done**.
+    pub taken: Option<u64>,
     pub task_note: Option<super::ops::HandoffNote>,
     pub closed: bool,
     pub sign_in: Option<Phase>,
@@ -107,6 +109,8 @@ pub(crate) struct RecState {
     pub viewer_actions: VecDeque<Instant>,
     /// Viewer pointer moves in the last second, counted apart: a drag sends many.
     pub viewer_moves: VecDeque<Instant>,
+    /// When the owner last sent the page input from a view (`super::fields`).
+    pub owner_input: Option<Instant>,
     /// Where the owner's relayed pointer is held down, until its release arrives.
     pub pointer_held: Option<(f64, f64)>,
     /// The verification check on the page: live, or ended and not yet reported (`super::verify`).
@@ -152,7 +156,7 @@ pub(crate) enum CheckState {
     /// The site rejected the check: Phantab reloads the page for a fresh one, on the same link (SR-102).
     Resetting,
     Cleared,
-    /// The owner chose Not now.
+    /// The owner chose Skip.
     Declined,
     Expired,
     /// More checks than a real site shows; nothing popped up.
@@ -209,7 +213,7 @@ pub(crate) struct Verification {
     pub watch_token: Option<String>,
     /// The owner pressed Done and Phantab saw the page clear.
     pub owner_done: bool,
-    /// The owner pressed Not now.
+    /// The owner pressed Skip.
     pub declined: bool,
     /// For [`CheckKind::Passkey`]: where it started.
     pub passkey: Option<PasskeyFrom>,
@@ -312,6 +316,7 @@ impl Rec {
                 calls: HashMap::new(),
                 next_call: 0,
                 reveal: None,
+                taken: None,
                 task_note: None,
                 closed: false,
                 sign_in: None,
@@ -322,6 +327,7 @@ impl Rec {
                 viewer_controller: None,
                 viewer_actions: VecDeque::new(),
                 viewer_moves: VecDeque::new(),
+                owner_input: None,
                 pointer_held: None,
                 verification: None,
                 wake: None,

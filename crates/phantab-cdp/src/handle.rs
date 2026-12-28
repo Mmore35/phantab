@@ -190,13 +190,26 @@ pub(crate) async fn call_function(
     args: &[Arg<'_>],
     by_value: bool,
 ) -> Result<Value, CdpError> {
+    call_function_as(inner, ctx, js, args, by_value, true).await
+}
+
+/// [`call_function`], as a user gesture only with `gesture`. With one, the page may for a few seconds do
+/// what it may after the owner's click, such as open a pop-up.
+pub(crate) async fn call_function_as(
+    inner: &Inner,
+    ctx: &ContextRef,
+    js: &str,
+    args: &[Arg<'_>],
+    by_value: bool,
+    gesture: bool,
+) -> Result<Value, CdpError> {
     let arguments = args.iter().map(|a| a.to_call_argument(ctx)).collect::<Result<Vec<_>, _>>()?;
     let mut params = json!({
         "functionDeclaration": js,
         "arguments": arguments,
         "returnByValue": by_value,
         "awaitPromise": true,
-        "userGesture": true,
+        "userGesture": gesture,
     });
     // By the unique id when Chrome gave one: it names this context or none, where a number can name a
     // later one. Chrome takes one or the other, never both.

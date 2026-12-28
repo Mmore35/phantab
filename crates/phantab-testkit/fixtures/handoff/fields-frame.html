@@ -1,0 +1,7 @@
+<!DOCTYPE html><title>Card</title>
+<style>body{margin:0}input{display:block;margin:10px 20px;width:160px;height:24px;box-sizing:border-box}</style>
+<input id="card" name="credit_card[verification_code]" inputmode="numeric">
+<script>
+// A page that answers nobody for a while.
+onmessage = e => { if (e.data === 'hang') for (const from = performance.now(); performance.now() - from < 8000;); };
+</script>

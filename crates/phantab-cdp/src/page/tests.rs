@@ -183,6 +183,7 @@ fn quick_options() -> PageOptions {
         popups_as_tabs: false,
         watch_passkeys: false,
         quiet_passkeys: false,
+        off_limits: None,
     }
 }
 
@@ -271,6 +272,26 @@ async fn attach_fails_when_an_init_command_fails() {
     let transport: Arc<dyn Transport> = mock;
     let err = Page::attach(transport, None, rx, quick_options()).await.unwrap_err();
     assert!(err.to_string().contains("nope"));
+}
+
+/// Whichever of the two events Chrome sends first ends the page before a command can reach the document.
+#[tokio::test]
+async fn a_page_off_its_limits_closes_at_once() {
+    let context = |origin: &str| json!({"context": {"id": 9, "origin": origin, "auxData": {"frameId": "MAIN", "isDefault": true}}});
+    let document = |origin: &str| json!({"frame": {"id": "MAIN", "url": "x:", "securityOrigin": origin}});
+    for event in ["Page.frameNavigated", "Runtime.executionContextCreated"] {
+        let of = |origin| if event == "Page.frameNavigated" { document(origin) } else { context(origin) };
+        let opts = PageOptions { off_limits: Some("http://live:1".into()), ..quick_options() };
+        let rig = Rig::with_options(eval_handler(), opts).await;
+        rig.event(None, event, of("http://live:2"));
+        rig.settle().await;
+        assert!(!rig.page.is_closed(), "{event}");
+        rig.event(None, event, of("http://live:1"));
+        rig.settle().await;
+        assert_eq!(rig.page.closed().borrow().as_deref(), Some(OFF_LIMITS), "{event}");
+        let main = FrameId::from("MAIN");
+        assert!(rig.page.evaluate(&main, "() => 42", vec![]).await.is_err(), "{event}");
+    }
 }
 
 #[tokio::test]
@@ -1465,6 +1486,21 @@ async fn a_world_destroyed_before_its_answer_is_applied_is_made_again() {
     let (r, ()) = tokio::join!(rig.page.evaluate(&main, "() => 1", vec![]), drive);
     r.unwrap();
     assert_eq!(last_call_context(&rig), FIRST_WORLD + 1);
+}
+
+#[tokio::test]
+async fn watching_is_no_user_gesture() {
+    let rig = Rig::new(eval_handler()).await;
+    rig.context(None, "MAIN", 7);
+    rig.settle().await;
+    let gesture = || rig.mock.last("Runtime.callFunctionOn").unwrap().1["userGesture"].clone();
+    rig.page.draw_again().await.unwrap();
+    assert_eq!(gesture(), json!(false), "a page that is only watched");
+    assert_eq!(last_call_context(&rig), FIRST_WORLD, "in phantab's own world");
+    let _ = rig.page.window_size().await;
+    assert_eq!(gesture(), json!(false), "the window's size for a live view");
+    rig.page.evaluate(&FrameId::from("MAIN"), "() => 1", vec![]).await.unwrap();
+    assert_eq!(gesture(), json!(true), "an agent's call");
 }
 
 #[tokio::test]

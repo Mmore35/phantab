@@ -185,14 +185,17 @@ impl Engine {
             // An agent's page: a passkey request there is the owner's to answer.
             watch_passkeys: workspace,
             quiet_passkeys: cfg!(windows) && workspace,
+            off_limits: self.live_origin(),
             ..PageOptions::default()
         };
         match Page::attach(Arc::new(self.relay(profile, tab)), None, rx, options).await {
-            Ok(page) if page.main_frame().is_ok() => Ok(Linked { page, link }),
-            Ok(_) => {
-                self.close_link(&link);
-                Err(EngineError("Chrome did not expose the tab as a page.".to_owned()))
-            }
+            Ok(page) => match page.main_frame() {
+                Ok(_) => Ok(Linked { page, link }),
+                Err(e) => {
+                    self.close_link(&link);
+                    Err(EngineError(format!("Chrome did not expose the tab as a page: {e}")))
+                }
+            },
             Err(e) => {
                 self.close_link(&link);
                 Err(attach_failed(e))

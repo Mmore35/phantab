@@ -3,6 +3,45 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Changed
+- Phantab Live works at the plain address Tailscale gives, with no HTTPS certificate: `phantab watch --phone`
+  prints one link that connects every phone and computer, this one too, with one tap, and
+  `phantab watch --forget-phones` disconnects them all. It replaces the typed pairing code and the **Paired
+  browsers** panel; browsers paired before stay connected. Agents cannot open that address. [179]
+- Phantab Live is one page. A request opens by itself at the top, live and ready to use, and goes away when it
+  is done; others wait in rows under it, and the agents' moving pictures are below. There is no second page to
+  open, reload or go back from, and a link to one check opens the same page. **Done** hands a page back,
+  **Skip** turns a check down (they were **Return to agent** and **Not now**), and the settings, page pickers,
+  labels and explanations are gone. [179]
+- On a phone a finger scrolls the page you control, a held press drags and two fingers zoom. A tap on a text
+  field brings up the keyboard, as on any page, with the field in view above it, and what you type goes into
+  the page as you type it. There is no separate typing box or keyboard button. Input goes out in order and joins up on
+  a slow connection. [179]
+- A page your agent handed over in Chrome comes into Phantab Live by itself on a phone, when you open Live or
+  touch it. On the computer it stays an ordinary tab until you press **Do it here**. [179]
+- A sign-in you type on a phone in Phantab Live hands itself back a few seconds after it went through, unless
+  you touch the page. **Done** is there for everything else. [179]
+
+### Performance
+- The agents' pictures on Phantab Live move at up to 20 a second, from about 6. [179]
+
+### Fixed
+- A request on Phantab Live no longer sticks at "Connecting…". Each picture, press and reload waited for every
+  agent's running call to end; now it waits only for calls on its own page. The views a reload or a lost
+  network left open no longer lock the phone out either. [179]
+- Phantab Live keeps its place: a lost answer, a phone that was locked or in another app, an agent that thinks
+  for a few minutes or signs in no longer empties the page or closes the request you have open. A connected
+  phone also comes back by itself after a service restart; the computer's own page is opened again. [179]
+- A picture on Phantab Live, or in a view of a page you were handed, no longer stays one change behind the page
+  until it changes again: now and then Chrome kept sending the old one, seen in tests on a Mac. [179]
+- Several lines pasted into a page on Phantab Live go in as they are. Each line's end pressed Enter, so a chat
+  sent the first line alone. [179]
+- A check the site turned down for good now says so inside Phantab Live, where it said only that it ended. [179]
+- A check Phantab Live does not find on its page opens near enough to touch, where it showed the whole page with
+  the check too small for a finger. [179]
+
 ## 0.6.27 (2026-12-27)
 
 ### Fixed
