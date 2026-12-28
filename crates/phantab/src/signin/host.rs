@@ -19,6 +19,17 @@ pub enum Phase {
     Unblanked,
 }
 
+/// Whether a sign-in may start on its page now ([`Host::take_turn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// It has the site's turn.
+    Taken,
+    /// Another session has the site's check or sign-in.
+    Wait,
+    /// Another session's has just ended, and this page still shows what it showed before that.
+    Reopen,
+}
+
 /// One agent page, as sign-in sees it. Every getter reads the record's state now: a recovery replaces
 /// the page, and the call reads `r.page` afresh each time.
 #[async_trait]
@@ -96,6 +107,14 @@ pub trait Host: Send + Sync {
     /// Another page holds the site (`Another agent or human handoff holds this site for changes. Wait for
     /// its release or handback.`).
     fn lock(&self, record: &dyn SignInRecord) -> Result<(), EngineError>;
+    /// Asks for the site's turn: one session signs in to a site at a time, since what it gets serves every
+    /// session's pages. A host with one session (a test's) keeps the default.
+    fn take_turn(&self, _record: &dyn SignInRecord) -> Turn {
+        Turn::Taken
+    }
+    /// The call that took the turn ends. `keep`: its answer asks the session for another step, so the turn
+    /// is kept a little for that.
+    fn end_turn(&self, _record: &dyn SignInRecord, _keep: bool) {}
     /// A sign-up's new password showed in the page's address or text, where blanking cannot reach it:
     /// closes the tab when the engine opened it, then forgets the record. A sign-in's echo never comes
     /// here; it goes on through [`Host::echoed`].

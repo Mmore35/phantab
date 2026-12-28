@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::Engine;
 use super::record::Rec;
 use crate::engine_api::{EngineError, Serializer};
-use crate::signin::{Echo, Host, Leftover, OnPage, Options, Phase, SignInRecord};
+use crate::signin::{Echo, Host, Leftover, OnPage, Options, Phase, SignInRecord, Turn};
 
 #[async_trait]
 impl SignInRecord for Rec {
@@ -154,6 +154,17 @@ impl Host for Engine {
         match self.rec_of(record) {
             Some(r) => self.lock_site(&r, None),
             None => Ok(()),
+        }
+    }
+
+    fn take_turn(&self, record: &dyn SignInRecord) -> Turn {
+        // As for the lock: a call whose record is gone finds that out at its next step.
+        self.rec_of(record).map_or(Turn::Taken, |r| self.sign_in_turn(&r))
+    }
+
+    fn end_turn(&self, record: &dyn SignInRecord, keep: bool) {
+        if let Some(r) = self.rec_of(record) {
+            self.end_turn_of(&r, keep);
         }
     }
 

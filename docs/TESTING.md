@@ -771,6 +771,9 @@ Test files, by the short names used above:
   popping up, a page the owner holds staying with them, a widget waiting for the agent to ask, the
   viewer's Done and Not now, and the remote listener: only the live view, only through the owner's route, and only with a live link. In
   every case the only input the page gets is the owner's own (relayed) input; Phantab sends none.
+- Lane 1, one check or sign-in per site (THREAT-MODEL SR-107): `engine/tests/site_turn.rs`, with the real engine
+  and a fake page whose documents have ids. A test there whose check is asked for needs `connected`: without
+  an extension its pop-up waits for one, and the check's end waits behind it.
 - Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
   The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
   then at least 20 pictures a second (about 30, paced), or two thirds of the paints of a page that paints fewer

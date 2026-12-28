@@ -107,6 +107,8 @@ const OTHER_REASONS: &[&str] = &[
     "emailed-code",
     // `submitted`: a saved passkey was given to the site, and its page still shows the form.
     "form-still-shown",
+    // `busy`: another session has the site's sign-in or check, or has just ended it (`Host::take_turn`).
+    "another-sign-in",
 ];
 
 /// A reason the label keeps (`REASONS`, or `unknown`), as a literal; `None` for any other text, which
@@ -272,6 +274,20 @@ fn form_next(v: &Outcome, out: &mut Map<String, Value>) {
     if v.status == "submitted" && v.reason == Some("form-still-shown") {
         out.insert("next".into(), FORM_STILL_SHOWN.into());
     }
+}
+
+/// The `next` of a `busy` / `another-sign-in` while the other session has the site's turn.
+pub(crate) const ANOTHER_HAS_IT: &str = "Another chat is signing in to this site, or has its human check, and that serves this page too. Nothing was typed. Call browser_wait {pageId, verification: true}: it returns when the other chat's ends. Then open the page the task needs in this page again: it shows whether the owner is signed in. Call browser_sign_in again only if it does not. Don't open the site in more pages meanwhile.";
+
+/// The `next` of a `busy` / `another-sign-in` once the other session's turn has ended.
+pub(crate) const ANOTHER_ENDED: &str = "Another chat's sign-in or human check on this site has just ended, and this page still shows what it showed before. Nothing was typed. Open the page the task needs in this page again (browser_act navigate): it shows whether the owner is signed in. Call browser_sign_in again only if it does not.";
+
+/// The answer of a call that did not start because another session had the site's turn. `ended`: it has
+/// just ended.
+pub(crate) fn another_sign_in(ended: bool) -> Value {
+    let mut out = label(&Outcome::with("busy", "another-sign-in"));
+    out["next"] = (if ended { ANOTHER_ENDED } else { ANOTHER_HAS_IT }).into();
+    out
 }
 
 /// Adds [`DETACHED`] to a `failed` / `detached` answer.

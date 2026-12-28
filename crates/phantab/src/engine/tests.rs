@@ -2778,6 +2778,8 @@ fn check_on(r: &Rec, origin: &str) {
         still_rejected: false,
         replacing: None,
         reset_to: None,
+        holds: true,
+        closed_page: false,
     });
 }
 
@@ -3312,7 +3314,9 @@ async fn a_check_ends_by_expiry_or_not_now_and_leaves_an_owners_page_with_him() 
     let long_ago = tokio::time::Instant::now().checked_sub(super::verify::EXPIRY).unwrap();
     r.lock().verification.as_mut().unwrap().started = long_ago;
     assert_eq!(ended(&r).await, CheckState::Expired);
-    assert!(!r.lock().paused, "an expired check gives the page back");
+    assert!(!r.lock().paused, "an expired check holds the page no longer");
+    // `tests/site_turn.rs` has the rest of it.
+    assert!(until_true(Duration::from_secs(5), || !has(e, &r)).await, "and closes it");
 
     let r = rec(e, "a", FIXTURE, Fields::default()).await;
     e.begin(&r, CheckKind::Wall, false);
@@ -3609,6 +3613,7 @@ async fn a_window_holding_a_tab_its_page_opened_closes_with_the_page() {
 
 mod queue;
 mod quiet;
+mod site_turn;
 
 /// SR-76, L3: two profiles' links side by side. Each call goes over the link of the profile it names (by
 /// Chrome's name or its folder), a tab ID means a tab in one profile only, `status` reports each profile,

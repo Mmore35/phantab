@@ -81,7 +81,8 @@ HTTP cannot carry the secure device cookie and supports individual links only.
 
 A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it,
 and the page drops it from the address bar at once. It dies when the check ends, the owner declines it,
-15 minutes pass, or the page closes. It is never written to disk or shown in `status`.
+15 minutes pass, or the page closes. After 15 minutes Phantab also closes the page, if the agent opened it
+(README § One check or sign-in per site). The link is never written to disk or shown in `status`.
 
 ## The live picture
 The view streams the page as it changes (`POST /viewer` `stream`, THREAT-MODEL SR-101): Chrome's
@@ -114,6 +115,8 @@ two minutes. So with the link the agent gets a `wake` command (`verification.wak
 command exits the moment the check ends, and the agent's harness wakes the agent. The wake token only
 reads the check's state and opens no view (THREAT-MODEL SR-72).
 
+`verification.state: "expired"` means nobody answered in 15 minutes: tell the owner in chat what is
+waiting, and open the site again only once they can answer.
 `verification.state: "rejected"` means the site turned the check down 4 times, after 3 resets: tell the
 owner in chat and ask before trying again. `"cleared"` means the hand-off ended. The site may have replaced the check with
 an error. Take a fresh snapshot before continuing. If the site rejected verification, tell the owner

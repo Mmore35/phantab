@@ -37,13 +37,14 @@ mod signup;
 pub(crate) mod source;
 mod web;
 
-pub(crate) use pipeline::challenge_shows;
+pub(crate) use pipeline::{asks_to_sign_in, challenge_shows};
+pub(crate) use signup::same_site;
 pub(crate) use web::challenge_frame;
 
 pub use authenticator::save_authenticator;
 #[cfg(feature = "test-seams")]
 pub use authenticator::save_authenticator_with_source_for_test;
-pub use host::{Host, Phase, SignInRecord, check_call};
+pub use host::{Host, Phase, SignInRecord, Turn, check_call};
 pub(crate) use label::Outcome;
 pub use options::{Options, Times, debug_logging_on};
 pub use pipeline::sign_in;

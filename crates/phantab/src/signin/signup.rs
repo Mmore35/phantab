@@ -105,7 +105,7 @@ fn choose(s: Scan) -> Result<Found, Outcome> {
 /// suffix itself, a name without a dot) is only its own site. A host whose pages are other people's
 /// under the site's name (`script.google.com`) is no part of it, as when a saved login is matched
 /// (docs/BITWARDEN.md § Matching).
-fn same_site(action: &str, page: &str) -> bool {
+pub(crate) fn same_site(action: &str, page: &str) -> bool {
     action == page
         || matches!(
             (registrable(action), registrable(page)),

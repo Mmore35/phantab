@@ -5,6 +5,15 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Changed
+- One agent at a time gets a site's human check or sign-in; the others wait and share the result. Before, every
+  agent's page brought you its own "are you human" check for the same site, and several could sign in at once,
+  which sites answer with "too many requests". A waiting agent is told to use `browser_wait`, then opens its page
+  again. Pages of one agent, other sites, other profiles and checks inside ordinary forms do not wait.
+- A human check or passkey request nobody answers in 15 minutes now closes the page the agent opened, and the
+  agent is told why. Left open, such a page could go on reloading itself. Your own tabs, pages you already
+  held, isolated pages and ordinary forms stay open.
+
 ### Fixed
 - Chrome's debugging bar no longer comes back with quiet debugging on when a closed Chrome is started by a link,
   web page or PDF opened from another program, or by the shortcut of a web app installed from Chrome (Windows).
