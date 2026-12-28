@@ -37,6 +37,8 @@ mod signup;
 pub(crate) mod source;
 mod web;
 
+#[cfg(test)]
+pub(crate) use page::OTHER_FIELD;
 pub(crate) use pipeline::{asks_to_sign_in, challenge_shows};
 pub(crate) use signup::same_site;
 pub(crate) use web::challenge_frame;

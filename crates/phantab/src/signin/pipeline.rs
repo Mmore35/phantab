@@ -18,7 +18,7 @@ use super::label::{Echoed, Outcome, another_sign_in, label, reason};
 use super::options::{debug_logging_on, ms};
 use super::page::{
     AIM_AT, BLANK, BLANK_INPUTS, CONTROL, FILL_FIELDS, FIND_SIGN_IN, HOLDS, HREF, INPUT_SEEN, LANDED,
-    READ_INPUTS, REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
+    OTHER_FIELD, READ_INPUTS, REPORT, REQUEST_SUBMIT, STATE, STOP_WATCH, SUBMIT_BY_FORM, WATCH_INPUT,
 };
 use super::passkey;
 use super::passwordless;
@@ -172,13 +172,16 @@ pub(crate) async fn challenge_shows(page: &Page, frame: &FrameId) -> bool {
 }
 
 /// Whether the page's own document asks for a sign-in: a password, account or code field, and no sign of
-/// another kind of form. A page that cannot be read does not.
+/// another kind of form: nothing sign-in would refuse, and no other field in it to fill, as a contact
+/// form's message or a sign-up's name. A page that cannot be read does not.
 pub(crate) async fn asks_to_sign_in(page: &Page) -> bool {
     let Ok(main) = page.main_frame() else { return false };
     match read_one(page, &main, true).await {
         Ok(Some(f)) => {
             ["password", "username", "code"].iter().any(|k| flag(&f.report, k))
                 && not_a_sign_in(&f.report).is_none()
+                && word(&f.report, "refuse").is_none()
+                && matches!(f.handle.evaluate(OTHER_FIELD, vec![]).await, Ok(v) if v == false)
         }
         Ok(None) | Err(_) => false,
     }
@@ -1416,7 +1419,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     }
     passwordless::opt_in(args).map_err(EngineError)?;
     let Some(r) = host.record(page_id, client) else {
-        return Err(EngineError("Unknown page or page belongs to another agent session.".into()));
+        return Err(host.unknown_page(page_id, client));
     };
     // No password goes where an agent's script ran (THREAT-MODEL SR-90): before anything is asked.
     if let Some(refused) = host.scripted(r.as_ref(), "sign-in") {
@@ -1504,6 +1507,8 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         && let Some(v) = host.passkey_hand_off(r.as_ref()).await
         && let Value::Object(m) = &mut out
     {
+        // The hand-off holds the site from here, and lets go of it when the owner has answered.
+        turn.keep = false;
         m.insert("verification".into(), v);
     }
     Ok(out)

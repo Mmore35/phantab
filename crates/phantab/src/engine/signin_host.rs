@@ -119,6 +119,10 @@ impl Host for Engine {
         mine.then_some(r as Arc<dyn SignInRecord>)
     }
 
+    fn unknown_page(&self, page_id: &Value, client: &str) -> EngineError {
+        self.gone_page(page_id.as_str().unwrap_or_default(), client)
+    }
+
     fn provider(&self) -> Option<Value> {
         crate::signin::source::provider_config(&self.setup.config)
     }

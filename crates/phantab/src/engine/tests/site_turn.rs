@@ -21,6 +21,10 @@ struct Shows {
     widget: bool,
     /// The sign-in finder reports an account field.
     sign_in: bool,
+    /// ... in a form with this many other fields to fill.
+    other_fields: u32,
+    /// ... in one sign-in would refuse, and why.
+    refuse: Option<&'static str>,
 }
 
 /// A page of a real site's shape: its documents have ids, and what it shows can change.
@@ -33,6 +37,15 @@ struct SitePage {
 impl SitePage {
     fn set(&self, f: impl FnOnce(&mut Shows)) {
         f(&mut self.shows.lock().unwrap());
+    }
+
+    /// The page goes to `url` without a new document, as a `#` route does; resolves once `r` has it.
+    async fn route(&self, r: &Rec, url: &str) {
+        self.set(|s| url.clone_into(&mut s.url));
+        let params = json!({ "frameId": "F", "url": url });
+        let method = "Page.navigatedWithinDocument".into();
+        self.events.send(TransportEvent::Event { session: None, method, params }).unwrap();
+        assert!(until_true(Duration::from_secs(5), || r.page().url() == url).await);
     }
 
     /// The page loads a new document at `url`; resolves once `r` has it.
@@ -106,7 +119,11 @@ async fn site_page(url: &str, set: impl FnOnce(&mut Shows)) -> (Page, SitePage) 
                     } else if params["returnByValue"] == json!(false) {
                         json!({ "result": { "type": "object", "objectId": "found" } })
                     } else if script.contains("o.report") {
-                        value(json!({ "username": shows.sign_in, "passwordCount": 0 }))
+                        value(
+                            json!({ "username": shows.sign_in, "passwordCount": 0, "refuse": shows.refuse }),
+                        )
+                    } else if script == crate::signin::OTHER_FIELD {
+                        value(json!(shows.other_fields > 0))
                     } else {
                         json!({ "result": { "type": "boolean", "value": false } })
                     }
@@ -120,6 +137,7 @@ async fn site_page(url: &str, set: impl FnOnce(&mut Shows)) -> (Page, SitePage) 
         }
     });
     let page = Page::attach(Arc::new(transport), None, rx, PageOptions::default()).await.unwrap();
+    assert!(until_true(Duration::from_secs(5), || !page.document().is_empty()).await);
     (page, site)
 }
 
@@ -303,34 +321,98 @@ async fn pages_that_share_no_turn_are_never_held() {
     assert!(until_true(Duration::from_secs(5), || e.take_site(&g, Asker::Page) == Standing::Free).await);
 }
 
-/// A contact form's own check is that form's: it holds nobody and waits for nobody, and it stays open
-/// when nobody answers, with what was typed. On a page that asks for a sign-in it is the site's.
+/// A contact form's own check is that form's: it holds nobody and waits for nobody, one that asks for an
+/// email address beside its message too. On a page that asks for a sign-in it is the site's. Either stays
+/// open when nobody answers, with what was typed.
 #[tokio::test]
 async fn a_forms_own_check_holds_nobody_and_a_sign_in_pages_does() {
     // Its pop-ups are asked for, so they come at once: without an extension each would wait for one.
     let (f, _ext) = connected(Recording::new()).await;
     let e = &f.engine;
-    let form = async |owner: &str, sign_in: bool| {
-        let (page, _) = site_page(SHOP, |s| (s.widget, s.sign_in) = (true, sign_in)).await;
+    let form = async |owner: &str, set: fn(&mut Shows)| {
+        let (page, _) = site_page(SHOP, |s| {
+            s.widget = true;
+            set(s);
+        })
+        .await;
         e.record(page, owner, Fields::default()).unwrap()
     };
-    let (a, b) = (form("a", false).await, form("b", false).await);
-    e.show_check(&a).await.unwrap();
-    e.show_check(&b).await.unwrap();
-    assert!(asks_owner(&a) && asks_owner(&b));
+    let a = form("a", |s| (s.sign_in, s.other_fields) = (true, 1)).await;
+    let b = form("b", |s| (s.sign_in, s.refuse) = (true, Some("sign-up"))).await;
+    let plain = form("h", |_| {}).await;
+    for r in [&a, &b, &plain] {
+        e.show_check(r).await.unwrap();
+        assert!(asks_owner(r));
+    }
     let (w, _) = walled(e, "c", SHOP).await;
     assert_eq!(state(e.look(&w).await.as_ref()), "checking");
     assert_eq!(end(&a, expire).await, CheckState::Expired);
     assert!(has(e, &a) && !a.lock().paused, "the form comes back with its typed work");
 
-    for r in [&b, &w] {
+    for r in [&b, &plain, &w] {
         end(r, |r| drop(super::super::Engine::owner_declined(r))).await;
     }
-    let (c, d) = (form("e", true).await, form("g", true).await);
+    let (c, d) = (form("e", |s| s.sign_in = true).await, form("g", |s| s.sign_in = true).await);
     e.show_check(&c).await.unwrap();
     let shown = e.show_check(&d).await.unwrap();
     assert_eq!(state(shown.get("verification")), "with-another-chat");
     assert!(asks_owner(&c) && !asks_owner(&d));
+    // The held page's own report is the wait, not the check its agent would then ask for in vain.
+    assert_eq!(state(e.look(&d).await.as_ref()), "with-another-chat");
+    assert_eq!(end(&c, expire).await, CheckState::Expired);
+    assert!(has(e, &c) && !c.lock().paused, "a sign-in form comes back too");
+}
+
+/// Solved in its last moment: the check is passed, and its page is the agent's again, not closed.
+#[tokio::test]
+async fn a_check_solved_as_its_time_runs_out_is_passed() {
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let (a, site) = walled(e, "a", SHOP).await;
+    e.look(&a).await;
+    let ended = end(&a, |r| {
+        site.set(|s| s.wall = false);
+        expire(r);
+    })
+    .await;
+    assert_eq!(ended, CheckState::Cleared);
+    assert!(has(e, &a) && !a.lock().paused);
+}
+
+/// How a check is answered.
+type Answer = fn(&Rec);
+
+/// The window queue can keep the close waiting. What the owner answers meanwhile, or a session that has
+/// gone, keeps the page open.
+#[tokio::test]
+async fn an_answer_while_the_close_waits_its_turn_keeps_the_page() {
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let answers: [(Answer, CheckState); 4] = [
+        (|r| drop(super::super::Engine::owner_declined(r)), CheckState::Declined),
+        (|r| r.lock().verification.as_mut().unwrap().owner_done = true, CheckState::Cleared),
+        (|r| r.lock().orphaned = true, CheckState::Expired),
+        (|_| {}, CheckState::Expired),
+    ];
+    for (i, (answer, outcome)) in answers.into_iter().enumerate() {
+        let (a, _) = walled(e, "a", &format!("https://shop{i}.example/")).await;
+        e.look(&a).await;
+        let slot = e.setup.serializer.enter(crate::engine_api::Turn::Exclusive);
+        let ended = end(&a, |r| {
+            expire(r);
+            let (e, r) = (Arc::clone(e), Arc::clone(r));
+            tokio::spawn(async move {
+                assert!(until_true(Duration::from_secs(5), || e.setup.serializer.places() == 2).await);
+                answer(&r);
+                drop(slot);
+            });
+        })
+        .await;
+        assert_eq!(ended, outcome, "{i}");
+        let kept = i < 3;
+        assert!(until_true(Duration::from_secs(5), || has(e, &a) == kept).await, "{i}");
+        assert!(!(kept && a.lock().closed), "{i}");
+    }
 }
 
 /// A held page can be closed, is free once it goes to another site, and one the owner holds is before him
@@ -377,6 +459,7 @@ async fn an_unanswered_check_closes_its_page_and_says_so() {
     assert_eq!(end(&a, expire).await, CheckState::Expired);
     let waited = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
     // Checking to with-owner may have ended the wait first; else it hears of the close.
+    assert!(["with-owner", "expired"].contains(&state(waited.get("verification"))), "{waited}");
     if state(waited.get("verification")) == "expired" {
         assert!(waited["verification"]["next"].as_str().unwrap().contains("closed the page"), "{waited}");
     }
@@ -385,6 +468,12 @@ async fn an_unanswered_check_closes_its_page_and_says_so() {
     let said = err(e.get(&a.id, "a", false));
     assert!(said.contains("Phantab closed this page") && said.contains("15 minutes"), "{said}");
     assert!(err(e.get(&a.id, "b", false)).starts_with("Unknown page"));
+    // A sign-in names the page by another way in, and hears the same.
+    for (owner, says) in [("a", "Phantab closed this page"), ("b", "Unknown page")] {
+        let args = json!({ "pageId": a.id });
+        let said = err(PageService::call(e.as_ref(), EngineMethod::SignIn, args, owner).await);
+        assert!(said.starts_with(says), "{said}");
+    }
     assert_eq!(state(e.look(&b).await.as_ref()), "another-chat-unanswered");
 }
 
@@ -449,8 +538,99 @@ async fn a_second_sessions_sign_in_waits_for_the_first() {
     assert_ne!(said["reason"], "another-sign-in", "{said}");
 }
 
-/// Nothing keeps a turn past its call: not one that failed, and not one dropped halfway. The same session's
-/// second page is not held, and neither is another site.
+/// A site whose pages are `#` routes of one document: the wait ends once the page goes to another of them,
+/// and a page on the same one is told a reload does it.
+#[tokio::test]
+async fn a_page_that_moves_by_its_hash_stops_waiting() {
+    let f = sign_in_fixture();
+    let e = &f.engine;
+    let (a, _) = sign_in_page(e, "a", LOGIN).await;
+    let (b, b_site) = sign_in_page(e, "b", "https://admin.shop.example/#/login").await;
+    assert_eq!(e.take_site(&a, Asker::SignIn), Standing::Free);
+    assert_eq!(e.take_site(&b, Asker::SignIn), Standing::Held);
+    e.end_turn_of(&a, false);
+    let told = e.site_report(&b).unwrap();
+    assert_eq!(state(Some(&told)), "another-chat-done");
+    assert!(told["next"].as_str().unwrap().contains("reload"), "{told}");
+    b_site.route(&b, "https://admin.shop.example/#/account").await;
+    assert!(e.site_report(&b).is_none());
+    assert_ne!(sign_in(e, &b, "b").await["reason"], "another-sign-in");
+
+    // A check page that rewrites its own address is still the page from before.
+    let (c, _) = walled(e, "c", ELSEWHERE).await;
+    let (d, d_site) = walled(e, "d", ELSEWHERE).await;
+    e.look(&c).await;
+    e.look(&d).await;
+    end(&c, |r| r.lock().verification.as_mut().unwrap().owner_done = true).await;
+    d_site.route(&d, "https://news.example.org/?token=1").await;
+    assert_eq!(state(e.look(&d).await.as_ref()), "another-chat-done");
+}
+
+/// A page that shows the check stays one when its agent asks for a sign-in on it: no press reaches it.
+#[tokio::test]
+async fn a_sign_in_asked_for_on_a_held_check_page_leaves_it_held() {
+    let f = sign_in_fixture();
+    let e = &f.engine;
+    let (a, _) = walled(e, "a", SHOP).await;
+    let (b, b_site) = walled(e, "b", SHOP).await;
+    e.look(&a).await;
+    e.look(&b).await;
+    assert_eq!(sign_in(e, &b, "b").await["reason"], "another-sign-in");
+    assert!(err(e.get(&b.id, "b", true)).contains("verification check"));
+    // On the sign-in page that comes after it, presses are its agent's again.
+    b_site.set(|s| (s.wall, s.sign_in) = (false, true));
+    b_site.load(&b, LOGIN).await;
+    assert_eq!(sign_in(e, &b, "b").await["reason"], "another-sign-in");
+    assert!(e.get(&b.id, "b", true).is_ok());
+}
+
+/// A page that was opened again waits for nothing: a third session's later turn is not told as its own.
+#[tokio::test]
+async fn a_later_turn_does_not_hold_a_page_that_moved_on() {
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let (a, _) = sign_in_page(e, "a", LOGIN).await;
+    let (b, b_site) = sign_in_page(e, "b", SHOP).await;
+    let (c, _) = sign_in_page(e, "c", LOGIN).await;
+    assert_eq!(e.take_site(&a, Asker::SignIn), Standing::Free);
+    assert_eq!(e.take_site(&b, Asker::SignIn), Standing::Held);
+    e.end_turn_of(&a, false);
+    b_site.load(&b, SHOP).await;
+    assert_eq!(e.take_site(&c, Asker::SignIn), Standing::Free);
+    assert!(!e.waits_for_site(&b));
+    e.end_turn_of(&c, false);
+    assert!(e.site_report(&b).is_none());
+}
+
+/// A turn kept for a step that never comes ends by itself, and so does one whose call the site's lock
+/// refused.
+#[tokio::test]
+async fn a_turn_nobody_uses_ends() {
+    let f = sign_in_fixture();
+    let e = &f.engine;
+    let (a, _) = sign_in_page(e, "a", LOGIN).await;
+    let (b, _) = sign_in_page(e, "b", SHOP).await;
+    assert_eq!(e.take_site(&a, Asker::SignIn), Standing::Free);
+    e.end_turn_of(&a, true);
+    assert_eq!(e.take_site(&b, Asker::SignIn), Standing::Held);
+    a.lock().site_turn.as_mut().unwrap().until = tokio::time::Instant::now();
+    assert!(!e.waits_for_site(&b));
+
+    let f = fixture_profiles_with(Recording::new(), None, None, &[], None, |dir, config| {
+        exclusive(dir, config);
+        config.sign_in_provider = Some(json!({ "command": ["never-started"] }));
+    });
+    let e = &f.engine;
+    let (a, _) = sign_in_page(e, "a", SHOP).await;
+    e.lock_site(&a, None).unwrap();
+    let (b, _) = sign_in_page(e, "b", SHOP).await;
+    let refused = PageService::call(e.as_ref(), EngineMethod::SignIn, json!({ "pageId": b.id }), "b").await;
+    assert!(err(refused).contains("holds this site"));
+    assert!(b.lock().site_turn.is_none());
+}
+
+/// Nothing keeps a turn past its call when that failed, or past its page. The same session's second page is
+/// not held, and neither is another site.
 #[tokio::test]
 async fn a_sign_ins_turn_ends_with_its_call_and_holds_only_its_site() {
     let f = sign_in_fixture();
@@ -468,8 +648,10 @@ async fn a_sign_ins_turn_ends_with_its_call_and_holds_only_its_site() {
     }
 
     // A record that is closed holds nobody, whatever its turn says.
-    let (b, _) = sign_in_page(e, "b", LOGIN).await;
+    let (b, b_site) = sign_in_page(e, "b", LOGIN).await;
     assert_eq!(e.take_site(&b, Asker::SignIn), Standing::Held);
     close(e, &a, "a").await;
+    assert_eq!(e.take_site(&b, Asker::SignIn), Standing::Ended);
+    b_site.load(&b, LOGIN).await;
     assert_eq!(e.take_site(&b, Asker::SignIn), Standing::Free);
 }

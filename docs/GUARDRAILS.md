@@ -142,7 +142,7 @@ These are coordination and correctness. They protect your own work, not you from
   pages of other agents in the same profile on the same site. Reading, closing and other sites go on
   (THREAT-MODEL SR-107).
 - A check nobody answers in 15 minutes closes the page its agent opened, so the page stops asking the
-  site. Your own tabs, a page you already held, isolated pages and ordinary forms stay open.
+  site. Your own tabs, a page you already held, isolated pages and forms with a check in them stay open.
 - The remote viewer's input limit (20 actions a second) guards the viewer, not the agent.
 - Phantab never solves an "are you human" check for you.
 - Bitwarden's `askFirst` sites and policy file (`docs/BITWARDEN.md` § Ask first) are your own list,

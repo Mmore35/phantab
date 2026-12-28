@@ -190,6 +190,12 @@ async fn resettable(r: &Rec, page: &Page, budget: Duration) -> bool {
     })
 }
 
+/// At a check's time limit: whether it was solved in its last moment, so it gets the time to hold still.
+/// Ending it `expired` could close the page the owner has just passed. One the site rejected is not solved.
+async fn just_solved(page: &Page, seen: Seen, passkey: bool) -> bool {
+    seen == Seen::Nothing && (passkey || !rejected(page, WATCH_BUDGET).await)
+}
+
 /// Whether the reload of a rejection seen at `since` is due. A page on its way somewhere, as when the owner
 /// pressed something on it, is given the time to get there: a reload would cancel that.
 fn reset_due(page: &Page, since: Instant) -> bool {
@@ -452,6 +458,10 @@ impl Engine {
                     self.begin(r, CheckKind::Wall, false);
                 }
                 Seen::Check(CheckKind::Widget) => {
+                    // What another session has comes first: asked for now, this check would only wait.
+                    if let Some(waits) = self.site_report(r) {
+                        return Some(waits);
+                    }
                     return Some(json!({
                         "state": "widget",
                         "kind": "widget",
@@ -574,7 +584,7 @@ impl Engine {
             if !self.alive(&r) {
                 return;
             }
-            if let Some(outcome) = over {
+            if let Some(outcome) = over.filter(|o| *o != CheckState::Expired) {
                 self.end_as(&r, id, &page, outcome).await;
                 return;
             }
@@ -582,6 +592,11 @@ impl Engine {
                 Some(from) => passkey_seen(&page, from, WATCH_BUDGET).await,
                 None => self.look_now(&r, &page, WATCH_BUDGET).await,
             };
+            let resetting = rejected_at.is_some() || reloaded_at.is_some_and(|t| t.elapsed() < RELOAD_SETTLE);
+            if over.is_some() && (resetting || !just_solved(&page, seen, from.is_some()).await) {
+                self.end_as(&r, id, &page, CheckState::Expired).await;
+                return;
+            }
             match seen {
                 // A check the owner had on an open link, gone, and the page saying the site said no: set
                 // it up again on the same link (SR-102), never by pressing the site's retry (SR-68).
@@ -606,8 +621,7 @@ impl Engine {
                 }
                 // A reset waits for its reload, and a reloaded page for its check to draw; nothing seen
                 // meanwhile ends it.
-                Seen::Nothing
-                    if rejected_at.is_some() || reloaded_at.is_some_and(|t| t.elapsed() < RELOAD_SETTLE) => {}
+                Seen::Nothing if resetting => {}
                 Seen::Nothing => {
                     let since = *clear_since.get_or_insert_with(Instant::now);
                     if since.elapsed() >= STEADY {
@@ -939,18 +953,27 @@ impl Engine {
             let own = s.owned && !s.orphaned && s.isolated.is_none();
             let Some(v) = s.verification.as_mut().filter(|v| v.id == id) else { return };
             // A page left on an unanswered check or sign-in asks the site again each time it reloads itself,
-            // and its session can do nothing on it. A form's check stays: the form may hold typed work.
-            let closes = outcome == CheckState::Expired && v.holds && !v.prior_paused && own;
+            // and its session can do nothing on it. A form's check stays, a sign-in form's too: a form may
+            // hold typed work, and what it is for is only a guess.
+            let closes = outcome == CheckState::Expired
+                && v.holds
+                && v.kind != CheckKind::Widget
+                && !v.prior_paused
+                && own;
             (v.prior_paused, v.shown, v.link_token.take(), v.holds.then(|| v.origin.clone()), closes)
         };
         if let Some(t) = token {
             self.st().viewers.retain(|v| v.token != t);
         }
         Self::release_held(r);
-        if closes {
-            self.close_unanswered(r, id, held_site.as_deref()).await;
-            return;
-        }
+        let outcome = if closes {
+            match self.close_unanswered(r, id, held_site.as_deref()).await {
+                Some(answered) => answered,
+                None => return,
+            }
+        } else {
+            outcome
+        };
         if !prior_paused {
             let back = if shown {
                 self.setup
@@ -991,18 +1014,23 @@ impl Engine {
 
     /// Ends a hand-off nobody answered by closing its page, which the agent opened. In one slot of the
     /// window queue, so no `show` finds the page given back and about to close. The waiters hear it before
-    /// the tab goes: the tab's own end would drop the check with no word of what became of it.
-    async fn close_unanswered(&self, r: &Arc<Rec>, id: u64, held_site: Option<&str>) {
+    /// the tab goes: the tab's own end would drop the check with no word of what became of it. The slot can
+    /// be a while coming: an answer that came meanwhile, or a session that let go of the page, leaves it open,
+    /// and the check's end by that is returned.
+    async fn close_unanswered(&self, r: &Arc<Rec>, id: u64, held_site: Option<&str>) -> Option<CheckState> {
         let close = async {
             let (viewer_tab, kind) = {
                 let mut s = r.lock();
-                let kind = s.verification.as_mut().filter(|v| v.id == id).map(|v| {
-                    v.closed_page = true;
-                    v.kind
-                });
+                let orphaned = s.orphaned;
+                let Some(v) = s.verification.as_mut().filter(|v| v.id == id) else { return Ok(None) };
+                let now = Self::over(v).unwrap_or(CheckState::Expired);
+                if orphaned || now != CheckState::Expired {
+                    return Ok(Some(now));
+                }
+                v.closed_page = true;
+                let kind = v.kind;
                 (s.viewer_tab.take(), kind)
             };
-            let Some(kind) = kind else { return Ok(()) };
             self.note_closed(r, kind);
             self.unpause(r);
             self.tell_end(r, id, held_site, CheckState::Expired);
@@ -1013,11 +1041,12 @@ impl Engine {
             self.stop_trace_of(&r.id).await;
             let closed = self.close_tab(r).await;
             self.forget(&r.id);
-            closed
+            closed.map(|()| None)
         };
-        if let Err(e) = self.setup.serializer.run(close).await {
+        self.setup.serializer.run(close).await.unwrap_or_else(|e| {
             tracing::warn!(page = %r.id, error = %e.0, "closing an unanswered check's page failed");
-        }
+            None
+        })
     }
 
     fn unpause(&self, r: &Rec) {

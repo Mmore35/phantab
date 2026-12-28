@@ -501,23 +501,25 @@ pages; they neither stop a sign-in nor pop the page up. A check you have solved 
 page, so once its own response field is filled the sign-in goes on.
 
 ### One check or sign-in per site
-All agents' pages in one Chrome profile share its cookies, so a check you pass, or a sign-in that
-finishes, on one page counts for the others. While one agent's page has a site's check or sign-in,
-another agent's page on that site waits: it pops nothing up, types no login and presses nothing on a page
-that shows the check. Its agent is told so (`verification.state: "with-another-chat"`, or `busy` with
-`another-sign-in` from `browser_sign_in`), and `browser_wait` with `verification: true` returns when the
-other one ends. It then opens its page again (`another-chat-done`), and brings you a check of its own only
-if the site still shows one.
+All agents' pages in one Chrome profile share its cookies, so a check you pass, or a sign-in that finishes,
+on one page counts for the others. While one agent's page has a site's check or sign-in, another agent's
+page on that site waits: it pops nothing up, types no login and presses nothing on a page that shows the
+check. Its agent is told so (`verification.state: "with-another-chat"`, or `busy` with `another-sign-in`
+from `browser_sign_in`), and `browser_wait` with `verification: true` returns when the other one ends. It
+then opens its page again (`another-chat-done`; a reload, on a site whose addresses differ only after `#`),
+and brings you a check of its own only if the site still shows one.
 
 - **If you do not answer.** After 15 minutes Phantab closes the page the agent had opened and tells the
-  agent why: left open, such a page can reload itself again and again, and the site counts each reload.
-  A tab of your own, a page you already held, an isolated page and an ordinary form with a check in it
-  stay open. After no answer, or **Not now**, the pages that waited do not bring the same check for
-  10 minutes (`another-chat-unanswered`), unless their agent asks for it with `browser_show`.
+  agent why: left open, such a page can reload itself again and again, and the site counts each reload. A
+  tab of your own, a page you already held, an isolated page and any form with a check in it, a sign-in form
+  too, stay open. A check you solve in its last moment counts, and its page stays. After no answer, or **Not
+  now**, the pages that waited do not bring the same check for 10 minutes (`another-chat-unanswered`),
+  unless their agent asks for it with `browser_show`.
 - **What never waits.** Pages of the same agent, other sites, other Chrome profiles, isolated pages, and a
   check that is part of an ordinary form. Subdomains of one site count as one site.
 - **It always ends**: with the check, the sign-in or the page that has it, and a check at the latest after
-  15 minutes. An agent is never told which page or chat it waits for.
+  15 minutes. That is per check: a page that stays open and shows a new one can have the site again. An
+  agent is never told which page or chat it waits for.
 
 ## When a site wants your passkey
 For a direct passkey login, call `browser_sign_in` with `passkeyOnly: true` on the login page

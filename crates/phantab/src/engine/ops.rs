@@ -272,11 +272,14 @@ impl Engine {
         Ok(u.to_string())
     }
 
+    /// Why `owner` has no page `id`: Phantab closed it on an unanswered check, or it never had one.
+    pub(super) fn gone_page(&self, id: &str, owner: &str) -> EngineError {
+        self.closed_check(id, owner).unwrap_or_else(|| EngineError(UNKNOWN_PAGE.to_owned()))
+    }
+
     /// `get(id, owner, write)`.
     pub(crate) fn get(&self, id: &str, owner: &str, write: bool) -> EngineResult<Arc<Rec>> {
-        let r = self.find(id).filter(|r| r.lock().owner == owner).ok_or_else(|| {
-            self.closed_check(id, owner).unwrap_or_else(|| EngineError(UNKNOWN_PAGE.to_owned()))
-        })?;
+        let r = self.find(id).filter(|r| r.lock().owner == owner).ok_or_else(|| self.gone_page(id, owner))?;
         // A filled password must not be left for a screenshot after a site's Show-password toggle, or a
         // later action.
         let held: Arc<dyn SignInRecord> = Arc::clone(&r) as Arc<dyn SignInRecord>;

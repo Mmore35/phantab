@@ -46,7 +46,7 @@ const CLOSED_MOST: usize = 64;
 #[derive(Debug, Clone)]
 pub(crate) struct Turn {
     host: String,
-    until: Instant,
+    pub(super) until: Instant,
     /// Taken by a sign-in, which holds it however long it runs.
     pub(super) sign_in: bool,
 }
@@ -58,6 +58,8 @@ pub(crate) struct SiteWait {
     /// The document it showed when it was last held, or when the other session's turn ended: still the one
     /// shown means it was made before that end.
     document: String,
+    /// Its address then: a page that signs in by a `#` route goes on without a new document.
+    url: String,
     since: Instant,
     /// The page shows the check itself, so nothing is written to it meanwhile.
     check: bool,
@@ -139,7 +141,8 @@ fn held(st: &State, r: &Rec, owner: &str, host: &str) -> bool {
     })
 }
 
-/// Where `r`, which waits, stands. [`Standing::Free`] too when it waits for nothing.
+/// Where `r`, which waits, stands. [`Standing::Free`] too when it waits for nothing. A page that has moved
+/// on since the other session's turn stops waiting here, so a later turn does not mark it again.
 fn standing(st: &State, r: &Rec) -> Standing {
     let (owner, wait, url, document) = {
         let s = r.lock();
@@ -147,7 +150,12 @@ fn standing(st: &State, r: &Rec) -> Standing {
         (s.owner.clone(), wait, s.page.url(), s.page.document())
     };
     // It went to another site: it waits for nothing there.
-    if !host_of(&url).is_some_and(|h| same_site(&h, &wait.host)) {
+    let on = host_of(&url);
+    if !on.as_deref().is_some_and(|h| same_site(h, &wait.host)) {
+        // An address not known yet is no other site.
+        if on.is_some() {
+            Engine::stop_waiting(r);
+        }
         return Standing::Free;
     }
     if held(st, r, &owner, &wait.host) {
@@ -159,11 +167,16 @@ fn standing(st: &State, r: &Rec) -> Standing {
             && u.at.elapsed() < PAGE_WINDOW
             && same_site(&u.host, &wait.host)
     });
+    // A check page may rewrite its own address while it runs, so for a check only a new document counts.
+    let same = document == wait.document && (wait.check || url == wait.url);
     if unanswered {
         Standing::Unanswered
-    } else if !document.is_empty() && document == wait.document {
+    } else if document.is_empty() {
+        Standing::Free
+    } else if same {
         Standing::Ended
     } else {
+        Engine::stop_waiting(r);
         Standing::Free
     }
 }
@@ -172,9 +185,9 @@ fn standing(st: &State, r: &Rec) -> Standing {
 fn mark_waiting(st: &State, profile: &Profile, host: &str) {
     for r in st.records.iter().filter(|r| r.profile == *profile) {
         let mut s = r.lock();
-        let document = s.page.document();
+        let (document, url) = (s.page.document(), s.page.url());
         if let Some(w) = s.site_wait.as_mut().filter(|w| same_site(&w.host, host)) {
-            w.document = document;
+            (w.document, w.url) = (document, url);
         }
     }
 }
@@ -184,24 +197,32 @@ impl Engine {
     /// taken under one lock: of two pages that ask at once, one waits.
     pub(super) fn take_site(&self, r: &Rec, asker: Asker) -> Standing {
         let st = self.st();
-        let (owner, host, document, since) = {
+        let (owner, host, url, document, before) = {
             let s = r.lock();
-            let Some(host) = host_of(&s.page.url()).filter(|_| s.isolated.is_none()) else {
+            let url = s.page.url();
+            let Some(host) = host_of(&url).filter(|_| s.isolated.is_none()) else {
                 return Standing::Free;
             };
-            let since = s.site_wait.as_ref().filter(|w| same_site(&w.host, &host)).map(|w| w.since);
-            (s.owner.clone(), host, s.page.document(), since)
+            let before = s.site_wait.clone().filter(|w| same_site(&w.host, &host));
+            (s.owner.clone(), host, url, s.page.document(), before)
         };
         if held(&st, r, &owner, &host) {
-            let since = since.unwrap_or_else(Instant::now);
-            let check = asker != Asker::SignIn;
-            r.lock().site_wait = Some(SiteWait { host, document, since, check });
+            let since = before.as_ref().map_or_else(Instant::now, |w| w.since);
+            // A sign-in asked for on a page that shows the check leaves it a page that shows the check.
+            let shows = before.is_some_and(|w| w.check && w.document == document);
+            let check = asker != Asker::SignIn || shows;
+            r.lock().site_wait = Some(SiteWait { host, document, url, since, check });
             return Standing::Held;
         }
         match standing(&st, r) {
             Standing::Unanswered if asker == Asker::Page => return Standing::Unanswered,
             Standing::Ended => return Standing::Ended,
             _ => {}
+        }
+        // A new turn starts: a page that has moved on since the last one is done waiting, and this one's end
+        // is not its business.
+        for x in st.records.iter().filter(|x| x.id != r.id && x.profile == r.profile) {
+            let _ = standing(&st, x);
         }
         let sign_in = asker == Asker::SignIn;
         let until = Instant::now() + if sign_in { STEP_TURN } else { CHECK_TURN };
@@ -270,7 +291,7 @@ impl Engine {
             ),
             Standing::Ended => (
                 "another-chat-done",
-                "Another chat's check or sign-in on this site has ended, and this page still shows what it showed before. Open the page the task needs in it again (browser_act navigate): it is likely past the check, or signed in, now.",
+                "Another chat's check or sign-in on this site has ended, and this page still shows what it showed before. Open the page the task needs in it again (browser_act navigate, or reload when only the part of its address after # would change): it is likely past the check, or signed in, now.",
             ),
             Standing::Unanswered => (
                 "another-chat-unanswered",

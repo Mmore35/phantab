@@ -79,10 +79,11 @@ must match. A single-check link works without pairing, including on the HTTP rou
 It grants no dashboard access. On completion an unpaired browser sees pairing guidance.
 HTTP cannot carry the secure device cookie and supports individual links only.
 
-A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it,
-and the page drops it from the address bar at once. It dies when the check ends, the owner declines it,
-15 minutes pass, or the page closes. After 15 minutes Phantab also closes the page, if the agent opened it
-(README § One check or sign-in per site). The link is never written to disk or shown in `status`.
+A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it, and
+the page drops it from the address bar at once. It dies when the check ends, the owner declines it, 15
+minutes pass, or the page closes. After 15 minutes Phantab also closes the page, if the agent opened it and
+the check is not part of a form (README § One check or sign-in per site). The link is never written to disk
+or shown in `status`.
 
 ## The live picture
 The view streams the page as it changes (`POST /viewer` `stream`, THREAT-MODEL SR-101): Chrome's

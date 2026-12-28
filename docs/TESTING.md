@@ -773,7 +773,9 @@ Test files, by the short names used above:
   every case the only input the page gets is the owner's own (relayed) input; Phantab sends none.
 - Lane 1, one check or sign-in per site (THREAT-MODEL SR-107): `engine/tests/site_turn.rs`, with the real engine
   and a fake page whose documents have ids. A test there whose check is asked for needs `connected`: without
-  an extension its pop-up waits for one, and the check's end waits behind it.
+  an extension its pop-up waits for one, and the check's end waits behind it. What tells a sign-in form from a
+  contact form runs in the page, so `verification`'s `a_contact_forms_check_waits_for_nobody_and_a_sign_in_steps_does`
+  asks it in real Chrome.
 - Lane 3, the live picture (THREAT-MODEL SR-101): `verification`'s `the_phone_view_streams_live_frames`.
   The fake CDP extension runs `liveCast` as the extension does. The stream gives a sharp still at once,
   then at least 20 pictures a second (about 30, paced), or two thirds of the paints of a page that paints fewer

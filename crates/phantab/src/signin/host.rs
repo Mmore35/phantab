@@ -79,6 +79,11 @@ pub trait Host: Send + Sync {
     /// `engine.records.get(pageId)`, when `client` owns it. `None` for an unknown page or another
     /// session's (the call then throws `Unknown page or page belongs to another agent session.`).
     fn record(&self, page_id: &Value, client: &str) -> Option<Arc<dyn SignInRecord>>;
+    /// The error for a page [`Host::record`] does not have. The engine's says when it closed the page
+    /// itself; a test's host keeps the default.
+    fn unknown_page(&self, _page_id: &Value, _client: &str) -> EngineError {
+        EngineError("Unknown page or page belongs to another agent session.".into())
+    }
     /// `engine.config.signInProvider`, or the `signInProviders` list with it
     /// ([`crate::signin::source::provider_config`]).
     fn provider(&self) -> Option<Value>;
