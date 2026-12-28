@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 
-use crate::handle::{Arg, JsHandle, call_function, value_from_remote};
+use crate::handle::{Arg, JsHandle, call_function, call_function_as, value_from_remote};
 use crate::input::{Keyboard, Mouse, MouseButton, Txn, char_is_key};
 use crate::{CdpError, SessionId, Transport, TransportEvent};
 
@@ -100,7 +100,15 @@ pub struct PageOptions {
     /// Reserve an empty `WebAuthn` environment before navigating a hidden Windows tab. The
     /// browser's native picker can otherwise surface on the desktop even in headless Chrome.
     pub quiet_passkeys: bool,
+    /// phantab: an origin the page may never be on, as Chrome writes one (`http://host:port`). The page
+    /// closes ([`OFF_LIMITS`]) the moment Chrome names a document or script context of it, before any
+    /// command can reach that document; the tab itself stays open.
+    pub off_limits: Option<String>,
 }
+
+/// Why a page closed that reached [`PageOptions::off_limits`].
+pub const OFF_LIMITS: &str =
+    "The page went to Phantab Live, the owner's own page, which an agent cannot use. It is no longer yours.";
 
 /// `window.open` with a features string asks for a popup window; `popup=0` last overrides any earlier
 /// `popup` or size keys (HTML's "check if a popup window is requested"), so it opens a tab instead,
@@ -334,6 +342,7 @@ impl Default for PageOptions {
             popups_as_tabs: false,
             watch_passkeys: false,
             quiet_passkeys: false,
+            off_limits: None,
         }
     }
 }
@@ -1001,6 +1010,16 @@ impl Inner {
                     self.bump();
                 }
             }
+            return;
+        }
+        // Chrome gives a document's origin in both, and either may come first.
+        let of = match method {
+            "Page.frameNavigated" => &params["frame"]["securityOrigin"],
+            "Runtime.executionContextCreated" => &params["context"]["origin"],
+            _ => &Value::Null,
+        };
+        if of.is_string() && of.as_str() == self.opts.off_limits.as_deref() {
+            self.mark_closed(OFF_LIMITS);
             return;
         }
         let action = {
@@ -1718,8 +1737,8 @@ impl Page {
     ///
     /// The call races a page timer of `limit`, so a promise that never settles still answers then, as
     /// [`crate::Evaluated::TimedOut`] with nothing stopped. That matters beyond this call: the bridge
-    /// extension's test double answers one tab's commands in the order they were sent, and a call left
-    /// hanging would hold back every later answer for the tab. Only a script still running at `limit`
+    /// extension's test double answers one session's commands in the order they were sent, and a call left
+    /// hanging would hold back every later answer for its session. Only a script still running at `limit`
     /// (plus [`SCRIPT_GRACE`], the context wait included) keeps its call open: when the page's thread then
     /// does not answer a trivial call within a second, `Runtime.terminateExecution` ends it, which
     /// settles the call and frees the answers behind it.
@@ -2050,9 +2069,25 @@ impl Page {
     /// screencast picture shows, which the picture itself sizes in device independent pixels. The two
     /// differ by Chrome's page zoom (at 125 %, a picture 984 wide shows a window 787.2 wide).
     pub async fn window_size(&self) -> Result<(f64, f64), CdpError> {
-        let v = self.evaluate(&self.main_frame()?, "()=>[innerWidth,innerHeight]", vec![]).await?;
+        let v = self.watch("()=>[innerWidth,innerHeight]").await?;
         let n = |i: usize| v.get(i).and_then(Value::as_f64).unwrap_or(0.0);
         Ok((n(0), n(1)))
+    }
+
+    /// Has the page draw its next two frames, changing nothing in it. Now and then Chrome's screencast keeps
+    /// sending the picture from before the page's last change, also when it is started again, until the page
+    /// draws. Two, since the first may already be under way. Answers at once, not when they are drawn.
+    pub async fn draw_again(&self) -> Result<(), CdpError> {
+        const TWO_FRAMES: &str = "() => { requestAnimationFrame(() => requestAnimationFrame(() => {})); }";
+        self.watch(TWO_FRAMES).await.map(drop)
+    }
+
+    /// [`Page::evaluate`] in the main frame for a live picture, which comes with no act of the owner or an
+    /// agent: not a user gesture, as phantab's other calls are. A page that is only watched must not be able
+    /// to open a pop-up, or ask before it is left, because of it.
+    async fn watch(&self, js: &str) -> Result<Value, CdpError> {
+        let ctx = self.inner.world_for(&self.main_frame()?).await?;
+        Ok(value_from_remote(&call_function_as(&self.inner, &ctx, js, &[], true, false).await?))
     }
 
     /// A JPEG of the `clip` rectangle, scaled by `scale`, base64-encoded. `clip` is in viewport
@@ -2627,6 +2662,12 @@ impl Page {
             }
         }
         Ok(())
+    }
+
+    /// Puts `text` in at once, as an input method or a paste does: no key is pressed, so a line's end is a
+    /// new line where there can be one, and never Enter.
+    pub async fn insert_text(&self, text: &str) -> Result<(), CdpError> {
+        self.send("Input.insertText", json!({"text": text})).await.map(drop)
     }
 
     /// [`Self::key_press`] with the up sent beside the down (`send` queues on its first poll, and `join`

@@ -62,7 +62,7 @@ not from looking. `trials/mac/observe.mjs` checks those points in one run on an 
   - A closed page's window kept for its client's next open (the spare) blanks by
     navigating, which runs the page's `beforeunload`. Lane 4 at a main with the spare read
     `["minimized", "normal"]` through the close, with two "Leave site?" dialogs (2026-11-10, screen
-    locked, lid shut). Every phantab call into a page is a user gesture (`userGesture` in
+    locked, lid shut). Phantab's calls into a page, but for a live picture's, are user gestures (`userGesture` in
     `Runtime.callFunctionOn`), so any page with a `beforeunload` guard may ask, read or not. So no
     hidden window is kept, on macOS or Windows: the page closes as above. The same holds for an
     agent `navigate` away from such a page in a hidden window: it restores the window for about

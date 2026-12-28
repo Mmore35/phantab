@@ -3088,7 +3088,7 @@ async fn a_rejected_page_that_comes_back_is_not_reloaded() {
     assert!(end.get("resets").is_none(), "{end}");
 }
 
-/// Done and Not now hold during a reset: before the reload there is none, a reload that hangs is not waited
+/// Done and Skip hold during a reset: before the reload there is none, a reload that hangs is not waited
 /// for, and Done on a page that still reads as a rejection is not called passed (SR-102).
 #[tokio::test(start_paused = true)]
 async fn the_owners_answer_during_a_reset_ends_it() {
@@ -3292,7 +3292,7 @@ async fn a_write_during_a_check_says_why_and_how_to_wait() {
     assert!(e.verification_refusal(&r).is_none());
 }
 
-/// A hand-off nobody finishes ends by itself and gives the page back; Not now does too, and a page the
+/// A hand-off nobody finishes ends by itself and gives the page back; Skip does too, and a page the
 /// owner already held stays with him either way.
 #[tokio::test]
 async fn a_check_ends_by_expiry_or_not_now_and_leaves_an_owners_page_with_him() {
@@ -4212,6 +4212,7 @@ async fn a_page_its_owner_holds_crosses_a_handover_unattached() {
     {
         let s = back.lock();
         assert!(s.paused && s.handed && s.handback && s.shown_once, "still the owner's");
+        assert_eq!(s.taken, s.reveal.map(|(serial, _)| serial), "Live waits for their Done");
         assert!(s.link.is_none() && s.detached.is_some(), "no debugger");
         assert_eq!(
             s.page.url(),
@@ -4684,7 +4685,7 @@ async fn dashboard_shows_each_wait_once_and_focus_cannot_retarget_a_replacement(
     let personal = rec(e, "personal", "https://private.test/", hidden(44)).await;
     personal.lock().owned = false;
     let idle = rec(e, "idle", "https://old.test/", hidden(45)).await;
-    idle.lock().dashboard_activity = Some(tokio::time::Instant::now() - Duration::from_secs(120));
+    idle.lock().dashboard_activity = Some(tokio::time::Instant::now() - Duration::from_secs(301));
     for page in [&first, &other, &personal] {
         check_on(page, "https://fixture.invalid");
         page.lock().paused = true;
@@ -4833,6 +4834,8 @@ async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session
         chosen["panel"].as_str().unwrap().to_owned()
     };
     let a = select(0).await;
+    assert_eq!(e.dashboard(&key, "list", &a).await.unwrap()["panel"], true);
+    assert!(e.dashboard(&key, "list", "").await.unwrap().get("panel").is_none());
     assert!(e.viewer_known(&a, false) && !e.viewer_known(&a, true));
     assert_eq!(e.viewer_page(&a, false).as_deref(), Some(first.id.as_str()));
     assert_ne!(a, first.lock().viewer_token.as_deref().unwrap());
@@ -4841,11 +4844,14 @@ async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session
     let down = json!({"type":"down","x":10,"y":15});
     e.viewer(&a, Some("pointer"), down, false).await.unwrap();
     assert!(first.lock().pointer_held.is_some());
+    // Another tab opens the next request beside it: each view stays on its own page.
     let b = select(1).await;
-    assert!(first.lock().pointer_held.is_none());
+    assert_eq!(e.viewer_page(&b, false).as_deref(), Some(second.id.as_str()));
+    assert!(e.viewer_known(&a, false) && first.lock().pointer_held.is_some());
+    e.dashboard(&key, "close", &a).await.unwrap();
+    assert!(first.lock().pointer_held.is_none(), "closing the view ends the press it left down");
     assert!(!e.viewer_known(&a, false));
     assert!(e.viewer(&a, Some("handback"), json!({}), false).await.is_err());
-    e.dashboard(&key, "close", &a).await.unwrap();
     assert!(e.viewer_known(&b, false));
     assert!(!first.lock().handback && !second.lock().handback);
     second.lock().generation += 1;
@@ -4862,7 +4868,10 @@ async fn dashboard_panel_cannot_follow_a_switch_a_replacement_or_another_session
     tokio::time::advance(Duration::from_secs(10)).await;
     assert!(e.viewer_known(&d, false));
     tokio::time::advance(Duration::from_secs(11)).await;
-    e.dashboard(&key, "list", &d).await.unwrap();
+    // A phone that was away learns its view lapsed, and opens the same request again.
+    let late = e.dashboard(&key, "list", &d).await.unwrap();
+    assert_eq!(late["panel"], false);
+    assert_eq!(late["waiting"][0]["id"], ids[0]["id"]);
     assert!(!e.viewer_known(&d, false));
     tokio::time::resume();
     let d = select(0).await;
@@ -4899,7 +4908,11 @@ async fn dashboard_only_defers_another_window_for_the_same_waiting_initiative() 
     assert!(retry.lock().verification.as_ref().unwrap().queued);
     let list = e.dashboard(&key, "list", "").await.unwrap();
     let id = list["waiting"][0]["more"][0]["id"].as_str().unwrap();
-    assert_eq!(e.dashboard(&key, "select", id).await.unwrap()["state"], "opened");
+    // Solving it in Live needs no window; the owner can still ask for the one it has.
+    assert_eq!(e.dashboard(&key, "select", id).await.unwrap()["state"], "inline");
+    assert_eq!(reveals(), 1);
+    assert!(retry.lock().verification.as_ref().unwrap().queued);
+    assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "opened");
     assert_eq!(reveals(), 2);
     assert!(!retry.lock().verification.as_ref().unwrap().queued);
     assert!(!e.reveal_queued(&retry, 1).await);
@@ -4926,26 +4939,30 @@ async fn dashboard_caps_live_tiles_and_revokes_them_on_a_new_session() {
     let e = &f.engine;
     let session = dashboard_session(e, &ext).await;
     let first = rec(e, "a", FIXTURE, hidden(51)).await;
-    for tab in 52..56 {
+    for tab in 52..60 {
         rec(e, "b", FIXTURE, hidden(tab)).await;
     }
     let list = e.dashboard(&session, "list", "").await.unwrap();
     let ids: Vec<_> =
         list["active"].as_array().unwrap().iter().map(|item| item["id"].as_str().unwrap()).collect();
-    assert_eq!(ids.len(), 5);
+    assert_eq!(ids.len(), 9);
     let mut streams = Vec::new();
-    for id in &ids[..4] {
+    for id in &ids[..8] {
         streams.push(e.preview(&session, id, false).await.unwrap());
     }
-    assert!(e.preview(&session, ids[4], false).await.is_err());
+    // A phone that lost its connection asks again before Phantab notices: the oldest stream gives way.
+    streams.push(e.preview(&session, ids[8], false).await.unwrap());
+    let mut oldest = streams.remove(0);
+    let ended = async { while oldest.recv().await.is_some() {} };
+    tokio::time::timeout(Duration::from_secs(2), ended).await.expect("the oldest stream ends");
     e.add_echo(&first, Arc::new(crate::signin::echo_for_test("example-private-value", None)));
-    assert!(tokio::time::timeout(Duration::from_secs(2), streams[0].recv()).await.unwrap().is_none());
     assert!(e.preview(&session, ids[0], false).await.is_err());
     assert_eq!(e.dashboard(&session, "take", ids[0]).await.unwrap()["state"], "ended");
     let next = dashboard_session(e, &ext).await;
     assert!(e.dashboard(&session, "take", ids[1]).await.is_err());
-    for stream in &mut streams[1..] {
-        assert!(tokio::time::timeout(Duration::from_secs(2), stream.recv()).await.unwrap().is_none());
+    for stream in &mut streams {
+        let ended = async { while stream.recv().await.is_some() {} };
+        tokio::time::timeout(Duration::from_secs(2), ended).await.expect("every stream ends");
     }
     assert!(e.preview(&session, ids[4], true).await.is_err());
     assert!(e.preview(&next, ids[4], true).await.is_ok());
@@ -4965,7 +4982,15 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
     let idle = rec(e, "a", FIXTURE, hidden(16)).await;
     idle.lock().dashboard_activity = None;
     let list = e.dashboard(&session, "list", "").await.unwrap();
-    let active = list["active"].as_array().unwrap();
+    let mut active = list["active"].as_array().unwrap().clone();
+    // A page that signs in keeps its place, without its picture or a way in.
+    let at = active.iter().position(|item| !item["private"].is_null()).unwrap();
+    let private = active.remove(at);
+    assert_eq!((&private["private"], &private["preview"]), (&json!("signing in"), &json!(false)));
+    let hidden_id = private["id"].as_str().unwrap();
+    assert!(e.preview(&session, hidden_id, false).await.is_err());
+    assert_eq!(e.dashboard(&session, "take", hidden_id).await.unwrap()["state"], "ended");
+    assert!(!secret.lock().paused);
     assert_eq!(active.len(), 2);
     let first = active[0]["id"].as_str().unwrap();
     let second = active[1]["id"].as_str().unwrap();
@@ -4974,8 +4999,6 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
     assert!(e.preview("wrong", first, false).await.is_err());
     assert!(e.preview(&session, &personal.id, false).await.is_err());
     let mut stream = e.preview(&session, first, false).await.unwrap();
-    assert!(e.preview(&session, first, false).await.is_err());
-    assert!(e.preview(&session, second, true).await.is_err());
     assert!(ext.calls().iter().any(|(op, a)| op == "liveCast" && a["maxWidth"] == 384));
     assert!(!page.lock().paused && !other.lock().paused);
     page.lock().sign_in_blanking = true;
@@ -4986,10 +5009,275 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
     assert_eq!(e.dashboard(&session, "take", first).await.unwrap()["state"], "ended");
     let _preview = e.preview(&session, second, true).await.unwrap();
     assert!(ext.calls().iter().any(|(op, a)| op == "liveCast" && a["maxWidth"] == 1280));
-    assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "opened");
+    let taken = e.dashboard(&session, "take", second).await.unwrap();
+    assert_eq!(taken["state"], "opened", "on this computer its own window opens");
     assert_eq!(e.dashboard(&session, "take", second).await.unwrap()["state"], "ended");
+    // The list says who took it, for as long as they have it, so Live waits for their Done.
+    let waiting = async || e.dashboard(&session, "list", "").await.unwrap()["waiting"][0].clone();
+    assert_eq!(waiting().await["taken"], json!(true));
+    let id = waiting().await["id"].as_str().unwrap().to_owned();
+    assert_eq!(e.dashboard(&session, "here", &id).await.unwrap()["state"], "inline");
+    let now = waiting().await;
+    assert!(now["id"] != json!(id) && now["taken"] == json!(true), "{now}");
     assert!(other.lock().paused);
     assert!(e.get(&other.id, "b", true).is_err());
     assert!(e.get(&page.id, "a", true).is_ok());
     assert!(e.preview(&session, second, false).await.is_err());
+}
+
+/// A page that is with the owner in Chrome stays there: Live shows it only when they ask (SR-69).
+#[tokio::test]
+async fn dashboard_brings_a_page_from_chrome_only_when_the_owner_asks() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let fields = Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() };
+    let r = rec(e, "a", FIXTURE, fields).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let id = async || e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
+    let first = id().await;
+    let first = first.as_str().unwrap();
+    for _ in 0..2 {
+        let state = e.dashboard(&key, "select", first).await.unwrap();
+        assert_eq!(state, json!({"state":"elsewhere","here":true}));
+    }
+    assert!(r.lock().handed, "looking at it takes nothing");
+    let row = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0].clone();
+    assert!(row.get("taken").is_none(), "its agent handed it over: {row}");
+    let here = e.dashboard(&key, "here", first).await.unwrap();
+    assert_eq!(here["state"], "inline");
+    assert!(!r.lock().handed && r.lock().paused, "it stays the owner's");
+    assert_eq!(id().await, here["request"], "the row it has now is the one that opened");
+    let panel = here["panel"].as_str().unwrap();
+    e.viewer(panel, Some("handback"), json!({}), false).await.unwrap();
+    assert!(r.lock().handback, "its agent has it back");
+    assert_eq!(e.dashboard(&key, "here", first).await.unwrap()["state"], "ended");
+}
+
+/// A page that answers its first read once it has gone to Live by itself, as Chrome reports the move.
+async fn page_leaving_for_live(e: &Engine) -> Page {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let transport = RelayTransport::from_fn(move |_session, method: String, _params| {
+        let tx = tx.clone();
+        let event = move |method: &str, params: Value| {
+            let _ = tx.send(TransportEvent::Event { session: None, method: method.into(), params });
+        };
+        async move {
+            match method.as_str() {
+                "Page.getFrameTree" => {
+                    return Ok(json!({ "frameTree": { "frame": { "id": "F", "url": FIXTURE } } }));
+                }
+                "Runtime.enable" => event(
+                    "Runtime.executionContextCreated",
+                    json!({ "context": { "id": 1, "auxData": { "frameId": "F", "isDefault": true } } }),
+                ),
+                "Page.captureScreenshot" => {
+                    let live = json!({ "id": "F", "url": "http://live.test:8490/view",
+                        "securityOrigin": "http://live.test:8490" });
+                    event("Page.frameNavigated", json!({ "frame": live }));
+                    return Ok(json!({ "data": "TGl2ZQ==" }));
+                }
+                _ => {}
+            }
+            Ok(json!({}))
+        }
+    });
+    let options = PageOptions { off_limits: e.live_origin(), ..PageOptions::default() };
+    Page::attach(Arc::new(transport), None, rx, options).await.unwrap()
+}
+
+/// SR-105: the owner's Chrome may be connected to Live, and agents' pages share it. None opens Live, and one
+/// that gets there by itself, also while the owner has it, ends at once: what was being read is withheld.
+#[tokio::test]
+async fn no_agent_page_stays_on_live() {
+    let f = fixture_at(Recording::new(), Some("http://LIVE.test:8490".into()));
+    let e = &f.engine;
+    let ext = Ext::connect(e.bridge()).await;
+    let refused = "An agent cannot use it";
+    for url in ["http://live.test:8490/view", "http://LIVE.test:8490/other#x"] {
+        assert!(err(e.open("a", &json!({"url":url,"mode":"visible"})).await).contains(refused));
+    }
+    let r = rec(e, "a", FIXTURE, hidden(6)).await;
+    let go = json!({"pageId":r.id,"action":"navigate","url":"http://live.test:8490/view"});
+    assert!(err(e.act("a", &go, false).await).contains(refused));
+
+    let unseen = e.record(page_leaving_for_live(e).await, "a", hidden(8)).unwrap();
+    let mine =
+        Fields { owned: Some(false), mode: "existing-tab".into(), tab_id: Some(9), ..Fields::default() };
+    // Attached for its route, so that what ends it must also let the debugger go.
+    let link = e.page_for(&usual(), 9, false).await.unwrap().link;
+    let mine = e.record(page_leaving_for_live(e).await, "b", Fields { link: Some(link), ..mine }).unwrap();
+    mine.lock().paused = true;
+    for page in [&unseen, &mine] {
+        let shot = e
+            .cdp(page, None, |p, _| async move {
+                let shot = p.send("Page.captureScreenshot", json!({})).await;
+                p.closed().wait_for(Option::is_some).await.expect("the page ends");
+                shot
+            })
+            .await;
+        assert_eq!(shot.unwrap_err().0, phantab_cdp::OFF_LIMITS);
+    }
+    assert!(until_true(Duration::from_secs(5), || !has(e, &unseen) && !has(e, &mine)).await);
+    let closed = |tab: i64| ext.calls().iter().any(|(op, a)| op == "closeTab" && a["tabId"] == tab);
+    assert!(until_true(Duration::from_secs(5), || closed(8)).await, "a tab nobody can see is closed");
+    let let_go = || ext.calls().iter().any(|(op, a)| op == "detach" && a["tabId"] == 9);
+    assert!(until_true(Duration::from_secs(5), let_go).await, "the debugger leaves a tab that stays");
+    assert!(!closed(9), "the owner's own tab stays open");
+    assert!(has(e, &r));
+}
+
+/// SR-105: a page its owner has with no debugger is not watched. One found on Live when it is given back
+/// ends there, after one try.
+#[tokio::test]
+async fn a_page_given_back_on_live_ends() {
+    let windows = Recording::new().with_arm_answer(Some(NativeHandle(7)));
+    let f = fixture_at(windows, Some("http://live.test:8490".into()));
+    let e = &f.engine;
+    let ext = Ext::connect(e.bridge()).await;
+    let opened = e.open("a", &json!({ "url": FIXTURE })).await.unwrap();
+    let unseen = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    let seen = Fields { mode: "visible".into(), tab_id: Some(9), ..Fields::default() };
+    let seen = rec(e, "a", FIXTURE, seen).await;
+    for r in [&unseen, &seen] {
+        e.show("a", &json!({ "pageId": r.id })).await.unwrap();
+        assert!(r.lock().handed, "shown with no debugger");
+    }
+    let out = ext.out.clone();
+    ext.set_handler(move |op, a| {
+        (op == "send" && a["method"] == "Runtime.enable").then(|| {
+            let context = json!({ "id": 1, "origin": "http://live.test:8490", "name": "",
+                "auxData": { "frameId": "F", "isDefault": true } });
+            let _ = out.send(json!({ "event": "cdp", "tabId": a["tabId"],
+                "method": "Runtime.executionContextCreated", "params": { "context": context } }));
+            Ok(json!({}))
+        })
+    });
+    for (r, tab, closes) in [(&unseen, 11, true), (&seen, 9, false)] {
+        let from = ext.calls().len();
+        let back = e.resume("a", &json!({ "pageId": r.id, "ownerConfirmed": true })).await;
+        assert_eq!(err(back), phantab_cdp::OFF_LIMITS);
+        assert!(!has(e, r));
+        let calls =
+            |op: &str| ext.calls()[from..].iter().filter(|(o, a)| o == op && a["tabId"] == tab).count();
+        assert!(until_true(Duration::from_secs(5), || calls("detach") == 1).await, "{tab}");
+        assert_eq!(calls("attach"), 1, "{tab}");
+        assert_eq!(until_true(Duration::from_secs(1), || calls("closeTab") == 1).await, closes, "{tab}");
+    }
+}
+
+/// A phone that locks drops what it asked for: the page is still brought to Live, never left between
+/// Chrome and Live, and a press that was on its way is still ended.
+#[tokio::test]
+async fn a_phone_that_locks_leaves_no_page_and_no_press_halfway() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let fields = Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() };
+    let r = rec(e, "a", FIXTURE, fields).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let first = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
+    let short = Duration::from_millis(50);
+    let here = tokio::time::timeout(short, e.dashboard(&key, "here", first.as_str().unwrap())).await;
+    assert!(here.is_err() && r.lock().detached.is_some(), "it went while the page was on its way");
+    assert!(until_true(Duration::from_secs(5), || r.lock().detached.is_none()).await);
+    assert!(!r.lock().handed && r.lock().paused);
+    let now = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
+    let mouse = |args: &Value, kind: &str| args["params"]["type"] == kind;
+    ext.set_handler(move |_, args| mouse(args, "mousePressed").then(|| Err(NO_ANSWER.to_owned())));
+    let sent = |kind: &str| ext.calls().iter().filter(|(_, a)| mouse(a, kind)).count();
+    let at = json!({"type":"down","x":10,"y":15});
+    for press in 1..=2 {
+        // As many views as a device may have, so the one its dropped request opened is not among them.
+        let mut views = Vec::new();
+        for _ in 0..4 {
+            let open = e.dashboard(&key, "select", now.as_str().unwrap()).await.unwrap();
+            assert_eq!(open["state"], "inline");
+            views.push(open["panel"].as_str().unwrap().to_owned());
+        }
+        tokio::select! {
+            _ = e.viewer(&views[3], Some("pointer"), at.clone(), false) => panic!("nothing answers it"),
+            pressed = until_true(Duration::from_secs(10), || sent("mousePressed") == press) => assert!(pressed),
+        }
+        assert_eq!(sent("mouseReleased"), press - 1);
+        if press == 1 {
+            for view in &views {
+                e.dashboard(&key, "close", view).await.unwrap();
+            }
+        } else {
+            e.hand_back(&r, false).await.unwrap();
+        }
+        assert!(until_true(Duration::from_secs(5), || sent("mouseReleased") == press).await, "{press}");
+    }
+}
+
+/// A view can end while its press is still on its way to the page: the press then ends right after it.
+#[tokio::test]
+async fn a_press_whose_view_ended_on_its_way_is_released() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let fields = Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() };
+    let r = rec(e, "a", FIXTURE, fields).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let id = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
+    let here = e.dashboard(&key, "here", id.as_str().unwrap()).await.unwrap();
+    let (panel, at) = (here["panel"].as_str().unwrap(), json!({"type":"down","x":10,"y":15}));
+    let released = || ext.calls().iter().any(|(_, a)| a["params"]["type"] == "mouseReleased");
+    ext.set_handler(|_, a| (a["params"]["type"] == "mousePressed").then(|| Err("Refused.".to_owned())));
+    assert!(e.viewer(panel, Some("pointer"), at.clone(), false).await.is_err());
+    assert!(r.lock().pointer_held.is_none() && !released(), "a press that failed is not held");
+    let page = Arc::clone(&r);
+    ext.set_handler(move |_, a| {
+        if a["params"]["type"] == "mousePressed" {
+            page.lock().pointer_held = None;
+        }
+        None
+    });
+    e.viewer(panel, Some("pointer"), at, false).await.unwrap();
+    assert!(released());
+}
+
+/// Live opened by a link to one request hears which of the list's that is, from a token of its own
+/// listener only.
+#[tokio::test]
+async fn the_list_names_the_request_a_link_opened() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let key = dashboard_session(e, &ext).await;
+    let r = rec(e, "a", FIXTURE, Fields { mode: "isolated-headless".into(), ..Fields::default() }).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let link = super::Viewer { token: "link".into(), page: r.id.clone(), remote: true, note: None };
+    e.st().viewers.push(link);
+    let own = r.lock().viewer_token.clone().unwrap();
+    let list = e.dashboard(&key, "list", &own).await.unwrap();
+    assert_eq!((&list["linked"], &list["panel"]), (&list["waiting"][0]["id"], &json!(false)));
+    assert!(list["linked"].is_string());
+    assert!(e.dashboard(&key, "list", "link").await.unwrap()["linked"].is_null());
+}
+
+/// Two phones can look at one request; only one at a time touches it.
+#[tokio::test]
+async fn a_request_takes_input_from_one_device_at_a_time() {
+    let (f, _ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let r = rec(e, "a", FIXTURE, Fields { mode: "isolated-headless".into(), ..Fields::default() }).await;
+    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    let token = r.lock().viewer_token.clone().unwrap();
+    let touch = async |kind: &str, device: &str| {
+        let args = json!({"type":kind,"x":10,"y":15,"controller":device});
+        e.viewer(&token, Some("pointer"), args, false).await
+    };
+    tokio::time::pause();
+    touch("down", "one").await.unwrap();
+    tokio::time::advance(Duration::from_secs(6)).await;
+    assert!(err(touch("down", "two").await).contains("Another device"), "a finger that is down keeps it");
+    touch("up", "one").await.unwrap();
+    assert!(touch("down", "two").await.is_err());
+    tokio::time::advance(Duration::from_secs(5)).await;
+    touch("down", "two").await.unwrap();
+    assert!(touch("up", "one").await.is_err());
+    // The first device went away with its finger down: the other gets it, and the press ends.
+    tokio::time::advance(Duration::from_secs(21)).await;
+    touch("down", "one").await.unwrap();
 }

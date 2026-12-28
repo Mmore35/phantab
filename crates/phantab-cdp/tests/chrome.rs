@@ -16,7 +16,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures_util::FutureExt as _;
 use phantab_cdp::{
-    Browser, CdpError, FrameId, LaunchOptions, Page, PageOptions, PasskeyAsks, Transport, Unsettled,
+    Browser, CdpError, FrameId, LaunchOptions, OFF_LIMITS, Page, PageOptions, PasskeyAsks, Transport,
+    Unsettled,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1213,6 +1214,32 @@ async fn popups(browser: &Browser, fx: &Fixtures) {
     page.close().await.unwrap();
 }
 
+/// SR-105: a page that sends itself to an origin off its limits closes, though it is read all the way
+/// there, and no read gives what that origin shows. Its tab stays, and attaching to it there gives no page.
+async fn off_limits(browser: &Browser, fx: &Fixtures) {
+    let live = format!("http://127.0.0.1:{}", fx.child_port);
+    let kept_off = || PageOptions { off_limits: Some(live.clone()), ..PageOptions::default() };
+    let page = browser.new_page_with(kept_off()).await.unwrap();
+    page.goto(&format!("{}/", fx.parent), NAV).await.unwrap();
+    let main = page.main_frame().unwrap();
+    let go = "(to) => { setTimeout(() => { location.href = to; }, 50); }";
+    page.evaluate_main(&main, go, vec![json!(format!("{live}/child")).into()]).await.unwrap();
+    let start = std::time::Instant::now();
+    while !page.is_closed() {
+        assert!(start.elapsed() < NAV, "the page is still open");
+        let said = page.evaluate(&main, "() => location.origin + document.body?.innerText", vec![]).await;
+        assert!(!said.as_ref().is_ok_and(|v| v.to_string().contains(&live)), "{said:?}");
+    }
+    assert_eq!(page.closed().borrow().as_deref(), Some(OFF_LIMITS));
+    let tab = page.target_id().unwrap().to_owned();
+    if let Ok(again) = browser.attach_target(&tab, kept_off()).await {
+        let _ = tokio::time::timeout(NAV, again.closed().wait_for(Option::is_some)).await.expect("it closes");
+    }
+    let there = browser.attach_target(&tab, PageOptions::default()).await.unwrap();
+    assert!(there.url().starts_with(&live), "the tab is still there: {}", there.url());
+    there.close().await.unwrap();
+}
+
 /// The tab's `WebAuthn` answered by a CDP virtual authenticator, set up before the page loads. Every test
 /// that can reach `navigator.credentials.get` or `.create` needs it: without one, Chrome hands the
 /// request to the OS, and Windows draws its "Choose a passkey" dialog on the owner's screen even for a
@@ -1472,6 +1499,7 @@ async fn real_chrome() {
         isolation(&page, &fx).await;
         scrolled(&page, &fx).await;
         popups(&browser, &fx).await;
+        off_limits(&browser, &fx).await;
         passkeys(&browser, &fx).await;
         virtual_keys(&browser, &fx).await;
         navigation(&browser, &fx).await;

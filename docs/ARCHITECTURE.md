@@ -36,7 +36,7 @@ agent ──stdio MCP──> phantab mcp ──HTTP /rpc──> phantab serve (t
 | CLI | `crates/phantab/src/cli.rs` |
 | Installer | `crates/phantab/src/install/` |
 | Installed extension file record (SR-74) | `crates/phantab/src/extension_files.rs` |
-| Viewer page | `crates/phantab/assets/viewer.html` |
+| Phantab Live, the one page for requests and agents | `crates/phantab/assets/live.html` |
 | Window control | `crates/phantab-window` |
 | CDP client (a subset of puppeteer-core 25.11.0) | `crates/phantab-cdp` |
 | Extension | `extension/src/background.ts` |

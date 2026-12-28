@@ -373,6 +373,7 @@ impl Engine {
     /// `open(owner, {url, mode, profile, initiative})`.
     pub(crate) async fn open(&self, owner: &str, args: &Value) -> EngineResult {
         let (url, mode) = Self::open_args(args)?;
+        self.off_live(&url)?;
         let target = self.open_target(args, &mode)?;
         if mode == "isolated-headless" {
             let executable = self.chrome_executable().ok_or_else(|| {
@@ -484,8 +485,28 @@ impl Engine {
     }
 
     fn is_viewer(&self, url: &str) -> bool {
-        url.starts_with(&format!("http://127.0.0.1:{}/view", self.setup.port))
-            || self.setup.remote_base.as_ref().is_some_and(|b| url.starts_with(&format!("{b}/view")))
+        url.starts_with(&format!("http://127.0.0.1:{}/view", self.setup.port)) || self.is_live(url)
+    }
+
+    /// The origin of the address the owner's devices open Live at. Every page there is sent the owner's
+    /// device cookie, and agents' pages share the owner's Chrome, so an agent there would act as the owner:
+    /// its page ends on arrival (`PageOptions::off_limits`, SR-105).
+    pub(super) fn live_origin(&self) -> Option<String> {
+        website_origin(self.setup.remote_base.as_ref()?)
+    }
+
+    fn is_live(&self, url: &str) -> bool {
+        self.live_origin().is_some_and(|live| website_origin(url) == Some(live))
+    }
+
+    /// Refuses to send an agent's page to Live.
+    pub(super) fn off_live(&self, url: &str) -> EngineResult<()> {
+        if self.is_live(url) {
+            return Err(EngineError(
+                "That is Phantab Live, the owner's own page. An agent cannot use it.".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     fn assigned(&self, profile: &Profile, tab: TabId) -> bool {
@@ -1175,7 +1196,7 @@ impl Engine {
         // (`docs/GUARDRAILS.md`).
         if paused && !handback && self.guardrails().full() {
             return Err(EngineError(
-                "Wait for owner handback: Return to agent in the isolated live view, or ownerConfirmed after explicit handback for shared tabs."
+                "Wait for owner handback: Done in Phantab Live, or ownerConfirmed after explicit handback for shared tabs."
                     .to_owned(),
             ));
         }
@@ -1222,6 +1243,7 @@ impl Engine {
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
             (s.viewer_token.take(), s.tab_id, s.detached.is_some(), handed, s.page.clone(), viewer_tab)
         };
+        Self::release_held(r);
         // The owner gave the page back: a hand-off's watch ends now, before the re-attach.
         Self::end_wake(r, super::handoff_wake::WakeState::Returned);
         if let Some(token) = token {
@@ -1232,7 +1254,7 @@ impl Engine {
         }
         // A page handed with no debugger is attached again now, before the agent's next call needs it; a
         // hidden one gets its keepRendering and viewport from the re-attach. Should it fail, the page stays
-        // detached, given back, and its next call tries again, as after any detach.
+        // detached, given back, and its next call tries again, as after any detach. One on Live ends (SR-105).
         if handed {
             return self.recover(r).await;
         }
@@ -1377,8 +1399,7 @@ impl Engine {
         let ended = || EngineError("This handoff has ended.".to_owned());
         let id = self.viewer_page(token, remote);
         let r = id.and_then(|id| self.find(&id)).filter(|r| r.lock().paused).ok_or_else(ended)?;
-        let alias = token.starts_with("panel-");
-        if !alias && action != Some("frame") {
+        if action != Some("frame") {
             self.claim_viewer(&r, token, args)?;
         }
         let page: Page = r.page();
@@ -1387,6 +1408,12 @@ impl Engine {
             Some("frame") => {
                 let mut frame = viewer_frame(&page, check.checking, check.passkey, args).await?;
                 super::cast::check_fields(&mut frame, check);
+                if args.get("fields").is_some_and(truthy)
+                    && let Some(fields) =
+                        super::fields::read(&page, &mut super::fields::Slow::default()).await
+                {
+                    frame["fields"] = fields;
+                }
                 // A check can end during capture. Never borrow a note from its successor.
                 let url = page.url();
                 let same = frame["url"] == super::report_url(&url);
@@ -1413,11 +1440,16 @@ impl Engine {
                 spend(&mut s.viewer_moves, VIEWER_MOVES_PER_SECOND, "pointer moves")?;
             } else if matches!(action, Some("click" | "type" | "press" | "scroll" | "pointer")) {
                 spend(&mut s.viewer_actions, VIEWER_ACTIONS_PER_SECOND, "viewer actions")?;
+                s.owner_input = Some(Instant::now());
             }
         }
         let num = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(f64::NAN);
         match action {
             Some("click") => page.mouse_click(num("x"), num("y")).await?,
+            // Several lines pasted at once: typed, each line's end would press Enter.
+            Some("type") if args.get("paste").is_some_and(truthy) => {
+                page.insert_text(&js_string(args.get("text"))).await?;
+            }
             Some("type") => page.type_text(&js_string(args.get("text"))).await?,
             Some("press") => page.key_press(&js_string(args.get("key"))).await?,
             Some("scroll") => page.mouse_wheel(num("deltaY")).await?,
@@ -1427,9 +1459,21 @@ impl Engine {
                 let (x, y) = (num("x"), num("y"));
                 match args.get("type").and_then(Value::as_str) {
                     Some("down") => {
-                        page.mouse_down(x, y).await?;
-                        self.other_pointer(&r.id);
+                        // A press whose release was lost on the way ends before the next one.
+                        let lost = r.lock().pointer_held.take();
+                        if let Some((x, y)) = lost {
+                            let _ = page.mouse_up(x, y).await;
+                        }
+                        // Kept before it is sent: a view that closes meanwhile finds a press to end.
                         r.lock().pointer_held = Some((x, y));
+                        if let Err(e) = page.mouse_down(x, y).await {
+                            r.lock().pointer_held = None;
+                            return Err(e.into());
+                        }
+                        if r.lock().pointer_held.is_none() {
+                            // Its end may have reached the page before the press did.
+                            let _ = page.mouse_up(x, y).await;
+                        }
                     }
                     Some("move") => {
                         page.mouse_move(x, y).await?;

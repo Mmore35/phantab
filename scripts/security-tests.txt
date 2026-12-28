@@ -14,9 +14,15 @@
 # Add a test here when it proves a hostile input is refused: a web origin, a forged peer, a changed
 # file, a page that lies. A renamed test must be renamed here too, or the lane fails.
 
-# Forged proxy headers, reused invites and another controller (SR-105).
-all lib engine::dashboard::devices::tests::dashboard_pairing_expires_is_single_use_and_survives_restart_until_revoked
-chrome verification dashboard_pairing_requires_independent_proof_and_binds_control_to_one_device
+# Forged proxy headers, an expired or replaced link and another controller (SR-105).
+all lib engine::dashboard::devices::tests::dashboard_one_link_connects_every_device_until_it_expires_is_replaced_or_revoked
+chrome verification dashboard_connects_a_phone_by_one_link_and_binds_control_to_one_device
+chrome verification dashboard_connects_a_phone_over_the_private_http_address
+
+# An agent's page that goes to Live's address (SR-105).
+all lib engine::tests::no_agent_page_stays_on_live
+all lib engine::tests::a_page_given_back_on_live_ends
+all cdp page::tests::a_page_off_its_limits_closes_at_once
 
 # A stale dashboard selection must not follow an agent into private work (SR-104).
 all lib engine::tests::dashboard_watching_excludes_private_pages_and_stale_takeovers

@@ -435,10 +435,13 @@ fn stream_from(
                 if buf.len() < 8 + head_len + jpeg_len {
                     break;
                 }
-                let header = serde_json::from_slice(&buf[4..4 + head_len]).unwrap();
+                let header: Value = serde_json::from_slice(&buf[4..4 + head_len]).unwrap();
                 let jpeg = buf[8 + head_len..8 + head_len + jpeg_len].to_vec();
                 buf.drain(..8 + head_len + jpeg_len);
-                into.lock().unwrap().0.push(Picture { at: Instant::now(), header, jpeg });
+                // A quiet stream says it is still there; that is no picture.
+                if header["kind"] != "alive" {
+                    into.lock().unwrap().0.push(Picture { at: Instant::now(), header, jpeg });
+                }
             }
         }
         into.lock().unwrap().1 = Some(Instant::now());
