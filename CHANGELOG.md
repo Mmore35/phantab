@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.29 (2026-12-28)
 
 ### Changed
 - One agent at a time gets a site's human check or sign-in; the others wait and share the result. Before, every
