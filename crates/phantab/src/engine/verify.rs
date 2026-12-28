@@ -896,7 +896,6 @@ impl Engine {
                             }
                         } else if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
                             v.reset_to = Some(page.document());
-                            v.reset_at = Some(Instant::now());
                         }
                         break;
                     }
@@ -906,6 +905,10 @@ impl Engine {
                         }
                     }
                 }
+            }
+            // Also when its time ran out before the new page had loaded, or the reload failed.
+            if reloads && let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
+                v.reset_at = Some(Instant::now());
             }
         }
         Self::set_resetting(r, id, false);

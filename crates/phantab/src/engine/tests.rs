@@ -3120,6 +3120,23 @@ async fn the_owners_answer_during_a_reset_ends_it() {
     }
 }
 
+/// Its time runs out while the reload is still loading: it ends unanswered, and the last look knows the page
+/// may still be drawing its check (SR-102, SR-107).
+#[tokio::test(start_paused = true)]
+async fn a_reset_still_loading_when_time_runs_out_is_known_to_the_last_look() {
+    let c = RejectedCheck::new("link", Reload::Hangs).await;
+    assert!(until_true(Duration::from_secs(5), || c.reloads() == 1).await);
+    let long_ago = tokio::time::Instant::now().checked_sub(super::verify::EXPIRY).unwrap();
+    {
+        let mut s = c.r.lock();
+        let v = s.verification.as_mut().unwrap();
+        // The page was the owner's already, so it stays open and its record can be read.
+        (v.started, v.prior_paused) = (long_ago, true);
+    }
+    c.reaches(super::record::CheckState::Expired).await;
+    assert!(c.r.lock().verification.as_ref().unwrap().reset_at.is_some());
+}
+
 /// The answer to a form is never loaded again, which would send the form again. A page whose history cannot
 /// be read is taken for one, and so is one somebody reloaded: Chrome no longer says what brought it
 /// (SR-102).
