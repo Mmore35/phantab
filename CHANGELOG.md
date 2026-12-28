@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.27 (2026-12-27)
 
 ### Fixed
 - Chrome's debugging bar no longer comes back with quiet debugging on when a closed Chrome is started by a link,
