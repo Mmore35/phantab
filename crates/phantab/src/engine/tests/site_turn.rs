@@ -363,6 +363,38 @@ async fn a_forms_own_check_holds_nobody_and_a_sign_in_pages_does() {
     assert!(has(e, &c) && !c.lock().paused, "a sign-in form comes back too");
 }
 
+/// A page that waited, then went to an ordinary form, is told of that form's check: the wait is not its
+/// business, while the other session has the site and after nobody answered. A sign-in form's is, and a page
+/// that waited to sign in and went on to one with no check hears nothing more.
+#[tokio::test]
+async fn a_form_opened_after_a_wait_is_only_that_form() {
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let (a, _) = walled(e, "a", SHOP).await;
+    let (b, b_site) = walled(e, "b", SHOP).await;
+    let (c, c_site) = sign_in_page(e, "c", LOGIN).await;
+    let (d, d_site) = sign_in_page(e, "d", LOGIN).await;
+    e.look(&a).await;
+    e.look(&b).await;
+    assert_eq!(e.take_site(&c, Asker::SignIn), Standing::Held);
+    assert_eq!(e.take_site(&d, Asker::SignIn), Standing::Held);
+
+    c_site.set(|s| (s.widget, s.other_fields) = (true, 1));
+    c_site.load(&c, SHOP).await;
+    assert_eq!(state(e.look(&c).await.as_ref()), "widget");
+    c_site.set(|s| s.other_fields = 0);
+    assert_eq!(state(e.look(&c).await.as_ref()), "with-another-chat");
+
+    end(&a, |r| drop(super::super::Engine::owner_declined(r))).await;
+    b_site.set(|s| (s.wall, s.widget, s.sign_in, s.other_fields) = (false, true, true, 1));
+    b_site.load(&b, SHOP).await;
+    assert_eq!(state(e.look(&b).await.as_ref()), "widget");
+    assert_eq!(state(e.look(&c).await.as_ref()), "another-chat-unanswered");
+    assert_eq!(state(e.site_report(&d).as_ref()), "another-chat-unanswered");
+    d_site.load(&d, SHOP).await;
+    assert!(e.site_report(&d).is_none());
+}
+
 /// Solved in its last moment: the check is passed, and its page is the agent's again, not closed.
 #[tokio::test]
 async fn a_check_solved_as_its_time_runs_out_is_passed() {
@@ -380,7 +412,7 @@ async fn a_check_solved_as_its_time_runs_out_is_passed() {
 }
 
 /// How a check is answered.
-type Answer = fn(&Rec);
+type Answer = fn(&Rec, &SitePage);
 
 /// The window queue can keep the close waiting. What the owner answers meanwhile, or a session that has
 /// gone, keeps the page open.
@@ -388,14 +420,16 @@ type Answer = fn(&Rec);
 async fn an_answer_while_the_close_waits_its_turn_keeps_the_page() {
     let f = fixture(Recording::new());
     let e = &f.engine;
-    let answers: [(Answer, CheckState); 4] = [
-        (|r| drop(super::super::Engine::owner_declined(r)), CheckState::Declined),
-        (|r| r.lock().verification.as_mut().unwrap().owner_done = true, CheckState::Cleared),
-        (|r| r.lock().orphaned = true, CheckState::Expired),
-        (|_| {}, CheckState::Expired),
+    let answers: [(Answer, CheckState); 5] = [
+        (|r, _| drop(super::super::Engine::owner_declined(r)), CheckState::Declined),
+        (|r, _| r.lock().verification.as_mut().unwrap().owner_done = true, CheckState::Cleared),
+        // Solved in Chrome, with no word to Phantab.
+        (|_, site| site.set(|s| s.wall = false), CheckState::Cleared),
+        (|r, _| r.lock().orphaned = true, CheckState::Expired),
+        (|_, _| {}, CheckState::Expired),
     ];
     for (i, (answer, outcome)) in answers.into_iter().enumerate() {
-        let (a, _) = walled(e, "a", &format!("https://shop{i}.example/")).await;
+        let (a, site) = walled(e, "a", &format!("https://shop{i}.example/")).await;
         e.look(&a).await;
         let slot = e.setup.serializer.enter(crate::engine_api::Turn::Exclusive);
         let ended = end(&a, |r| {
@@ -403,13 +437,13 @@ async fn an_answer_while_the_close_waits_its_turn_keeps_the_page() {
             let (e, r) = (Arc::clone(e), Arc::clone(r));
             tokio::spawn(async move {
                 assert!(until_true(Duration::from_secs(5), || e.setup.serializer.places() == 2).await);
-                answer(&r);
+                answer(&r, &site);
                 drop(slot);
             });
         })
         .await;
         assert_eq!(ended, outcome, "{i}");
-        let kept = i < 3;
+        let kept = i < 4;
         assert!(until_true(Duration::from_secs(5), || has(e, &a) == kept).await, "{i}");
         assert!(!(kept && a.lock().closed), "{i}");
     }
@@ -458,11 +492,8 @@ async fn an_unanswered_check_closes_its_page_and_says_so() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(end(&a, expire).await, CheckState::Expired);
     let waited = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap();
-    // Checking to with-owner may have ended the wait first; else it hears of the close.
-    assert!(["with-owner", "expired"].contains(&state(waited.get("verification"))), "{waited}");
-    if state(waited.get("verification")) == "expired" {
-        assert!(waited["verification"]["next"].as_str().unwrap().contains("closed the page"), "{waited}");
-    }
+    assert_eq!(state(waited.get("verification")), "expired", "{waited}");
+    assert!(waited["verification"]["next"].as_str().unwrap().contains("closed the page"), "{waited}");
     assert!(until_true(Duration::from_secs(5), || !has(e, &a)).await, "the page is closed");
     assert!(a.lock().closed || e.find(&a.id).is_none());
     let said = err(e.get(&a.id, "a", false));

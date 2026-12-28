@@ -18,8 +18,8 @@ pub(crate) const BLANK_INPUTS: &str = include_str!("../page_js/signin_blank_inpu
 pub(crate) const REPORT: &str = "o=>o.report";
 /// phantab's own: whether the form of the field sign-in would fill (the document, for a field in no form)
 /// shows another field to fill, a message or a name: then it is some other form that asks for an email
-/// address. Not asked of a code step, whose digits may each have a box.
-pub(crate) const OTHER_FIELD: &str = "o=>{if(o.code)return false;const qsa=(o.form?Element:Document).prototype.querySelectorAll,type=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'type').get,known=[o.username,o.password];return [...qsa.call(o.form||document,'input,textarea,select,[contenteditable=\"true\"],[contenteditable=\"\"]')].some(e=>{if(known.includes(e)||e instanceof HTMLInputElement&&['hidden','checkbox','radio','submit','button','image','reset'].includes(type.call(e)))return false;const b=Element.prototype.getBoundingClientRect.call(e);return b.width>0&&b.height>0&&Element.prototype.checkVisibility.call(e,{visibilityProperty:true})})}";
+/// address. A code step's narrow boxes are its digits', and a field nobody can see asks for nothing.
+pub(crate) const OTHER_FIELD: &str = "o=>{const get=(p,k)=>Object.getOwnPropertyDescriptor(p,k).get,E=Element.prototype,qsa=(o.form?Element:Document).prototype.querySelectorAll,type=get(HTMLInputElement.prototype,'type'),known=[o.username,o.password,o.code];return [...qsa.call(o.form||document,'input,textarea,select,[contenteditable=\"true\"],[contenteditable=\"\"]')].some(e=>{if(known.includes(e)||e instanceof HTMLInputElement&&['hidden','checkbox','radio','submit','button','image','reset'].includes(type.call(e))||E.closest.call(e,'[aria-hidden=\"true\"],[inert]')||!E.checkVisibility.call(e,{opacityProperty:true,visibilityProperty:true}))return false;const b=E.getBoundingClientRect.call(e);return b.width>=2&&b.height>=2&&b.right+scrollX>0&&b.bottom+scrollY>0&&!(o.code&&e instanceof HTMLInputElement&&b.width<100)})}";
 pub(crate) const HREF: &str = "()=>location.href";
 /// `[readyState, elements]` of the main frame's document, open shadow roots counted in: the mark a
 /// replaced document's settle waits to hold still.
@@ -284,7 +284,7 @@ mod tests {
         ("signin_read_inputs.js", "00f7ac15d25370a411725233a145f010c8548067fd3bf941f5d12a8c99d4814a"),
         ("signin_blank_inputs.js", "9ba591c6e56e658955f27bf64f3ba1564f26e9491d821ac32ecb5b43b266866f"),
         ("report", "f40cbacf90f05e55c929dca00b035496d817ef37714887bdc0969db3bd56b41f"),
-        ("otherField", "5650308fee5b63f494978e90a9922310711f144dd70d756d5182449e5d3adc62"),
+        ("otherField", "6ab3df1f33e4f1878e070208b6ed3441b132f2fa823be4691bd983816270680a"),
         ("href", "0ee7ce44d8d9f481d97202a74b7cbd0bc286e8b0d5aeb586b2c37727210c5b9c"),
         ("landed", "c1df20d05d32c85350a5d5880667eaf9545372cc1bf7edd31f3664c6b61771de"),
         ("blank", "2f01294471ffac344f1b1e5365316352ddae67d4d7c838db060fb9ef7f3fd5ba"),

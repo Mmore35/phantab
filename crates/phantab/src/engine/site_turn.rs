@@ -282,9 +282,18 @@ impl Engine {
     /// The `verification` a waiting page reports; `None` when it waits for nothing.
     pub(super) fn site_report(&self, r: &Rec) -> Option<Value> {
         let standing = standing(&self.st(), r);
-        let check = r.lock().site_wait.as_ref().is_some_and(|w| w.check);
+        let (check, moved) = {
+            let s = r.lock();
+            s.site_wait.as_ref().map_or((false, false), |w| {
+                let (document, url) = (s.page.document(), s.page.url());
+                (w.check, !document.is_empty() && (document != w.document || url != w.url))
+            })
+        };
         let (state, next) = match standing {
             Standing::Free => return None,
+            // It waited to sign in and has gone on to a page that shows no check: that one is its agent's to
+            // use, whatever became of the other session's.
+            Standing::Unanswered if !check && moved => return None,
             Standing::Held => (
                 "with-another-chat",
                 "Another chat has this site's check or sign-in, and what it gets serves this page too. Don't try it here, don't open the site in more pages and don't ask the owner. browser_wait {pageId, verification: true} returns when the other chat's ends; carry on with other sites meanwhile, in other pages.",

@@ -736,15 +736,19 @@ async fn a_widget_waits_for_the_agent_to_ask_and_a_closed_page_ends_its_check() 
 }
 
 /// Two agents' pages on one site, each with a check in its form. A contact form that asks for an email
-/// address beside its message is no sign-in: each brings its own check. On an email step of a sign-in the
-/// second waits for the first.
+/// address beside its message is no sign-in, nor is its promo code a code step: each brings its own check.
+/// On an email step of a sign-in, whose other fields nobody can see, and on a code step with a box per digit,
+/// the second waits for the first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_contact_forms_check_waits_for_nobody_and_a_sign_in_steps_does() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
     let _turn = SERIAL.lock().await;
     let lane = Lane::start(&chrome).await;
-    for (path, second) in [("/verify/contact", "with-owner"), ("/verify/sign-in-widget", "with-another-chat")]
-    {
+    for (path, second) in [
+        ("/verify/contact", "with-owner"),
+        ("/verify/sign-in-widget", "with-another-chat"),
+        ("/verify/code-widget", "with-another-chat"),
+    ] {
         let mut pages = Vec::new();
         for (agent, expected) in [("a", "with-owner"), ("b", second)] {
             let (opened, page, _) = lane.open(agent, path).await;

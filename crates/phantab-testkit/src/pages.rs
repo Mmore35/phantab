@@ -231,6 +231,7 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("verify/robot-check", include_str!("../fixtures/verify/robot-check.html")),
     ("verify/robot-post", include_str!("../fixtures/verify/robot-post.html")),
     ("verify/shop", include_str!("../fixtures/verify/shop.html")),
+    ("verify/code-widget", include_str!("../fixtures/verify/code-widget.html")),
     ("verify/sign-in-widget", include_str!("../fixtures/verify/sign-in-widget.html")),
     ("verify/slider", include_str!("../fixtures/verify/slider.html")),
     ("verify/slider-in-page", include_str!("../fixtures/verify/slider-in-page.html")),

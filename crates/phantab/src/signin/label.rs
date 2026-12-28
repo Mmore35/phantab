@@ -280,7 +280,7 @@ fn form_next(v: &Outcome, out: &mut Map<String, Value>) {
 pub(crate) const ANOTHER_HAS_IT: &str = "Another chat is signing in to this site, or has its human check, and that serves this page too. Nothing was typed. Call browser_wait {pageId, verification: true}: it returns when the other chat's ends. Then open the page the task needs in this page again: it shows whether the owner is signed in. Call browser_sign_in again only if it does not. Don't open the site in more pages meanwhile.";
 
 /// The `next` of a `busy` / `another-sign-in` once the other session's turn has ended.
-pub(crate) const ANOTHER_ENDED: &str = "Another chat's sign-in or human check on this site has just ended, and this page still shows what it showed before. Nothing was typed. Open the page the task needs in this page again (browser_act navigate): it shows whether the owner is signed in. Call browser_sign_in again only if it does not.";
+pub(crate) const ANOTHER_ENDED: &str = "Another chat's sign-in or human check on this site has just ended, and this page still shows what it showed before. Nothing was typed. Open the page the task needs in this page again (browser_act navigate, or reload when only the part of its address after # would change): it shows whether the owner is signed in. Call browser_sign_in again only if it does not.";
 
 /// The answer of a call that did not start because another session had the site's turn. `ended`: it has
 /// just ended.
