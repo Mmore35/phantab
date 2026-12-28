@@ -215,7 +215,13 @@ impl Engine {
             return Standing::Held;
         }
         match standing(&st, r) {
-            Standing::Unanswered if asker == Asker::Page => return Standing::Unanswered,
+            Standing::Unanswered if asker == Asker::Page => {
+                // One that waited to sign in shows the check itself now, and says so.
+                if let Some(w) = r.lock().site_wait.as_mut() {
+                    w.check = true;
+                }
+                return Standing::Unanswered;
+            }
             Standing::Ended => return Standing::Ended,
             _ => {}
         }

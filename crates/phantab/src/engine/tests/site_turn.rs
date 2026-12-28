@@ -395,6 +395,54 @@ async fn a_form_opened_after_a_wait_is_only_that_form() {
     assert!(e.site_report(&d).is_none());
 }
 
+/// Refused a sign-in, then gone on to a page of the site that shows the check: that check is reported, with
+/// no second pop-up, however the first one ended without a pass.
+#[tokio::test]
+async fn a_check_met_after_an_unanswered_sign_in_wait_is_reported() {
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let (a, _) = walled(e, "a", SHOP).await;
+    let (c, c_site) = sign_in_page(e, "c", LOGIN).await;
+    e.look(&a).await;
+    assert_eq!(e.take_site(&c, Asker::SignIn), Standing::Held);
+    end(&a, |r| drop(super::super::Engine::owner_declined(r))).await;
+
+    c_site.set(|s| (s.wall, s.sign_in) = (true, false));
+    c_site.load(&c, SHOP).await;
+    let said = e.look(&c).await;
+    assert_eq!(state(said.as_ref()), "another-chat-unanswered");
+    assert_eq!(said.unwrap()["kind"], "wall");
+    assert!(c.lock().verification.is_none(), "nothing pops up");
+    // Past it, the page is its agent's.
+    c_site.set(|s| s.wall = false);
+    assert!(e.look(&c).await.is_none());
+}
+
+/// Its time runs out just after a reset's reload: a page that has not drawn its new check yet is not solved.
+#[tokio::test]
+async fn a_page_just_reloaded_for_a_reset_is_not_taken_for_solved() {
+    let f = fixture(Recording::new());
+    let e = &f.engine;
+    let (a, site) = walled(e, "a", SHOP).await;
+    e.look(&a).await;
+    let slot = e.setup.serializer.enter(crate::engine_api::Turn::Exclusive);
+    let ended = end(&a, |r| {
+        expire(r);
+        let (e, r) = (Arc::clone(e), Arc::clone(r));
+        tokio::spawn(async move {
+            assert!(until_true(Duration::from_secs(5), || e.setup.serializer.places() == 2).await);
+            r.lock().verification.as_mut().unwrap().reset_at = Some(tokio::time::Instant::now());
+            site.set(|s| s.wall = false);
+            drop(slot);
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            site.set(|s| s.wall = true);
+        });
+    })
+    .await;
+    assert_eq!(ended, CheckState::Expired);
+    assert!(until_true(Duration::from_secs(5), || !has(e, &a)).await);
+}
+
 /// Solved in its last moment: the check is passed, and its page is the agent's again, not closed.
 #[tokio::test]
 async fn a_check_solved_as_its_time_runs_out_is_passed() {

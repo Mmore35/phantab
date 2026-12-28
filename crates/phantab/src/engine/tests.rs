@@ -2778,6 +2778,7 @@ fn check_on(r: &Rec, origin: &str) {
         still_rejected: false,
         replacing: None,
         reset_to: None,
+        reset_at: None,
         holds: true,
         closed_page: false,
     });

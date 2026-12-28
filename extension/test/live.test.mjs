@@ -292,6 +292,17 @@ test('a second request waits in a row and never takes the place of the one in us
   assert.equal(it.nodes.message.textContent, 'Done. Your agent has it back.');
 });
 
+test('a check that went away near its 15 minutes is not said to be back with the agent', async () => {
+  for (const [seconds, says] of [[60, 'Done. Your agent has it back.'], [890, 'This check is over.']]) {
+    const it = await live({ waiting: [request('r1', { kind: 'verification', seconds })] });
+    await it.run(700);
+    it.tap(200, 100);
+    it.data.waiting = [];
+    await it.run(3000);
+    assert.equal(it.nodes.message.textContent, says);
+  }
+});
+
 test('the next request ignores a finger that was still on the last one', async () => {
   const it = await live({ waiting: [request('r1'), request('r2')] });
   await it.run(700);

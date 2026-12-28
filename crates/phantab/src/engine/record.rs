@@ -233,6 +233,8 @@ pub(crate) struct Verification {
     /// The document the last reset's reload brought. Only this one may be reset again though Chrome calls
     /// its history entry `reload`.
     pub reset_to: Option<String>,
+    /// When that document came: its check may still be drawing.
+    pub reset_at: Option<Instant>,
     /// The site's other sessions wait for it (`super::site_turn`): it is in front of the whole page, asks
     /// for the passkey, or is on a page that asks for a sign-in. A check in an ordinary form is not.
     pub holds: bool,

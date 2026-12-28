@@ -300,6 +300,12 @@ function leave() {
   old.wake?.();
   if (old.key && !old.linked) call('close',old.key).catch(() => {});
 }
+// What to say when a request the owner touched went away by itself. A check near its 15 minutes may have run
+// out, and its page been closed: only what is true either way is said of it.
+function settled(mine) {
+  const check = ['check','passkey'].includes(mine.mode) || ['verification','passkey'].includes(mine.item?.kind);
+  return check && !(mine.item?.seconds < 885) ? 'This check is over.' : 'Done. Your agent has it back.';
+}
 function finished(text) {
   const old = current;
   if (!old) return;
@@ -412,7 +418,7 @@ async function run(mine) {
     } catch (error) {
       if (mine !== current) return;
       if (error.ended) {
-        if (mine.linked) return finished(mine.acted ? 'Done. Your agent has it back.' : 'This request has ended.');
+        if (mine.linked) return finished(mine.acted ? settled(mine) : 'This request has ended.');
         // It ended, or only this view of it did: the list knows.
         mine.key = '';
         lost(mine);
@@ -1618,8 +1624,8 @@ function draw(data,asked,key) {
       // Its view lapsed while this page was away.
       if (data.panel === false && key && mine.key === key && !mine.finishing) { mine.key = ''; restart(mine); }
     } else if (asked > mine.opened+(mine.taken ? 3000 : 0)) {
-      const {acted} = mine, name = mine.site || site(mine.item);
-      finished(acted ? 'Done. Your agent has it back.' : name+' no longer needs you.');
+      const name = mine.site || site(mine.item);
+      finished(mine.acted ? settled(mine) : name+' no longer needs you.');
     }
   }
   requests();

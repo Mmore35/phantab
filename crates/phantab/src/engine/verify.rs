@@ -557,6 +557,7 @@ impl Engine {
                 still_rejected: false,
                 replacing: None,
                 reset_to: None,
+                reset_at: None,
                 holds,
                 closed_page: false,
             });
@@ -895,6 +896,7 @@ impl Engine {
                             }
                         } else if let Some(v) = r.lock().verification.as_mut().filter(|v| v.id == id) {
                             v.reset_to = Some(page.document());
+                            v.reset_at = Some(Instant::now());
                         }
                         break;
                     }
@@ -1074,12 +1076,13 @@ impl Engine {
     }
 
     /// Whether the check an unanswered hand-off is about to close its page for is solved after all: gone for
-    /// [`STEADY`], and not since Phantab emptied the page for a reset.
+    /// [`STEADY`], and not since Phantab emptied the page for a reset or while the reloaded one may still be
+    /// drawing it.
     async fn solved_late(&self, r: &Rec, id: u64) -> bool {
-        let (page, from, emptied) = {
+        let (page, from, emptied, reloaded) = {
             let s = r.lock();
             let Some(v) = s.verification.as_ref().filter(|v| v.id == id) else { return false };
-            (s.page.clone(), v.passkey.clone(), v.replacing.clone())
+            (s.page.clone(), v.passkey.clone(), v.replacing.clone(), v.reset_at)
         };
         let began = Instant::now();
         let mut clear_since: Option<Instant> = None;
@@ -1095,6 +1098,7 @@ impl Engine {
                 Seen::Check(_) => return false,
                 Seen::Unknown if began.elapsed() >= LAST_LOOK => return false,
                 Seen::Unknown => clear_since = None,
+                Seen::Nothing if reloaded.is_some_and(|t| t.elapsed() < RELOAD_SETTLE) => {}
                 Seen::Nothing if clear_since.get_or_insert_with(Instant::now).elapsed() >= STEADY => {
                     return just_solved(&page, seen, from.is_some()).await;
                 }
