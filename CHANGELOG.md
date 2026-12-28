@@ -41,6 +41,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 - A check the site turned down for good now says so inside Phantab Live, where it said only that it ended. [179]
 - A check Phantab Live does not find on its page opens near enough to touch, where it showed the whole page with
   the check too small for a finger. [179]
+
+## 0.6.27 (2026-12-27)
+
+### Fixed
 - Chrome's debugging bar no longer comes back with quiet debugging on when a closed Chrome is started by a link,
   web page or PDF opened from another program, or by the shortcut of a web app installed from Chrome (Windows).
   When an agent finds Chrome closed, the error now names the switches to start it with: agents started it
