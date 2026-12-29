@@ -465,9 +465,9 @@ impl Service {
             return false;
         }
         // Windows takes two seconds to give up a refused address before it tries the name's next one.
-        crate::runtime::http_at(&route.host, Duration::from_secs(5))
+        crate::runtime::http_at(&route.host, http::LIVE.len(), Duration::from_secs(5))
             .await
-            .is_ok_and(|reply| reply.status.is_success() && *reply.body == *http::LIVE)
+            .is_ok_and(|reply| reply.status.is_success() && reply.body == *http::LIVE)
     }
 
     /// `phantab watch`: opens Phantab Live here, or with `phone` answers the link that connects one.

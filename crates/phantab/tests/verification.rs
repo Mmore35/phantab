@@ -2543,7 +2543,21 @@ async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected(
         let want = format!("{path} false");
         lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, js).await == want.as_str()).await
     };
-    assert!(at(own, &format!("http://127.0.0.1:{}/view/live", lane.svc.endpoint.port)).await);
+    let local = format!("http://127.0.0.1:{}/view/live", lane.svc.endpoint.port);
+    assert!(at(own, &local).await);
+    // Nor is it Live's address when something else answers there.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    route.to.store(other.local_addr().unwrap().port(), std::sync::atomic::Ordering::SeqCst);
+    let asked = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut socket, _) = other.accept().unwrap();
+        let _ = socket.read(&mut [0; 4096]);
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").unwrap();
+    });
+    lane.ok("watch", json!({}), "operator").await;
+    asked.join().unwrap();
+    let own = lane.ext.last_created_tab();
+    assert!(at(own, &local).await);
     route.to.store(lane.viewer_ports.unwrap().live, std::sync::atomic::Ordering::SeqCst);
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();

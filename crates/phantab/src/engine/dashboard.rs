@@ -37,7 +37,7 @@ const TOUCHING: Duration = Duration::from_secs(4);
 /// oldest, which a browser that went away can leave open for [`LEASE`].
 const PANELS: usize = 4;
 /// How long a page with nothing on it may leave one question open, and how often that looks for an answer.
-/// Shorter than what `dashboard_visible` takes for an absent page, and than the page's own patience.
+/// Each look also counts the page as open (`dashboard_visible`). Shorter than the page's own patience.
 const WAIT: Duration = Duration::from_secs(10);
 const LOOK: Duration = Duration::from_millis(500);
 

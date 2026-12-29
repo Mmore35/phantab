@@ -3,8 +3,8 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -25,7 +25,10 @@ use crate::util::{json_error, same_secret};
 
 /// The live view of an isolated page during an owner handoff. Embedded, never read from disk
 /// (THREAT-MODEL SR-7).
-pub(super) const LIVE: &[u8] = include_bytes!("../../assets/live.html");
+/// The page knows by the version written into it which Phantab it came from.
+pub(super) static LIVE: LazyLock<Bytes> = LazyLock::new(|| {
+    include_str!("../../assets/live.html").replace("{{VERSION}}", env!("CARGO_PKG_VERSION")).into()
+});
 const LIVE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'";
 const BODY_LIMIT: usize = 65_536;
 /// How long a request the service reads may take to deliver its body, on either listener (R14). hyper
@@ -315,7 +318,7 @@ async fn live_call(svc: &Service, key: &str, action: &str, request: &str) -> Res
 }
 
 fn live_page() -> Res {
-    let mut res = Response::new(Out::whole(Bytes::from_static(LIVE)));
+    let mut res = Response::new(Out::whole(LIVE.clone()));
     res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(LIVE_CSP));
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     res
@@ -634,8 +637,10 @@ mod tests {
 
     #[test]
     fn viewer_is_the_bundled_page() {
-        let page = std::str::from_utf8(LIVE).unwrap();
+        let page = std::str::from_utf8(&LIVE).unwrap();
         assert!(page.contains("Needs you"));
+        assert!(page.contains(concat!("const version = '", env!("CARGO_PKG_VERSION"), "';")));
+        assert!(!page.contains("{{"));
         assert!(page.contains("fetch('/view/live/"));
         assert!(page.contains("fetch('/viewer'"));
     }
@@ -645,7 +650,7 @@ mod tests {
     #[test]
     fn the_page_shows_the_bridge_icon() {
         use base64::Engine as _;
-        let page = std::str::from_utf8(LIVE).unwrap();
+        let page = std::str::from_utf8(&LIVE).unwrap();
         let inline = |prefix: &str| {
             let start = page.find(prefix).unwrap_or_else(|| panic!("no {prefix}")) + prefix.len();
             let len = page[start..].find('"').unwrap();

@@ -7,7 +7,8 @@ import { runInNewContext } from 'node:vm';
 import { setImmediate as settle } from 'node:timers/promises';
 
 const html = readFileSync(new URL('../../crates/phantab/assets/live.html', import.meta.url), 'utf8');
-const script = html.split('<script>')[1].split('</script>')[0];
+// As Phantab serves it, with its own version written in.
+const script = html.split('<script>')[1].split('</script>')[0].replace('{{VERSION}}', '1.0.0');
 const DAY = 24 * 3600 * 1000;
 // The stage's corner in the window, and the phone's size.
 const STAGE = { left: 0, top: 200 }, WIDE = 390, HIGH = 664;
@@ -99,7 +100,7 @@ const NO_STREAM = { error: 'This view cannot stream; poll frame instead.' };
 // The stand-in service streams at most eight agents' pages at once, and notices an ended one 200 ms late.
 // `it.most` is how many connections the page itself held open for them.
 // `answer` may answer a call of the list's in its place, `reply` one of an open request's.
-async function live({ pages = 0, waiting = [], answer, reply, shows = picture(), hash = '', pathname = '/view', agent, size = 7, bitmap, drawn = [0, 0, 1, 1] } = {}) {
+async function live({ pages = 0, waiting = [], answer, reply, shows = picture(), hash = '', pathname = '/view', agent, size = 7, bitmap, drawn = [0, 0, 1, 1], hidden = false } = {}) {
   let now = 0, timers = [], timer = 0, keys = 0;
   const nodes = {}, listeners = {}, calls = [], acts = [], open = new Set(), shown = {}, refused = [], jumps = [];
   let playing = 0;
@@ -113,6 +114,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   };
   const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, drawn, most: 0, reloads: 0, now: () => now, clocks: () => timers.filter(t => !t.signal).length, viewport: { height: HIGH, scale: 1, addEventListener: (_, fn) => { it.resized = fn; } }, held: new Set(), streams: new Set() };
   it.data = {
+    version: '1.0.0',
     waiting,
     active: Array.from({ length: pages }, (_, i) =>
       ({ id: 'p' + i, group: 'g' + i, agent: 'A' + i, site: 'https://a' + i + '.example', seconds: 0, preview: true }))
@@ -152,6 +154,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   async function fetch(url, options) {
     if (it.down) throw new Error('offline');
     if (url === '/viewer') return viewer(options);
+    if (url === '/view') return { ok: !it.pageless, text: async () => it.pageless ? '' : "const version = '" + it.data.version + "';" };
     const { headers, signal } = options, action = url.split('/').pop(), id = headers['X-Phantab-Request'];
     calls.push(id && action !== 'list' ? action + ' ' + id : action);
     const own = answer?.(action, id);
@@ -164,6 +167,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
       const look = () => {
         if (signal.aborted) return;
         if (it.down) return no(new Error('offline'));
+        if (it.frozen) return later(look, 500);
         if (it.data.waiting.length || it.data.active.length || now >= until) return done(json(it.data));
         later(look, 500);
       };
@@ -181,6 +185,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     const p = pipe(signal);
     const send = () => {
       if (signal.aborted) return;
+      if (it.frozen) return later(send, 500);
       (shown[id] ??= []).push(now);
       p.put(packet({ kind: 'preview', id, pointer: null }));
       later(send, 500);
@@ -189,7 +194,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     return { ok: true, status: 200, body: p.body };
   }
   const document = { getElementById: id => nodes[id], createElement: () => Object.assign(new Node(), { pixels: () => it.drawn }),
-    addEventListener: (n, fn) => { listeners[n] = fn; }, body: new Node() };
+    addEventListener: (n, fn) => { listeners[n] = fn; }, body: new Node(), hidden };
   it.document = document;
   const parts = [nodes.stage, nodes.screen, nodes.entry, nodes.secret];
   nodes.stage.contains = node => parts.includes(node);
@@ -655,36 +660,94 @@ test('an open page comes back by itself after a restart, on every kind of page',
   }
 });
 
-test('after an update the page starts again as the new one, but not under the owner\'s hands', async () => {
-  const it = await live({ waiting: [request('r1')] });
-  it.data.version = '1.0.0';
-  await it.run(3000);
-  it.tap(...MIDDLE);
-  it.data.version = '1.0.1';
-  await it.run(5000);
-  assert.equal(it.reloads, 0);
-  it.data.waiting = [];
-  await it.run(2500);
-  assert.ok(it.reloads > 0);
+test('looking away and back again and again is no lost connection', async () => {
+  const it = await live();
+  for (let i = 0; i < 4; i++) {
+    await it.run(1500);
+    for (const hidden of [true, false]) {
+      it.document.hidden = hidden;
+      it.listeners.visibilitychange();
+      await it.run(20);
+      assert.equal(it.nodes.status.textContent, '');
+    }
+  }
+});
 
-  const idle = await live({ pages: 1 });
-  idle.data.version = '1.0.0';
-  await idle.run(3000);
-  assert.equal(idle.reloads, 0);
-  idle.down = true;
-  await idle.run(20000);
-  assert.equal(idle.reloads, 0, 'never while Phantab is away: there would be no page to load');
-  idle.down = false;
-  idle.data.version = '1.0.1';
-  await idle.run(6000);
-  assert.ok(idle.reloads > 0);
+for (const pages of [0, 1, 2])
+  test('a network that swallows everything is said within half a minute, ' + pages + ' agents', async () => {
+    const it = await live({ pages });
+    await it.run(3000);
+    it.frozen = true;
+    await it.run(28000);
+    assert.equal(it.nodes.status.textContent, 'Reconnecting…');
+    it.frozen = false;
+    await it.run(16000);
+    assert.equal(it.nodes.status.textContent, '');
+  });
+
+test('a request shows within a second whenever it comes to a page with nothing on it', async () => {
+  for (let at = 0; at < 11000; at += 250) {
+    const it = await live();
+    await it.run(2000 + at);
+    it.data.waiting = [request('r1')];
+    await it.run(800);
+    assert.equal(it.nodes.needs.hidden, false, 'after ' + at + ' ms');
+  }
+});
+
+test('after an update the page starts again as the new one, but not under the owner\'s hands', async () => {
+  const update = async (it, ms = 5000) => {
+    await it.run(3000);
+    it.data.version = '1.0.1';
+    await it.run(ms);
+    return it.reloads;
+  };
+  assert.equal(await update(await live()), 0, 'the long question is still open');
+  assert.equal(await update(await live(), 10500), 1);
+  assert.equal(await update(await live({ pages: 1 })), 1);
+  // Loaded out of sight, it asks nothing until after the update.
+  const unseen = await live({ pages: 1, hidden: true });
+  assert.equal(await update(unseen), 0);
+  unseen.document.hidden = false;
+  unseen.listeners.visibilitychange();
+  await unseen.run(300);
+  assert.equal(unseen.reloads, 1);
+
+  const used = await live({ waiting: [request('r1')] });
+  await used.run(3000);
+  used.tap(...MIDDLE);
+  assert.equal(await update(used), 0, 'a request in use');
+  used.data.waiting = [];
+  await used.run(2500);
+  assert.equal(used.reloads, 1);
+  const handing = await live({ waiting: [request('r1')], reply: ({ action }) => ['done', 'handback'].includes(action) && new Promise(() => {}) });
+  await handing.run(3000);
+  handing.nodes.done.onclick();
+  assert.equal(await update(handing), 0, 'a request being handed back');
+  const large = await live({ pages: 1 });
+  await large.run(3000);
+  large.nodes.active.children[0].children[0].onclick();
+  assert.equal(await update(large), 0, 'an agent\'s page being watched');
+  const link = await live({ hash: '#linkkey', pages: 1 });
+  link.linked = true;
+  link.held.add('linkkey');
+  assert.equal(await update(link), 0, 'one check\'s link, which the page alone remembers');
   // The computer's own page would lose the key it holds in memory.
-  const own = await live({ pathname: '/view/live', hash: 'k', pages: 1, answer: a => a === 'start' ? { session: 's' } : undefined });
-  own.data.version = '1.0.0';
-  await own.run(3000);
-  own.data.version = '1.0.1';
-  await own.run(5000);
-  assert.equal(own.reloads, 0);
+  const own = await live({ pathname: '/view/live', hash: '#launch', pages: 1, answer: a => a === 'start' ? { session: 's' } : undefined });
+  assert.equal(await update(own), 0, 'the computer\'s own page');
+});
+
+test('the page starts again only once the new one is there to load', async () => {
+  const it = await live({ pages: 1 });
+  await it.run(3000);
+  it.pageless = true;
+  it.data.version = '1.0.1';
+  await it.run(15000);
+  assert.equal(it.reloads, 0);
+  assert.equal(it.nodes.status.textContent, '');
+  it.pageless = false;
+  await it.run(11000);
+  assert.equal(it.reloads, 1);
 });
 
 test('a silent stream counts as dead and is opened again', async () => {

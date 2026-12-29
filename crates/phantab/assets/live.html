@@ -147,9 +147,10 @@ history.replaceState(null,'',location.pathname);
 const DAY = 24*3600*1000;
 let session, renewed = 0, timer, loading = false, again = false, misses = 0;
 let waiting = [], drawn = false;
-// What refresh() is asking right now, whether that is the long question of a page with nothing on it, and
-// the Phantab this page came from.
-let asking, idle = false, version;
+// What refresh() is asking right now.
+let asking;
+// The Phantab this page came from, which writes it in as it serves the page.
+const version = '{{VERSION}}';
 
 function el(tag,cls,text) {
   const node = document.createElement(tag);
@@ -1694,18 +1695,21 @@ async function connect() {
   renewed = Date.now();
 }
 // Phantab was updated under this page: it starts again as the new one, but never under the owner's hands.
-function outdated(data) {
-  version ??= data.version;
-  return data.version !== version && !local && !linked && !expanded && !typing && !current?.acted && !current?.finishing;
+let renewing = -1e9;
+async function renew(data) {
+  const due = () => data.version !== version && !local && !linked && !expanded && !current?.acted && !current?.finishing;
+  if (!due() || performance.now()-renewing < 10000) return;
+  renewing = performance.now();
+  try {
+    const page = await fetch('/view',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+    // Only once the new page is really there: a reload that fails leaves an error page, which asks nothing more.
+    if (page.ok && !(await page.text()).includes("version = '"+version+"'") && due()) location.reload();
+  } catch {}
 }
 async function refresh() {
   clearTimeout(timer);
   if (document.hidden) return;
-  if (loading) {
-    again = true;
-    if (idle) asking.abort();
-    return;
-  }
+  if (loading) { again = true; return; }
   loading = true;
   again = false;
   const control = asking = new AbortController();
@@ -1717,7 +1721,7 @@ async function refresh() {
     const key = current?.key || '';
     let data, asked = performance.now();
     // With nothing here to keep current, one question waits at Phantab until there is something to show.
-    idle = drawn && !misses && !current && !groups.size && !waiting.length;
+    const idle = drawn && !misses && !current && !groups.size && !waiting.length;
     try { data = await (idle ? call('wait','',13000,control) : call('list',key,10000,control)); }
     catch (error) {
       if (error.message !== 'refused' || computer) throw error;
@@ -1730,13 +1734,10 @@ async function refresh() {
     misses = 0;
     $('status').textContent = '';
     draw(data,asked,key);
-    if (outdated(data)) return location.reload();
+    renew(data);
     if (idle && !current && !groups.size) delay = 250;
   } catch (error) {
-    if (control.signal.aborted && (again || document.hidden)) {
-      // Given up on here, not lost on the way.
-      delay = 0;
-    } else if (error.message === 'refused') {
+    if (error.message === 'refused') {
       disconnected(computer ? 'This page has ended' : hadCode ? 'This link no longer works' : 'This device is not connected');
       delay = computer ? Infinity : 15000;
     } else {
@@ -1745,7 +1746,7 @@ async function refresh() {
       delay = Math.min(5000,800*misses);
     }
   } finally {
-    loading = idle = false;
+    loading = false;
     clearTimeout(timer);
     if (isFinite(delay) && !document.hidden) timer = setTimeout(refresh,again ? Math.min(delay,250) : delay);
   }
