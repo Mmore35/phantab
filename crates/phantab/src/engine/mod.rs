@@ -840,8 +840,8 @@ impl PageService for Engine {
         self.redacted(result.map(|()| Value::Null), false).map(|_| ())
     }
 
-    async fn open_dashboard(&self) -> EngineResult {
-        self.launch_dashboard().await
+    async fn open_dashboard(&self, shared: bool) -> EngineResult {
+        self.launch_dashboard(shared).await
     }
 
     async fn phone(&self, forget: bool) -> EngineResult {

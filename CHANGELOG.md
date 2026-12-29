@@ -3,6 +3,23 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Changed
+- `phantab watch` opens Phantab Live at the one address your other devices use, when that works from this
+  computer over plain HTTP, and connects this Chrome to it. Before, it opened a second page that ended at every
+  reload, restart and after eight hours.
+
+### Performance
+- Phantab Live costs next to nothing while you are not looking. A page in a background tab or on a locked phone
+  asks nothing and runs no timer; before, its clock went on every second. One in sight with nothing to show asks
+  6 times a minute, from about 60, and still shows a new request within a second.
+
+### Fixed
+- Phantab Live can stay open day and night. A page left open across an update loads the new version by itself,
+  once nothing on it is in use; before, it kept running the old one until you reloaded it. Coming back to
+  the page no longer waits up to 10 seconds for a question the network had lost.
+
 ## 0.6.29 (2026-12-28)
 
 ### Changed

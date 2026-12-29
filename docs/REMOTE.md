@@ -29,10 +29,17 @@ Up to eight browsers stay connected; a ninth replaces the one unused longest. A 
 what the agents see and can control what waits for you, so when a device is lost run
 `phantab watch --forget-phones` on the computer. It disconnects every device and ends the link.
 
-Without a private network, `phantab watch` opens the same page in Chrome on the computer itself. It holds its
-key in memory only, so it ends with the tab, a reload, the service or after eight hours.
+`phantab watch` opens this address in Chrome on the computer itself and connects that Chrome, when the address
+is `http://` and answers from there. Otherwise it opens a page of the computer's own, which holds its
+key in memory only: that one ends with the tab, a reload, the service or after eight hours.
 
-A lost connection keeps the last pictures and the page comes back by itself. How smooth they move from
+Leave the page open as long as you like. A lost connection keeps the last pictures, and the page comes back by
+itself: after a network change, a restart of the service or of the computer, and with the new version after an
+update. The service runs whenever Chrome is open or an agent works. A page nobody can see, in a background tab or on
+a locked phone, asks nothing and gets no pictures until you look at it again. One in sight with
+nothing to show asks about six times a minute, and still shows a request within a second.
+
+How smooth they move from
 outside depends on the route: when `tailscale ping <phone>` answers `via DERP`, Tailscale relays the
 traffic instead of connecting the two devices directly, and that is slower.
 

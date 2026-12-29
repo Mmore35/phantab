@@ -4674,7 +4674,7 @@ async fn wake_on_is_refused_where_nothing_could_watch() {
 }
 
 async fn dashboard_session(e: &Engine, ext: &Ext) -> String {
-    assert_eq!(e.open_dashboard().await.unwrap(), json!({"opened":true}));
+    assert_eq!(e.open_dashboard(false).await.unwrap(), json!({"opened":true}));
     let (_, args) = ext.calls().into_iter().rev().find(|(op, _)| op == "createTab").unwrap();
     let url = args["url"].as_str().unwrap();
     let (_, key) = url.split_once("/view/live#").unwrap();
@@ -4949,6 +4949,68 @@ async fn dashboard_only_defers_another_window_for_the_same_waiting_initiative() 
     add(15, "flight", CheckKind::Widget).await;
     assert_eq!(reveals(), 7);
     assert!(first.lock().paused && retry.lock().paused);
+}
+
+/// SR-105: the page opened here at the shared address brings a code of its own and leaves the owner's link.
+#[tokio::test]
+async fn dashboard_opens_at_the_shared_address_with_a_code_of_its_own() {
+    let f = fixture_at(Recording::new(), Some("http://live.test:8490".into()));
+    let e = &f.engine;
+    let ext = Ext::connect(e.bridge()).await;
+    e.require_browser(&usual()).await.unwrap();
+    let code = |url: &Value| {
+        let url = url.as_str().unwrap();
+        url.strip_prefix("http://live.test:8490/view#connect-").expect(url).to_owned()
+    };
+    let link = code(&e.phone(false).await.unwrap()["link"]);
+    let opened = || {
+        let calls = ext.calls().into_iter().filter(|(op, _)| op == "createTab");
+        calls.map(|(_, args)| args["url"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(e.open_dashboard(true).await.unwrap(), json!({"opened":true}));
+    e.open_dashboard(true).await.unwrap();
+    let [first, second] = &opened()[..] else { panic!("{:?}", opened()) };
+    assert_eq!(code(first).len(), 48);
+    assert!(code(first) != link && code(first) != code(second));
+    e.open_dashboard(false).await.unwrap();
+    assert!(opened()[2].as_str().unwrap().contains("/view/live#"));
+}
+
+#[tokio::test]
+async fn dashboard_wait_holds_a_quiet_page_and_answers_when_work_starts_or_the_session_ends() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let session = dashboard_session(e, &ext).await;
+    tokio::time::pause();
+    let asked = tokio::time::Instant::now();
+    let nothing = json!({"waiting":[],"active":[],"version":env!("CARGO_PKG_VERSION")});
+    assert_eq!(e.dashboard(&session, "wait", "").await.unwrap(), nothing);
+    let held = asked.elapsed();
+    assert!(held >= Duration::from_secs(10) && held < Duration::from_secs(12), "{held:?}");
+    // The page counts as open for as long as it waits, so a second check needs no window of its own.
+    let seen = async {
+        tokio::time::sleep(Duration::from_secs(9)).await;
+        assert!(e.dashboard_visible());
+    };
+    assert!(tokio::join!(e.dashboard(&session, "wait", ""), seen).0.is_ok());
+    // Agents that start while the page waits show up at once.
+    let work = async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        rec(e, "a", FIXTURE, hidden(51)).await;
+        tokio::time::Instant::now()
+    };
+    let answered = async { (e.dashboard(&session, "wait", "").await, tokio::time::Instant::now()) };
+    let ((list, at), started) = tokio::join!(answered, work);
+    assert_eq!(list.unwrap()["active"].as_array().unwrap().len(), 1);
+    assert!(at - started <= Duration::from_millis(600));
+    // Nothing is told to a page whose session ended meanwhile.
+    e.st().records.clear();
+    let ended = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        dashboard_session(e, &ext).await
+    };
+    assert!(tokio::join!(e.dashboard(&session, "wait", ""), ended).0.is_err());
+    assert!(e.dashboard("", "wait", "").await.is_err());
 }
 
 #[tokio::test]

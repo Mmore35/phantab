@@ -25,7 +25,7 @@ use crate::util::{json_error, same_secret};
 
 /// The live view of an isolated page during an owner handoff. Embedded, never read from disk
 /// (THREAT-MODEL SR-7).
-const LIVE: &[u8] = include_bytes!("../../assets/live.html");
+pub(super) const LIVE: &[u8] = include_bytes!("../../assets/live.html");
 const LIVE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'";
 const BODY_LIMIT: usize = 65_536;
 /// How long a request the service reads may take to deliver its body, on either listener (R14). hyper
@@ -251,7 +251,8 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         return error(StatusCode::NOT_FOUND, "Not found");
     }
     if let Some(
-        action @ ("start" | "list" | "focus" | "here" | "select" | "close" | "preview" | "expand" | "take"),
+        action @ ("start" | "list" | "wait" | "focus" | "here" | "select" | "close" | "preview" | "expand"
+        | "take"),
     ) = url.strip_prefix("/view/live/")
     {
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
@@ -448,8 +449,8 @@ async fn remote_route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incomin
     }
     if req.method == HttpMethod::POST
         && let Some(
-            action @ ("connect" | "resume" | "list" | "preview" | "expand" | "take" | "select" | "focus"
-            | "here" | "close"),
+            action @ ("connect" | "resume" | "list" | "wait" | "preview" | "expand" | "take" | "select"
+            | "focus" | "here" | "close"),
         ) = url.strip_prefix("/view/live/")
     {
         return remote_live(svc, h, action).await;

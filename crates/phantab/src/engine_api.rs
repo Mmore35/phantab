@@ -556,7 +556,7 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
         Ok(())
     }
     /// Open the local dashboard in Chrome. No link or key is returned to the caller.
-    async fn open_dashboard(&self) -> EngineResult {
+    async fn open_dashboard(&self, _shared: bool) -> EngineResult {
         Err(EngineError("Phantab Live is unavailable.".into()))
     }
     /// The link that connects a device to Phantab Live, or with `forget` the end of every one

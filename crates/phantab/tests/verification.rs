@@ -92,6 +92,18 @@ impl Lane {
         provider: Option<Value>,
         site_lock: Option<&str>,
     ) -> Self {
+        let base = format!("{scheme}://{REMOTE_HOST}/");
+        Self::start_at(chrome, &base, viewer_ports, provider, site_lock).await
+    }
+
+    /// [`Self::start_with`], with the remote view's whole address.
+    async fn start_at(
+        chrome: &PathBuf,
+        base: &str,
+        viewer_ports: Option<ViewerPorts>,
+        provider: Option<Value>,
+        site_lock: Option<&str>,
+    ) -> Self {
         let fixtures = FixtureServer::start().unwrap();
         let rt = Runtime::new();
         rt.install_extension_in_profile();
@@ -103,7 +115,7 @@ impl Lane {
         }
         if let Some(ports) = viewer_ports {
             config["remoteViewer"] = json!({
-                "publicBaseUrl": format!("{scheme}://{REMOTE_HOST}/"),
+                "publicBaseUrl": base,
                 "trustedIdentity": { "header": IDENTITY.0, "equals": IDENTITY.1 },
             });
             if ports.bookmark.is_some() {
@@ -2412,7 +2424,8 @@ async fn phone_connects(scheme: &str) {
     }
     for device in [&phone, &desktop] {
         assert_eq!(live("resume", device, "").status, 200);
-        assert_eq!(live("list", device, "").json(), json!({"waiting":[],"active":[]}));
+        let nothing = json!({"waiting":[],"active":[],"version":env!("CARGO_PKG_VERSION")});
+        assert_eq!(live("list", device, "").json(), nothing);
         for gone in ["invite", "revoke", "pair"] {
             assert_eq!(live(gone, device, "").status, 404);
         }
@@ -2427,7 +2440,11 @@ async fn phone_connects(scheme: &str) {
         }
     }
     let (_, page, _) = lane.open("a", "/engine/basic").await;
-    let list = live("list", &phone, "").json();
+    // With an agent at work the long question is answered at once.
+    let asked = Instant::now();
+    let list = live("wait", &phone, "").json();
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    assert_eq!(live("wait", "", "").status, 403);
     assert_eq!(list["waiting"], json!([]));
     let id = list["active"][0]["id"].as_str().unwrap();
     let streams = paired_previews(&lane, &origin, id, &phone, &desktop).await;
@@ -2459,6 +2476,90 @@ async fn phone_connects(scheme: &str) {
         assert_eq!(live("list", device, "").status, 403);
     }
     lane.ok("resume", json!({"pageId":page}), "a").await;
+    lane.finish().await;
+}
+
+/// Stands in for Tailscale Serve: passes each connection on to the remote listener with the owner's
+/// identity added, one request to a connection.
+struct Route {
+    host: String,
+    to: Arc<std::sync::atomic::AtomicU16>,
+}
+
+impl Route {
+    fn start() -> Self {
+        use std::io::{Read as _, Write as _};
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("localhost:{}", listener.local_addr().unwrap().port());
+        let to = Arc::new(std::sync::atomic::AtomicU16::new(0));
+        let port = Arc::clone(&to);
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let (Ok(mut client), port) = (client, port.load(std::sync::atomic::Ordering::SeqCst)) else {
+                    continue;
+                };
+                std::thread::spawn(move || {
+                    let mut server = TcpStream::connect(("127.0.0.1", port)).ok()?;
+                    let mut head = Vec::new();
+                    let mut byte = [0];
+                    while !head.ends_with(b"\r\n") {
+                        client.read_exact(&mut byte).ok()?;
+                        head.push(byte[0]);
+                    }
+                    let (name, value) = IDENTITY;
+                    write!(head, "{name}: {value}\r\nConnection: close\r\n").ok()?;
+                    server.write_all(&head).ok()?;
+                    let (mut from, mut into) = (client.try_clone().ok()?, server.try_clone().ok()?);
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut into);
+                        let _ = into.shutdown(std::net::Shutdown::Both);
+                    });
+                    let _ = std::io::copy(&mut server, &mut client);
+                    let _ = client.shutdown(std::net::Shutdown::Both);
+                    Some(())
+                });
+            }
+        });
+        Self { host, to }
+    }
+}
+
+/// `phantab watch` on the computer opens the address every device uses, when it works from there. That
+/// page is connected like any other: a reload keeps it, and a link made for a phone still works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let route = Route::start();
+    let base = format!("http://{}", route.host);
+    let lane = Lane::start_at(&chrome, &base, Some(ViewerPorts::pick(false)), None, None).await;
+    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
+    // Nothing answers at the address yet: the page that needs none opens.
+    lane.ok("watch", json!({}), "operator").await;
+    let own = lane.ext.last_created_tab();
+    let at = async |tab: i64, path: &str| {
+        let js = "location.origin + location.pathname + ' ' + document.querySelector('#empty').hidden";
+        let want = format!("{path} false");
+        lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, js).await == want.as_str()).await
+    };
+    assert!(at(own, &format!("http://127.0.0.1:{}/view/live", lane.svc.endpoint.port)).await);
+    route.to.store(lane.viewer_ports.unwrap().live, std::sync::atomic::Ordering::SeqCst);
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    assert_ne!(tab, own);
+    let live = format!("{base}/view");
+    assert!(at(tab, &live).await, "{}", lane.ext.eval(tab, "location.href").await);
+    lane.ext.eval(tab, "document.querySelector('#empty').hidden = true; location.reload(); true").await;
+    assert!(at(tab, &live).await, "still connected after a reload");
+    // An agent that starts now shows up by itself on the page that was waiting.
+    let (_, page, _) = lane.open("a", "/engine/basic").await;
+    let tiles = "document.querySelector('#active').children.length";
+    assert!(lane.until(Duration::from_secs(5), async || lane.ext.eval(tab, tiles).await == 1).await);
+    lane.ok("close", json!({"pageId":page}), "a").await;
+    let code = link.as_str().unwrap().rsplit_once("#connect-").unwrap().1;
+    let headers = [("Host", route.host.as_str()), ("Origin", &base), ("X-Phantab-Request", code)];
+    assert_eq!(lane.remote("POST", "/view/live/connect", &headers, b"").status, 200);
     lane.finish().await;
 }
 

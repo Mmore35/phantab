@@ -15,12 +15,15 @@ const DAY: u64 = 24 * 3600 * 1000;
 const MONTH: u64 = 30 * DAY;
 /// How long a connect link works, on as many devices as the owner opens it on.
 const INVITED: Duration = Duration::from_hours(1);
+/// How long the code in the tab `phantab watch` opens works, once.
+const HERE: Duration = Duration::from_mins(1);
 /// Devices kept connected. One more replaces the one unused longest.
 const DEVICES: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Devices {
     invite: Option<(String, Instant)>,
+    here: Option<(String, Instant)>,
     paired: Option<Vec<(String, u64)>>,
 }
 
@@ -43,6 +46,18 @@ impl Devices {
         let code = random_hex(24).map_err(|_| denied())?;
         self.invite = Some((code.clone(), Instant::now()));
         Ok(code)
+    }
+
+    /// The code for the one tab Phantab itself opens in the owner's Chrome. A connect link the owner has
+    /// yet to open on a phone keeps working.
+    pub(super) fn invite_here(&mut self) -> EngineResult<String> {
+        let code = random_hex(24).map_err(|_| denied())?;
+        self.here = Some((code.clone(), Instant::now()));
+        Ok(code)
+    }
+
+    pub(super) fn uninvite_here(&mut self) {
+        self.here = None;
     }
 
     /// Reads the connected devices once, so a restarted service knows them at a device's first call.
@@ -76,8 +91,13 @@ impl Devices {
             }
             return Ok(json!({}));
         }
-        let (expected, made) = self.invite.as_ref().ok_or_else(denied)?;
-        if made.elapsed() >= INVITED || !same_secret(expected.as_bytes(), code.as_bytes()) {
+        let good = |slot: &Option<(String, Instant)>, lifetime| {
+            slot.as_ref().is_some_and(|(expected, made)| {
+                made.elapsed() < lifetime && same_secret(expected.as_bytes(), code.as_bytes())
+            })
+        };
+        let here = good(&self.here, HERE);
+        if !here && !good(&self.invite, INVITED) {
             return Err(denied());
         }
         if devices.len() >= DEVICES
@@ -87,12 +107,17 @@ impl Devices {
             devices.remove(oldest);
         }
         devices.push((hash, now + MONTH));
-        self.store(path, devices)
+        let reply = self.store(path, devices)?;
+        if here {
+            self.here = None;
+        }
+        Ok(reply)
     }
 
     /// Disconnects every device and ends the last link.
     pub(super) fn forget(&mut self, path: &Path) -> EngineResult {
         self.invite = None;
+        self.here = None;
         self.store(path, Vec::new())
     }
 
@@ -140,6 +165,28 @@ mod tests {
         assert!(!fresh.accepts("device-phone"));
         assert!(fresh.connect(&path, "device-phone", &last).is_err());
         assert!(Devices::default().connect(&path, "device-phone", "").is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dashboard_own_tab_connects_once_beside_an_open_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("paired.json");
+        let mut d = Devices::default();
+        let link = d.invite().unwrap();
+        let here = d.invite_here().unwrap();
+        d.connect(&path, "device-here", &here).unwrap();
+        assert!(d.connect(&path, "device-other", &here).is_err());
+        let late = d.invite_here().unwrap();
+        tokio::time::advance(HERE).await;
+        assert!(d.connect(&path, "device-other", &late).is_err());
+        // Neither the tab nor its lapsed code touched the owner's link.
+        d.connect(&path, "device-phone", &link).unwrap();
+        let last = d.invite_here().unwrap();
+        d.forget(&path).unwrap();
+        assert!(d.connect(&path, "device-here", &last).is_err());
+        let failed = d.invite_here().unwrap();
+        d.uninvite_here();
+        assert!(d.connect(&path, "device-here", &failed).is_err());
     }
 
     #[test]

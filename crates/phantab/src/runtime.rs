@@ -308,11 +308,33 @@ pub async fn http(
     body: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<Reply, HttpError> {
+    exchange(&format!("127.0.0.1:{port}"), method, path, headers, body, timeout).await
+}
+
+/// `GET /view` on `host`, a name with an optional port, as a browser on this computer would ask for it.
+///
+/// # Errors
+/// As [`http`].
+pub async fn http_at(host: &str, timeout: Duration) -> Result<Reply, HttpError> {
+    exchange(host, Method::GET, "/view", &[], None, timeout).await
+}
+
+async fn exchange(
+    host: &str,
+    method: Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Vec<u8>>,
+    timeout: Duration,
+) -> Result<Reply, HttpError> {
     let exchange = async {
-        let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+        // A URL leaves out HTTP's own port.
+        let port = host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok());
+        let stream =
+            if port { TcpStream::connect(host).await? } else { TcpStream::connect((host, 80)).await? };
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         tokio::spawn(conn);
-        let mut req = Request::builder().method(method).uri(path).header("Host", format!("127.0.0.1:{port}"));
+        let mut req = Request::builder().method(method).uri(path).header("Host", host);
         for (k, v) in headers {
             req = req.header(*k, *v);
         }

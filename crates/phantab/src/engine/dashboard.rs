@@ -36,6 +36,10 @@ const TOUCHING: Duration = Duration::from_secs(4);
 /// Requests one session or device has open at once, its tabs and its reloads counted. One more ends the
 /// oldest, which a browser that went away can leave open for [`LEASE`].
 const PANELS: usize = 4;
+/// How long a page with nothing on it may leave one question open, and how often that looks for an answer.
+/// Shorter than what `dashboard_visible` takes for an absent page, and than the page's own patience.
+const WAIT: Duration = Duration::from_secs(10);
+const LOOK: Duration = Duration::from_millis(500);
 
 struct Panel {
     owner: String,
@@ -118,22 +122,57 @@ struct Request {
 }
 
 impl Engine {
-    pub(super) async fn launch_dashboard(&self) -> EngineResult {
+    /// `shared`: at the address every device uses, which the caller found working here. This Chrome is then
+    /// a connected device like any other, and its page outlives a reload and a restart.
+    pub(super) async fn launch_dashboard(&self, shared: bool) -> EngineResult {
         // A cold profile can take seconds to connect. Queue only the window operation.
         self.require_browser(&USUAL.into()).await?;
-        self.setup.serializer.run(self.open_dashboard_tab()).await
+        self.setup.serializer.run(self.open_dashboard_tab(shared)).await
     }
 
-    async fn open_dashboard_tab(&self) -> EngineResult {
-        let key = new_key()?;
-        // /view is already excluded from browser_tabs and browser_attach.
-        let url = format!("http://127.0.0.1:{}/view/live#{key}", self.setup.port);
-        self.st().dashboard.launch = Some((key, Instant::now()));
+    async fn open_dashboard_tab(&self, shared: bool) -> EngineResult {
+        // Both addresses are excluded from browser_tabs and browser_attach.
+        let url = if shared {
+            let base = self.setup.remote_base.as_ref().ok_or_else(denied)?;
+            format!("{base}/view#connect-{}", self.st().dashboard.devices.invite_here()?)
+        } else {
+            let key = new_key()?;
+            let url = format!("http://127.0.0.1:{}/view/live#{key}", self.setup.port);
+            self.st().dashboard.launch = Some((key, Instant::now()));
+            url
+        };
         if self.bridge().op_in(USUAL, "createTab", json!({"url":url})).await.is_err() {
-            self.st().dashboard.launch = None;
+            let access = &mut self.st().dashboard;
+            if shared {
+                access.devices.uninvite_here();
+            } else {
+                access.launch = None;
+            }
             return Err(EngineError("Could not open Phantab Live in Chrome.".into()));
         }
         Ok(json!({"opened":true}))
+    }
+
+    /// `list` for a page with nothing on it: answers as soon as there is something, or after [`WAIT`]. One
+    /// question in ten seconds then does for ten, and a request still shows at once.
+    async fn wait_for_work(&self, key: &str) -> EngineResult {
+        let until = Instant::now() + WAIT;
+        loop {
+            {
+                // It may have been disconnected meanwhile.
+                let access = &mut self.st().dashboard;
+                if !access.accepts(key) {
+                    return Err(denied());
+                }
+                access.refreshed = Some(Instant::now());
+            }
+            let list = self.dashboard_list();
+            let empty = ["waiting", "active"].iter().all(|k| list[k].as_array().is_none_or(Vec::is_empty));
+            if !empty || Instant::now() >= until {
+                return Ok(list);
+            }
+            tokio::time::sleep(LOOK).await;
+        }
     }
 
     pub(super) async fn dashboard_call(&self, key: &str, action: &str, request: &str) -> EngineResult {
@@ -179,6 +218,7 @@ impl Engine {
                 }
                 Ok(list)
             }
+            "wait" => self.wait_for_work(key).await,
             "take" => self.take_control(key, request).await,
             // Each moves a window or a debugger, as `take` does.
             "focus" | "here" => {
@@ -272,7 +312,8 @@ impl Engine {
             }
             waiting.push(task);
         }
-        json!({"waiting":waiting, "active":active})
+        // A page left open across an update sees by the version that it is the old one.
+        json!({"waiting":waiting, "active":active, "version":env!("CARGO_PKG_VERSION")})
     }
 
     fn pending_request(&self, r: &Rec) -> Option<Request> {

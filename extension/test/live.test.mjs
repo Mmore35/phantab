@@ -105,7 +105,13 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   let playing = 0;
   for (const [tag, id] of html.matchAll(/<[^>]* id="([^"]+)"[^>]*>/g)) nodes[id] = new Node(id, tag);
   const later = (fn, ms = 0) => { timers.push({ id: ++timer, at: now + ms, fn }); return timer; };
-  const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, drawn, most: 0, viewport: { height: HIGH, scale: 1, addEventListener: (_, fn) => { it.resized = fn; } }, held: new Set(), streams: new Set() };
+  // The browser's own timeout signal is no timer of the page's.
+  const expiring = ms => {
+    const control = new AbortController();
+    timers.push({ id: ++timer, at: now + ms, fn: () => control.abort(), signal: true });
+    return control.signal;
+  };
+  const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, drawn, most: 0, reloads: 0, now: () => now, clocks: () => timers.filter(t => !t.signal).length, viewport: { height: HIGH, scale: 1, addEventListener: (_, fn) => { it.resized = fn; } }, held: new Set(), streams: new Set() };
   it.data = {
     waiting,
     active: Array.from({ length: pages }, (_, i) =>
@@ -150,6 +156,19 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     calls.push(id && action !== 'list' ? action + ' ' + id : action);
     const own = answer?.(action, id);
     if (own) return own.status ? own : json(own);
+    // The network took the question and says nothing more.
+    if (it.frozen) return new Promise((_, no) => signal.addEventListener('abort', () => no(new Error('aborted'))));
+    if (action === 'wait') return new Promise((done, no) => {
+      const until = now + 10000;
+      signal.addEventListener('abort', () => no(new Error('aborted')));
+      const look = () => {
+        if (signal.aborted) return;
+        if (it.down) return no(new Error('offline'));
+        if (it.data.waiting.length || it.data.active.length || now >= until) return done(json(it.data));
+        later(look, 500);
+      };
+      look();
+    });
     if (action === 'list') return json({ ...it.data, ...(id ? { panel: it.held.has(id), linked: it.linked } : {}) });
     if (action === 'select') return json({ state: 'inline', panel: panel() });
     if (action === 'close') { it.held.delete(id); return json({ state: 'closed' }); }
@@ -177,7 +196,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   nodes.card.contains = node => node === nodes.card || node === nodes.done || parts.includes(node);
   document.activeElement = document.body;
   for (const node of Object.values(nodes)) node.page = document;
-  const at = { hash, pathname, hostname: pathname === '/view/live' ? '127.0.0.1' : 'pc', origin: 'http://pc' };
+  const at = { hash, pathname, hostname: pathname === '/view/live' ? '127.0.0.1' : 'pc', origin: 'http://pc', reload: () => { it.reloads++; } };
   runInNewContext(script, {
     document, window: { addEventListener: (n, fn) => { listeners[n] = fn; }, visualViewport: it.viewport }, location: at,
     scrollY: 0, scrollTo: to => jumps.push(to), scrollBy() {}, innerWidth: WIDE, innerHeight: HIGH,
@@ -185,7 +204,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     history: { replaceState: (_, __, path) => { at.hash = ''; it.path = path; } },
     performance: { now: () => now }, Date: { now: () => now },
     setTimeout: later, clearTimeout: id => { timers = timers.filter(t => t.id !== id); },
-    AbortController, AbortSignal: { timeout: () => undefined }, Blob, TextDecoder, URL, crypto, atob,
+    AbortController, AbortSignal: { timeout: expiring }, Blob, TextDecoder, URL, crypto, atob,
     ResizeObserver: class { observe() {} unobserve() {} },
     IntersectionObserver: class {
       constructor(fn) { this.fn = fn; }
@@ -566,6 +585,106 @@ test('a dropped connection keeps everything in place, takes no input and comes b
   assert.ok(draws() > before);
   assert.equal(it.nodes.stage.classList.contains('away'), false);
   assert.equal(it.nodes.status.textContent, '');
+});
+
+test('a page with nothing on it asks a few times a minute, and shows a new request at once', async () => {
+  const it = await live();
+  await it.run(5000);
+  const before = it.calls.length;
+  await it.run(60000);
+  assert.ok(it.calls.length - before <= 6, it.calls.length - before + ' calls in a minute');
+  assert.equal(it.nodes.empty.hidden, false);
+  it.data.waiting = [request('r1')];
+  await it.run(900);
+  assert.equal(it.nodes.needs.hidden, false);
+  // With something to keep current it asks every second again, for the request's lease.
+  const lists = it.calls.filter(c => c === 'list').length;
+  await it.run(5000);
+  assert.ok(it.calls.filter(c => c === 'list').length - lists >= 4);
+});
+
+for (const [name, more] of [['with nothing on it', {}], ['with agents at work', { pages: 3 }], ['with a request open', { pages: 1, waiting: [request('r1')] }]])
+  test('hidden, a page ' + name + ' asks nothing and runs no clock, and comes back at once', async () => {
+    const it = await live(more);
+    await it.run(3000);
+    it.document.hidden = true;
+    it.listeners.visibilitychange();
+    // What was said a moment ago may still fade, and the stand-in's own streams end.
+    await it.run(10000);
+    const before = it.calls.length + it.acts.length;
+    assert.equal(it.clocks(), 0);
+    it.data.waiting = [request('r2')];
+    await it.run(3600000);
+    assert.equal(it.calls.length + it.acts.length, before);
+    it.document.hidden = false;
+    it.listeners.visibilitychange();
+    await it.run(300);
+    assert.equal(it.nodes.needs.hidden, false);
+    assert.equal(it.nodes.stage.classList.contains('away'), false);
+    assert.equal(it.nodes.status.textContent, '');
+  });
+
+for (const pages of [0, 2])
+  test('a question the network never answers does not hold up coming back, ' + pages + ' agents', async () => {
+    const it = await live({ pages });
+    it.frozen = true;
+    await it.run(3000);
+    it.document.hidden = true;
+    it.listeners.visibilitychange();
+    await it.run(2000);
+    it.frozen = false;
+    it.document.hidden = false;
+    it.data.waiting = [request('r1')];
+    it.listeners.visibilitychange();
+    await it.run(400);
+    assert.equal(it.nodes.needs.hidden, false);
+    assert.equal(it.nodes.status.textContent, '');
+  });
+
+test('an open page comes back by itself after a restart, on every kind of page', async () => {
+  for (const pages of [0, 2]) {
+    const it = await live({ pages });
+    await it.run(3000);
+    it.down = true;
+    await it.run(120000);
+    assert.equal(it.nodes.status.textContent, 'Reconnecting…');
+    it.down = false;
+    await it.run(5500);
+    assert.equal(it.nodes.status.textContent, '');
+    assert.equal(it.nodes.connect.hidden, true);
+  }
+});
+
+test('after an update the page starts again as the new one, but not under the owner\'s hands', async () => {
+  const it = await live({ waiting: [request('r1')] });
+  it.data.version = '1.0.0';
+  await it.run(3000);
+  it.tap(...MIDDLE);
+  it.data.version = '1.0.1';
+  await it.run(5000);
+  assert.equal(it.reloads, 0);
+  it.data.waiting = [];
+  await it.run(2500);
+  assert.ok(it.reloads > 0);
+
+  const idle = await live({ pages: 1 });
+  idle.data.version = '1.0.0';
+  await idle.run(3000);
+  assert.equal(idle.reloads, 0);
+  idle.down = true;
+  await idle.run(20000);
+  assert.equal(idle.reloads, 0, 'never while Phantab is away: there would be no page to load');
+  idle.down = false;
+  idle.data.version = '1.0.1';
+  await idle.run(6000);
+  assert.ok(idle.reloads > 0);
+  // The computer's own page would lose the key it holds in memory.
+  const own = await live({ pathname: '/view/live', hash: 'k', pages: 1, answer: a => a === 'start' ? { session: 's' } : undefined });
+  own.data.version = '1.0.0';
+  await own.run(3000);
+  own.data.version = '1.0.1';
+  await own.run(5000);
+  assert.equal(own.reloads, 0);
 });
 
 test('a silent stream counts as dead and is opened again', async () => {

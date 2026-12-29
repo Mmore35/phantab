@@ -2211,7 +2211,8 @@ they apply; these are its own.
   fragment and exchanges it once within 60 seconds. The new session lasts eight hours at most,
   ends at service restart or the next exchange and lives in memory only. Both keys are 24 random
   bytes and compared in constant time. Neither key authorizes viewer input or service RPCs.
-  The same-user process boundary remains R1.
+  The same-user process boundary remains R1. Where the shared address works from this computer, the tab opens
+  there instead, as a device (SR-105).
   - The list uses agent-owned records, cached origins and optional plain text agent notes.
     Personal tabs, full URLs, client names, viewer keys and page content are excluded.
     A selection rechecks the session, request serial and record generation in the window
@@ -2221,7 +2222,9 @@ they apply; these are its own.
     Nothing may embed the page.
   - The one page shows the list and the open request; there is no second page to load or to leave. An open
     request has a separate random 24-byte alias, held in the page's memory and never in an address. The page
-    renews its 20-second lease as it reads the list. An alias cannot list requests, and one made for a device
+    renews its 20-second lease as it reads the list. `wait` is the list for a page with nothing on it: it
+    answers when there is something, or after 10 seconds, and checks the session again at each look. The list
+    names Phantab's version, so that a page left open across an update loads the new one. An alias cannot list requests, and one made for a device
     works only beside that device's cookie. Before body read and again in the
     view's turn the service checks the alias, session lifetime and exact still-pending request. Closing or
     replacing the session revokes it. A session holds at most 4; one more ends its oldest. Closing one leaves
@@ -2281,6 +2284,11 @@ they apply; these are its own.
   binds the origin and identity. Only hashes and deadlines persist in the private runtime
   directory. Use renews a device for 30 days. A stolen cookie
   plus forged headers grants device access until expiry or `--forget-phones`.
+  - `phantab watch` connects the computer's own Chrome with a second code of the same strength. It works for
+    one minute and once, goes only into the tab Phantab opens, is never returned or printed, and leaves the owner's link as it is;
+    `--forget-phones` ends it too. It is used only when `GET /view` at the shared `http://` address, asked
+    from this computer, returns this build's own page through the owner's proxy. That proves the route, not
+    who holds the name: whoever could answer there could already show the owner a page at that address.
   - Over HTTPS the cookie is also Secure with the `__Host-` prefix. Over HTTP the private network must
     encrypt the route (Tailscale does). The cookie then goes to every port of that host name, and to a
     machine that takes over the name on another network. Neither can use it alone: the listener is on
@@ -2306,7 +2314,7 @@ they apply; these are its own.
     fragment locally. Use a trusted private transport for that first hop since a network
     attacker able to rewrite HTTP could substitute a destination. L1 checks the config,
     daemon tests isolate the sockets and the optional Chrome test follows the redirect.
-  - The remote allowlist under `/view/live/` is connect, resume, list, preview, expand,
+  - The remote allowlist under `/view/live/` is connect, resume, list, wait, preview, expand,
     take, select, focus, here and close. No launch exchange or arbitrary dispatch. A check link
     grants only SR-71. A paired alias requires its owning cookie on every request.
     Any number of devices may watch a request; one at a time may touch it. A touch claims it for 4
