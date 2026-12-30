@@ -135,7 +135,7 @@ const computer = location.hostname === '127.0.0.1';
 // The computer's own page holds its key in memory. At the address for every device, a cookie no script can
 // read tells this browser from the owner's others.
 const local = location.pathname === '/view/live';
-// This is the computer Phantab runs on, at either address: a page open in its Chrome is already at hand.
+// This is the computer Phantab runs on, at either address: its Chrome windows are in reach.
 let near = local;
 // A finger may be used here, so where the page's text fields are matters.
 const coarse = matchMedia('(pointer:coarse)'), touchy = coarse.matches || navigator.maxTouchPoints > 0;
@@ -143,8 +143,6 @@ const hash = location.hash.slice(1);
 let launch = local ? hash : '';
 // A link to one request. The links that connected a device before 0.6.30 open Live, as the plain address does.
 let linked = !local && !hash.startsWith('connect-') ? hash : '';
-// How long nobody had used the page when it started again by itself for an update (`renew`).
-const unused = Number(history.state) || 0;
 history.replaceState(null,'',location.pathname);
 let session, timer, loading = false, again = false, misses = 0;
 let waiting = [], drawn = false;
@@ -354,8 +352,8 @@ function cover(text='') {
 function arrange() {
   const mine = current;
   if (!mine) return;
-  // A page that comes here by itself is only still opening.
-  const away = !!mine.elsewhere && (near || !mine.elsewhere.here || !!mine.failed);
+  // A page comes here by itself, so it is only still opening, unless it cannot or the owner put it in Chrome.
+  const away = !!mine.elsewhere && (!mine.elsewhere.here || !mine.asked && (mine.elsewhere.kept || !!mine.failed));
   const check = mine.mode === 'check' && !mine.slow;
   $('stage').hidden = away;
   $('done').hidden = away || check;
@@ -366,11 +364,10 @@ function arrange() {
   $('skip').hidden = away || !mine.mode || mine.mode === 'page';
   $('skip').disabled = !mine.key;
   $('here').hidden = !away || !mine.elsewhere.here;
-  $('here').disabled = !!mine.asked;
-  $('here').classList.toggle('quiet',near);
+  $('here').textContent = mine.failed ? 'Try again' : 'Do it here';
   $('chrome').hidden = !mine.id || !(near || away);
   $('chrome').textContent = near ? 'Open in Chrome' : 'Show it on the computer';
-  $('chrome').className = away && (near || !mine.elsewhere.here) ? 'main' : 'link';
+  $('chrome').className = away && !mine.elsewhere.here ? 'main' : 'link';
   offer(mine);
 }
 
@@ -410,14 +407,15 @@ async function run(mine) {
       if (document.hidden) { await nap(mine); continue; }
       if (mine.finishing || !mine.key && !session) { await nap(mine,1000); continue; }
       if (!mine.key) {
-        const {state,panel,here} = await call('select',mine.id);
+        const {state,panel,here,kept} = await call('select',mine.id);
         if (mine !== current) { if (panel) call('close',panel).catch(() => {}); return; }
         const was = JSON.stringify(mine.elsewhere);
-        mine.elsewhere = state === 'elsewhere' ? {here} : null;
+        mine.elsewhere = state === 'elsewhere' ? {here,kept} : null;
         if (panel) mine.key = panel;
         arrange();
         if (!panel) {
-          if (mine.elsewhere?.here && (mine.asked || !near && !mine.failed && !mine.offered && attended())) {
+          // Live is in sight, so the request opens here with nothing to press first.
+          if (mine.elsewhere?.here && (mine.asked || !mine.failed && !mine.elsewhere.kept)) {
             await fetchHere(mine);
             continue;
           }
@@ -449,19 +447,16 @@ async function run(mine) {
 }
 function elsewhere(mine) {
   mine.mode = '';
-  // Nobody is at this phone: the page stays an ordinary tab until someone is, and asks for it.
-  if (!near && mine.elsewhere.here && !mine.failed) { mine.offered = true; return cover('Tap to open it here'); }
+  if (mine.failed) return;
   hint(mine.item?.kind === 'passkey' ? 'Approve this one on the computer, in its Chrome window.' :
     mine.elsewhere.here ? 'This page is open in Chrome on the computer.' : 'Finish this one in Chrome on the computer.',true);
 }
-// Whether someone is using this page, or was a moment ago: opening it counts, its own start again does not.
-let used = performance.now()-unused;
-const attended = () => !document.hidden && performance.now()-used < 120000;
+// When this page was last touched.
+let used = performance.now();
 // The touch that stops a countdown is for that alone: the page never gets it.
 let stopped = -1e9;
 document.addEventListener('pointerdown',e => {
   used = performance.now();
-  if (current?.offered && $('card').contains(e.target)) { current.offered = false; current.wake?.(); }
   if (stay($('stage').contains(e.target) && current?.clip ? point(e) : null)) stopped = used;
   if (used-stopped < 400 && $('stage').contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
 },true);
@@ -469,7 +464,7 @@ document.addEventListener('keydown',e => {
   used = performance.now();
   if (stay() && e.target === view.canvas) { e.preventDefault(); e.stopPropagation(); }
 },true);
-// Brings a page that is open in Chrome on the computer into this one.
+// Brings a page that is open in Chrome on the computer into this one: by itself, or as the owner asked again.
 async function fetchHere(mine) {
   mine.mode = '';
   hint();
@@ -493,15 +488,17 @@ async function fetchHere(mine) {
     Object.assign(mine,{id:reply.request || mine.id,key:reply.panel,elsewhere:null,failed:false,taken:true});
     arrange();
     requests();
+    refresh();
   } else {
     if (reply?.state === 'unavailable') {
       mine.failed = true;
       hint('Chrome would not bring it here. Finish it on the computer, or try again.',true);
     }
     arrange();
-    await nap(mine,reply ? 4000 : 1000);
+    // Another device may have brought it at the same moment: the list says what it is called now (`draw`).
+    refresh();
+    await nap(mine,mine.failed ? 4000 : 1000);
   }
-  refresh();
 }
 const UNSURE = 'That may not have reached the page. Take a look before you go on.';
 // The last picture stays, dimmed, and takes no input until a fresh one arrives.
@@ -856,13 +853,19 @@ async function ask(button,action,then) {
   finally { button.disabled = false; refresh(); }
 }
 $('here').onclick = () => {
-  current.asked = true;
+  Object.assign(current,{asked:true,failed:false});
+  hint();
+  cover();
   arrange();
   current.wake?.();
 };
 $('chrome').onclick = () => ask($('chrome'),'focus',(mine,{state}) => {
   if (state === 'unavailable') hint('Chrome could not open it. Try again.');
-  else if (state === 'opened' && !near) hint('It is in front on the computer.',true);
+  else if (state === 'opened') {
+    // It is an ordinary tab there now, which the card says, unless it is one that can be in both.
+    if (mine.key && !mine.linked) { mine.key = ''; lost(mine); restart(mine); }
+    if (!near) hint('It is in front on the computer.',true);
+  }
 });
 
 function point(e) {
@@ -1632,6 +1635,8 @@ async function takeOver(g) {
 }
 
 // ---- Keeping it all current
+// A request's name without the part that changes each time its page is attached again.
+const unmoved = id => id.replace(/-\d+(?=-\d+$)/,'');
 function draw(data,asked,key) {
   waiting = data.waiting;
   const mine = current;
@@ -1645,8 +1650,13 @@ function draw(data,asked,key) {
       // Its view lapsed while this page was away.
       if (data.panel === false && key && mine.key === key && !mine.finishing) { mine.key = ''; restart(mine); }
     } else if (asked > mine.opened+(mine.taken ? 3000 : 0)) {
-      const name = mine.site || site(mine.item);
-      finished(mine.acted ? settled(mine) : name+' no longer needs you.');
+      // Another device brought its page to Live or put it back: the same request, by a new name.
+      const now = everyone().find(w => mine.id && unmoved(w.id) === unmoved(mine.id));
+      if (now) {
+        if (mine.key) lost(mine);
+        Object.assign(mine,{id:now.id,item:now,key:'',failed:false});
+        restart(mine);
+      } else finished(mine.acted ? settled(mine) : (mine.site || site(mine.item))+' no longer needs you.');
     }
   }
   requests();
@@ -1696,7 +1706,6 @@ async function renew(data) {
     const text = page.ok ? await page.text() : '';
     // Only once the new page is really there: a reload that fails leaves an error page, which asks nothing more.
     if (!text.includes('<title>Phantab Live<') || text.includes("version = '"+version+"'") || !due()) return;
-    history.replaceState(performance.now()-used,'',location.pathname);
     location.reload();
   } catch {}
 }
@@ -1761,10 +1770,7 @@ function back(e) {
     return schedule();
   }
   // Only a connection comes back with nobody there.
-  if (e?.type !== 'online') {
-    used = performance.now();
-    if (current) current.offered = false;
-  }
+  if (e?.type !== 'online') used = performance.now();
   if (current) {
     current.tries = 0;
     current.wake?.();

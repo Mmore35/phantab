@@ -4732,11 +4732,13 @@ async fn dashboard_shows_each_wait_once_and_focus_cannot_retarget_a_replacement(
     assert!(e.get(&working.id, "secret-client", true).is_ok());
     let id = list["waiting"][0]["id"].as_str().unwrap();
     assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "opened");
-    assert_eq!(ext.calls().last().unwrap(), &("focus".into(), json!({"tabId":41})));
+    // Shown, then let go of: in its own window it is an ordinary tab.
+    let let_go = ("detach".into(), json!({"tabId":41, "handed":true}));
+    assert_eq!(ext.calls()[before..], [("focus".into(), json!({"tabId":41})), let_go]);
     assert!(first.lock().paused);
     first.lock().verification.as_mut().unwrap().id += 1;
     assert_eq!(e.dashboard(&key, "focus", id).await.unwrap()["state"], "ended");
-    assert_eq!(ext.calls().len(), before + 1);
+    assert_eq!(ext.calls().len(), before + 2);
     let next = dashboard_session(e, &ext).await;
     assert!(e.dashboard(&key, "list", "").await.is_err());
     assert!(e.dashboard(&next, "list", "").await.is_ok());
@@ -4810,7 +4812,8 @@ async fn dashboard_groups_only_same_client_profile_origin_and_initiative_checks(
     let other = more[0]["id"].as_str().unwrap();
     assert_ne!(old, other);
     assert_eq!(e.dashboard(&key, "focus", other).await.unwrap()["state"], "opened");
-    assert_eq!(ext.calls().last().unwrap(), &("focus".into(), json!({"tabId":12})));
+    let shown = ext.calls().into_iter().rfind(|(op, _)| op == "focus").unwrap();
+    assert_eq!(shown.1, json!({"tabId":12}));
     assert!(first.lock().paused && second.lock().paused);
     e.drop_check(&first);
     assert_eq!(e.dashboard(&key, "focus", old).await.unwrap()["state"], "ended");
@@ -5097,9 +5100,10 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
     assert!(e.preview(&session, second, false).await.is_err());
 }
 
-/// A page that is with the owner in Chrome stays there: Live shows it only when they ask (SR-69).
+/// A page that is with the owner in Chrome stays there until a Live in sight asks for it, and one the owner
+/// put back in Chrome says so, so that no Live takes it by itself (SR-69).
 #[tokio::test]
-async fn dashboard_brings_a_page_from_chrome_only_when_the_owner_asks() {
+async fn dashboard_brings_a_page_from_chrome_and_leaves_one_the_owner_keeps_there() {
     let (f, ext) = connected(Recording::new()).await;
     let e = &f.engine;
     let key = dashboard_session(e, &ext).await;
@@ -5111,7 +5115,7 @@ async fn dashboard_brings_a_page_from_chrome_only_when_the_owner_asks() {
     let first = first.as_str().unwrap();
     for _ in 0..2 {
         let state = e.dashboard(&key, "select", first).await.unwrap();
-        assert_eq!(state, json!({"state":"elsewhere","here":true}));
+        assert_eq!(state, json!({"state":"elsewhere","here":true,"kept":false}));
     }
     assert!(r.lock().handed, "looking at it takes nothing");
     let row = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0].clone();
@@ -5120,6 +5124,19 @@ async fn dashboard_brings_a_page_from_chrome_only_when_the_owner_asks() {
     assert_eq!(here["state"], "inline");
     assert!(!r.lock().handed && r.lock().paused, "it stays the owner's");
     assert_eq!(id().await, here["request"], "the row it has now is the one that opened");
+    let panel = here["panel"].as_str().unwrap();
+    // "Open in Chrome" makes it an ordinary tab again, on every Live, until the owner wants it back.
+    let inline = here["request"].as_str().unwrap();
+    assert_eq!(e.dashboard(&key, "focus", inline).await.unwrap()["state"], "opened");
+    assert!(r.lock().handed && r.lock().paused, "nothing of Phantab is on it, and it is still the owner's");
+    assert!(!e.viewer_known(panel, false), "no Live shows it any more");
+    let chrome = id().await;
+    let chrome = chrome.as_str().unwrap();
+    let state = e.dashboard(&key, "select", chrome).await.unwrap();
+    assert_eq!(state, json!({"state":"elsewhere","here":true,"kept":true}));
+    let here = e.dashboard(&key, "here", chrome).await.unwrap();
+    assert_eq!(here["state"], "inline");
+    assert!(!r.lock().kept, "the owner wanted it here after all");
     let panel = here["panel"].as_str().unwrap();
     e.viewer(panel, Some("handback"), json!({}), false).await.unwrap();
     assert!(r.lock().handback, "its agent has it back");

@@ -513,15 +513,17 @@ impl Engine {
         let Some((r, item)) = self.requested(request) else {
             return Ok(json!({"state":"ended"}));
         };
-        let (inline, handed) = {
+        let (inline, handed, kept) = {
             let s = r.lock();
             let isolated = s.mode == "isolated-headless" && s.viewer_token.is_some();
             let attached = s.isolated.is_none() && s.tab_id.is_some() && s.detached.is_none();
-            (isolated || attached && !s.handed, s.isolated.is_none() && s.handed && s.tab_id.is_some())
+            let handed = s.isolated.is_none() && s.handed && s.tab_id.is_some();
+            (isolated || attached && !s.handed, handed, handed && s.kept)
         };
         if item.kind == "passkey" || !inline {
             // Only a page that is with the owner as an ordinary tab can be brought here.
-            return Ok(json!({"state":"elsewhere", "here": handed && item.kind != "passkey"}));
+            let here = handed && item.kind != "passkey";
+            return Ok(json!({"state":"elsewhere", "here":here, "kept":here && kept}));
         }
         // Shared handoffs normally have only a desktop tab. Create a
         // private viewer for the alias without sending its token over HTTP.
@@ -546,8 +548,8 @@ impl Engine {
         Ok(json!({"state":"inline", "panel":token}))
     }
 
-    /// Brings a page that is with its owner as an ordinary Chrome tab (SR-69) into Phantab Live, for someone
-    /// who is there: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs.
+    /// Brings a page that is with its owner as an ordinary Chrome tab (SR-69) into Phantab Live, which is in
+    /// sight: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs.
     async fn bring_here(&self, key: &str, request: &str) -> EngineResult {
         // The request can end or be replaced while this waits in the queue.
         if !self.st().dashboard.accepts(key) {
@@ -562,12 +564,14 @@ impl Engine {
                 r.lock().handed = true;
                 return Ok(json!({"state":"unavailable"}));
             }
+            r.lock().kept = false;
         }
         // Attached again, the request has a new id.
         self.taken_panel(key, &r).or_else(|_| Ok(json!({"state":"ended"})))
     }
 
-    /// Brings a request's own Chrome window to the front on this computer.
+    /// Brings a request's own Chrome window to the front on this computer. A page Live had is an ordinary tab
+    /// again there, and stays one until the owner asks for it in Live: no open Live takes it back by itself.
     async fn focus_request(&self, key: &str, request: &str) -> EngineResult {
         // The check can end or be replaced while this click waits in the window queue.
         if !self.st().dashboard.accepts(key) {
@@ -579,6 +583,7 @@ impl Engine {
         let queued = r.lock().verification.as_ref().filter(|v| v.queued).map(|v| v.id);
         if let Some(id) = queued {
             let opened = self.reveal_queued(&r, id).await;
+            r.lock().kept = opened;
             return Ok(json!({"state": if opened { "opened" } else { "unavailable" }}));
         }
         let (isolated, tab) = {
@@ -593,6 +598,13 @@ impl Engine {
         } else {
             false
         };
+        if opened && !isolated {
+            r.lock().kept = true;
+            self.hand_to_owner(&r).await;
+            if Self::handed(&r) {
+                self.close_panels(|p| p.page == r.id);
+            }
+        }
         Ok(json!({"state": if opened { "opened" } else { "unavailable" }}))
     }
 }

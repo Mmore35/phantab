@@ -1164,12 +1164,12 @@ its anchored words and a test where it must not fire.
   past the 100 frames it reads), so its "no check" never hands the page back while the owner is still
   on it. A handover keeps such a page with the owner (SR-92): the next service holds it paused and
   handed with no debugger attached, and only the owner's hand-back attaches it. The one other way is `here`
-  in Phantab Live, which attaches it to show the page there. On another device, where Chrome's window is out of
-  reach, opening Live or touching it is what asks: the request at the top comes over by itself while the page is in
-  front and was opened or touched within 2 minutes. Once Live has been left alone longer it says **Tap to open it
-  here**, and only a touch on the request or a return to Live brings the page over. On the computer, where the window is in reach, only **Do it here** does. A page that could not be
-  brought waits for a press. The page stays the owner's. *L1
-  (`dashboard_brings_a_page_from_chrome_only_when_the_owner_asks`); L3.*
+  in Phantab Live, which attaches it to show the page there. A Live in sight, on any device, asks for the request
+  at its top by itself; one in a background tab or on a locked phone asks for nothing. **Open in Chrome** lets
+  go of the page again, and it stays an ordinary tab until the owner presses **Do it here**. A page that could
+  not be brought waits for a press too. The page stays the owner's. *L1
+  (`dashboard_brings_a_page_from_chrome_and_leaves_one_the_owner_keeps_there`);
+  L3 (`a_request_opens_by_itself_on_every_live_in_sight`).*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
   address); Phantab opens no network listener of its own. The listener serves `GET /view`,
   `POST /viewer` and the SR-105 allowlist. Everything else, `/rpc`, `/bridge`, `/health` and `/hello` included, is 404, and no

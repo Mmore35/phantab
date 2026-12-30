@@ -12,6 +12,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   private network instead. Agents' pages stay off the address, isolated ones now too.
 - `phantab watch` opens that same address on this computer, when it works from here over plain HTTP. Before, it
   opened a second page that ended at every reload, restart and after eight hours.
+- A request opens by itself at the top of Phantab Live on the computer too, and on a phone left alone for a
+  while: no **Do it here** or tap first. **Open in Chrome** moves it to its Chrome tab and keeps it there.
 
 ### Performance
 - Phantab Live costs next to nothing while you are not looking. A page in a background tab or on a locked phone

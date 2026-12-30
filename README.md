@@ -309,9 +309,9 @@ seconds after it went through. **Skip** turns
 a check down. With more than one waiting, the oldest is open and the others are rows under it:
 press a row to do that one first. With nothing waiting, the page shows only the agents at work.
 
-A page your agent handed over in Chrome stays an ordinary tab, with nothing of Phantab attached to it.
-On the computer Live says so: **Do it here** brings it into Live, **Open in Chrome** shows its tab. On a phone it
-comes into Live by itself when you open Live or touch it. A passkey belongs to its Chrome window.
+A page your agent handed over is an ordinary Chrome tab, with nothing of Phantab attached to it, until a Live
+you have in sight opens it. To do it in Chrome instead, press **Open in Chrome**: it is an ordinary tab again and
+stays one, unless you press **Do it here**. A passkey belongs to its Chrome window.
 
 When an agent retries one task across several pages, it can pass the same optional
 `initiative` on each `browser_open`, for example `{"url":"https://example.org","initiative":"flight-1"}`.

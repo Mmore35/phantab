@@ -2107,8 +2107,8 @@ async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
     // The one that waited longest is on the card, and says how many more came from the same task. With no
-    // remote view set up a check is an ordinary Chrome tab, so the card offers to bring it here.
-    let grouped = "!document.querySelector('#here').hidden && document.querySelectorAll('.row').length===1 && document.querySelector('#more').innerText==='1 more like this'";
+    // remote view set up a check is an ordinary Chrome tab, which comes here with nothing to press.
+    let grouped = "document.querySelector('#here').hidden && current?.live === true && document.querySelectorAll('.row').length===1 && document.querySelector('#more').innerText==='1 more like this'";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
     let text = lane.ext.eval(tab, "document.body.innerText").await;
     for note in ["Original", "Independent"] {
@@ -2116,7 +2116,7 @@ async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
     }
     assert!(!text.as_str().unwrap().contains("task-A"));
     lane.ok("close", json!({"pageId":pages[0]}), "a").await;
-    let promoted = "document.querySelectorAll('.row').length===1 && document.querySelector('#more').hidden && ['Retry','Independent'].every(note => document.querySelector('#needs').innerText.includes(note)) && !document.querySelector('#here').hidden";
+    let promoted = "document.querySelectorAll('.row').length===1 && document.querySelector('#more').hidden && ['Retry','Independent'].every(note => document.querySelector('#needs').innerText.includes(note)) && document.querySelector('#here').hidden && current?.live === true";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, promoted).await == true).await);
     for page in &pages[1..] {
         lane.ok("close", json!({"pageId":page}), "a").await;
@@ -2144,7 +2144,7 @@ async fn dashboard_closing_restores_the_queued_verification_window() {
     lane.wait_logged("markShown true", began, Duration::from_secs(5)).await;
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
-    let ready = "!document.querySelector('#here').hidden";
+    let ready = "current?.live === true";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
     let again = Instant::now();
     lane.ok("show", json!({"pageId":retry,"verification":true}), "a").await;
@@ -2329,11 +2329,70 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
     assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_err());
     assert!(lane.act("b", &b, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
     lane.ext.activate_tab(tab).await;
-    see("!document.querySelector('.big') && !document.querySelector('#needs').hidden && document.querySelector('#hint').innerText.includes('open in Chrome')").await;
+    see("!document.querySelector('.big') && !document.querySelector('#needs').hidden && document.querySelector('#here').hidden && current?.live === true")
+        .await;
     lane.ok("resume", json!({"pageId":a,"ownerConfirmed":true}), "a").await;
     for (client, page) in [("a", a), ("b", b)] {
         lane.ok("close", json!({"pageId":page}), client).await;
     }
+    lane.finish().await;
+}
+
+/// A page an agent hands over opens on every Live in sight with nothing to press, also when two ask for it
+/// at once. One the owner puts in Chrome stays there until they want it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_opens_by_itself_on_every_live_in_sight() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    // The address every device uses: the computer's own page is only ever one.
+    let route = Route::start();
+    let base = format!("http://{}", route.host);
+    let lane = Lane::start_at(&chrome, &base, Some(ViewerPorts::pick(false)), None, None).await;
+    route.to.store(lane.viewer_ports.unwrap().live, std::sync::atomic::Ordering::SeqCst);
+    let mut lives = Vec::new();
+    for _ in 0..2 {
+        lane.ok("watch", json!({}), "operator").await;
+        let tab = lane.ext.last_created_tab();
+        let there = format!("location.href === '{base}/view'");
+        assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, &there).await == true).await);
+        lane.ext.eval(tab, "Object.defineProperty(document,'hidden',{value:false,configurable:true});document.dispatchEvent(new Event('visibilitychange'))").await;
+        lives.push(tab);
+    }
+    assert_ne!(lives[0], lives[1]);
+    let state = "JSON.stringify([document.body.innerText, waiting, current && {...current, item:0, wake:0, control:0, pumping:0}, performance.now()])";
+    let both = async |expr: &str| {
+        for &tab in &lives {
+            let ok =
+                lane.until(Duration::from_secs(20), async || lane.ext.eval(tab, expr).await == true).await;
+            assert!(ok, "expected {expr}, got {}", lane.ext.eval(tab, state).await);
+        }
+    };
+    both("!document.querySelector('#empty').hidden").await;
+    for &tab in &lives {
+        lane.ext
+            .eval(
+                tab,
+                "window.ends = 0; const end = finished; finished = text => { ends++; end(text); }; true",
+            )
+            .await;
+    }
+    let (_, page, _) = lane.open("a", "/engine/basic").await;
+    lane.ok("show", json!({"pageId":page}), "a").await;
+    let open = "current?.live === true && document.querySelector('#here').hidden && !document.querySelector('#stage').hidden && !document.querySelector('#done').disabled";
+    both(open).await;
+    lane.ext.eval(lives[0], "document.querySelector('#chrome').click()").await;
+    let kept = "!document.querySelector('#here').hidden && document.querySelector('#stage').hidden && document.querySelector('#hint').innerText.includes('open in Chrome')";
+    both(kept).await;
+    // Longer than the page waits between two questions about it.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    both(kept).await;
+    lane.ext.eval(lives[1], "document.querySelector('#here').click()").await;
+    both(open).await;
+    both("ends === 0").await;
+    lane.ext.eval(lives[0], "document.querySelector('#done').click()").await;
+    both("!current && document.querySelector('#needs').hidden").await;
+    lane.ok("resume", json!({"pageId":page}), "a").await;
+    lane.ok("close", json!({"pageId":page}), "a").await;
     lane.finish().await;
 }
 

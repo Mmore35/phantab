@@ -1250,6 +1250,7 @@ impl Engine {
             s.viewer_controller = None;
             s.task_note = None;
             s.handback = false;
+            s.kept = false;
             let handed = std::mem::take(&mut s.handed);
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
             (s.viewer_token.take(), s.tab_id, s.detached.is_some(), handed, s.page.clone(), viewer_tab)
