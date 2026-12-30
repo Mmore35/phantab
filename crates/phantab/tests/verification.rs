@@ -2591,8 +2591,18 @@ async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected(
         let to = address.replace(':', "%3A").replace('/', "%2F");
         let sent = lane.fixtures.url(&format!("/redirect?to={to}"));
         for mode in ["shared-hidden", "visible", "isolated-headless"] {
-            let opened = lane.call("open", json!({"url":sent,"mode":mode}), "a").await.unwrap_err();
-            assert!(opened.contains("an agent cannot use"), "{address} {mode}: {opened}");
+            match lane.call("open", json!({"url":sent,"mode":mode}), "a").await {
+                Err(e) => assert!(e.contains("an agent cannot use"), "{address} {mode}: {e}"),
+                // A visible open does not wait for the site: one answered before the site sent it on ends
+                // when it arrives.
+                Ok(open) => {
+                    assert_eq!(mode, "visible", "{address}: {open}");
+                    assert!(!open["url"].as_str().unwrap().starts_with(&address), "{open}");
+                    let page = open["pageId"].clone();
+                    let gone = async || lane.call("snapshot", json!({"pageId":page}), "a").await.is_err();
+                    assert!(lane.until(Duration::from_secs(5), gone).await, "{address} {mode}: sent on");
+                }
+            }
             let start = json!({"url":lane.fixtures.url("/engine/basic"),"mode":mode});
             let page = lane.ok("open", start, "a").await["pageId"].as_str().unwrap().to_owned();
             lane.act("a", &page, json!({"action":"navigate","url":sent})).await.unwrap_err();

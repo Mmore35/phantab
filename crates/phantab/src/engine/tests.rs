@@ -5221,6 +5221,10 @@ async fn a_tab_already_on_live_is_refused() {
     let opened = e.open("a", &json!({ "url": FIXTURE, "mode": "visible" })).await;
     assert_eq!(err(opened), phantab_cdp::OFF_LIMITS);
     assert_eq!(err(e.attach("a", &json!({ "tabId": 9 })).await), phantab_cdp::OFF_LIMITS);
+    // Chrome's word that ends such a page never comes here: the refusal itself leaves no page and no debugger.
+    assert!(e.st().records.is_empty());
+    let detached = || ext.calls().iter().any(|(op, a)| op == "detach" && a["tabId"] == 9);
+    assert!(until_true(Duration::from_secs(5), detached).await);
 }
 
 /// SR-105: a page its owner has with no debugger is not watched. One found on Live when it is given back

@@ -509,11 +509,12 @@ impl Engine {
         Ok(())
     }
 
-    /// The answer `out`, refused for a page found on Live as it was attached. Chrome's word that ends it may
-    /// still be on its way.
-    fn unless_live(&self, r: &Rec, out: Map<String, Value>) -> EngineResult {
+    /// The answer `out`, refused for a page found on Live as it was attached. It ends here: Chrome's word
+    /// that would end it may still be on its way, or never come when the tab is detached or leaves Live first.
+    fn unless_live(&self, r: &Arc<Rec>, out: Map<String, Value>) -> EngineResult {
         let page = r.page();
         if self.is_live(&page.url()) || page.closed().borrow().as_deref() == Some(OFF_LIMITS) {
+            self.ended_on_live(r);
             return Err(EngineError(OFF_LIMITS.to_owned()));
         }
         Ok(Value::Object(out))

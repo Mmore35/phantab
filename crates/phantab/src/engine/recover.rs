@@ -203,7 +203,7 @@ impl Engine {
 
     /// A page that reached Live ends (SR-105). Its tab is still there: one nobody can see is closed, any
     /// other stays the owner's, with no debugger.
-    fn ended_on_live(&self, r: &Arc<Rec>) {
+    pub(super) fn ended_on_live(&self, r: &Arc<Rec>) {
         if r.hidden_workspace() { self.ended(r, true) } else { self.forget(&r.id) }
     }
 
