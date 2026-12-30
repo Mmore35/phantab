@@ -1553,6 +1553,35 @@ async fn an_action_a_detach_interrupts_is_never_replayed_but_a_read_runs_once_mo
     assert!(r.lock().detached.is_none());
 }
 
+/// A read whose page the owner takes in Live while it re-attaches does not run again on it (SR-69).
+#[tokio::test]
+async fn a_read_that_re_attaches_while_the_owner_takes_the_page_ends() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let p = e.page_for(&usual(), 5, false).await.unwrap();
+    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+    let runs = AtomicU32::new(0);
+    let read = |_page: Page, mut abort: Abort| {
+        runs.fetch_add(1, Ordering::SeqCst);
+        let out = ext.out.clone();
+        async move {
+            out.send(detach_event(5, true)).unwrap();
+            let _ = abort.wait_for(|v| *v).await;
+            Err::<(), _>(EngineError("Target closed".to_owned()))
+        }
+    };
+    let take = async {
+        while r.lock().recovering.is_none() {
+            tokio::task::yield_now().await;
+        }
+        r.lock().place = super::record::Place::Live;
+    };
+    let both = async { tokio::join!(e.cdp(&r, None, read), take) };
+    let (read, ()) = tokio::time::timeout(Duration::from_secs(20), both).await.unwrap();
+    assert_eq!(err(read), super::recover::IN_LIVE);
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+}
+
 /// An email-first sign-in: filling the email makes a password manager put its frame in the hidden tab,
 /// Chrome detaches the agent and refuses it while that frame is there. The errors name the way on that
 /// keeps the sign-in, giving the owner the same tab, and that way works on the detached page. Nothing is

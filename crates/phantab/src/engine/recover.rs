@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::read::Abort;
-use super::record::{Detached, Fields, Place, Rec};
+use super::record::{Detached, Fields, Place, Rec, RecState};
 use super::relay::{Linked, fire};
 use super::{Engine, PAGE_TEXT_LIMIT, RELOAD, cut};
 use crate::bridge::{BridgeError, ForeignPage};
@@ -509,17 +509,23 @@ impl Engine {
         Fut: Future<Output = Result<T, E>>,
         E: Into<Failed>,
     {
+        let was_live = r.lock().in_live();
+        // The owner took the page in Live during the read, its re-attach included.
+        let taken = |s: &RecState| action.is_none() && !was_live && s.in_live();
         Self::settle_recovery(r).await;
         self.recover(r).await?;
         let mut again = action.is_none();
         loop {
             let (tx, rx) = watch::channel(false);
-            let (seen, key, page, was_live) = {
+            let (seen, key, page) = {
                 let mut s = r.lock();
+                if taken(&s) {
+                    return Err(EngineError(IN_LIVE.to_owned()));
+                }
                 s.next_call += 1;
                 let key = s.next_call;
                 s.calls.insert(key, tx);
-                (s.detaches, key, s.page.clone(), s.in_live())
+                (s.detaches, key, s.page.clone())
             };
             let closed = page.closed();
             let result = f(page, rx).await;
@@ -528,8 +534,7 @@ impl Engine {
             if closed.borrow().as_deref() == Some(OFF_LIMITS) {
                 return Err(EngineError(OFF_LIMITS.to_owned()));
             }
-            // The owner took the page in Live during the read.
-            if action.is_none() && !was_live && r.lock().in_live() {
+            if taken(&r.lock()) {
                 return Err(EngineError(IN_LIVE.to_owned()));
             }
             let e = match result.map_err(Into::into) {
