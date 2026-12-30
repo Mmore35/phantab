@@ -88,7 +88,8 @@ impl Access {
     }
 
     /// A device needs no more than its key: only the remote HTTP adapter makes one, after checking the
-    /// route, the owner's identity and the exact Origin (SR-105).
+    /// route, the owner's identity and the exact Origin, and the local one takes nothing shaped like it
+    /// (SR-105).
     pub(super) fn accepts(&self, key: &str) -> bool {
         key.starts_with("device-") || valid(self.session.as_ref(), key, Duration::from_hours(8))
     }

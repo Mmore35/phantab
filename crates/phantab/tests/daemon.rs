@@ -263,6 +263,7 @@ fn check_live_routes(port: u16, auth: &str) {
     for route in [
         "/view/live/start",
         "/view/live/list",
+        "/view/live/wait",
         "/view/live/focus",
         "/view/live/select",
         "/view/live/close",
@@ -271,7 +272,9 @@ fn check_live_routes(port: u16, auth: &str) {
         "/view/live/take",
         "/view/live/here",
     ] {
-        for key in ["", auth, &format!("Bearer {}", "x".repeat(48))] {
+        // The last two are shaped as a device's key, which only the owner's own route may make.
+        let device = |digits: usize| format!("Bearer device-{}", "a".repeat(digits));
+        for key in ["", auth, &format!("Bearer {}", "a".repeat(48)), &device(41), &device(64)] {
             let res = request(port, "POST", route, &[("Authorization", key)], b"").unwrap();
             assert_eq!(res.status, 403, "{route}");
         }

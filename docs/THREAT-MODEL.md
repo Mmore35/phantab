@@ -2283,23 +2283,26 @@ they apply; these are its own.
     credential: one the service does not know is accepted or replaced, nothing of it is stored, and it opens nothing
     without the header.
   - What this trusts, knowingly: whoever can make the proxy name the owner, and whoever can reach the loopback
-    listener itself. The first is every browser on every device signed in to the network as the owner; a lost
-    device is removed there. The second is a program on this computer that writes the header itself. One of the
-    owner's own could always ask the service for a link (R1); one of another account on this computer could not, and
-    now can open Live. A computer shared with someone not trusted must not turn the remote view on.
+    listener itself. The first is every program and every account on every device signed in to the network as the
+    owner, not only browsers: the proxy names the device's owner whoever asks, and a program writes its own Origin.
+    A lost device is removed there. The second is any program on this computer, which writes the header itself.
+    One of the owner's own could always ask the service for a link (R1); one of another account could not, and
+    now can open Live. So neither this computer nor a device signed in as the owner may be shared with someone not
+    trusted while the remote view is on.
   - Over HTTP the private network must encrypt the route (Tailscale does). A machine that takes over the name on
     another network can show a page of its own there, and gets nothing of the owner's to use here.
   - `phantab watch` opens the shared address only when it is `http://` and `GET /view` there, asked from this
     computer, returns this build's own page through the owner's proxy. That proves the route, not who holds the name.
   - Any browser on this computer that goes through the proxy is the owner to Live, so the agents' pages
-    are kept off Live's origin, whatever the path, in the owner's Chrome and in isolated browsers alike.
+    are kept off Live's origin and off the local one (SR-103), whatever the path, in the owner's Chrome and in
+    isolated browsers alike. The local listener takes only a key of its own making, never one shaped as a device's.
     `browser_open` and a navigation to it are refused, and its
     tabs are not listed or attached. A page that gets there by a link, a redirect or a script ends the moment
     Chrome names a document or script context of that origin: its commands fail, what a call was reading is
     withheld, the debugger lets go, and the agent no longer has the page. This also holds while the owner has
     the page; one handed over without a debugger ends when it is given back. A tab nobody can see is closed;
     any other stays open, as the owner's. A popup a page opens there is not listed and cannot be attached,
-    and its opener cannot read it, being of another origin. No answer from the
+    and its opener cannot read it, being of another origin; it can count as an open Live page while it is there. No answer from the
     remote listener may be framed. Not covered: agents of another computer's Phantab, and other programs that drive a
     browser on one of the owner's devices.
   - `X-Forwarded-For` holding an address of this computer only tells the page to leave a page open in

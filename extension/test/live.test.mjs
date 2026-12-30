@@ -826,6 +826,17 @@ test('an update never comes between: a touch, typing not sent yet, a page on its
   coming.data.version = '1.0.1';
   await coming.run(5000);
   assert.equal(coming.reloads, 0, 'a page on its way here');
+
+  // Pressed, and Phantab has not yet said where the page is.
+  let silent = false;
+  const pressed = await live({ waiting: [request('r1', { kind: 'handoff' })],
+    answer: action => action !== 'select' ? undefined : silent ? new Promise(() => {}) : { state: 'elsewhere', here: false } });
+  await pressed.run(1000);
+  silent = true;
+  pressed.nodes.here.onclick();
+  pressed.data.version = '1.0.1';
+  await pressed.run(5000);
+  assert.equal(pressed.reloads, 0, 'a page asked for');
 });
 
 test('starting again by itself does not count as somebody being there', async () => {
@@ -859,6 +870,19 @@ test('unlocking the phone says nothing of a connection that never failed', async
   it.frozen = false;
   await it.run(1000);
   assert.deepEqual([...says, it.nodes.status.textContent], ['', '', '', '']);
+});
+
+test('a page back in sight asks what there is at once, not for the next thing to come', async () => {
+  const it = await live({ answer: undefined });
+  await it.run(3000);
+  for (const [hidden, event] of [[true, 'visibilitychange'], [false, 'visibilitychange'], [false, 'online']]) {
+    it.document.hidden = hidden;
+    it.frozen = !hidden && event !== 'online';
+    const from = it.calls.length;
+    it.listeners[event]({ type: event });
+    await it.run(400);
+    if (!hidden) assert.equal(it.calls[from], 'list', event);
+  }
 });
 
 test('a silent stream counts as dead and is opened again', async () => {

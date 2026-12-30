@@ -2586,16 +2586,22 @@ async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected(
     assert!(lane.until(Duration::from_secs(5), async || lane.ext.eval(tab, tiles).await == 1).await);
     lane.ok("close", json!({"pageId":page}), "a").await;
     // An agent's page sent there by a site ends on arrival, in the owner's Chrome and in one of its own:
-    // the address alone would make either the owner.
-    let sent = lane.fixtures.url(&format!("/redirect?to={}", live.replace(':', "%3A").replace('/', "%2F")));
-    for mode in ["shared-hidden", "isolated-headless"] {
-        let opened = lane.call("open", json!({"url":sent,"mode":mode}), "a").await.unwrap_err();
-        assert!(opened.contains("an agent cannot use"), "{mode}: {opened}");
-        let start = json!({"url":lane.fixtures.url("/engine/basic"),"mode":mode});
-        let page = lane.ok("open", start, "a").await["pageId"].as_str().unwrap().to_owned();
-        lane.act("a", &page, json!({"action":"navigate","url":sent})).await.unwrap_err();
-        let gone = async || lane.call("snapshot", json!({"pageId":page}), "a").await.is_err();
-        assert!(lane.until(Duration::from_secs(5), gone).await, "{mode}: no longer the agent's");
+    // the address alone would make either the owner. So does one sent to this computer's own address.
+    for address in [live, local.replace("/view/live", "/view")] {
+        let to = address.replace(':', "%3A").replace('/', "%2F");
+        let sent = lane.fixtures.url(&format!("/redirect?to={to}"));
+        for mode in ["shared-hidden", "isolated-headless"] {
+            let opened = lane.call("open", json!({"url":sent,"mode":mode}), "a").await.unwrap_err();
+            assert!(opened.contains("an agent cannot use"), "{address} {mode}: {opened}");
+            let start = json!({"url":lane.fixtures.url("/engine/basic"),"mode":mode});
+            let page = lane.ok("open", start, "a").await["pageId"].as_str().unwrap().to_owned();
+            lane.act("a", &page, json!({"action":"navigate","url":sent})).await.unwrap_err();
+            let gone = async || lane.call("snapshot", json!({"pageId":page}), "a").await.is_err();
+            assert!(
+                lane.until(Duration::from_secs(5), gone).await,
+                "{address} {mode}: no longer the agent's"
+            );
+        }
     }
     lane.finish().await;
 }

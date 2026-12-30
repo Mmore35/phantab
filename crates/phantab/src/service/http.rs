@@ -260,7 +260,8 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
     {
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if key.len() != 48 {
+        // As this listener makes its keys. A device's is made by `device_key` alone, never taken from a caller.
+        if key.len() != 48 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
             return error(StatusCode::FORBIDDEN, LIVE_AGAIN);
         }
         if restarting(svc) {

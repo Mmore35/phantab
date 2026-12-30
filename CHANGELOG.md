@@ -19,9 +19,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   6 times a minute, from about 60, and still shows a new request within a second.
 
 ### Fixed
-- Phantab Live can stay open day and night. A page left open across an update loads the new version by itself,
-  once nothing on it is in use; before, it kept running the old one until you reloaded it. Coming back to
-  the page no longer waits up to 10 seconds for a question the network had lost.
+- Phantab Live can stay open day and night. From this version on, a page left open across an update loads the
+  new one by itself, once nothing on it is in use. Reload one that is open now a last time. Coming
+  back to the page no longer waits up to 10 seconds for a question the network had lost.
 
 ## 0.6.29 (2026-12-28)
 

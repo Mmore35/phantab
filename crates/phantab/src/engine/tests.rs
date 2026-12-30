@@ -5154,7 +5154,7 @@ async fn page_leaving_for_live(e: &Engine) -> Page {
             Ok(json!({}))
         }
     });
-    let options = PageOptions { off_limits: e.live_origin(), ..PageOptions::default() };
+    let options = PageOptions { off_limits: e.live_origins(), ..PageOptions::default() };
     Page::attach(Arc::new(transport), None, rx, options).await.unwrap()
 }
 
@@ -5166,14 +5166,17 @@ async fn no_agent_page_stays_on_live() {
     let e = &f.engine;
     let ext = Ext::connect(e.bridge()).await;
     let refused = "An agent cannot use it";
-    for url in ["http://live.test:8490/view", "http://LIVE.test:8490/other#x"] {
+    let local = format!("http://127.0.0.1:{}/view", e.setup.port);
+    for url in ["http://live.test:8490/view", "http://LIVE.test:8490/other#x", &local] {
         for mode in ["visible", "isolated-headless"] {
             assert!(err(e.open("a", &json!({"url":url,"mode":mode})).await).contains(refused));
         }
     }
     let r = rec(e, "a", FIXTURE, hidden(6)).await;
-    let go = json!({"pageId":r.id,"action":"navigate","url":"http://live.test:8490/view"});
-    assert!(err(e.act("a", &go, false).await).contains(refused));
+    for url in ["http://live.test:8490/view", &local] {
+        let go = json!({"pageId":r.id,"action":"navigate","url":url});
+        assert!(err(e.act("a", &go, false).await).contains(refused));
+    }
 
     let unseen = e.record(page_leaving_for_live(e).await, "a", hidden(8)).unwrap();
     let mine =

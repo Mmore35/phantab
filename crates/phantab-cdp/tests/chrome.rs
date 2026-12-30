@@ -1218,7 +1218,7 @@ async fn popups(browser: &Browser, fx: &Fixtures) {
 /// there, and no read gives what that origin shows. Its tab stays, and attaching to it there gives no page.
 async fn off_limits(browser: &Browser, fx: &Fixtures) {
     let live = format!("http://127.0.0.1:{}", fx.child_port);
-    let kept_off = || PageOptions { off_limits: Some(live.clone()), ..PageOptions::default() };
+    let kept_off = || PageOptions { off_limits: vec![live.clone()], ..PageOptions::default() };
     let page = browser.new_page_with(kept_off()).await.unwrap();
     page.goto(&format!("{}/", fx.parent), NAV).await.unwrap();
     let main = page.main_frame().unwrap();

@@ -23,8 +23,8 @@ The agents' pages move underneath. Both change by themselves, and there is no se
    after a few seconds, unless you touch it. Tap an agent's page to watch it larger and **Take control** to
    use it yourself. A passkey is approved on the computer.
 
-Your network's sign-in is what lets a device in. Whoever uses a device signed in as you sees what the agents see
-and can control what waits for you, so when one is lost, remove it from the network: in Tailscale, on the
+Your network's sign-in is what lets a device in. Whoever uses a device signed in as you, on any account of that
+device, sees what the agents see and can control what waits for you. So share none of them, and when one is lost, remove it from the network: in Tailscale, on the
 **Machines** page of the admin console. Phantab keeps its agents' pages off this address. It cannot do that for another
 program that drives a browser on one of your devices, nor for the agents of another computer's Phantab.
 
@@ -85,7 +85,8 @@ old proxy rule and `legacyBookmark`, then restart. Keep the HTTPS route.
 
 The loopback listener serves Live and its restricted actions. It rejects RPC,
 health and bridge requests. The exact host, any supplied Origin and configured identity
-must match. A link to one check opens the same page with that check and nothing else.
+must match. A link to one check opens it on the same page. On a device that may open Live the rest shows
+too, elsewhere only that check.
 
 A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it, and
 the page drops it from the address bar at once. It dies when the check ends, the owner declines it, 15

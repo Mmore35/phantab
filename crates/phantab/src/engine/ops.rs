@@ -398,7 +398,7 @@ impl Engine {
                 watch_passkeys: true,
                 quiet_passkeys: cfg!(windows),
                 // The owner's proxy names the owner for every browser on this computer, this one too.
-                off_limits: self.live_origin(),
+                off_limits: self.live_origins(),
                 ..PageOptions::default()
             };
             let page = match b.new_page_with(options).await {
@@ -486,19 +486,17 @@ impl Engine {
         ))
     }
 
-    fn is_viewer(&self, url: &str) -> bool {
-        url.starts_with(&format!("http://127.0.0.1:{}/view", self.setup.port)) || self.is_live(url)
-    }
-
-    /// The origin of the address the owner's devices open Live at. Any browser there on a device of the
-    /// owner's is the owner to Live, so an agent there would act as the owner: its page ends on arrival, in
-    /// the owner's Chrome and in a browser of its own alike (`PageOptions::off_limits`, SR-105).
-    pub(super) fn live_origin(&self) -> Option<String> {
-        website_origin(self.setup.remote_base.as_ref()?)
+    /// The origins Live is served at: this computer's own, and the address the owner's devices use. Any
+    /// browser at the second is the owner to Live, so an agent there would act as the owner: its page ends on
+    /// arrival at either, in the owner's Chrome and in a browser of its own alike (`PageOptions::off_limits`,
+    /// SR-105).
+    pub(super) fn live_origins(&self) -> Vec<String> {
+        let shared = self.setup.remote_base.as_ref().and_then(|base| website_origin(base));
+        std::iter::once(format!("http://127.0.0.1:{}", self.setup.port)).chain(shared).collect()
     }
 
     fn is_live(&self, url: &str) -> bool {
-        self.live_origin().is_some_and(|live| website_origin(url) == Some(live))
+        website_origin(url).is_some_and(|origin| self.live_origins().contains(&origin))
     }
 
     /// Refuses to send an agent's page to Live.
@@ -531,7 +529,7 @@ impl Engine {
             .filter(|t| {
                 let url = t.get("url").and_then(Value::as_str).unwrap_or("");
                 let tab = t.get("tabId").and_then(Value::as_i64);
-                is_website(url) && !self.is_viewer(url) && !tab.is_some_and(|id| self.assigned(&profile, id))
+                is_website(url) && !self.is_live(url) && !tab.is_some_and(|id| self.assigned(&profile, id))
             })
             .map(|t| {
                 let mut m = Map::new();
@@ -585,7 +583,7 @@ impl Engine {
             _ => return Err(EngineError("Tab no longer exists. List tabs again.".to_owned())),
         };
         let url = t.get("url").and_then(Value::as_str).unwrap_or("");
-        if !is_website(url) || self.is_viewer(url) {
+        if !is_website(url) || self.is_live(url) {
             return Err(EngineError("Select a normal website tab in the configured profile.".to_owned()));
         }
         let p = self.page_for(&profile, id, false).await?;

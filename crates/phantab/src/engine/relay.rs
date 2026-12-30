@@ -185,7 +185,7 @@ impl Engine {
             // An agent's page: a passkey request there is the owner's to answer.
             watch_passkeys: workspace,
             quiet_passkeys: cfg!(windows) && workspace,
-            off_limits: self.live_origin(),
+            off_limits: self.live_origins(),
             ..PageOptions::default()
         };
         match Page::attach(Arc::new(self.relay(profile, tab)), None, rx, options).await {
