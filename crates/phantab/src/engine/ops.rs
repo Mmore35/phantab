@@ -473,9 +473,7 @@ impl Engine {
         if let Some(e) = timed_out {
             return Err(Self::kept_after_timeout(&e, &r.id));
         }
-        let out = self.looked(&r, Self::describe(&r)).await;
-        self.not_on_live(&r)?;
-        Ok(Value::Object(out))
+        self.unless_live(&r, self.looked(&r, Self::describe(&r)).await)
     }
 
     /// An `open` whose navigation ran out of time: the page is kept where it got to, as `navigate` keeps
@@ -511,13 +509,14 @@ impl Engine {
         Ok(())
     }
 
-    /// Refuses a page found on Live as it is attached. Chrome's word that ends it may still be on its way.
-    fn not_on_live(&self, r: &Rec) -> EngineResult<()> {
+    /// The answer `out`, refused for a page found on Live as it was attached. Chrome's word that ends it may
+    /// still be on its way.
+    fn unless_live(&self, r: &Rec, out: Map<String, Value>) -> EngineResult {
         let page = r.page();
         if self.is_live(&page.url()) || page.closed().borrow().as_deref() == Some(OFF_LIMITS) {
             return Err(EngineError(OFF_LIMITS.to_owned()));
         }
-        Ok(())
+        Ok(Value::Object(out))
     }
 
     fn assigned(&self, profile: &Profile, tab: TabId) -> bool {
@@ -612,8 +611,7 @@ impl Engine {
                 ..Fields::default()
             },
         )?;
-        self.not_on_live(&r)?;
-        Ok(Value::Object(Self::describe(&r)))
+        self.unless_live(&r, Self::describe(&r))
     }
 
     // The queue keys page calls by the same function, so the page it holds for a call is the page the
