@@ -2588,7 +2588,16 @@ async fn phone_connects(scheme: &str) {
     assert_eq!(list["waiting"], json!([]));
     let id = list["active"][0]["id"].as_str().unwrap();
     let streams = paired_previews(&lane, &origin, id, &phone, &desktop).await;
-    let take = live("take", &phone, id).json();
+    // A wait its agent left running ends with it.
+    let never = json!({"pageId":page,"text":"never on this page","seconds":50});
+    let take = {
+        let mut waiting = std::pin::pin!(lane.call("wait", never, "a"));
+        assert!(tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.is_err());
+        let take = live("take", &phone, id).json();
+        let ended = tokio::time::timeout(Duration::from_secs(10), waiting).await.expect("the wait goes on");
+        assert!(ended.unwrap_err().contains("with the owner in Phantab Live"));
+        take
+    };
     assert!(
         lane.until(Duration::from_secs(3), async || streams.iter().all(|stream| stream.ended().is_some()))
             .await

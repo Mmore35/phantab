@@ -514,12 +514,12 @@ impl Engine {
         let mut again = action.is_none();
         loop {
             let (tx, rx) = watch::channel(false);
-            let (seen, key, page) = {
+            let (seen, key, page, was_live) = {
                 let mut s = r.lock();
                 s.next_call += 1;
                 let key = s.next_call;
                 s.calls.insert(key, tx);
-                (s.detaches, key, s.page.clone())
+                (s.detaches, key, s.page.clone(), s.in_live())
             };
             let closed = page.closed();
             let result = f(page, rx).await;
@@ -527,6 +527,10 @@ impl Engine {
             // What it read may be Live's (SR-105).
             if closed.borrow().as_deref() == Some(OFF_LIMITS) {
                 return Err(EngineError(OFF_LIMITS.to_owned()));
+            }
+            // The owner took the page in Live during the read.
+            if action.is_none() && !was_live && r.lock().in_live() {
+                return Err(EngineError(IN_LIVE.to_owned()));
             }
             let e = match result.map_err(Into::into) {
                 Ok(v) => return Ok(v),
