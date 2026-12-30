@@ -4,14 +4,14 @@
 //! `phantab-fake-provider <control.json> <public key>`. Control fields: `log` (a
 //! JSON-lines file each request is appended to), `values`, `answer` (a string is printed as is, anything
 //! else as JSON), `delayMs`, `noise` (written to stderr), `wallIfUrl`, `badDigest`, `accountKey`. Two
-//! more for phantab's own tests: `grandchild` (a heartbeat file: a child of this process writes to it every
-//! 50 ms, to show a timeout kills the whole tree) and `envOut` (a file this process writes the names of
+//! more for phantab's own tests: `grandchild` (a file a child of this process keeps locked until it exits,
+//! to show a timeout kills the whole tree) and `envOut` (a file this process writes the names of
 //! its environment variables to).
 //!
-//! `phantab-fake-provider --sleeper <heartbeat>`: the grandchild.
+//! `phantab-fake-provider --sleeper <lock-file>`: the grandchild.
 
 use std::io::{Read as _, Write as _};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -20,7 +20,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--sleeper") {
-        return sleeper(args.get(2).ok_or("no heartbeat file")?);
+        return sleeper(args.get(2).ok_or("no lock file")?);
     }
     // Started as the QR reader, it never answers.
     if args.get(1).map(String::as_str) == Some("read-qr") {
@@ -41,9 +41,9 @@ fn main() -> Result<()> {
         let names: Vec<String> = std::env::vars_os().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
         std::fs::write(out, serde_json::to_string(&names)?)?;
     }
-    if let Some(beat) = control.get("grandchild").and_then(Value::as_str) {
+    if let Some(lock) = control.get("grandchild").and_then(Value::as_str) {
         std::process::Command::new(std::env::current_exe()?)
-            .args(["--sleeper", beat])
+            .args(["--sleeper", lock])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -101,13 +101,12 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Writes the time to `beat` every 50 ms for up to two minutes.
-fn sleeper(beat: &str) -> Result<()> {
-    let end = SystemTime::now() + Duration::from_secs(120);
-    while SystemTime::now() < end {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-        std::fs::write(beat, now.to_string())?;
-        std::thread::sleep(Duration::from_millis(50));
-    }
+fn sleeper(path: &str) -> Result<()> {
+    // Publish only after locking, so an unlocked file proves the grandchild ran and exited.
+    let pending = std::path::Path::new(path).with_extension("pending");
+    let lock = std::fs::File::create(&pending)?;
+    lock.lock()?;
+    std::fs::rename(pending, path)?;
+    std::thread::sleep(Duration::from_secs(120));
     Ok(())
 }
