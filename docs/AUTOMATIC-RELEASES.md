@@ -128,7 +128,7 @@ owner's decision: it runs with Store access at the next release or daily run, be
 `/release-approve`.
 
 To pause uploads, set `STORE_UPLOAD_ENABLED` to anything but `true`. To end them for good, also remove
-the service account in the dashboard.
+the service account on the dashboard's **Settings** page.
 
 ### Turn it on
 
@@ -157,7 +157,7 @@ gives that one job a token for 15 minutes.
    ```
 
    Give the account no other role and create no key for it.
-3. Add the service account's email under **Account** in the Chrome Web Store Developer Dashboard. A
+3. Add the service account's email under **Settings** in the Chrome Web Store Developer Dashboard. A
    publisher can have one. It can manage every item of that publisher, not just this one.
 4. Set the environment's variables: `STORE_SERVICE_ACCOUNT` (its email), `STORE_IDENTITY_PROVIDER`
    (`projects/N/locations/global/workloadIdentityPools/github/providers/phantab`) and `STORE_PUBLISHER`

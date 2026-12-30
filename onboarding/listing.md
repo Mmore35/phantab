@@ -1,6 +1,6 @@
 # phantab bridge
 
-Local draft · Productivity · English · Requires the Phantab desktop service and a compatible agent.
+Text of the Chrome Web Store listing · Productivity · English · Requires the Phantab desktop service and a compatible agent.
 
 ## Store description
 
