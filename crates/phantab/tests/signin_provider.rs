@@ -205,9 +205,40 @@ async fn a_bare_program_name_is_never_looked_up_on_path() {
     assert_eq!(label, json!({"status": "provider-failed"}), "the bare name never starts");
 }
 
-/// Last change time of the heartbeat, as written by the grandchild.
-fn beat(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()
+// A killed writer can leave a truncated heartbeat. The OS releases its lock on exit even then.
+fn grandchild_running(path: &Path) -> bool {
+    let file = std::fs::File::options().read(true).write(true).open(path).unwrap();
+    match file.try_lock() {
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(e)) => panic!("cannot check the grandchild's lock: {e}"),
+    }
+}
+
+#[test]
+fn a_cut_off_last_write_does_not_mean_the_grandchild_survived() {
+    let f = Fake::new();
+    let heartbeat = f.path("beat.txt");
+    std::fs::write(&heartbeat, "1798610054564").unwrap();
+    assert!(!grandchild_running(&heartbeat));
+    // Reproduce the truncate step of a final fs::write interrupted before it wrote any bytes.
+    std::fs::File::create(&heartbeat).unwrap();
+    assert!(!grandchild_running(&heartbeat), "the provider's child outlived the timeout");
+}
+
+#[tokio::test]
+async fn a_live_grandchild_holds_the_lock() {
+    let f = Fake::new();
+    let lock = f.path("child.lock");
+    let mut child =
+        tokio::process::Command::new(FAKE).arg("--sleeper").arg(&lock).kill_on_drop(true).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lock.exists() {
+        assert!(Instant::now() < deadline, "the grandchild never ran");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(grandchild_running(&lock), "a live grandchild went undetected");
+    child.kill().await.unwrap();
 }
 
 // The timeout is 5 s, not less: with 1.5 s it was flaky under heavy load (several builds at once on
@@ -216,19 +247,20 @@ fn beat(path: &Path) -> Option<String> {
 #[tokio::test]
 async fn a_timeout_is_busy_and_kills_the_whole_tree() {
     let f = Fake::new();
-    let heartbeat = f.path("beat.txt");
-    f.control(&json!({"delayMs": 30_000, "grandchild": heartbeat}));
+    let lock = f.path("child.lock");
+    f.control(&json!({"delayMs": 30_000, "grandchild": lock}));
     let began = Instant::now();
     let (label, _) = f.ask(vec!["password"], 5_000).await;
     assert_eq!(label, json!({"status": "busy"}));
     // 15 s: the 5 s timeout plus 10 s of room for the kill and the return on a loaded machine.
     assert!(began.elapsed() < Duration::from_secs(15), "the call did not wait for the provider");
-    // The grandchild had started (it beats every 50 ms) and is gone with its parent.
-    assert!(beat(&heartbeat).is_some(), "the grandchild never ran");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let then = beat(&heartbeat);
-    tokio::time::sleep(Duration::from_millis(800)).await;
-    assert_eq!(beat(&heartbeat), then, "the provider's child outlived the timeout");
+    assert!(lock.is_file(), "the grandchild never ran");
+    // The provider can be reaped first. Allow the same 500 + 800 ms for its child to exit.
+    let deadline = Instant::now() + Duration::from_millis(1_300);
+    while grandchild_running(&lock) {
+        assert!(Instant::now() < deadline, "the provider's child outlived the timeout");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 const CHILD: &str = "PHANTAB_SIGNIN_ENV_CHILD";
