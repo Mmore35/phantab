@@ -2432,6 +2432,32 @@ async fn a_request_opens_by_itself_on_every_live_in_sight() {
     lane.finish().await;
 }
 
+/// A passkey is approved in its Chrome window, so it holds up nothing in Live: a request that can be done there
+/// opens at the top by itself, and the passkey has the card again once nothing else needs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_holds_up_no_other_request_in_live() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let (_, passkey, _) = lane.open("a", "/sign-in/passkey-ask").await;
+    lane.act("a", &passkey, json!({"action":"click","selector":"button"})).await.unwrap();
+    lane.ok("show", json!({"pageId":passkey,"verification":true}), "a").await;
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    let see = async |expr: &str| {
+        let ok = lane.until(Duration::from_secs(15), async || lane.ext.eval(tab, expr).await == true).await;
+        assert!(ok, "expected {expr}, got {}", lane.ext.eval(tab, "document.body.innerText").await);
+    };
+    let alone = "document.querySelector('#hint').innerText.includes('Approve this one on the computer') && !document.querySelector('.row')";
+    see(alone).await;
+    let (_, page, _) = lane.open("b", "/engine/basic").await;
+    lane.ok("show", json!({"pageId":page,"handoffNote":"The second"}), "b").await;
+    see("current?.live === true && document.querySelector('#note').innerText.includes('The second') && document.querySelectorAll('.row').length === 1").await;
+    lane.ext.eval(tab, "document.querySelector('#done').click()").await;
+    see(alone).await;
+    lane.finish().await;
+}
+
 /// Real Chrome through two throwaway proxies. See docs/TESTING.md for prerequisites.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires Node with Playwright, OpenSSL and PHANTAB_TEST_CHROME"]
@@ -2568,6 +2594,11 @@ async fn phone_connects(scheme: &str) {
             .await
     );
     assert_eq!(take["state"], "inline");
+    // Its agent, likely in the middle of its work, reads nothing of what the owner does there.
+    for read in ["snapshot", "screenshot"] {
+        let refused = lane.call(read, json!({"pageId":page}), "a").await.unwrap_err();
+        assert!(refused.contains("with the owner in Phantab Live"), "{refused}");
+    }
     assert_eq!(live("take", &desktop, id).json()["state"], "ended");
     let request = take["request"].as_str().unwrap();
     // Another device may look at it too, by a key of its own.
@@ -2586,6 +2617,7 @@ async fn phone_connects(scheme: &str) {
     assert_ne!(input(&phone).status, 200);
     assert_eq!(live("list", &desktop, "").json()["waiting"], json!([]));
     lane.ok("resume", json!({"pageId":page}), "a").await;
+    lane.ok("snapshot", json!({"pageId":page}), "a").await;
     lane.finish().await;
 }
 

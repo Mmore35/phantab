@@ -363,7 +363,7 @@ impl Engine {
             return unavailable(
                 "this page stays attached while the owner has it (a remote viewer, a passkey or a check), so it cannot be watched quietly.",
             );
-        };
+        }
         let Some(origin) = website_origin(&url) else {
             return unavailable("the page is not on an http(s) site.");
         };

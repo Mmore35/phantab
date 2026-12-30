@@ -221,10 +221,10 @@ const SILENCE = 6500;
 let current = null;
 const rows = new Map(), gone = new Map();
 const everyone = (list=waiting) => list.flatMap(item => [item,...(item.more || [])]);
-// Requests Chrome would not bring here. Neither they nor what the owner put in Chrome hold up one that opens
-// by itself.
+// Requests that cannot open here, or that Chrome would not bring. Neither they, nor a passkey, nor what the
+// owner put in Chrome hold up one that opens by itself.
 const stuck = new Set();
-const opens = item => !item.kept && !stuck.has(item.id);
+const opens = item => !item.kept && item.kind !== 'passkey' && !stuck.has(item.id);
 function words(item) {
   return item.note || kinds[item.kind] || '';
 }
@@ -243,7 +243,7 @@ function requests() {
   const list = waiting.filter(item => !gone.has(item.id));
   if (!current && list.length) return pick(list.find(opens) || list[0]);
   if (current?.id && !current.linked && !current.chosen && !current.asked && !current.finishing
-    && current.elsewhere && (current.elsewhere.kept || current.failed)) {
+    && current.elsewhere && (!current.elsewhere.here || current.elsewhere.kept || current.failed)) {
     const next = list.find(item => item.id !== current.id && opens(item));
     if (next) return pick(next);
   }
@@ -464,6 +464,7 @@ async function run(mine) {
 }
 function elsewhere(mine) {
   mine.mode = '';
+  if (!mine.elsewhere.here) stuck.add(mine.id);
   if (mine.failed) return;
   hint(mine.item?.kind === 'passkey' ? 'Approve this one on the computer, in its Chrome window.' :
     mine.elsewhere.here ? 'This page is open in Chrome on the computer.' : 'Finish this one in Chrome on the computer.',true);

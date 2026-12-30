@@ -143,8 +143,12 @@ impl Engine {
                     if shown.is_ok() {
                         let mut s = r.lock();
                         s.taken = s.reveal.map(|(serial, _)| serial);
-                        // The owner is told it is theirs in Chrome, so it stays there.
-                        if !paired && s.handed {
+                        if paired {
+                            // From here on its agent reads none of it, nor learns where the owner goes.
+                            s.handed_url = Some(s.page.url());
+                            s.place = Place::Live;
+                        } else if s.handed {
+                            // The owner is told it is theirs in Chrome, so it stays there.
                             s.place = Place::Chrome;
                         }
                     }

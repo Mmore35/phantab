@@ -1170,7 +1170,9 @@ its anchored words and a test where it must not fire.
   (`here`: **Do it here**, or its row) brings it back. The same holds for one they took on this computer's own Live
   page, which opens in Chrome. A page that could not be brought waits for a press too. The page stays the owner's.
   While Live has it, its agent reads as little as before: snapshots, pictures, page waits, the console and the
-  network list are refused, and it is told the address of the hand-off, not where the owner went since. A page
+  network list are refused, and it is told the address of the hand-off, not where the owner went since. That also
+  holds for a page the owner took in Live (**Take control**). It does not for one that never left its debugger: a
+  check on such a page, or an isolated page its agent handed over, can still be read by that agent. A page
   with a remote viewer never lets go of its debugger, so **Open in Chrome** only brings its window to the front.
   *L1 (`dashboard_brings_a_page_from_chrome_and_leaves_one_the_owner_keeps_there`,
   `a_page_kept_in_chrome_is_still_kept_after_a_handover`);
@@ -2235,8 +2237,8 @@ they apply; these are its own.
     view's turn the service checks the alias, session lifetime and exact still-pending request. Closing or
     replacing the session revokes it. A session holds at most 4; one more ends its oldest. Closing one leaves
     the handoff pending.
-  - The page opens the oldest request by itself, or the oldest that can open here when the one before it was
-    put in Chrome or could not be brought. That moves no window and sends the page no input. A page that is an
+  - The page opens the oldest request by itself, or the oldest that can open here when the one before it is a
+    passkey, was put in Chrome or could not be brought. That moves no window and sends the page no input. A page that is an
     ordinary Chrome tab gets its debugger back for it, only while a Live is in sight (SR-69).
   - A sign-in typed on a phone hands itself back. It takes all of: the owner typed into a password or code field of a
     form that looks like a sign-in's (no payment card's, no checkout or payment address, at most two fields in sight
@@ -2251,7 +2253,7 @@ they apply; these are its own.
     answer, counts against it. It is the owner's **Done** and gives the agent nothing more than that does. A page not
     in front never does it.
   - The owner never waits for the agents. A picture or a touch waits only for calls on its own page
-    (`Turn::View`). Work that moves a window or a debugger (`take`, `focus`, `here`, a check shown or given back) also
+    (`Turn::View`). Work that moves a window or a debugger (`take`, `focus`, `here`, `bring`, a check shown or given back) also
     waits for other such work and for a page being opened, which hides the next window to appear
     (`Turn::Owner`).
   - A second hidden check with the same owner, profile, origin and explicit initiative
