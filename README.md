@@ -337,11 +337,11 @@ Personal tabs are excluded, and a page that signs in shows only that. Previews c
 page content. Check the address in Chrome before acting.
 
 **On your phone and every computer.** Live has one address on your private network, and it works on all of
-them, this computer too. [Set it up once](docs/REMOTE.md#setup-with-tailscale), run `phantab watch --phone` and
-open the link it prints on each of them within the hour. Bookmark the page: it stays connected.
-`phantab watch --forget-phones` disconnects them all. See [remote access](docs/REMOTE.md).
+them, this computer too. [Set it up once](docs/REMOTE.md#setup-with-tailscale), then open the address on any
+device signed in to that network as you, and keep it open or bookmark it. There is nothing to pair and nothing
+expires. `phantab watch --phone` prints the address. See [remote access](docs/REMOTE.md).
 
-A connected page can stay open day and night. It reconnects by itself after a lost network, a restart or an
+The page can stay open day and night. It reconnects by itself after a lost network, a restart or an
 update, and while it is out of sight it asks for nothing.
 `phantab watch` opens this same address when it works from this computer over `http://`. Otherwise it opens a
 page of this computer's own, which needs `phantab watch` again after a reload, a restart or eight hours;

@@ -4951,29 +4951,21 @@ async fn dashboard_only_defers_another_window_for_the_same_waiting_initiative() 
     assert!(first.lock().paused && retry.lock().paused);
 }
 
-/// SR-105: the page opened here at the shared address brings a code of its own and leaves the owner's link.
+/// The page opened here is the plain address every device uses, or the computer's own page with its key.
 #[tokio::test]
-async fn dashboard_opens_at_the_shared_address_with_a_code_of_its_own() {
+async fn dashboard_opens_at_the_plain_shared_address() {
     let f = fixture_at(Recording::new(), Some("http://live.test:8490".into()));
     let e = &f.engine;
     let ext = Ext::connect(e.bridge()).await;
     e.require_browser(&usual()).await.unwrap();
-    let code = |url: &Value| {
-        let url = url.as_str().unwrap();
-        url.strip_prefix("http://live.test:8490/view#connect-").expect(url).to_owned()
-    };
-    let link = code(&e.phone(false).await.unwrap()["link"]);
     let opened = || {
         let calls = ext.calls().into_iter().filter(|(op, _)| op == "createTab");
         calls.map(|(_, args)| args["url"].clone()).collect::<Vec<_>>()
     };
     assert_eq!(e.open_dashboard(true).await.unwrap(), json!({"opened":true}));
-    e.open_dashboard(true).await.unwrap();
-    let [first, second] = &opened()[..] else { panic!("{:?}", opened()) };
-    assert_eq!(code(first).len(), 48);
-    assert!(code(first) != link && code(first) != code(second));
+    assert_eq!(opened(), ["http://live.test:8490/view"]);
     e.open_dashboard(false).await.unwrap();
-    assert!(opened()[2].as_str().unwrap().contains("/view/live#"));
+    assert!(opened()[1].as_str().unwrap().contains("/view/live#"));
 }
 
 #[tokio::test]
@@ -5166,7 +5158,7 @@ async fn page_leaving_for_live(e: &Engine) -> Page {
     Page::attach(Arc::new(transport), None, rx, options).await.unwrap()
 }
 
-/// SR-105: the owner's Chrome may be connected to Live, and agents' pages share it. None opens Live, and one
+/// SR-105: any browser on this computer is the owner to Live. No agent's page opens it, and one
 /// that gets there by itself, also while the owner has it, ends at once: what was being read is withheld.
 #[tokio::test]
 async fn no_agent_page_stays_on_live() {
@@ -5175,7 +5167,9 @@ async fn no_agent_page_stays_on_live() {
     let ext = Ext::connect(e.bridge()).await;
     let refused = "An agent cannot use it";
     for url in ["http://live.test:8490/view", "http://LIVE.test:8490/other#x"] {
-        assert!(err(e.open("a", &json!({"url":url,"mode":"visible"})).await).contains(refused));
+        for mode in ["visible", "isolated-headless"] {
+            assert!(err(e.open("a", &json!({"url":url,"mode":mode})).await).contains(refused));
+        }
     }
     let r = rec(e, "a", FIXTURE, hidden(6)).await;
     let go = json!({"pageId":r.id,"action":"navigate","url":"http://live.test:8490/view"});

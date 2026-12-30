@@ -6,9 +6,12 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Changed
-- `phantab watch` opens Phantab Live at the one address your other devices use, when that works from this
-  computer over plain HTTP, and connects this Chrome to it. Before, it opened a second page that ended at every
-  reload, restart and after eight hours.
+- Phantab Live is just its address. Open it on any phone or computer signed in to your private network as you,
+  keep it open, and that is all: no link to connect with, nothing that expires, no limit of eight browsers.
+  `phantab watch --phone` prints the address, and `--forget-phones` is gone: remove a lost device from your
+  private network instead. Agents' pages stay off the address, isolated ones now too.
+- `phantab watch` opens that same address on this computer, when it works from here over plain HTTP. Before, it
+  opened a second page that ended at every reload, restart and after eight hours.
 
 ### Performance
 - Phantab Live costs next to nothing while you are not looking. A page in a background tab or on a locked phone

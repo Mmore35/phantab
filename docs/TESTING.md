@@ -474,7 +474,7 @@ exists.
 
 | Hostile input | Where the tests are |
 |---|---|
-| A caller forges proxy headers, uses an expired or replaced connect link or another device’s control panel | `lib`, `verification` (real Chrome) |
+| A caller names no owner or another one, comes by another host or from another site’s page, uses another device’s open request, or an agent’s page reaches Live | `lib`, `verification` (real Chrome) |
 | A web page calls the local service: a foreign `Origin`, a rebound `Host`, no token or a near-miss token, a body before the key is known | `daemon` |
 | Another user or program on the machine reads the endpoint, the runtime folder or the binary folder, or links the runtime folder elsewhere | `daemon` |
 | A program posing as the service, or as our extension, asks the native host for the token | `cli_host` |
@@ -753,8 +753,8 @@ Test files, by the short names used above:
   and hands the page back. `extension/test/live.test.mjs` runs the page's own script against a pretend
   service and clock: what opens and leaves, lost answers, reloads, touch, zoom, typing and the tiles' turns. The daemon tests
   check the local headers and authentication. The remote verification tests (SR-105) exercise the
-  proxy contract over HTTPS and HTTP with a disposable service and synthetic headers, including forged
-  identity without a cookie, replay, concurrent takeovers, late input and revocation.
+  proxy contract over HTTPS and HTTP with a disposable service and synthetic headers, including a wrong or
+  missing identity, Host and Origin, an unknown cookie, concurrent takeovers and late input.
   Run `cargo test -p phantab --test verification dashboard` with `PHANTAB_TEST_CHROME` set.
   Run `cargo test -p phantab --lib --test daemon legacy_bookmark` for the redirect
   configuration and negative HTTP cases. For the full migration test, set

@@ -9,7 +9,6 @@ import { setImmediate as settle } from 'node:timers/promises';
 const html = readFileSync(new URL('../../crates/phantab/assets/live.html', import.meta.url), 'utf8');
 // As Phantab serves it, with its own version written in.
 const script = html.split('<script>')[1].split('</script>')[0].replace('{{VERSION}}', '1.0.0');
-const DAY = 24 * 3600 * 1000;
 // The stage's corner in the window, and the phone's size.
 const STAGE = { left: 0, top: 200 }, WIDE = 390, HIGH = 664;
 
@@ -100,7 +99,7 @@ const NO_STREAM = { error: 'This view cannot stream; poll frame instead.' };
 // The stand-in service streams at most eight agents' pages at once, and notices an ended one 200 ms late.
 // `it.most` is how many connections the page itself held open for them.
 // `answer` may answer a call of the list's in its place, `reply` one of an open request's.
-async function live({ pages = 0, waiting = [], answer, reply, shows = picture(), hash = '', pathname = '/view', agent, size = 7, bitmap, drawn = [0, 0, 1, 1], hidden = false } = {}) {
+async function live({ pages = 0, waiting = [], answer, reply, shows = picture(), hash = '', pathname = '/view', agent, size = 7, bitmap, drawn = [0, 0, 1, 1], hidden = false, state = null } = {}) {
   let now = 0, timers = [], timer = 0, keys = 0;
   const nodes = {}, listeners = {}, calls = [], acts = [], open = new Set(), shown = {}, refused = [], jumps = [];
   let playing = 0;
@@ -112,7 +111,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     timers.push({ id: ++timer, at: now + ms, fn: () => control.abort(), signal: true });
     return control.signal;
   };
-  const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, drawn, most: 0, reloads: 0, now: () => now, clocks: () => timers.filter(t => !t.signal).length, viewport: { height: HIGH, scale: 1, addEventListener: (_, fn) => { it.resized = fn; } }, held: new Set(), streams: new Set() };
+  const it = { nodes, calls, acts, shown, refused, listeners, jumps, shows, drawn, most: 0, reloads: 0, looks: 0, now: () => now, clocks: () => timers.filter(t => !t.signal).length, viewport: { height: HIGH, scale: 1, addEventListener: (_, fn) => { it.resized = fn; } }, held: new Set(), streams: new Set() };
   it.data = {
     version: '1.0.0',
     waiting,
@@ -154,10 +153,14 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   async function fetch(url, options) {
     if (it.down) throw new Error('offline');
     if (url === '/viewer') return viewer(options);
-    if (url === '/view') return { ok: !it.pageless, text: async () => it.pageless ? '' : "const version = '" + it.data.version + "';" };
+    if (url === '/view') {
+      it.looks++;
+      if (it.slow) await new Promise(done => later(done, it.slow));
+      return { ok: !it.pageless, text: async () => it.page ?? "<title>Phantab Live</title> const version = '" + it.data.version + "';" };
+    }
     const { headers, signal } = options, action = url.split('/').pop(), id = headers['X-Phantab-Request'];
     calls.push(id && action !== 'list' ? action + ' ' + id : action);
-    const own = answer?.(action, id);
+    const own = await answer?.(action, id);
     if (own) return own.status ? own : json(own);
     // The network took the question and says nothing more.
     if (it.frozen) return new Promise((_, no) => signal.addEventListener('abort', () => no(new Error('aborted'))));
@@ -196,6 +199,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
   const document = { getElementById: id => nodes[id], createElement: () => Object.assign(new Node(), { pixels: () => it.drawn }),
     addEventListener: (n, fn) => { listeners[n] = fn; }, body: new Node(), hidden };
   it.document = document;
+  it.state = state;
   const parts = [nodes.stage, nodes.screen, nodes.entry, nodes.secret];
   nodes.stage.contains = node => parts.includes(node);
   nodes.card.contains = node => node === nodes.card || node === nodes.done || parts.includes(node);
@@ -206,7 +210,7 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     document, window: { addEventListener: (n, fn) => { listeners[n] = fn; }, visualViewport: it.viewport }, location: at,
     scrollY: 0, scrollTo: to => jumps.push(to), scrollBy() {}, innerWidth: WIDE, innerHeight: HIGH,
     matchMedia: q => ({ matches: /coarse/.test(q) }), navigator: { userAgent: agent },
-    history: { replaceState: (_, __, path) => { at.hash = ''; it.path = path; } },
+    history: { get state() { return it.state; }, replaceState: (kept, __, path) => { at.hash = ''; it.state = kept; it.path = path; } },
     performance: { now: () => now }, Date: { now: () => now },
     setTimeout: later, clearTimeout: id => { timers = timers.filter(t => t.id !== id); },
     AbortController, AbortSignal: { timeout: expiring }, Blob, TextDecoder, URL, crypto, atob,
@@ -222,7 +226,6 @@ async function live({ pages = 0, waiting = [], answer, reply, shows = picture(),
     createImageBitmap: async () => ({ ...(bitmap ?? { width: 1100, height: 640 }), close() {} }),
     fetch
   });
-  it.sleep = ms => { now += ms; };
   it.run = async ms => {
     const end = now + ms;
     for (;;) {
@@ -544,21 +547,46 @@ test('four agents or fewer stream without a break', async () => {
 
 // ---- Staying connected.
 
-test('a page left open renews its device once a day', async () => {
-  const { calls, run, sleep } = await live();
-  const renewals = () => calls.filter(c => c === 'resume').length;
-  assert.equal(renewals(), 1);
-  await run(60000);
-  assert.equal(renewals(), 1);
-  sleep(DAY);
-  await run(60000);
-  assert.equal(renewals(), 2);
+test('the plain address opens Live by itself, and so does a link from before it was enough', async () => {
+  for (const hash of ['', '#connect-' + 'a'.repeat(48)]) {
+    const it = await live({ hash, pages: 1 });
+    await it.run(60000);
+    assert.equal(it.path, '/view');
+    assert.equal(it.nodes.connect.hidden, true);
+    assert.deepEqual([it.nodes.active.children.length, it.acts.length], [1, 0]);
+    assert.equal(it.calls.filter(c => c.startsWith('connect')).length, 1, 'once, with nothing to renew');
+    assert.ok(it.calls.includes('connect'), 'and with no code');
+  }
+});
+
+test('a page whose cookie is no longer known goes on by itself', async () => {
+  let known = false;
+  const it = await live({ pages: 1, answer: action => {
+    if (action === 'connect') known = true;
+    return !known && { ok: false, status: 403 };
+  } });
+  await it.run(1000);
+  known = false;
+  await it.run(3000);
+  assert.equal(it.calls.filter(c => c === 'connect').length, 2);
+  assert.deepEqual([it.nodes.connect.hidden, it.nodes.active.children.length], [true, 1]);
+});
+
+test('an address that is not set up yet says so, and opens once it is', async () => {
+  let ready = false;
+  const it = await live({ pages: 1, answer: () => !ready && { ok: false, status: 403 } });
+  await it.run(5000);
+  assert.equal(it.nodes.connect.hidden, false);
+  assert.equal(it.nodes.connect.children[0].textContent, 'Phantab Live is not set up at this address');
+  ready = true;
+  await it.run(16000);
+  assert.deepEqual([it.nodes.connect.hidden, it.nodes.active.children.length], [true, 1]);
 });
 
 test('the one address works on the computer too, and leaves what is open in its Chrome there', async () => {
   const start = inChrome(() => HERE);
   const it = await live({ waiting: [request('r1', { kind: 'handoff' })],
-    answer: action => action === 'resume' ? { computer: true } : start(action) });
+    answer: action => action === 'connect' ? { computer: true } : start(action) });
   it.held.add('here');
   await it.run(9000);
   assert.equal(it.nodes.connect.hidden, true);
@@ -746,8 +774,91 @@ test('the page starts again only once the new one is there to load', async () =>
   assert.equal(it.reloads, 0);
   assert.equal(it.nodes.status.textContent, '');
   it.pageless = false;
-  await it.run(11000);
+  await it.run(31000);
   assert.equal(it.reloads, 1);
+});
+
+test('neither does it take the version it is, or some other page, for the new one', async () => {
+  for (const page of ["<title>Phantab Live</title> const version = '1.0.0';", '<title>Sign in to this network</title>']) {
+    const it = await live({ pages: 1 });
+    await it.run(3000);
+    it.data.version = '1.0.1';
+    it.page = page;
+    await it.run(120000);
+    assert.equal(it.reloads, 0);
+    assert.ok(it.looks > 1 && it.looks < 6, it.looks + ' looks');
+  }
+});
+
+test('an update never comes between: a touch, typing not sent yet, a page on its way here, or out of sight', async () => {
+  const during = async (it, act, ms = 1200) => {
+    await it.run(3000);
+    it.slow = 1500;
+    it.data.version = '1.0.1';
+    await it.run(1200);
+    assert.equal(it.looks, 1, 'the new page is being fetched');
+    act(it);
+    await it.run(ms);
+    assert.equal(it.reloads, 0);
+  };
+  await during(await live({ waiting: [request('r1')] }), it => it.tap(...MIDDLE));
+  const away = await live({ pages: 1 });
+  await during(away, it => { it.document.hidden = true; it.listeners.visibilitychange(); }, 60000);
+  away.document.hidden = false;
+  away.listeners.visibilitychange();
+  await away.run(5000);
+  assert.equal(away.reloads, 1);
+
+  const open = await live({ waiting: [request('r1')] });
+  await open.run(3000);
+  await open.fields([], { focus: true, check: true });
+  open.nodes.tip.onclick();
+  await open.run(200);
+  assert.equal(open.sent().length, 0);
+  open.data.version = '1.0.1';
+  await open.run(5000);
+  assert.equal(open.reloads, 0, 'a keyboard that is open');
+
+  const start = inChrome(() => new Promise(() => {}));
+  const coming = await live({ waiting: [request('r1', { kind: 'handoff' })], answer: start });
+  await coming.run(1000);
+  assert.ok(coming.calls.includes('here r1'));
+  coming.data.version = '1.0.1';
+  await coming.run(5000);
+  assert.equal(coming.reloads, 0, 'a page on its way here');
+});
+
+test('starting again by itself does not count as somebody being there', async () => {
+  const old = await live({ pages: 1 });
+  await old.run(200000);
+  old.data.version = '1.0.1';
+  await old.run(3000);
+  assert.equal(old.reloads, 1);
+  const again = async state => {
+    const it = await live({ state, waiting: [request('r1', { kind: 'handoff' })], answer: inChrome(() => HERE) });
+    await it.run(5000);
+    assert.equal(it.state, null, 'a reload of the owner\'s own counts again');
+    return it.calls.includes('here r1');
+  };
+  assert.equal(await again(old.state), false);
+  assert.equal(await again(null), true);
+});
+
+test('unlocking the phone says nothing of a connection that never failed', async () => {
+  const it = await live({ answer: undefined });
+  await it.run(3000);
+  const says = [];
+  // Each comes while the question before it is still unanswered.
+  it.frozen = true;
+  for (const [hidden, event] of [[true, 'visibilitychange'], [false, 'visibilitychange'], [false, 'online']]) {
+    it.document.hidden = hidden;
+    it.listeners[event]({ type: event });
+    await it.run(5);
+    says.push(it.nodes.status.textContent);
+  }
+  it.frozen = false;
+  await it.run(1000);
+  assert.deepEqual([...says, it.nodes.status.textContent], ['', '', '', '']);
 });
 
 test('a silent stream counts as dead and is opened again', async () => {
@@ -763,11 +874,11 @@ test('a silent stream counts as dead and is opened again', async () => {
   assert.equal(it.nodes.stage.classList.contains('away'), false);
 });
 
-// ---- One request's own link, for a device that is not connected.
+// ---- One request's own link.
 
 test('a link to one request opens it on the same page, and its end ends it', async () => {
   let over = false;
-  const it = await live({ hash: '#linkkey', answer: action => action === 'resume' && { ok: false, status: 403 },
+  const it = await live({ hash: '#linkkey', answer: action => action === 'connect' && { ok: false, status: 403 },
     reply: () => over ? { error: 'This handoff has ended.' } : undefined });
   await it.run(500);
   assert.equal(it.path, '/view');
@@ -780,7 +891,7 @@ test('a link to one request opens it on the same page, and its end ends it', asy
   assert.equal(it.nodes.message.textContent, 'This request has ended.');
 });
 
-test('on a connected phone a link\'s request is not also a row, and does not open again once done', async () => {
+test('where Live is open too, a link\'s request is not also a row, and does not open again once done', async () => {
   let over = false;
   const it = await live({ hash: '#linkkey', reply: ({ key }) =>
     over && key === 'linkkey' ? { error: 'This handoff has ended.' } : undefined });
@@ -797,7 +908,7 @@ test('on a connected phone a link\'s request is not also a row, and does not ope
   assert.equal(it.calls.includes('select r1'), false);
 });
 
-test('without a link or a connection nothing is asked for or shown', async () => {
+test('without a link, an address that is not set up asks for nothing and shows nothing', async () => {
   const it = await live({ answer: () => ({ ok: false, status: 403 }) });
   await it.run(5000);
   assert.equal(it.acts.length, 0);
@@ -1445,6 +1556,24 @@ test('a sign-in that went through hands itself back, and says so first', async (
   await it.run(6500);
   assert.equal(it.sent().at(-1), 'handback');
   assert.equal(it.nodes.message.textContent, 'Done. Your agent has it back.');
+});
+
+test('a phone locked for a moment still hands the page back', async () => {
+  const it = await signedIn();
+  await it.fields([]);
+  await it.show({ url: 'https://shop.example/home' });
+  await it.run(2000);
+  it.document.hidden = true;
+  it.listeners.visibilitychange();
+  await it.run(20000);
+  assert.equal(it.sent().includes('handback'), false, 'never out of sight');
+  it.document.hidden = false;
+  it.listeners.visibilitychange();
+  await it.run(200);
+  await it.fields([]);
+  await it.show({ url: 'https://shop.example/home' });
+  await it.run(16000);
+  assert.equal(it.sent().at(-1), 'handback');
 });
 
 test('a touch keeps the page, for good, and the page never gets it', async () => {

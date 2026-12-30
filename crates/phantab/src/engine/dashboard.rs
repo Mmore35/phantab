@@ -1,7 +1,5 @@
 //! The owner's request list. Polling reads cached records only, outside the
 //! browser queue. Only an explicit selection can focus a window.
-mod devices;
-
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
@@ -21,7 +19,6 @@ pub(super) struct Access {
     pub(super) labels: RandomState,
     launch: Option<(String, Instant)>,
     session: Option<(String, Instant)>,
-    devices: devices::Devices,
     panels: Vec<Panel>,
     refreshed: Option<Instant>,
     pub(super) previews: Vec<std::sync::Weak<super::observe::Subscription>>,
@@ -71,10 +68,6 @@ fn new_key() -> Result<String, EngineError> {
     random_hex(24).map_err(|e| EngineError(e.to_string()))
 }
 
-fn devices_file() -> std::path::PathBuf {
-    crate::paths::runtime_dir().join("live-devices.json")
-}
-
 /// Another device touched the request a moment ago ([`TOUCHING`]).
 const ELSEWHERE: &str = "Another device is using this page. Try again in a moment.";
 
@@ -94,9 +87,10 @@ impl Access {
         Ok(json!({"session": session}))
     }
 
+    /// A device needs no more than its key: only the remote HTTP adapter makes one, after checking the
+    /// route, the owner's identity and the exact Origin (SR-105).
     pub(super) fn accepts(&self, key: &str) -> bool {
-        valid(self.session.as_ref(), key, Duration::from_hours(8))
-            || (key.starts_with("device-") && self.devices.accepts(key))
+        key.starts_with("device-") || valid(self.session.as_ref(), key, Duration::from_hours(8))
     }
 }
 
@@ -122,8 +116,8 @@ struct Request {
 }
 
 impl Engine {
-    /// `shared`: at the address every device uses, which the caller found working here. This Chrome is then
-    /// a connected device like any other, and its page outlives a reload and a restart.
+    /// `shared`: at the address every device uses, which the caller found working here. Its page there
+    /// outlives a reload and a restart.
     pub(super) async fn launch_dashboard(&self, shared: bool) -> EngineResult {
         // A cold profile can take seconds to connect. Queue only the window operation.
         self.require_browser(&USUAL.into()).await?;
@@ -134,7 +128,7 @@ impl Engine {
         // Both addresses are excluded from browser_tabs and browser_attach.
         let url = if shared {
             let base = self.setup.remote_base.as_ref().ok_or_else(denied)?;
-            format!("{base}/view#connect-{}", self.st().dashboard.devices.invite_here()?)
+            format!("{base}/view")
         } else {
             let key = new_key()?;
             let url = format!("http://127.0.0.1:{}/view/live#{key}", self.setup.port);
@@ -142,11 +136,8 @@ impl Engine {
             url
         };
         if self.bridge().op_in(USUAL, "createTab", json!({"url":url})).await.is_err() {
-            let access = &mut self.st().dashboard;
-            if shared {
-                access.devices.uninvite_here();
-            } else {
-                access.launch = None;
+            if !shared {
+                self.st().dashboard.launch = None;
             }
             return Err(EngineError("Could not open Phantab Live in Chrome.".into()));
         }
@@ -159,7 +150,7 @@ impl Engine {
         let until = Instant::now() + WAIT;
         loop {
             {
-                // It may have been disconnected meanwhile.
+                // The computer's own page may have been replaced meanwhile.
                 let access = &mut self.st().dashboard;
                 if !access.accepts(key) {
                     return Err(denied());
@@ -183,15 +174,6 @@ impl Engine {
             let reply = self.st().dashboard.exchange(key)?;
             self.close_panels(|p| !p.owner.starts_with("device-"));
             return Ok(reply);
-        }
-        // Only the remote HTTP adapter constructs a device key, after checking
-        // the route, identity and exact Origin.
-        if key.starts_with("device-") {
-            let devices = &mut self.st().dashboard.devices;
-            if action == "connect" {
-                return devices.connect(&devices_file(), key, request);
-            }
-            devices.load(&devices_file())?;
         }
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
@@ -246,20 +228,6 @@ impl Engine {
             }
             _ => Err(denied()),
         }
-    }
-
-    /// The link that connects the owner's devices, for the owner's own command line only.
-    pub(super) fn connect_link(&self) -> EngineResult {
-        let base = self.setup.remote_base.as_ref().ok_or_else(denied)?;
-        let code = self.st().dashboard.devices.invite()?;
-        Ok(json!({"link": format!("{base}/view#connect-{code}")}))
-    }
-
-    /// Disconnects every phone, and ends what each holds.
-    pub(super) fn forget_devices(&self) -> EngineResult {
-        self.st().dashboard.devices.forget(&devices_file())?;
-        self.close_panels(|p| p.owner.starts_with("device-"));
-        Ok(json!({"forgotten":true}))
     }
 
     fn dashboard_list(&self) -> Value {

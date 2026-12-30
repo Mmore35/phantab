@@ -132,7 +132,8 @@ const $ = id => document.getElementById(id);
 const kinds = {verification:'Human check', passkey:'Passkey', handoff:'Your turn'};
 const secrets = {'signing in':'Signing in…', checking:'Site check…'};
 const computer = location.hostname === '127.0.0.1';
-// The computer's own page holds its key in memory. Any other device holds a cookie no script can read.
+// The computer's own page holds its key in memory. At the address for every device, a cookie no script can
+// read tells this browser from the owner's others.
 const local = location.pathname === '/view/live';
 // This is the computer Phantab runs on, at either address: a page open in its Chrome is already at hand.
 let near = local;
@@ -140,12 +141,12 @@ let near = local;
 const coarse = matchMedia('(pointer:coarse)'), touchy = coarse.matches || navigator.maxTouchPoints > 0;
 const hash = location.hash.slice(1);
 let launch = local ? hash : '';
-let code = !local && hash.startsWith('connect-') ? hash.slice(8) : '';
-// A link to one request, which needs no connected device.
-let linked = !local && !code ? hash : '';
+// A link to one request. The links that connected a device before 0.6.30 open Live, as the plain address does.
+let linked = !local && !hash.startsWith('connect-') ? hash : '';
+// How long nobody had used the page when it started again by itself for an update (`renew`).
+const unused = Number(history.state) || 0;
 history.replaceState(null,'',location.pathname);
-const DAY = 24*3600*1000;
-let session, renewed = 0, timer, loading = false, again = false, misses = 0;
+let session, timer, loading = false, again = false, misses = 0;
 let waiting = [], drawn = false;
 // What refresh() is asking right now.
 let asking;
@@ -453,8 +454,8 @@ function elsewhere(mine) {
   hint(mine.item?.kind === 'passkey' ? 'Approve this one on the computer, in its Chrome window.' :
     mine.elsewhere.here ? 'This page is open in Chrome on the computer.' : 'Finish this one in Chrome on the computer.',true);
 }
-// Whether someone is using this page, or was a moment ago: opening it counts.
-let used = performance.now();
+// Whether someone is using this page, or was a moment ago: opening it counts, its own start again does not.
+let used = performance.now()-unused;
 const attended = () => !document.hidden && performance.now()-used < 120000;
 // The touch that stops a countdown is for that alone: the page never gets it.
 let stopped = -1e9;
@@ -1667,7 +1668,7 @@ function disconnected(text) {
   const box = $('connect');
   box.replaceChildren(el('b','',text));
   box.append(computer ? 'Run ' : 'On the computer, run ',el('code','',computer ? 'phantab watch' : 'phantab watch --phone'),
-    computer ? ' to open Phantab Live.' : ' and open its link here.');
+    computer ? ' to open Phantab Live.' : ' to see what is missing.');
   // The one request a link opens needs none of that.
   box.hidden = !!linked;
   $('status').textContent = '';
@@ -1679,31 +1680,24 @@ async function connect() {
     launch = '';
     return;
   }
-  let known;
-  try { known = await call('resume','',10000,asking); }
-  catch (error) {
-    if (error.message !== 'refused' || !code) throw error;
-    try { known = await call('connect',code); }
-    catch (failed) {
-      if (failed.message === 'refused') code = '';
-      throw failed;
-    }
-  }
-  code = '';
-  near = !!known.computer;
+  near = !!(await call('connect','',10000,asking)).computer;
   session = true;
-  renewed = Date.now();
 }
-// Phantab was updated under this page: it starts again as the new one, but never under the owner's hands.
+// Phantab was updated under this page: it starts again as the new one, but never under the owner's hands,
+// with what was typed still unsent, or out of sight, where a phone's network may go before the page is there.
 let renewing = -1e9;
 async function renew(data) {
-  const due = () => data.version !== version && !local && !linked && !expanded && !current?.acted && !current?.finishing;
-  if (!due() || performance.now()-renewing < 10000) return;
+  const due = () => data.version !== version && !local && !linked && !expanded && !typing && !document.hidden
+    && !(current && (current.acted || current.finishing || current.asked || current.opened === Infinity));
+  if (!due() || performance.now()-renewing < 30000) return;
   renewing = performance.now();
   try {
-    const page = await fetch('/view',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(5000)});
+    const page = await fetch('/view',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
+    const text = page.ok ? await page.text() : '';
     // Only once the new page is really there: a reload that fails leaves an error page, which asks nothing more.
-    if (page.ok && !(await page.text()).includes("version = '"+version+"'") && due()) location.reload();
+    if (!text.includes('<title>Phantab Live<') || text.includes("version = '"+version+"'") || !due()) return;
+    history.replaceState(performance.now()-used,'',location.pathname);
+    location.reload();
   } catch {}
 }
 async function refresh() {
@@ -1713,11 +1707,9 @@ async function refresh() {
   loading = true;
   again = false;
   const control = asking = new AbortController();
-  const hadCode = !!code;
   let delay = 1000;
   try {
-    // A page left open renews its device too, or it would lapse while in use.
-    if (!session || (!computer && Date.now()-renewed > DAY)) await connect();
+    if (!session) await connect();
     const key = current?.key || '';
     let data, asked = performance.now();
     // With nothing here to keep current, one question waits at Phantab until there is something to show.
@@ -1738,8 +1730,12 @@ async function refresh() {
     if (idle && !current && !groups.size) delay = 250;
   } catch (error) {
     if (error.message === 'refused') {
-      disconnected(computer ? 'This page has ended' : hadCode ? 'This link no longer works' : 'This device is not connected');
+      disconnected(computer ? 'This page has ended' : 'Phantab Live is not set up at this address');
       delay = computer ? Infinity : 15000;
+    } else if (control.signal.reason === back) {
+      // Nothing failed: the page came or went, and asks afresh.
+      misses ||= 1;
+      delay = 250;
     } else {
       // Everything stays as it was: one lost answer on a phone is ordinary.
       if (++misses > 1 || !drawn) $('status').textContent = 'Reconnecting…';
@@ -1753,7 +1749,7 @@ async function refresh() {
 }
 function back(e) {
   // Hidden, nothing is asked. Back in sight, what was asked before may never be answered.
-  asking?.abort();
+  asking?.abort(back);
   clock();
   if (document.hidden) {
     clearTimeout(timer);

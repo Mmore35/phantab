@@ -58,11 +58,9 @@ async function run() {
     const page = await browser.newPage({ ignoreHTTPSErrors: true });
     page.setDefaultTimeout(10000);
     await page.goto(bookmark + '#' + fragment);
-    await page.locator('#connect').waitFor();
+    await page.locator('#active canvas').waitFor();
     assert(linked);
     assert.equal(page.url(), destination);
-    assert.equal(await page.locator('#active canvas').count(), 0);
-    // The same tab, so only the hash changes.
     await page.goto(link);
     await page.locator('#active canvas').waitFor();
     for (const width of [1280, 390]) {

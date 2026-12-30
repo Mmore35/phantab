@@ -279,18 +279,15 @@ pub async fn run(args: &[String]) -> i32 {
         let ask = match args.iter().skip(1).map(String::as_str).collect::<Vec<_>>()[..] {
             [] => json!({}),
             ["--phone"] => json!({"phone": "connect"}),
-            ["--forget-phones"] => json!({"phone": "forget"}),
             _ => {
-                eprintln!("Run phantab watch, phantab watch --phone or phantab watch --forget-phones.");
+                eprintln!("Run phantab watch or phantab watch --phone.");
                 return 1;
             }
         };
         return match rpc("watch", ask, "operator", true).await {
             Ok(answer) => {
                 if let Some(link) = answer["link"].as_str() {
-                    println!("Open this link on each phone or computer to connect, within an hour:\n{link}");
-                } else if answer["forgotten"] == true {
-                    println!("Every connected phone is disconnected.");
+                    println!("Phantab Live, on any phone or computer of yours:\n{link}");
                 } else {
                     println!("Phantab Live opened in Chrome.");
                 }

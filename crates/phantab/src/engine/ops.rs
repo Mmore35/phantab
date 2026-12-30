@@ -397,6 +397,8 @@ impl Engine {
                 answer_dialogs: true,
                 watch_passkeys: true,
                 quiet_passkeys: cfg!(windows),
+                // The owner's proxy names the owner for every browser on this computer, this one too.
+                off_limits: self.live_origin(),
                 ..PageOptions::default()
             };
             let page = match b.new_page_with(options).await {
@@ -488,9 +490,9 @@ impl Engine {
         url.starts_with(&format!("http://127.0.0.1:{}/view", self.setup.port)) || self.is_live(url)
     }
 
-    /// The origin of the address the owner's devices open Live at. Every page there is sent the owner's
-    /// device cookie, and agents' pages share the owner's Chrome, so an agent there would act as the owner:
-    /// its page ends on arrival (`PageOptions::off_limits`, SR-105).
+    /// The origin of the address the owner's devices open Live at. Any browser there on a device of the
+    /// owner's is the owner to Live, so an agent there would act as the owner: its page ends on arrival, in
+    /// the owner's Chrome and in a browser of its own alike (`PageOptions::off_limits`, SR-105).
     pub(super) fn live_origin(&self) -> Option<String> {
         website_origin(self.setup.remote_base.as_ref()?)
     }

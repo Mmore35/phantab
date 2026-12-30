@@ -844,10 +844,6 @@ impl PageService for Engine {
         self.launch_dashboard(shared).await
     }
 
-    async fn phone(&self, forget: bool) -> EngineResult {
-        if forget { self.forget_devices() } else { self.connect_link() }
-    }
-
     fn panel_owner(&self, token: &str, owner: Option<&str>) -> bool {
         self.panel_owner(token, owner)
     }

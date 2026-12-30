@@ -987,12 +987,11 @@ async fn the_phone_view_says_where_the_text_fields_are() {
 
     // The owner takes the page on a phone.
     let origin = format!("http://{REMOTE_HOST}");
-    let link = lane.ok("watch", json!({ "phone": "connect" }), "operator").await["link"].clone();
     let ask = |action: &str, cookie: &str, id: &str| {
         let headers = [("Origin", origin.as_str()), ("Cookie", cookie), ("X-Phantab-Request", id)];
         lane.remote("POST", &format!("/view/live/{action}"), &headers, b"")
     };
-    let connected = ask("connect", "", link.as_str().unwrap().rsplit_once('-').unwrap().1);
+    let connected = ask("connect", "", "");
     let cookie = connected.header("set-cookie").unwrap().split(';').next().unwrap().to_owned();
     let id = ask("list", &cookie, "").json()["active"][0]["id"].as_str().unwrap().to_owned();
     let auth = format!("Bearer {}", ask("take", &cookie, &id).json()["panel"].as_str().unwrap());
@@ -2366,13 +2365,13 @@ async fn legacy_bookmark_opens_live_in_chrome() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dashboard_connects_a_phone_by_one_link_and_binds_control_to_one_device() {
+async fn dashboard_opens_on_any_device_by_its_address_and_binds_control_to_one() {
     phone_connects("https").await;
 }
 
 /// The tailnet encrypts the route itself, so its plain HTTP address works the same way (SR-105).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dashboard_connects_a_phone_over_the_private_http_address() {
+async fn dashboard_opens_on_any_device_over_the_private_http_address() {
     phone_connects("http").await;
 }
 
@@ -2390,17 +2389,17 @@ async fn phone_connects(scheme: &str) {
             b"",
         )
     };
-    // A direct local request can forge the proxy's identity, Host and Origin.
+    // The cookie comes first: it is what tells one browser from another.
     assert_eq!(live("list", "", "").status, 403);
-    assert_eq!(live("resume", &format!("{name}={}", "a".repeat(48)), "").status, 403);
     assert_eq!(live("start", "", "").status, 404);
     assert!(
         lane.call("watch", json!({"phone":"connect"}), "mcp:a").await.is_err_and(|e| e.contains("locally"))
     );
-    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
-    let code = link.as_str().unwrap().strip_prefix(&format!("{origin}/view#connect-")).unwrap();
-    let connect = || {
-        let reply = live("connect", "", code);
+    // One plain address, with no code in it, opens them all.
+    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await;
+    assert_eq!(link, json!({"link": format!("{origin}/view")}));
+    let connect = |action: &str, had: &str| {
+        let reply = live(action, had, "");
         assert_eq!(reply.status, 200);
         let cookie = reply.header("set-cookie").unwrap();
         for flag in ["HttpOnly", "SameSite=Strict", "Path=/"] {
@@ -2411,19 +2410,39 @@ async fn phone_connects(scheme: &str) {
         assert!(cookie.starts_with(&format!("{name}=")));
         cookie
     };
-    // One link connects them all.
-    let (phone, desktop) = (connect(), connect());
+    let (phone, desktop) = (connect("connect", ""), connect("connect", ""));
     assert_ne!(phone, desktop);
+    // A browser stays the one it was. What is no cookie of Live's is replaced, and a page left open since
+    // the days of codes comes back by itself.
+    assert_eq!(connect("connect", &phone), phone);
+    assert_ne!(connect("connect", &format!("{name}=short")), format!("{name}=short"));
+    connect("resume", "");
+    // Nothing but the owner's own page, over the owner's own route, gets that far.
+    for bad in [
+        ("Origin", ""),
+        ("Origin", "https://wrong.test"),
+        (IDENTITY.0, ""),
+        (IDENTITY.0, "someone@else.test"),
+        ("Host", "wrong.test"),
+    ] {
+        for action in ["connect", "resume"] {
+            let mut headers = vec![bad];
+            if bad.0 != "Origin" {
+                headers.push(("Origin", &origin));
+            }
+            let reply = lane.remote("POST", &format!("/view/live/{action}"), &headers, b"");
+            assert_eq!((reply.status, reply.header("set-cookie")), (403, None), "{action} {bad:?}");
+        }
+    }
     // The same address works on the computer itself, which is told that it is the one.
     for (from, computer) in [("127.0.0.1", true), ("192.0.2.7", false)] {
         let headers = [("Origin", origin.as_str()), ("Cookie", &desktop), ("X-Forwarded-For", from)];
-        let resumed = lane.remote("POST", "/view/live/resume", &headers, b"");
-        assert_eq!((resumed.status, resumed.json()), (200, json!({"computer":computer})));
+        let told = lane.remote("POST", "/view/live/connect", &headers, b"");
+        assert_eq!((told.status, told.json()), (200, json!({"computer":computer})));
         assert_eq!(lane.remote("POST", "/view/live/list", &headers, b"").status, 200);
-        assert_eq!(resumed.header("x-frame-options").as_deref(), Some("DENY"));
+        assert_eq!(told.header("x-frame-options").as_deref(), Some("DENY"));
     }
     for device in [&phone, &desktop] {
-        assert_eq!(live("resume", device, "").status, 200);
         let nothing = json!({"waiting":[],"active":[],"version":env!("CARGO_PKG_VERSION")});
         assert_eq!(live("list", device, "").json(), nothing);
         for gone in ["invite", "revoke", "pair"] {
@@ -2471,10 +2490,6 @@ async fn phone_connects(scheme: &str) {
     assert_eq!(input(&phone).status, 200);
     assert_ne!(input(&phone).status, 200);
     assert_eq!(live("list", &desktop, "").json()["waiting"], json!([]));
-    assert_eq!(lane.ok("watch", json!({"phone":"forget"}), "operator").await, json!({"forgotten":true}));
-    for device in [&phone, &desktop] {
-        assert_eq!(live("list", device, "").status, 403);
-    }
     lane.ok("resume", json!({"pageId":page}), "a").await;
     lane.finish().await;
 }
@@ -2526,7 +2541,7 @@ impl Route {
 }
 
 /// `phantab watch` on the computer opens the address every device uses, when it works from there. That
-/// page is connected like any other: a reload keeps it, and a link made for a phone still works.
+/// page is like any other device's: a reload keeps it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -2534,7 +2549,6 @@ async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected(
     let route = Route::start();
     let base = format!("http://{}", route.host);
     let lane = Lane::start_at(&chrome, &base, Some(ViewerPorts::pick(false)), None, None).await;
-    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
     // Nothing answers at the address yet: the page that needs none opens.
     lane.ok("watch", json!({}), "operator").await;
     let own = lane.ext.last_created_tab();
@@ -2571,9 +2585,18 @@ async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected(
     let tiles = "document.querySelector('#active').children.length";
     assert!(lane.until(Duration::from_secs(5), async || lane.ext.eval(tab, tiles).await == 1).await);
     lane.ok("close", json!({"pageId":page}), "a").await;
-    let code = link.as_str().unwrap().rsplit_once("#connect-").unwrap().1;
-    let headers = [("Host", route.host.as_str()), ("Origin", &base), ("X-Phantab-Request", code)];
-    assert_eq!(lane.remote("POST", "/view/live/connect", &headers, b"").status, 200);
+    // An agent's page sent there by a site ends on arrival, in the owner's Chrome and in one of its own:
+    // the address alone would make either the owner.
+    let sent = lane.fixtures.url(&format!("/redirect?to={}", live.replace(':', "%3A").replace('/', "%2F")));
+    for mode in ["shared-hidden", "isolated-headless"] {
+        let opened = lane.call("open", json!({"url":sent,"mode":mode}), "a").await.unwrap_err();
+        assert!(opened.contains("an agent cannot use"), "{mode}: {opened}");
+        let start = json!({"url":lane.fixtures.url("/engine/basic"),"mode":mode});
+        let page = lane.ok("open", start, "a").await["pageId"].as_str().unwrap().to_owned();
+        lane.act("a", &page, json!({"action":"navigate","url":sent})).await.unwrap_err();
+        let gone = async || lane.call("snapshot", json!({"pageId":page}), "a").await.is_err();
+        assert!(lane.until(Duration::from_secs(5), gone).await, "{mode}: no longer the agent's");
+    }
     lane.finish().await;
 }
 

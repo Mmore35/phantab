@@ -43,7 +43,7 @@ proves it. Lanes are the ones in `docs/ARCHITECTURE.md` § Test lanes:
 | B7 | Service ↔ sign-in provider | Request on stdin, sealed answer on stdout, public key in argv. | The service trusts only a sealed answer whose digest matches. The provider should trust only a parent that is the endpoint's service. |
 | B8 | Installer ↔ client configs, registry, Run key | Writes to `~/.claude.json`, Codex configs, HKCU NativeMessagingHosts, HKCU Run, macOS host manifest dir. | The installer trusts its arguments after validation. Everything it did not write stays untouched. |
 | B9 | Update path ↔ installed binary and extension | A new binary, a new extension folder, a protocol number. | A running service trusts its own code. A client trusts a service with its own protocol. |
-| B11 | Owner's other device ↔ their private route ↔ remote listener | `GET /view` and `POST /viewer` with a link's token, through the owner's route (for example Tailscale Serve), to a loopback port. | The listener trusts the identity header as the route's own: the route must set it and drop any the device sends (Tailscale Serve does). A link token or an independent device credential decides the rest (SR-105). The route is the owner's (SR-70). |
+| B11 | Owner's other device ↔ their private route ↔ remote listener | `GET /view` and `POST /viewer` with a link's token, through the owner's route (for example Tailscale Serve), to a loopback port. | The listener trusts the identity header as the route's own: the route must set it and drop any the device sends (Tailscale Serve does). A link token opens one check; the owner's own login opens Live (SR-105). The route is the owner's (SR-70). |
 | B10 | Service ↔ Bitwarden CLI (built-in source) | argv and a minimal environment with `BW_SESSION`; vault JSON, a TOTP code or a session key on stdout. | phantab trusts the configured `bw` program as the owner's choice, and nothing it prints beyond the JSON fields it needs. `bw` trusts its environment and data folder. |
 
 ## Adversaries
@@ -293,7 +293,7 @@ its anchored words and a test where it must not fire.
   no hand-off is refused before its body is read, as `/rpc` checks its bearer first. Viewer actions
   are limited to 20 a second per page, and pointer moves apart from them to 30 a second; more get 429.
   A local hand-off's token works only on the local listener, a verification link's (SR-71) only on the
-  remote one. A connected device or the computer's own Live page may also send its listener's token with
+  remote one. A device on Live or the computer's own Live page may also send its listener's token with
   `list`, which answers which of the waiting requests, already on that list, it views. *L3.*
   The optional `handoffNote` is untrusted agent text. The service keeps it in memory on the
   current viewer and sends it only in that viewer's frames. Observing a frame on another origin
@@ -2255,7 +2255,7 @@ they apply; these are its own.
     window fallback and an owner's click beside another agent's slow navigation. L3 checks listener
     isolation, tab focus and inline handback in Chrome.
 
-- **SR-104** Working now. A local or connected dashboard session may watch a recently active,
+- **SR-104** Working now. A local or remote dashboard session may watch a recently active,
   agent-created hidden shared workspace tab with a live bridge. Ordinary viewer keys and
   request aliases cannot do this. Page IDs for this view are opaque and bound to the owner,
   record, origin, generation, tab and watch epoch. Personal, paused, abandoned and detached pages are
@@ -2275,39 +2275,35 @@ they apply; these are its own.
   - L1 tests stale IDs, privacy transitions and conflicting subscriptions. L3 verifies
     pixels, cancellation and the scope of an explicit takeover with two Chrome tabs.
 
-- **SR-105** Live on another device. A local caller can forge proxy headers. Remote dashboard POSTs
-  require exact Host, mandatory matching Origin, configured identity and an independent device
-  credential. Only the authenticated operator RPC (`phantab watch --phone`, `--forget-phones`) can issue a
-  connect link (24 random bytes in a stripped fragment, one hour, one at a time, for any number of the
-  owner's devices) or disconnect every device; no page can. The server chooses
-  24 random bytes for an HttpOnly, SameSite=Strict, host-only cookie. Its verifier
-  binds the origin and identity. Only hashes and deadlines persist in the private runtime
-  directory. Use renews a device for 30 days. A stolen cookie
-  plus forged headers grants device access until expiry or `--forget-phones`.
-  - `phantab watch` connects the computer's own Chrome with a second code of the same strength. It works for
-    one minute and once, goes only into the tab Phantab opens, is never returned or printed, and leaves the owner's link as it is;
-    `--forget-phones` ends it too. It is used only when `GET /view` at the shared `http://` address, asked
-    from this computer, returns this build's own page through the owner's proxy. That proves the route, not
-    who holds the name: whoever could answer there could already show the owner a page at that address.
-  - Over HTTPS the cookie is also Secure with the `__Host-` prefix. Over HTTP the private network must
-    encrypt the route (Tailscale does). The cookie then goes to every port of that host name, and to a
-    machine that takes over the name on another network. Neither can use it alone: the listener is on
-    loopback, and the owner's proxy must name the owner's own login. What is left is a program on the
-    computer itself, which R1 already covers.
-  - The computer's own Chrome may be a device, and agents' pages share its profile and so its cookie. They
-    are kept off Live's origin, whatever the path. `browser_open` and a navigation to it are refused, and its
+- **SR-105** Live on another device. The address is all the owner needs: the network's own sign-in says who
+  they are. Every request needs the exact Host and the configured identity header; Live's POSTs also the exact
+  Origin, which a page of another site cannot send. Without a configured identity there is no remote Live.
+  - Each browser gets a random HttpOnly, SameSite=Strict, host-only cookie of 24 bytes, over HTTPS also Secure
+    with the `__Host-` prefix. It tells one browser from another, for touch, views and open requests. It is no
+    credential: one the service does not know is accepted or replaced, nothing of it is stored, and it opens nothing
+    without the header.
+  - What this trusts, knowingly: whoever can make the proxy name the owner, and whoever can reach the loopback
+    listener itself. The first is every browser on every device signed in to the network as the owner; a lost
+    device is removed there. The second is a program on this computer that writes the header itself. One of the
+    owner's own could always ask the service for a link (R1); one of another account on this computer could not, and
+    now can open Live. A computer shared with someone not trusted must not turn the remote view on.
+  - Over HTTP the private network must encrypt the route (Tailscale does). A machine that takes over the name on
+    another network can show a page of its own there, and gets nothing of the owner's to use here.
+  - `phantab watch` opens the shared address only when it is `http://` and `GET /view` there, asked from this
+    computer, returns this build's own page through the owner's proxy. That proves the route, not who holds the name.
+  - Any browser on this computer that goes through the proxy is the owner to Live, so the agents' pages
+    are kept off Live's origin, whatever the path, in the owner's Chrome and in isolated browsers alike.
+    `browser_open` and a navigation to it are refused, and its
     tabs are not listed or attached. A page that gets there by a link, a redirect or a script ends the moment
     Chrome names a document or script context of that origin: its commands fail, what a call was reading is
     withheld, the debugger lets go, and the agent no longer has the page. This also holds while the owner has
     the page; one handed over without a debugger ends when it is given back. A tab nobody can see is closed;
     any other stays open, as the owner's. A popup a page opens there is not listed and cannot be attached,
     and its opener cannot read it, being of another origin. No answer from the
-    remote listener may be framed. An isolated page has a profile and cookies of its own. Agents of another
-    computer's Phantab are not covered, so the owner should not connect a Chrome those use.
+    remote listener may be framed. Not covered: agents of another computer's Phantab, and other programs that drive a
+    browser on one of the owner's devices.
   - `X-Forwarded-For` holding an address of this computer only tells the page to leave a page open in
     Chrome there until asked, as the local page does. It grants and refuses nothing.
-  - A failed read of the devices file, or a failed write of a new device, answers 503. A failed
-    write of a renewal is ignored: the device stays connected until its saved deadline.
   - The optional legacy HTTP socket has no Live routes. It checks the previous Host,
     supplied Origin and proxy identity and issues a non-cacheable 302 for exact GET /view
     only. Location uses the configured HTTPS origin alone. The browser inherits any
@@ -2316,15 +2312,14 @@ they apply; these are its own.
     daemon tests isolate the sockets and the optional Chrome test follows the redirect.
   - The remote allowlist under `/view/live/` is connect, resume, list, wait, preview, expand,
     take, select, focus, here and close. No launch exchange or arbitrary dispatch. A check link
-    grants only SR-71. A paired alias requires its owning cookie on every request.
+    grants only SR-71. An open request's alias works only beside the cookie it was made for.
     Any number of devices may watch a request; one at a time may touch it. A touch claims it for 4
     seconds, or up to 20 while its finger is down, and another device's input is refused meanwhile. A
     device is told apart by its session or cookie, the browsers behind one check link by the link and a
     random in-memory identifier. A press left down by a device that went away is released before the next
-    touch. Concurrent previews may share one cast only for the same work generation. Revocation closes open
-    requests and stops previews.
-  - L1 covers invite expiry, reuse, persistence and revocation. L3 checks forged proxy
-    headers, cookies, cross-origin refusal, concurrent devices and late handback.
+    touch. Concurrent previews may share one cast only for the same work generation.
+  - L1 checks the plain address and that agents cannot open it. L3 checks a missing or wrong identity, Host and
+    Origin, an unknown cookie, concurrent devices, late handback, and agents' pages redirected to Live.
 - **SR-106** Only `store-upload.yml` on `main`, in the `chrome-web-store` environment, can get a token for the
   Chrome Web Store account. No key exists: Google checks GitHub's signed statement of the repository's
   number, the workflow and the environment, and the token lasts 15 minutes. The job runs no pull request

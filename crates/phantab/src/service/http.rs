@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::{Method, RemoteState, Service};
-use crate::engine_api::{LIVE_AGAIN, SAVED_DEVICES};
+use crate::engine_api::LIVE_AGAIN;
 use crate::paths::{BRIDGE_UPGRADE, SERVICE_NAME, SERVICE_PROTOCOL};
 use crate::util::{json_error, same_secret};
 
@@ -289,14 +289,9 @@ fn pictures(rx: tokio::sync::mpsc::Receiver<Bytes>) -> Res {
 }
 
 /// The service is going away for a moment. The page keeps what it shows and asks again, where a 403
-/// would tell it that it is no longer connected.
+/// would tell it that it may not be here.
 fn restarting(svc: &Service) -> bool {
     svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst)
-}
-
-/// The computer's disk failed, not the device: a 403 would tell the owner to connect it again.
-fn unsaved() -> Res {
-    error(StatusCode::SERVICE_UNAVAILABLE, "Phantab could not read or save its connected devices.")
 }
 
 fn unavailable() -> Res {
@@ -312,7 +307,6 @@ async fn live_call(svc: &Service, key: &str, action: &str, request: &str) -> Res
     }
     match svc.engine.dashboard(key, action, request).await {
         Ok(value) => finish(StatusCode::OK, &value),
-        Err(e) if e.0.starts_with(SAVED_DEVICES) => unsaved(),
         Err(_) => error(StatusCode::FORBIDDEN, LIVE_AGAIN),
     }
 }
@@ -496,8 +490,8 @@ fn device_key(svc: &Service, h: &HeaderMap, cookie: &str) -> Option<String> {
     use sha2::{Digest as _, Sha256};
     let RemoteState::Listening(route) = &svc.remote else { return None };
     let (name, identity) = route.identity.as_ref()?;
-    // Loopback alone cannot authenticate a proxy. Even a caller forging all
-    // its headers needs the independently issued device cookie (SR-105).
+    // Who may use Live is the proxy's word for who is asking, and the exact Origin keeps any other site's
+    // page from asking in the owner's browser. The cookie only tells one browser from another (SR-105).
     if text(h, &header::ORIGIN)? != route.origin
         || h.get_all(header::ORIGIN).iter().count() != 1
         || h.get_all(header::HOST).iter().count() != 1
@@ -516,21 +510,16 @@ async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
         return unavailable();
     }
     let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let fresh = if action == "connect" { crate::util::random_hex(24).ok() } else { None };
-    let Some(cookie) = fresh.as_deref().or_else(|| device_cookie(svc, h)) else { return forbidden() };
+    let known = device_cookie(svc, h).filter(|c| device_key(svc, h, c).is_some());
+    // The address is all a browser needs: its first call gives it the cookie that tells it from the owner's
+    // others. `resume` is what a page left open since before 0.6.30 asks when its cookie is not known, and
+    // it goes on by itself too.
+    let connecting = matches!(action, "connect" | "resume");
+    let fresh = if connecting && known.is_none() { crate::util::random_hex(24).ok() } else { None };
+    let Some(cookie) = known.or(fresh.as_deref()) else { return forbidden() };
     let Some(key) = device_key(svc, h, cookie) else { return forbidden() };
-    if !matches!(action, "connect" | "resume") {
+    if !connecting {
         return live_call(svc, &key, action, request).await;
-    }
-    let code = if action == "connect" { request } else { "" };
-    // An empty code only renews a device the service already knows.
-    if action == "connect" && code.len() != 48 {
-        return forbidden();
-    }
-    match svc.engine.dashboard(&key, "connect", code).await {
-        Ok(_) => {}
-        Err(e) if e.0.starts_with(SAVED_DEVICES) => return unsaved(),
-        Err(_) => return forbidden(),
     }
     let mut res = finish(StatusCode::OK, &json!({"computer": from_this_computer(h)}));
     if let RemoteState::Listening(route) = &svc.remote {
