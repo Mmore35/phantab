@@ -6,6 +6,9 @@ Run from the repository root with Node 22 or later. These commands only build lo
   `dist/site/`. Pass the path of a saved release API response to build offline. Open index.html locally.
   Rebuild for every new release. The page embeds the exact tag, sizes and digests, offers ZIPs until
   Setup ships and reads selected downloads locally. Serve only this directory over HTTPS after approval.
+  The public page at https://mmore35.github.io/phantab/ has its own design. It lives in the
+  `Mmore35/mmore35.github.io` repository under `phantab/`; replace the block between its `release:start`
+  and `release:end` marks with this build's links and checks.
 - `npm --prefix extension ci --ignore-scripts`, then `node onboarding/store.mjs` compiles the production
   bridge into a temporary directory and produces `dist/store/phantab-draft.zip`. This skips the unpacked
   build's public key. It never rewrites the native host or normal extension. See [listing](listing.md)
@@ -19,7 +22,7 @@ Run from the repository root with Node 22 or later. These commands only build lo
 
 ## Store compatibility preview
 
-The unlisted listing has ID `pfkhlgghhmahofkhjapdddkjjbfadlak`. Run
+The Store listing has ID `pfkhlgghhmahofkhjapdddkjjbfadlak`. Run
 `node onboarding/store.mjs --verify-id pfkhlgghhmahofkhjapdddkjjbfadlak onboarding/store-public.txt`
 to verify its dashboard public key. The production unpacked ID stays separate. The preview pins the
 0.6.11 draft manifest and file digests in `onboarding/store-package.json`. That is the oldest version
