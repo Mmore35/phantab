@@ -217,6 +217,8 @@ fn live_s_address_answers_only_the_owner_s_own_page() {
     let known = ("Cookie", given.split(';').next().unwrap());
     assert_eq!(ask("POST", "/view/live/list", &[host, owner, origin, known]).status, 200);
     assert_eq!(ask("POST", "/view/live/list", &[host, owner, origin]).status, 403, "no cookie");
+    let malformed = ("Cookie", "phantab-live=short");
+    assert_eq!(ask("POST", "/view/live/list", &[host, owner, origin, malformed]).status, 403);
 
     let someone = ("X-Owner", "someone");
     let site = ("Origin", "https://evil.test");
@@ -234,6 +236,7 @@ fn live_s_address_answers_only_the_owner_s_own_page() {
         vec![host, owner, origin, site],
         vec![("Host", "evil.test"), owner, origin],
         vec![("Host", "live.test"), owner, origin],
+        vec![host, ("Host", "evil.test"), owner, origin],
         vec![owner, origin],
     ] {
         for action in [
@@ -245,6 +248,8 @@ fn live_s_address_answers_only_the_owner_s_own_page() {
                 let denied = ask("POST", &format!("/view/live/{action}"), &sent);
                 assert_eq!(denied.status, 403, "{action} {sent:?}");
                 assert!(denied.header("set-cookie").is_none(), "{action} {sent:?}");
+                // What the owner is told for a picture that is not there: the call got past the guard.
+                assert_ne!(denied.json()["error"], "Preview unavailable.", "{action} {sent:?}");
             }
         }
     }
