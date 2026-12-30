@@ -240,7 +240,7 @@ impl Engine {
     /// `console(owner, {pageId, path, overwrite})`: the page's errors, warnings and uncaught exceptions
     /// since its last navigation, the newest that fit the answer (all of them with `path`).
     pub(crate) async fn console(&self, owner: &str, args: &Value) -> EngineResult {
-        let r = self.get(&page_id(args), owner, false)?;
+        let r = self.get_to_read(&page_id(args), owner)?;
         let target = Target::of(args)?;
         self.sweep_sign_up(&r).await?;
         let (started, read) = self
@@ -280,7 +280,7 @@ impl Engine {
     /// `network(owner, {pageId, id, filter, path, overwrite})`: the page's requests since its last
     /// navigation, failed ones first, or one request's detail and response body by `id`.
     pub(crate) async fn network(&self, owner: &str, args: &Value) -> EngineResult {
-        let r = self.get(&page_id(args), owner, false)?;
+        let r = self.get_to_read(&page_id(args), owner)?;
         let id = text_arg(args, "id")?.map(str::to_owned);
         let filter = text_arg(args, "filter")?.map(str::to_owned);
         if id.is_some() && filter.is_some() {

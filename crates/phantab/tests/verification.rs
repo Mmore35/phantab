@@ -2329,8 +2329,11 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
     assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_err());
     assert!(lane.act("b", &b, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
     lane.ext.activate_tab(tab).await;
-    see("!document.querySelector('.big') && !document.querySelector('#needs').hidden && document.querySelector('#here').hidden && current?.live === true")
+    // Taken here it is theirs in Chrome, and stays there until they want it in Live.
+    see("!document.querySelector('.big') && !document.querySelector('#needs').hidden && !document.querySelector('#here').hidden")
         .await;
+    lane.ext.eval(tab, "document.querySelector('#here').click()").await;
+    see("document.querySelector('#here').hidden && current?.live === true").await;
     lane.ok("resume", json!({"pageId":a,"ownerConfirmed":true}), "a").await;
     for (client, page) in [("a", a), ("b", b)] {
         lane.ok("close", json!({"pageId":page}), client).await;
@@ -2389,10 +2392,43 @@ async fn a_request_opens_by_itself_on_every_live_in_sight() {
     lane.ext.eval(lives[1], "document.querySelector('#here').click()").await;
     both(open).await;
     both("ends === 0").await;
+
+    // One kept in Chrome holds up nothing: the next request takes the top by itself.
+    lane.ext.eval(lives[0], "document.querySelector('#chrome').click()").await;
+    both(kept).await;
+    let (_, next, next_tab) = lane.open("a", "/handoff/cart").await;
+    let wake_on = json!({"confirm":["Thank you for your order"]});
+    let shown =
+        lane.ok("show", json!({"pageId":next,"handoffNote":"The second","wakeOn":wake_on}), "a").await;
+    let waker = spawn_waker(&lane, &shown["handoffWake"]["wake"]);
+    let second = format!(
+        "{open} && document.querySelector('#note').innerText.includes('The second') && document.querySelectorAll('.row').length === 1"
+    );
+    both(&second).await;
+    // While the owner uses it here its agent reads none of it, and still learns that a phrase came.
+    let refused = lane.call("snapshot", json!({"pageId":next}), "a").await.unwrap_err();
+    assert!(refused.contains("with the owner in Phantab Live"), "{refused}");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let done = "document.getElementById('app').innerHTML = '<h2>Thank you for your order</h2>'; true";
+    lane.ext.eval(next_tab, done).await;
+    let woken = woke(waker, Duration::from_secs(10)).await;
+    assert_eq!(woken.trim_end(), format!("handoff confirm on page {next}"));
+
+    // A row the owner presses opens here wherever it was, and what waits after it opens by itself.
+    lane.ext.eval(lives[1], "document.querySelector('.row').click()").await;
+    let first = format!("{open} && !document.querySelector('#note').innerText.includes('The second')");
+    let opened =
+        lane.until(Duration::from_secs(20), async || lane.ext.eval(lives[1], &first).await == true).await;
+    assert!(opened, "{}", lane.ext.eval(lives[1], state).await);
+    assert_eq!(lane.ext.eval(lives[0], &second).await, true, "the other one stays where it is");
+    lane.ext.eval(lives[1], "document.querySelector('#done').click()").await;
+    both(&second.replace("length === 1", "length === 0")).await;
     lane.ext.eval(lives[0], "document.querySelector('#done').click()").await;
     both("!current && document.querySelector('#needs').hidden").await;
-    lane.ok("resume", json!({"pageId":page}), "a").await;
-    lane.ok("close", json!({"pageId":page}), "a").await;
+    for page in [page, next] {
+        lane.ok("resume", json!({"pageId":page}), "a").await;
+        lane.ok("close", json!({"pageId":page}), "a").await;
+    }
     lane.finish().await;
 }
 

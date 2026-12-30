@@ -35,7 +35,7 @@ use phantab_cdp::{Page, PageOptions};
 
 use super::Engine;
 use super::marks::TabMark;
-use super::record::{Detached, Fields, Rec, RecState};
+use super::record::{Detached, Fields, Place, Rec, RecState};
 use crate::bridge::{Profile, TabId};
 use crate::engine_api::{EngineError, EngineResult};
 
@@ -100,6 +100,9 @@ pub(crate) struct Held {
     /// it: where the owner went since is theirs (SR-69), so the next service never asks the tab for it.
     #[serde(default)]
     url: String,
+    /// The owner chose Chrome for it, so no Live brings it over by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    chrome: bool,
 }
 
 /// What the next service has yet to take back.
@@ -279,8 +282,11 @@ impl Engine {
                     shown_once: s.shown_once,
                     orphaned: s.orphaned,
                     // Cut as every report of it is: a page can grow its hash to megabytes.
-                    held: held(&s)
-                        .then(|| Held { handback: s.handback, url: super::report_url(&s.page.url()) }),
+                    held: held(&s).then(|| Held {
+                        handback: s.handback,
+                        url: super::report_url(&s.agent_url()),
+                        chrome: s.place == Place::Chrome,
+                    }),
                 })
             })
             .collect();
@@ -480,6 +486,9 @@ impl Engine {
             st.orphaned = s.orphaned;
             st.paused = true;
             st.handed = true;
+            if held.chrome {
+                st.place = Place::Chrome;
+            }
             // Rebuild the waiting row from the hold. No task note or key crosses a restart.
             st.reveal = Some((0, tokio::time::Instant::now()));
             // Nobody wrote down whether the owner took it, so Live does not hand it back by itself.

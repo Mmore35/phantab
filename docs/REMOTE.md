@@ -19,7 +19,7 @@ The agents' pages move underneath. Both change by themselves, and there is no se
    the address.
 2. A request opens by itself at the top: do it there and press **Done**, or **Skip** a check. Others wait in
    rows under it; tap one to do it first. A page that is open in Chrome on the computer comes to the phone by
-   itself when you open Live. Tap a text field to type in it. Once you have signed in there, the page hands itself back
+   itself when you open Live, unless you put it there with **Open in Chrome**: then tap **Do it here**. Tap a text field to type in it. Once you have signed in there, the page hands itself back
    after a few seconds, unless you touch it. Tap an agent's page to watch it larger and **Take control** to
    use it yourself. A passkey is approved on the computer.
 

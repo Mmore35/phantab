@@ -254,8 +254,8 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         return error(StatusCode::NOT_FOUND, "Not found");
     }
     if let Some(
-        action @ ("start" | "list" | "wait" | "focus" | "here" | "select" | "close" | "preview" | "expand"
-        | "take"),
+        action @ ("start" | "list" | "wait" | "focus" | "here" | "bring" | "select" | "close" | "preview"
+        | "expand" | "take"),
     ) = url.strip_prefix("/view/live/")
     {
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
@@ -448,7 +448,7 @@ async fn remote_route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incomin
     if req.method == HttpMethod::POST
         && let Some(
             action @ ("connect" | "resume" | "list" | "wait" | "preview" | "expand" | "take" | "select"
-            | "focus" | "here" | "close"),
+            | "focus" | "here" | "bring" | "close"),
         ) = url.strip_prefix("/view/live/")
     {
         return remote_live(svc, h, action).await;

@@ -372,7 +372,7 @@ its anchored words and a test where it must not fire.
   owner holds a page the debugger is still attached to, a hand-off's wake watch runs, or a sign-in left
   a secret's echo while pages remain, since redacting it needs the value. A page handed to its owner
   with no debugger (SR-69) is marked held in the file, with the address it had at the hand-off (the
-  one the agent could already read, cut as every report of it is), which
+  one the agent could already read, cut as every report of it is) and whether they put it in Chrome, which
   then is format 2: the next service attaches nothing to it, never reads where the owner has gone since,
   and keeps it with the owner, and a service from before takes nothing from that file. The
   next service reads the file once and deletes it; it takes only a file of a format it reads under
@@ -1163,12 +1163,17 @@ its anchored words and a test where it must not fire.
   attached, and so does a check `lookQuiet` could not see (a challenge frame inside another frame, or
   past the 100 frames it reads), so its "no check" never hands the page back while the owner is still
   on it. A handover keeps such a page with the owner (SR-92): the next service holds it paused and
-  handed with no debugger attached, and only the owner's hand-back attaches it. The one other way is `here`
-  in Phantab Live, which attaches it to show the page there. A Live in sight, on any device, asks for the request
-  at its top by itself; one in a background tab or on a locked phone asks for nothing. **Open in Chrome** lets
-  go of the page again, and it stays an ordinary tab until the owner presses **Do it here**. A page that could
-  not be brought waits for a press too. The page stays the owner's. *L1
-  (`dashboard_brings_a_page_from_chrome_and_leaves_one_the_owner_keeps_there`);
+  handed with no debugger attached, and only the owner's hand-back attaches it. The one other way is Phantab
+  Live, which attaches it to show the page there. A Live in sight, on any device, asks for the request
+  at its top by itself (`bring`); one in a background tab or on a locked phone asks for nothing. **Open in Chrome**
+  lets go of the page again, and it stays an ordinary tab: `bring` refuses it, and only the owner's own press
+  (`here`: **Do it here**, or its row) brings it back. The same holds for one they took on this computer's own Live
+  page, which opens in Chrome. A page that could not be brought waits for a press too. The page stays the owner's.
+  While Live has it, its agent reads as little as before: snapshots, pictures, page waits, the console and the
+  network list are refused, and it is told the address of the hand-off, not where the owner went since. A page
+  with a remote viewer never lets go of its debugger, so **Open in Chrome** only brings its window to the front.
+  *L1 (`dashboard_brings_a_page_from_chrome_and_leaves_one_the_owner_keeps_there`,
+  `a_page_kept_in_chrome_is_still_kept_after_a_handover`);
   L3 (`a_request_opens_by_itself_on_every_live_in_sight`).*
 - **SR-70** The remote view listens on loopback only (`remoteViewer.listen` must be a loopback
   address); Phantab opens no network listener of its own. The listener serves `GET /view`,
@@ -1211,7 +1216,8 @@ its anchored words and a test where it must not fire.
   as the hand-off starts, and a repeated `browser_show` neither rearms nor extends it.
   - *What is read.* While the owner holds the tab, the extension's `lookFor` runs one script in the
     tab's main frame, in its isolated world, about once a second (look-for.js), with no debugger
-    attached. It first compares `location.origin` with the origin the page was handed over on; on any
+    attached. While they have the page in Phantab Live (SR-69), the service runs the same script in an isolated
+    world of the same frame through the debugger that is on it there. It first compares `location.origin` with the origin the page was handed over on; on any
     other origin it reads nothing and answers only that. On that origin it reads the main document's
     text nodes, skipping form controls, anything editable (contenteditable, designMode), anything a
     widget role makes a control (a text box, a list's options, a keyboard's keys), templates, scripts,
@@ -2229,9 +2235,9 @@ they apply; these are its own.
     view's turn the service checks the alias, session lifetime and exact still-pending request. Closing or
     replacing the session revokes it. A session holds at most 4; one more ends its oldest. Closing one leaves
     the handoff pending.
-  - The page opens the oldest request by itself. That moves no window, attaches nothing and sends the page no
-    input, so an unattended Live changes nothing a site could see beyond SR-101. A page that is in Chrome's own
-    window comes over only for someone who is there (SR-69).
+  - The page opens the oldest request by itself, or the oldest that can open here when the one before it was
+    put in Chrome or could not be brought. That moves no window and sends the page no input. A page that is an
+    ordinary Chrome tab gets its debugger back for it, only while a Live is in sight (SR-69).
   - A sign-in typed on a phone hands itself back. It takes all of: the owner typed into a password or code field of a
     form that looks like a sign-in's (no payment card's, no checkout or payment address, at most two fields in sight
     besides codes and the ones no page waits for: search boxes, newsletters, the footer's, places to write several
@@ -2305,8 +2311,8 @@ they apply; these are its own.
     and its opener cannot read it, being of another origin; it can count as an open Live page while it is there. No answer from the
     remote listener may be framed. Not covered: agents of another computer's Phantab, and other programs that drive a
     browser on one of the owner's devices.
-  - `X-Forwarded-For` holding an address of this computer only tells the page to leave a page open in
-    Chrome there until asked, as the local page does. It grants and refuses nothing.
+  - `X-Forwarded-For` holding an address of this computer only decides which words and buttons the page shows
+    (**Open in Chrome** makes sense only there). It grants and refuses nothing.
   - The optional legacy HTTP socket has no Live routes. It checks the previous Host,
     supplied Origin and proxy identity and issues a non-cacheable 302 for exact GET /view
     only. Location uses the configured HTTPS origin alone. The browser inherits any

@@ -299,6 +299,18 @@ impl Engine {
         Ok(r)
     }
 
+    /// [`Self::get`] for a read of the page itself: refused while its owner has it in Phantab Live, as every
+    /// read is while they have it as an ordinary tab ([`super::recover::HANDED`]).
+    pub(crate) fn get_to_read(&self, id: &str, owner: &str) -> EngineResult<Arc<Rec>> {
+        let r = self.get(id, owner, false)?;
+        Self::readable(&r)?;
+        Ok(r)
+    }
+
+    fn readable(r: &Rec) -> EngineResult<()> {
+        if r.lock().in_live() { Err(EngineError(super::recover::IN_LIVE.to_owned())) } else { Ok(()) }
+    }
+
     /// `pages(owner)`. Another session's orphaned handoff shows only its pageId, mode and origin (SR-29).
     pub(crate) fn pages(&self, owner: &str) -> Value {
         let records = self.st().records.clone();
@@ -647,7 +659,7 @@ impl Engine {
         let on = ReadOn { text: from("textFrom")?, elements: from("elementsFrom")? };
         let on = (on != ReadOn::default()).then_some(on);
         let follow = super::follow::wanted(args)?;
-        let r = self.get(&Self::page_id(args), owner, false)?;
+        let r = self.get_to_read(&Self::page_id(args), owner)?;
         let target = super::files::Target::of(args)?;
         // A follow snapshot binds the controls of the whole answer the agent reads, and only those.
         if follow && (on.is_some() || target.is_some()) {
@@ -745,7 +757,7 @@ impl Engine {
     /// never taken without; a service that predates masks does not know the masked method, and refuses
     /// it before it takes anything.
     pub(crate) async fn screenshot(&self, owner: &str, args: &Value, masked: bool) -> EngineResult {
-        let r = self.get(&Self::page_id(args), owner, false)?;
+        let r = self.get_to_read(&Self::page_id(args), owner)?;
         // An image of a page that showed a password or code back cannot be redacted.
         if self.echo_marked(&r) {
             return Err(EngineError(super::echo::SCREENSHOT_REFUSED.to_owned()));
@@ -823,6 +835,7 @@ impl Engine {
         let text = arg(args, "text").filter(|v| truthy(v)).cloned();
         let seconds = arg(args, "seconds").and_then(Value::as_f64).filter(|s| *s > 0.0);
         if arg(args, "settled").is_some_and(truthy) {
+            Self::readable(&r)?;
             let within = wait_within(seconds);
             let settled =
                 self.cdp(&r, None, |page, signal| async move { settle(&page, within, &signal).await }).await;
@@ -846,6 +859,7 @@ impl Engine {
             let r = self.get(&id, owner, false)?;
             return Ok(Value::Object(Self::describe(&r)));
         }
+        Self::readable(&r)?;
         let label = [&selector, &text]
             .into_iter()
             .flatten()
@@ -1245,12 +1259,7 @@ impl Engine {
         }
         let (token, tab, detached, handed, page, viewer_tab) = {
             let mut s = r.lock();
-            s.paused = false;
-            s.reveal = None;
-            s.viewer_controller = None;
-            s.task_note = None;
-            s.handback = false;
-            s.kept = false;
+            s.give_back();
             let handed = std::mem::take(&mut s.handed);
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
             (s.viewer_token.take(), s.tab_id, s.detached.is_some(), handed, s.page.clone(), viewer_tab)

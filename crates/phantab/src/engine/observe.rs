@@ -11,7 +11,7 @@ use tokio::time::Instant;
 
 use super::cast::{REARM_AFTER, View, chunk};
 use super::handoff_wake::website_origin;
-use super::record::Rec;
+use super::record::{Place, Rec};
 use super::{Engine, EngineError, EngineResult};
 use crate::bridge::TabId;
 
@@ -143,6 +143,10 @@ impl Engine {
                     if shown.is_ok() {
                         let mut s = r.lock();
                         s.taken = s.reveal.map(|(serial, _)| serial);
+                        // The owner is told it is theirs in Chrome, so it stays there.
+                        if !paired && s.handed {
+                            s.place = Place::Chrome;
+                        }
                     }
                     if shown.is_ok() && paired {
                         return engine

@@ -9,7 +9,7 @@ use tokio::time::Instant;
 
 use super::handoff_wake::website_origin;
 use super::ops::HandoffNote;
-use super::record::{CheckKind, CheckState, Rec};
+use super::record::{CheckKind, CheckState, Place, Rec};
 use super::{Engine, EngineError, EngineResult, USUAL};
 use crate::util::{random_hex, same_secret};
 
@@ -114,6 +114,8 @@ struct Request {
     note: Option<String>,
     /// The owner took the page from its agent ([`super::record`]'s `taken`).
     taken: bool,
+    /// The owner chose Chrome for it ([`Place::Chrome`]).
+    kept: bool,
 }
 
 impl Engine {
@@ -203,19 +205,19 @@ impl Engine {
             }
             "wait" => self.wait_for_work(key).await,
             "take" => self.take_control(key, request).await,
-            // Each moves a window or a debugger, as `take` does.
-            "focus" | "here" => {
+            // Each moves a window or a debugger, as `take` does. Live asks `bring` by itself, the owner `here`.
+            "focus" | "here" | "bring" => {
                 // Finished even when the phone locks and drops its request: a page brought here halfway
                 // would be neither in Chrome with the owner nor in Live.
                 let engine = self.arc().ok_or_else(denied)?;
                 let page = self.requested(request).map(|(r, _)| r.id.clone()).unwrap_or_default();
-                let (here, key, request) = (action == "here", key.to_owned(), request.to_owned());
+                let (action, key, request) = (action.to_owned(), key.to_owned(), request.to_owned());
                 let act = async move {
                     let act = async {
-                        if here {
-                            engine.bring_here(&key, &request).await
-                        } else {
+                        if action == "focus" {
                             engine.focus_request(&key, &request).await
+                        } else {
+                            engine.bring_here(&key, &request, action == "here").await
                         }
                     };
                     engine.setup.serializer.owner(&page, act).await
@@ -261,6 +263,9 @@ impl Engine {
             });
             if item.taken {
                 task["taken"] = json!(true);
+            }
+            if item.kept {
+                task["kept"] = json!(true);
             }
             tasks.push((item.since, item.group, task));
         }
@@ -336,7 +341,8 @@ impl Engine {
                 None
             };
             let taken = s.reveal.is_some_and(|(serial, _)| s.taken == Some(serial));
-            (Request { group, id, kind, since, site, note, taken }, url, s.viewer_token.is_some())
+            let kept = s.place == Place::Chrome;
+            (Request { group, id, kind, since, site, note, taken, kept }, url, s.viewer_token.is_some())
         };
         // Take the engine and page locks separately. A note belongs only to that reveal.
         if local {
@@ -513,17 +519,20 @@ impl Engine {
         let Some((r, item)) = self.requested(request) else {
             return Ok(json!({"state":"ended"}));
         };
-        let (inline, handed, kept) = {
+        let (inline, here, kept) = {
             let s = r.lock();
+            // Another device is bringing it here: in a moment it opens on this one too, by its new name.
+            if s.place == Place::Opening {
+                return Ok(json!({"state":"opening"}));
+            }
             let isolated = s.mode == "isolated-headless" && s.viewer_token.is_some();
             let attached = s.isolated.is_none() && s.tab_id.is_some() && s.detached.is_none();
-            let handed = s.isolated.is_none() && s.handed && s.tab_id.is_some();
-            (isolated || attached && !s.handed, handed, handed && s.kept)
+            // With the owner as an ordinary tab, or a tab that lost its debugger while they used it here.
+            let here = s.isolated.is_none() && s.tab_id.is_some() && item.kind != "passkey";
+            (isolated || attached && !s.handed, here, here && s.place == Place::Chrome)
         };
         if item.kind == "passkey" || !inline {
-            // Only a page that is with the owner as an ordinary tab can be brought here.
-            let here = handed && item.kind != "passkey";
-            return Ok(json!({"state":"elsewhere", "here":here, "kept":here && kept}));
+            return Ok(json!({"state":"elsewhere", "here":here, "kept":kept}));
         }
         // Shared handoffs normally have only a desktop tab. Create a
         // private viewer for the alias without sending its token over HTTP.
@@ -549,8 +558,9 @@ impl Engine {
     }
 
     /// Brings a page that is with its owner as an ordinary Chrome tab (SR-69) into Phantab Live, which is in
-    /// sight: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs.
-    async fn bring_here(&self, key: &str, request: &str) -> EngineResult {
+    /// sight: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs. Unless
+    /// they `asked` for it here, one they put in Chrome stays there.
+    async fn bring_here(&self, key: &str, request: &str, asked: bool) -> EngineResult {
         // The request can end or be replaced while this waits in the queue.
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
@@ -558,13 +568,32 @@ impl Engine {
         let Some((r, item)) = self.requested(request) else {
             return Ok(json!({"state":"ended"}));
         };
-        if item.kind != "passkey" && r.lock().isolated.is_none() {
-            let handed = std::mem::take(&mut r.lock().handed);
-            if handed && self.recover(&r).await.is_err() {
-                r.lock().handed = true;
+        // Whether it was handed and where it was, when it has to be attached again.
+        let was = {
+            let mut s = r.lock();
+            if item.kind == "passkey" || s.isolated.is_some() || s.tab_id.is_none() {
+                None
+            } else if s.place == Place::Chrome && !asked {
+                return Ok(json!({"state":"elsewhere", "here":true, "kept":true}));
+            } else if s.handed || s.detached.is_some() {
+                if s.handed_url.is_none() {
+                    s.handed_url = Some(s.page.url());
+                }
+                Some((std::mem::take(&mut s.handed), std::mem::replace(&mut s.place, Place::Opening)))
+            } else {
+                None
+            }
+        };
+        if let Some((handed, place)) = was {
+            let failed = self.recover(&r).await.is_err();
+            let mut s = r.lock();
+            // Given back meanwhile, it is its agent's.
+            if s.place == Place::Opening {
+                (s.handed, s.place) = if failed { (handed, place) } else { (false, Place::Live) };
+            }
+            if failed {
                 return Ok(json!({"state":"unavailable"}));
             }
-            r.lock().kept = false;
         }
         // Attached again, the request has a new id.
         self.taken_panel(key, &r).or_else(|_| Ok(json!({"state":"ended"})))
@@ -580,17 +609,15 @@ impl Engine {
         let Some((r, _)) = self.requested(request) else {
             return Ok(json!({"state":"ended"}));
         };
-        let queued = r.lock().verification.as_ref().filter(|v| v.queued).map(|v| v.id);
-        if let Some(id) = queued {
-            let opened = self.reveal_queued(&r, id).await;
-            r.lock().kept = opened;
-            return Ok(json!({"state": if opened { "opened" } else { "unavailable" }}));
-        }
-        let (isolated, tab) = {
+        let (queued, isolated, tab) = {
             let s = r.lock();
-            (s.isolated.is_some(), if s.isolated.is_some() { s.viewer_tab } else { s.tab_id })
+            let queued = s.verification.as_ref().filter(|v| v.queued).map(|v| v.id);
+            let isolated = s.isolated.is_some();
+            (queued, isolated, if isolated { s.viewer_tab } else { s.tab_id })
         };
-        let opened = if let Some(tab) = tab {
+        let opened = if let Some(id) = queued {
+            self.reveal_queued(&r, id).await
+        } else if let Some(tab) = tab {
             self.bridge().op_in(&r.profile, "focus", json!({"tabId":tab})).await.is_ok()
         } else if isolated {
             // Chrome closed the viewer tab while its handoff was still alive.
@@ -598,14 +625,34 @@ impl Engine {
         } else {
             false
         };
-        if opened && !isolated {
-            r.lock().kept = true;
+        if opened {
             self.hand_to_owner(&r).await;
-            if Self::handed(&r) {
+            let handed = {
+                let mut s = r.lock();
+                if s.handed {
+                    s.place = Place::Chrome;
+                }
+                s.handed
+            };
+            if handed {
                 self.close_panels(|p| p.page == r.id);
+                self.drop_local_viewer(&r);
             }
         }
         Ok(json!({"state": if opened { "opened" } else { "unavailable" }}))
+    }
+
+    /// Ends what Live opened of a page that is an ordinary tab again, so that a handover can take the page
+    /// (`super::handover`). What its agent said of the task goes back to the page.
+    fn drop_local_viewer(&self, r: &Rec) {
+        let note = self.st().viewers.iter().find(|v| v.page == r.id && !v.remote).map(|v| v.note.clone());
+        let Some(note) = note else { return };
+        {
+            let mut s = r.lock();
+            s.viewer_token = None;
+            s.task_note = s.task_note.take().or(note);
+        }
+        self.st().viewers.retain(|v| v.page != r.id || v.remote);
     }
 }
 

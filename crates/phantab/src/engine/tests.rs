@@ -4175,6 +4175,29 @@ fn the_extension_ships_the_crate_s_version() {
     assert_eq!(manifest["version"], json!(env!("CARGO_PKG_VERSION")));
 }
 
+/// A page the owner put in Chrome is still one they keep there after a handover: no Live takes it by itself.
+#[tokio::test]
+async fn a_page_kept_in_chrome_is_still_kept_after_a_handover() {
+    use super::record::Place;
+    let (f, _ext) = connected(Recording::new()).await;
+    let fields = Fields { mode: "visible".into(), tab_id: Some(5), ..Fields::default() };
+    let held = rec(&f.engine, "b", FIXTURE, fields).await;
+    {
+        let mut s = held.lock();
+        s.paused = true;
+        s.handed = true;
+        s.place = Place::Chrome;
+    }
+    f.engine.handover_out(vec![]).await.unwrap();
+    let next = fixture(Recording::new());
+    std::fs::copy(f.dir.path().join(handover::FILE), next.dir.path().join(handover::FILE)).unwrap();
+    next.engine.take_handover();
+    let _ext = Ext::connect(next.engine.bridge()).await;
+    tokio::time::timeout(Duration::from_secs(5), next.engine.restored()).await.expect("restored in time");
+    let back = next.engine.find(&held.id).expect("the same page ID");
+    assert!(back.lock().handed && back.lock().place == Place::Chrome);
+}
+
 /// A page handed to its owner with no debugger (SR-69) crosses a handover as they have it: the next
 /// service checks its tab is there and holds it paused and handed, attaching nothing, until the hand-back
 /// attaches it again. The file says so in a layout a service from before does not read.
@@ -5104,12 +5127,13 @@ async fn dashboard_watching_excludes_private_pages_and_stale_takeovers() {
 /// put back in Chrome says so, so that no Live takes it by itself (SR-69).
 #[tokio::test]
 async fn dashboard_brings_a_page_from_chrome_and_leaves_one_the_owner_keeps_there() {
+    use super::record::Place;
     let (f, ext) = connected(Recording::new()).await;
     let e = &f.engine;
     let key = dashboard_session(e, &ext).await;
     let fields = Fields { mode: "visible".into(), tab_id: Some(72), ..Fields::default() };
     let r = rec(e, "a", FIXTURE, fields).await;
-    e.show("a", &json!({"pageId":r.id})).await.unwrap();
+    e.show("a", &json!({"pageId":r.id,"handoffNote":"Pay for it"})).await.unwrap();
     let id = async || e.dashboard(&key, "list", "").await.unwrap()["waiting"][0]["id"].clone();
     let first = id().await;
     let first = first.as_str().unwrap();
@@ -5120,9 +5144,20 @@ async fn dashboard_brings_a_page_from_chrome_and_leaves_one_the_owner_keeps_ther
     assert!(r.lock().handed, "looking at it takes nothing");
     let row = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0].clone();
     assert!(row.get("taken").is_none(), "its agent handed it over: {row}");
-    let here = e.dashboard(&key, "here", first).await.unwrap();
+    r.lock().place = Place::Opening;
+    let state = e.dashboard(&key, "select", first).await.unwrap();
+    assert_eq!(state, json!({"state":"opening"}), "another Live is bringing it");
+    r.lock().place = Place::Unset;
+    let here = e.dashboard(&key, "bring", first).await.unwrap();
     assert_eq!(here["state"], "inline");
     assert!(!r.lock().handed && r.lock().paused, "it stays the owner's");
+    // Its agent reads as little of it as while it was an ordinary tab, and knows only where it was then.
+    let page = json!({"pageId":r.id});
+    for read in [e.snapshot("a", &page).await, e.screenshot("a", &page, false).await] {
+        assert!(err(read).contains("with the owner in Phantab Live"));
+    }
+    r.lock().handed_url = Some("https://before.test/".into());
+    assert_eq!(e.pages("a")[0]["url"], json!("https://before.test/"));
     assert_eq!(id().await, here["request"], "the row it has now is the one that opened");
     let panel = here["panel"].as_str().unwrap();
     // "Open in Chrome" makes it an ordinary tab again, on every Live, until the owner wants it back.
@@ -5130,13 +5165,18 @@ async fn dashboard_brings_a_page_from_chrome_and_leaves_one_the_owner_keeps_ther
     assert_eq!(e.dashboard(&key, "focus", inline).await.unwrap()["state"], "opened");
     assert!(r.lock().handed && r.lock().paused, "nothing of Phantab is on it, and it is still the owner's");
     assert!(!e.viewer_known(panel, false), "no Live shows it any more");
-    let chrome = id().await;
-    let chrome = chrome.as_str().unwrap();
-    let state = e.dashboard(&key, "select", chrome).await.unwrap();
-    assert_eq!(state, json!({"state":"elsewhere","here":true,"kept":true}));
+    assert!(r.lock().viewer_token.is_none(), "a handover can take it");
+    let row = e.dashboard(&key, "list", "").await.unwrap()["waiting"][0].clone();
+    assert_eq!((&row["kept"], &row["note"]), (&json!(true), &json!("Pay for it")), "{row}");
+    let chrome = row["id"].as_str().unwrap();
+    for action in ["select", "bring"] {
+        let state = e.dashboard(&key, action, chrome).await.unwrap();
+        assert_eq!(state, json!({"state":"elsewhere","here":true,"kept":true}), "{action}");
+    }
+    assert!(r.lock().handed, "no Live takes it by itself");
     let here = e.dashboard(&key, "here", chrome).await.unwrap();
     assert_eq!(here["state"], "inline");
-    assert!(!r.lock().kept, "the owner wanted it here after all");
+    assert!(r.lock().place == Place::Live, "the owner wanted it here after all");
     let panel = here["panel"].as_str().unwrap();
     e.viewer(panel, Some("handback"), json!({}), false).await.unwrap();
     assert!(r.lock().handback, "its agent has it back");

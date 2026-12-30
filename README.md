@@ -307,11 +307,13 @@ top, live, under **Needs you**: a human check, a passkey or a page it handed ove
 press **Done**, and it goes away. A check goes away by itself once the site accepts it, and a sign-in a few
 seconds after it went through. **Skip** turns
 a check down. With more than one waiting, the oldest is open and the others are rows under it:
-press a row to do that one first. With nothing waiting, the page shows only the agents at work.
+press a row to do that one first. The agents at work stay in view below. With nothing waiting, the page
+shows only them.
 
 A page your agent handed over is an ordinary Chrome tab, with nothing of Phantab attached to it, until a Live
 you have in sight opens it. To do it in Chrome instead, press **Open in Chrome**: it is an ordinary tab again and
-stays one, unless you press **Do it here**. A passkey belongs to its Chrome window.
+stays one, unless you press **Do it here**. It holds up nothing: the next request still opens by itself. A
+passkey belongs to its Chrome window.
 
 When an agent retries one task across several pages, it can pass the same optional
 `initiative` on each `browser_open`, for example `{"url":"https://example.org","initiative":"flight-1"}`.
@@ -376,7 +378,7 @@ When the agent hands you a page for a step only you can take (paying, confirming
 woken when you are done, with no button to press: `browser_show` with `wakeOn: {confirm: [...], error:
 [...]}`, up to 8 plain phrases the site shows when that step went through or failed ("Order placed",
 "Card declined"). While you have the tab, phantab reads it about once a second, through the extension
-and with nothing attached, and answers a `wake` command (`"<phantab>" handoff-wait <token>`, which the
+and with nothing attached (while it is open in Phantab Live, through what shows it there), and answers a `wake` command (`"<phantab>" handoff-wait <token>`, which the
 agent starts in the background) the first time one of those phrases shows as something new, steady for
 a second: `handoff confirm` or `handoff error`, never which phrase or any page text. The agent then
 checks the page itself and carries on. You keep the tab: nothing attaches, resumes, retries or clicks,

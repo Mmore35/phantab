@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::read::Abort;
-use super::record::{Detached, Fields, Rec};
+use super::record::{Detached, Fields, Place, Rec};
 use super::relay::{Linked, fire};
 use super::{Engine, PAGE_TEXT_LIMIT, RELOAD, cut};
 use crate::bridge::{BridgeError, ForeignPage};
@@ -24,6 +24,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 /// What a call on a page handed to its owner with no debugger attached answers.
 pub(crate) const HANDED: &str = "Page is with the owner, detached so the site sees an ordinary tab. Wait for handback (browser_wait {verification: true} for a check, else the owner's word), then browser_resume.";
+/// What an agent's read of a page its owner uses in Phantab Live answers.
+pub(crate) const IN_LIVE: &str = "Page is with the owner in Phantab Live. Wait for handback (browser_wait {verification: true} for a check, else the owner's word), then browser_resume.";
 /// The detach a hand-back re-attaches from, named in its errors.
 pub(crate) const HANDED_BACK: &str = "The page was with its owner, with no debugger attached.";
 
@@ -285,6 +287,7 @@ impl Engine {
         let (link, calls, tab) = {
             let mut s = r.lock();
             s.handed = true;
+            s.place = Place::Unset;
             s.detached = Some(Detached {
                 message: HANDED_BACK.to_owned(),
                 at: Instant::now(),
@@ -579,7 +582,7 @@ impl Engine {
         let s = r.lock();
         let mut m = serde_json::Map::new();
         m.insert("pageId".into(), Value::String(r.id.clone()));
-        m.insert("url".into(), Value::String(super::report_url(&s.page.url())));
+        m.insert("url".into(), Value::String(super::report_url(&s.agent_url())));
         m.insert("mode".into(), Value::String(s.mode.clone()));
         m.insert("paused".into(), Value::Bool(s.paused));
         m.insert("ownsTab".into(), Value::Bool(s.owned));

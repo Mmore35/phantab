@@ -241,7 +241,7 @@ fn live_s_address_answers_only_the_owner_s_own_page() {
     ] {
         for action in [
             "connect", "resume", "list", "wait", "preview", "expand", "take", "select", "focus", "here",
-            "close",
+            "bring", "close",
         ] {
             for cookie in [None, Some(known)] {
                 let sent: Vec<_> = headers.iter().copied().chain(cookie).collect();
