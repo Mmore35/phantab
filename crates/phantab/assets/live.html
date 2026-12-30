@@ -866,6 +866,7 @@ async function finish(action) {
       error = Object.assign(Error(list ? 'That did not go through. Try again.' : ''),{said:!!list});
       mine.key = '';
       lost(mine);
+      restart(mine);
     }
   }
   if (!error || error.ended) return finished(action === 'decline' ? 'Skipped.' : 'Done. Your agent has it back.');
