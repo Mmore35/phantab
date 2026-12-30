@@ -92,6 +92,18 @@ impl Lane {
         provider: Option<Value>,
         site_lock: Option<&str>,
     ) -> Self {
+        let base = format!("{scheme}://{REMOTE_HOST}/");
+        Self::start_at(chrome, &base, viewer_ports, provider, site_lock).await
+    }
+
+    /// [`Self::start_with`], with the remote view's whole address.
+    async fn start_at(
+        chrome: &PathBuf,
+        base: &str,
+        viewer_ports: Option<ViewerPorts>,
+        provider: Option<Value>,
+        site_lock: Option<&str>,
+    ) -> Self {
         let fixtures = FixtureServer::start().unwrap();
         let rt = Runtime::new();
         rt.install_extension_in_profile();
@@ -103,7 +115,7 @@ impl Lane {
         }
         if let Some(ports) = viewer_ports {
             config["remoteViewer"] = json!({
-                "publicBaseUrl": format!("{scheme}://{REMOTE_HOST}/"),
+                "publicBaseUrl": base,
                 "trustedIdentity": { "header": IDENTITY.0, "equals": IDENTITY.1 },
             });
             if ports.bookmark.is_some() {
@@ -975,12 +987,11 @@ async fn the_phone_view_says_where_the_text_fields_are() {
 
     // The owner takes the page on a phone.
     let origin = format!("http://{REMOTE_HOST}");
-    let link = lane.ok("watch", json!({ "phone": "connect" }), "operator").await["link"].clone();
     let ask = |action: &str, cookie: &str, id: &str| {
         let headers = [("Origin", origin.as_str()), ("Cookie", cookie), ("X-Phantab-Request", id)];
         lane.remote("POST", &format!("/view/live/{action}"), &headers, b"")
     };
-    let connected = ask("connect", "", link.as_str().unwrap().rsplit_once('-').unwrap().1);
+    let connected = ask("connect", "", "");
     let cookie = connected.header("set-cookie").unwrap().split(';').next().unwrap().to_owned();
     let id = ask("list", &cookie, "").json()["active"][0]["id"].as_str().unwrap().to_owned();
     let auth = format!("Bearer {}", ask("take", &cookie, &id).json()["panel"].as_str().unwrap());
@@ -2096,8 +2107,8 @@ async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
     // The one that waited longest is on the card, and says how many more came from the same task. With no
-    // remote view set up a check is an ordinary Chrome tab, so the card offers to bring it here.
-    let grouped = "!document.querySelector('#here').hidden && document.querySelectorAll('.row').length===1 && document.querySelector('#more').innerText==='1 more like this'";
+    // remote view set up a check is an ordinary Chrome tab, which comes here with nothing to press.
+    let grouped = "document.querySelector('#here').hidden && current?.live === true && document.querySelectorAll('.row').length===1 && document.querySelector('#more').innerText==='1 more like this'";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, grouped).await == true).await);
     let text = lane.ext.eval(tab, "document.body.innerText").await;
     for note in ["Original", "Independent"] {
@@ -2105,7 +2116,7 @@ async fn the_live_dashboard_groups_retries_but_keeps_another_task_visible() {
     }
     assert!(!text.as_str().unwrap().contains("task-A"));
     lane.ok("close", json!({"pageId":pages[0]}), "a").await;
-    let promoted = "document.querySelectorAll('.row').length===1 && document.querySelector('#more').hidden && ['Retry','Independent'].every(note => document.querySelector('#needs').innerText.includes(note)) && !document.querySelector('#here').hidden";
+    let promoted = "document.querySelectorAll('.row').length===1 && document.querySelector('#more').hidden && ['Retry','Independent'].every(note => document.querySelector('#needs').innerText.includes(note)) && document.querySelector('#here').hidden && current?.live === true";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, promoted).await == true).await);
     for page in &pages[1..] {
         lane.ok("close", json!({"pageId":page}), "a").await;
@@ -2133,7 +2144,7 @@ async fn dashboard_closing_restores_the_queued_verification_window() {
     lane.wait_logged("markShown true", began, Duration::from_secs(5)).await;
     lane.ok("watch", json!({}), "operator").await;
     let tab = lane.ext.last_created_tab();
-    let ready = "!document.querySelector('#here').hidden";
+    let ready = "current?.live === true";
     assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, ready).await == true).await);
     let again = Instant::now();
     lane.ok("show", json!({"pageId":retry,"verification":true}), "a").await;
@@ -2318,11 +2329,132 @@ async fn dashboard_live_tiles_stay_separate_and_only_explicit_takeover_pauses_wo
     assert!(lane.act("a", &a, json!({"action":"press","key":"ArrowRight"})).await.is_err());
     assert!(lane.act("b", &b, json!({"action":"press","key":"ArrowRight"})).await.is_ok());
     lane.ext.activate_tab(tab).await;
-    see("!document.querySelector('.big') && !document.querySelector('#needs').hidden && document.querySelector('#hint').innerText.includes('open in Chrome')").await;
+    // Taken here it is theirs in Chrome, and stays there until they want it in Live.
+    see("!document.querySelector('.big') && !document.querySelector('#needs').hidden && !document.querySelector('#here').hidden")
+        .await;
+    lane.ext.eval(tab, "document.querySelector('#here').click()").await;
+    see("document.querySelector('#here').hidden && current?.live === true").await;
     lane.ok("resume", json!({"pageId":a,"ownerConfirmed":true}), "a").await;
     for (client, page) in [("a", a), ("b", b)] {
         lane.ok("close", json!({"pageId":page}), client).await;
     }
+    lane.finish().await;
+}
+
+/// A page an agent hands over opens on every Live in sight with nothing to press, also when two ask for it
+/// at once. One the owner puts in Chrome stays there until they want it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_opens_by_itself_on_every_live_in_sight() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    // The address every device uses: the computer's own page is only ever one.
+    let route = Route::start();
+    let base = format!("http://{}", route.host);
+    let lane = Lane::start_at(&chrome, &base, Some(ViewerPorts::pick(false)), None, None).await;
+    route.to.store(lane.viewer_ports.unwrap().live, std::sync::atomic::Ordering::SeqCst);
+    let mut lives = Vec::new();
+    for _ in 0..2 {
+        lane.ok("watch", json!({}), "operator").await;
+        let tab = lane.ext.last_created_tab();
+        let there = format!("location.href === '{base}/view'");
+        assert!(lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, &there).await == true).await);
+        lane.ext.eval(tab, "Object.defineProperty(document,'hidden',{value:false,configurable:true});document.dispatchEvent(new Event('visibilitychange'))").await;
+        lives.push(tab);
+    }
+    assert_ne!(lives[0], lives[1]);
+    let state = "JSON.stringify([document.body.innerText, waiting, current && {...current, item:0, wake:0, control:0, pumping:0}, performance.now()])";
+    let both = async |expr: &str| {
+        for &tab in &lives {
+            let ok =
+                lane.until(Duration::from_secs(20), async || lane.ext.eval(tab, expr).await == true).await;
+            assert!(ok, "expected {expr}, got {}", lane.ext.eval(tab, state).await);
+        }
+    };
+    both("!document.querySelector('#empty').hidden").await;
+    for &tab in &lives {
+        lane.ext
+            .eval(
+                tab,
+                "window.ends = 0; const end = finished; finished = text => { ends++; end(text); }; true",
+            )
+            .await;
+    }
+    let (_, page, _) = lane.open("a", "/engine/basic").await;
+    lane.ok("show", json!({"pageId":page}), "a").await;
+    let open = "current?.live === true && document.querySelector('#here').hidden && !document.querySelector('#stage').hidden && !document.querySelector('#done').disabled";
+    both(open).await;
+    lane.ext.eval(lives[0], "document.querySelector('#chrome').click()").await;
+    let kept = "!document.querySelector('#here').hidden && document.querySelector('#stage').hidden && document.querySelector('#hint').innerText.includes('open in Chrome')";
+    both(kept).await;
+    // Longer than the page waits between two questions about it.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    both(kept).await;
+    lane.ext.eval(lives[1], "document.querySelector('#here').click()").await;
+    both(open).await;
+    both("ends === 0").await;
+
+    // One kept in Chrome holds up nothing: the next request takes the top by itself.
+    lane.ext.eval(lives[0], "document.querySelector('#chrome').click()").await;
+    both(kept).await;
+    let (_, next, next_tab) = lane.open("a", "/handoff/cart").await;
+    let wake_on = json!({"confirm":["Thank you for your order"]});
+    let shown =
+        lane.ok("show", json!({"pageId":next,"handoffNote":"The second","wakeOn":wake_on}), "a").await;
+    let waker = spawn_waker(&lane, &shown["handoffWake"]["wake"]);
+    let second = format!(
+        "{open} && document.querySelector('#note').innerText.includes('The second') && document.querySelectorAll('.row').length === 1"
+    );
+    both(&second).await;
+    // While the owner uses it here its agent reads none of it, and still learns that a phrase came.
+    let refused = lane.call("snapshot", json!({"pageId":next}), "a").await.unwrap_err();
+    assert!(refused.contains("with the owner in Phantab Live"), "{refused}");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let done = "document.getElementById('app').innerHTML = '<h2>Thank you for your order</h2>'; true";
+    lane.ext.eval(next_tab, done).await;
+    let woken = woke(waker, Duration::from_secs(10)).await;
+    assert_eq!(woken.trim_end(), format!("handoff confirm on page {next}"));
+
+    // A row the owner presses opens here wherever it was, and what waits after it opens by itself.
+    lane.ext.eval(lives[1], "document.querySelector('.row').click()").await;
+    let first = format!("{open} && !document.querySelector('#note').innerText.includes('The second')");
+    let opened =
+        lane.until(Duration::from_secs(20), async || lane.ext.eval(lives[1], &first).await == true).await;
+    assert!(opened, "{}", lane.ext.eval(lives[1], state).await);
+    assert_eq!(lane.ext.eval(lives[0], &second).await, true, "the other one stays where it is");
+    lane.ext.eval(lives[1], "document.querySelector('#done').click()").await;
+    both(&second.replace("length === 1", "length === 0")).await;
+    lane.ext.eval(lives[0], "document.querySelector('#done').click()").await;
+    both("!current && document.querySelector('#needs').hidden").await;
+    for page in [page, next] {
+        lane.ok("resume", json!({"pageId":page}), "a").await;
+        lane.ok("close", json!({"pageId":page}), "a").await;
+    }
+    lane.finish().await;
+}
+
+/// A passkey is approved in its Chrome window, so it holds up nothing in Live: a request that can be done there
+/// opens at the top by itself, and the passkey has the card again once nothing else needs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_passkey_holds_up_no_other_request_in_live() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let lane = Lane::start(&chrome).await;
+    let (_, passkey, _) = lane.open("a", "/sign-in/passkey-ask").await;
+    lane.act("a", &passkey, json!({"action":"click","selector":"button"})).await.unwrap();
+    lane.ok("show", json!({"pageId":passkey,"verification":true}), "a").await;
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    let see = async |expr: &str| {
+        let ok = lane.until(Duration::from_secs(15), async || lane.ext.eval(tab, expr).await == true).await;
+        assert!(ok, "expected {expr}, got {}", lane.ext.eval(tab, "document.body.innerText").await);
+    };
+    let alone = "document.querySelector('#hint').innerText.includes('Approve this one on the computer') && !document.querySelector('.row')";
+    see(alone).await;
+    let (_, page, _) = lane.open("b", "/engine/basic").await;
+    lane.ok("show", json!({"pageId":page,"handoffNote":"The second"}), "b").await;
+    see("current?.live === true && document.querySelector('#note').innerText.includes('The second') && document.querySelectorAll('.row').length === 1").await;
+    lane.ext.eval(tab, "document.querySelector('#done').click()").await;
+    see(alone).await;
     lane.finish().await;
 }
 
@@ -2354,13 +2486,13 @@ async fn legacy_bookmark_opens_live_in_chrome() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dashboard_connects_a_phone_by_one_link_and_binds_control_to_one_device() {
+async fn dashboard_opens_on_any_device_by_its_address_and_binds_control_to_one() {
     phone_connects("https").await;
 }
 
 /// The tailnet encrypts the route itself, so its plain HTTP address works the same way (SR-105).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn dashboard_connects_a_phone_over_the_private_http_address() {
+async fn dashboard_opens_on_any_device_over_the_private_http_address() {
     phone_connects("http").await;
 }
 
@@ -2378,17 +2510,17 @@ async fn phone_connects(scheme: &str) {
             b"",
         )
     };
-    // A direct local request can forge the proxy's identity, Host and Origin.
+    // The cookie comes first: it is what tells one browser from another.
     assert_eq!(live("list", "", "").status, 403);
-    assert_eq!(live("resume", &format!("{name}={}", "a".repeat(48)), "").status, 403);
     assert_eq!(live("start", "", "").status, 404);
     assert!(
         lane.call("watch", json!({"phone":"connect"}), "mcp:a").await.is_err_and(|e| e.contains("locally"))
     );
-    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await["link"].clone();
-    let code = link.as_str().unwrap().strip_prefix(&format!("{origin}/view#connect-")).unwrap();
-    let connect = || {
-        let reply = live("connect", "", code);
+    // One plain address, with no code in it, opens them all.
+    let link = lane.ok("watch", json!({"phone":"connect"}), "operator").await;
+    assert_eq!(link, json!({"link": format!("{origin}/view")}));
+    let connect = |action: &str, had: &str| {
+        let reply = live(action, had, "");
         assert_eq!(reply.status, 200);
         let cookie = reply.header("set-cookie").unwrap();
         for flag in ["HttpOnly", "SameSite=Strict", "Path=/"] {
@@ -2399,20 +2531,41 @@ async fn phone_connects(scheme: &str) {
         assert!(cookie.starts_with(&format!("{name}=")));
         cookie
     };
-    // One link connects them all.
-    let (phone, desktop) = (connect(), connect());
+    let (phone, desktop) = (connect("connect", ""), connect("connect", ""));
     assert_ne!(phone, desktop);
+    // A browser stays the one it was. What is no cookie of Live's is replaced, and a page left open since
+    // the days of codes comes back by itself.
+    assert_eq!(connect("connect", &phone), phone);
+    assert_ne!(connect("connect", &format!("{name}=short")), format!("{name}=short"));
+    connect("resume", "");
+    // Nothing but the owner's own page, over the owner's own route, gets that far.
+    for bad in [
+        ("Origin", ""),
+        ("Origin", "https://wrong.test"),
+        (IDENTITY.0, ""),
+        (IDENTITY.0, "someone@else.test"),
+        ("Host", "wrong.test"),
+    ] {
+        for action in ["connect", "resume"] {
+            let mut headers = vec![bad];
+            if bad.0 != "Origin" {
+                headers.push(("Origin", &origin));
+            }
+            let reply = lane.remote("POST", &format!("/view/live/{action}"), &headers, b"");
+            assert_eq!((reply.status, reply.header("set-cookie")), (403, None), "{action} {bad:?}");
+        }
+    }
     // The same address works on the computer itself, which is told that it is the one.
     for (from, computer) in [("127.0.0.1", true), ("192.0.2.7", false)] {
         let headers = [("Origin", origin.as_str()), ("Cookie", &desktop), ("X-Forwarded-For", from)];
-        let resumed = lane.remote("POST", "/view/live/resume", &headers, b"");
-        assert_eq!((resumed.status, resumed.json()), (200, json!({"computer":computer})));
+        let told = lane.remote("POST", "/view/live/connect", &headers, b"");
+        assert_eq!((told.status, told.json()), (200, json!({"computer":computer})));
         assert_eq!(lane.remote("POST", "/view/live/list", &headers, b"").status, 200);
-        assert_eq!(resumed.header("x-frame-options").as_deref(), Some("DENY"));
+        assert_eq!(told.header("x-frame-options").as_deref(), Some("DENY"));
     }
     for device in [&phone, &desktop] {
-        assert_eq!(live("resume", device, "").status, 200);
-        assert_eq!(live("list", device, "").json(), json!({"waiting":[],"active":[]}));
+        let nothing = json!({"waiting":[],"active":[],"version":env!("CARGO_PKG_VERSION")});
+        assert_eq!(live("list", device, "").json(), nothing);
         for gone in ["invite", "revoke", "pair"] {
             assert_eq!(live(gone, device, "").status, 404);
         }
@@ -2427,16 +2580,34 @@ async fn phone_connects(scheme: &str) {
         }
     }
     let (_, page, _) = lane.open("a", "/engine/basic").await;
-    let list = live("list", &phone, "").json();
+    // With an agent at work the long question is answered at once.
+    let asked = Instant::now();
+    let list = live("wait", &phone, "").json();
+    assert!(asked.elapsed() < Duration::from_secs(5));
+    assert_eq!(live("wait", "", "").status, 403);
     assert_eq!(list["waiting"], json!([]));
     let id = list["active"][0]["id"].as_str().unwrap();
     let streams = paired_previews(&lane, &origin, id, &phone, &desktop).await;
-    let take = live("take", &phone, id).json();
+    // A wait its agent left running ends with it.
+    let never = json!({"pageId":page,"text":"never on this page","seconds":50});
+    let take = {
+        let mut waiting = std::pin::pin!(lane.call("wait", never, "a"));
+        assert!(tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.is_err());
+        let take = live("take", &phone, id).json();
+        let ended = tokio::time::timeout(Duration::from_secs(10), waiting).await.expect("the wait goes on");
+        assert!(ended.unwrap_err().contains("with the owner in Phantab Live"));
+        take
+    };
     assert!(
         lane.until(Duration::from_secs(3), async || streams.iter().all(|stream| stream.ended().is_some()))
             .await
     );
     assert_eq!(take["state"], "inline");
+    // Its agent, likely in the middle of its work, reads nothing of what the owner does there.
+    for read in ["snapshot", "screenshot"] {
+        let refused = lane.call(read, json!({"pageId":page}), "a").await.unwrap_err();
+        assert!(refused.contains("with the owner in Phantab Live"), "{refused}");
+    }
     assert_eq!(live("take", &desktop, id).json()["state"], "ended");
     let request = take["request"].as_str().unwrap();
     // Another device may look at it too, by a key of its own.
@@ -2454,11 +2625,130 @@ async fn phone_connects(scheme: &str) {
     assert_eq!(input(&phone).status, 200);
     assert_ne!(input(&phone).status, 200);
     assert_eq!(live("list", &desktop, "").json()["waiting"], json!([]));
-    assert_eq!(lane.ok("watch", json!({"phone":"forget"}), "operator").await, json!({"forgotten":true}));
-    for device in [&phone, &desktop] {
-        assert_eq!(live("list", device, "").status, 403);
-    }
     lane.ok("resume", json!({"pageId":page}), "a").await;
+    lane.ok("snapshot", json!({"pageId":page}), "a").await;
+    lane.finish().await;
+}
+
+/// Stands in for Tailscale Serve: passes each connection on to the remote listener with the owner's
+/// identity added, one request to a connection.
+struct Route {
+    host: String,
+    to: Arc<std::sync::atomic::AtomicU16>,
+}
+
+impl Route {
+    fn start() -> Self {
+        use std::io::{Read as _, Write as _};
+        use std::net::{TcpListener, TcpStream};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("localhost:{}", listener.local_addr().unwrap().port());
+        let to = Arc::new(std::sync::atomic::AtomicU16::new(0));
+        let port = Arc::clone(&to);
+        std::thread::spawn(move || {
+            for client in listener.incoming() {
+                let (Ok(mut client), port) = (client, port.load(std::sync::atomic::Ordering::SeqCst)) else {
+                    continue;
+                };
+                std::thread::spawn(move || {
+                    let mut server = TcpStream::connect(("127.0.0.1", port)).ok()?;
+                    let mut head = Vec::new();
+                    let mut byte = [0];
+                    while !head.ends_with(b"\r\n") {
+                        client.read_exact(&mut byte).ok()?;
+                        head.push(byte[0]);
+                    }
+                    let (name, value) = IDENTITY;
+                    write!(head, "{name}: {value}\r\nConnection: close\r\n").ok()?;
+                    server.write_all(&head).ok()?;
+                    let (mut from, mut into) = (client.try_clone().ok()?, server.try_clone().ok()?);
+                    std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut into);
+                        let _ = into.shutdown(std::net::Shutdown::Both);
+                    });
+                    let _ = std::io::copy(&mut server, &mut client);
+                    let _ = client.shutdown(std::net::Shutdown::Both);
+                    Some(())
+                });
+            }
+        });
+        Self { host, to }
+    }
+}
+
+/// `phantab watch` on the computer opens the address every device uses, when it works from there. That
+/// page is like any other device's: a reload keeps it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected() {
+    let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
+    let _turn = SERIAL.lock().await;
+    let route = Route::start();
+    let base = format!("http://{}", route.host);
+    let lane = Lane::start_at(&chrome, &base, Some(ViewerPorts::pick(false)), None, None).await;
+    // Nothing answers at the address yet: the page that needs none opens.
+    lane.ok("watch", json!({}), "operator").await;
+    let own = lane.ext.last_created_tab();
+    let at = async |tab: i64, path: &str| {
+        let js = "location.origin + location.pathname + ' ' + document.querySelector('#empty').hidden";
+        let want = format!("{path} false");
+        lane.until(Duration::from_secs(10), async || lane.ext.eval(tab, js).await == want.as_str()).await
+    };
+    let local = format!("http://127.0.0.1:{}/view/live", lane.svc.endpoint.port);
+    assert!(at(own, &local).await);
+    // Nor is it Live's address when something else answers there.
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    route.to.store(other.local_addr().unwrap().port(), std::sync::atomic::Ordering::SeqCst);
+    let asked = std::thread::spawn(move || {
+        use std::io::{Read as _, Write as _};
+        let (mut socket, _) = other.accept().unwrap();
+        let _ = socket.read(&mut [0; 4096]);
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi").unwrap();
+    });
+    lane.ok("watch", json!({}), "operator").await;
+    asked.join().unwrap();
+    let own = lane.ext.last_created_tab();
+    assert!(at(own, &local).await);
+    route.to.store(lane.viewer_ports.unwrap().live, std::sync::atomic::Ordering::SeqCst);
+    lane.ok("watch", json!({}), "operator").await;
+    let tab = lane.ext.last_created_tab();
+    assert_ne!(tab, own);
+    let live = format!("{base}/view");
+    assert!(at(tab, &live).await, "{}", lane.ext.eval(tab, "location.href").await);
+    lane.ext.eval(tab, "document.querySelector('#empty').hidden = true; location.reload(); true").await;
+    assert!(at(tab, &live).await, "still connected after a reload");
+    // An agent that starts now shows up by itself on the page that was waiting.
+    let (_, page, _) = lane.open("a", "/engine/basic").await;
+    let tiles = "document.querySelector('#active').children.length";
+    assert!(lane.until(Duration::from_secs(5), async || lane.ext.eval(tab, tiles).await == 1).await);
+    lane.ok("close", json!({"pageId":page}), "a").await;
+    // An agent's page sent there by a site ends on arrival, in the owner's Chrome and in one of its own:
+    // the address alone would make either the owner. So does one sent to this computer's own address.
+    for address in [live, local.replace("/view/live", "/view")] {
+        let to = address.replace(':', "%3A").replace('/', "%2F");
+        let sent = lane.fixtures.url(&format!("/redirect?to={to}"));
+        for mode in ["shared-hidden", "visible", "isolated-headless"] {
+            match lane.call("open", json!({"url":sent,"mode":mode}), "a").await {
+                Err(e) => assert!(e.contains("an agent cannot use"), "{address} {mode}: {e}"),
+                // A visible open does not wait for the site: one answered before the site sent it on ends
+                // when it arrives.
+                Ok(open) => {
+                    assert_eq!(mode, "visible", "{address}: {open}");
+                    assert!(!open["url"].as_str().unwrap().starts_with(&address), "{open}");
+                    let page = open["pageId"].clone();
+                    let gone = async || lane.call("snapshot", json!({"pageId":page}), "a").await.is_err();
+                    assert!(lane.until(Duration::from_secs(5), gone).await, "{address} {mode}: sent on");
+                }
+            }
+            let start = json!({"url":lane.fixtures.url("/engine/basic"),"mode":mode});
+            let page = lane.ok("open", start, "a").await["pageId"].as_str().unwrap().to_owned();
+            lane.act("a", &page, json!({"action":"navigate","url":sent})).await.unwrap_err();
+            let gone = async || lane.call("snapshot", json!({"pageId":page}), "a").await.is_err();
+            assert!(
+                lane.until(Duration::from_secs(5), gone).await,
+                "{address} {mode}: no longer the agent's"
+            );
+        }
+    }
     lane.finish().await;
 }
 

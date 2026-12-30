@@ -3,6 +3,30 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Changed
+- Phantab Live is just its address. Open it on any phone or computer signed in to your private network as you,
+  keep it open, and that is all: no link to connect with, nothing that expires, no limit of eight browsers.
+  `phantab watch --phone` prints the address, and `--forget-phones` is gone: remove a lost device from your
+  private network instead. Agents' pages stay off the address, isolated ones now too.
+- `phantab watch` opens that same address on this computer, when it works from here over plain HTTP. Before, it
+  opened a second page that ended at every reload, restart and after eight hours.
+- A request opens by itself at the top of Phantab Live on the computer too, and on a phone left alone for a
+  while: no **Do it here** or tap first. **Open in Chrome** moves it to its Chrome tab and keeps it there,
+  and the next request still opens by itself. While you use a page of your Chrome in Live, handed over or
+  taken with **Take control**, its agent cannot read it.
+
+### Performance
+- Phantab Live costs next to nothing while you are not looking. A page in a background tab or on a locked phone
+  asks nothing and runs no timer; before, its clock went on every second. One in sight with nothing to show asks
+  6 times a minute, from about 60, and still shows a new request within a second.
+
+### Fixed
+- Phantab Live can stay open day and night. From this version on, a page left open across an update loads the
+  new one by itself, once nothing on it is in use. Reload one that is open now a last time. Coming
+  back to the page no longer waits up to 10 seconds for a question the network had lost.
+
 ## 0.6.29 (2026-12-28)
 
 ### Changed

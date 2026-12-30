@@ -132,21 +132,24 @@ const $ = id => document.getElementById(id);
 const kinds = {verification:'Human check', passkey:'Passkey', handoff:'Your turn'};
 const secrets = {'signing in':'Signing in…', checking:'Site check…'};
 const computer = location.hostname === '127.0.0.1';
-// The computer's own page holds its key in memory. Any other device holds a cookie no script can read.
+// The computer's own page holds its key in memory. At the address for every device, a cookie no script can
+// read tells this browser from the owner's others.
 const local = location.pathname === '/view/live';
-// This is the computer Phantab runs on, at either address: a page open in its Chrome is already at hand.
+// This is the computer Phantab runs on, at either address: its Chrome windows are in reach.
 let near = local;
 // A finger may be used here, so where the page's text fields are matters.
 const coarse = matchMedia('(pointer:coarse)'), touchy = coarse.matches || navigator.maxTouchPoints > 0;
 const hash = location.hash.slice(1);
 let launch = local ? hash : '';
-let code = !local && hash.startsWith('connect-') ? hash.slice(8) : '';
-// A link to one request, which needs no connected device.
-let linked = !local && !code ? hash : '';
+// A link to one request. The links that connected a device before 0.6.30 open Live, as the plain address does.
+let linked = !local && !hash.startsWith('connect-') ? hash : '';
 history.replaceState(null,'',location.pathname);
-const DAY = 24*3600*1000;
-let session, renewed = 0, timer, loading = false, again = false, misses = 0;
+let session, timer, loading = false, again = false, misses = 0;
 let waiting = [], drawn = false;
+// What refresh() is asking right now.
+let asking;
+// The Phantab this page came from, which writes it in as it serves the page.
+const version = '{{VERSION}}';
 
 function el(tag,cls,text) {
   const node = document.createElement(tag);
@@ -164,11 +167,16 @@ function say(text='') {
 function headers(id) {
   return {...(local ? {Authorization:'Bearer '+(session || launch)} : {}),...(id ? {'X-Phantab-Request':id} : {})};
 }
-async function call(action,id,wait=10000) {
-  const response = await fetch('/view/live/'+action,{method:'POST',headers:headers(id),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(wait)});
-  if (response.status === 403) throw Error('refused');
-  if (!response.ok) throw Error('offline');
-  return response.json();
+// `control` lets the page itself give up on the answer sooner.
+async function call(action,id,wait=10000,control) {
+  const late = control && setTimeout(() => control.abort(),wait);
+  try {
+    const response = await fetch('/view/live/'+action,{method:'POST',headers:headers(id),cache:'no-store',redirect:'error',
+      signal:control ? control.signal : AbortSignal.timeout(wait)});
+    if (response.status === 403) throw Error('refused');
+    if (!response.ok) throw Error('offline');
+    return await response.json();
+  } finally { clearTimeout(late); }
 }
 // A link opened in the tab that already shows this page changes only the hash.
 window.addEventListener('hashchange',() => { if (location.hash) location.reload(); });
@@ -212,7 +220,11 @@ const SILENCE = 6500;
 // it. The list says what still waits: whatever fails in between, a request on it opens again by itself.
 let current = null;
 const rows = new Map(), gone = new Map();
-const everyone = () => waiting.flatMap(item => [item,...(item.more || [])]);
+const everyone = (list=waiting) => list.flatMap(item => [item,...(item.more || [])]);
+// Requests that cannot open here, or that Chrome would not bring. Neither they, nor a passkey, nor what the
+// owner put in Chrome hold up one that opens by itself.
+const stuck = new Set();
+const opens = item => !item.kept && item.kind !== 'passkey' && !stuck.has(item.id);
 function words(item) {
   return item.note || kinds[item.kind] || '';
 }
@@ -229,7 +241,12 @@ function requests() {
   const now = performance.now();
   for (const [id,at] of gone) if (now-at > 6000) gone.delete(id);
   const list = waiting.filter(item => !gone.has(item.id));
-  if (!current && list.length) return pick(list[0]);
+  if (!current && list.length) return pick(list.find(opens) || list[0]);
+  if (current?.id && !current.linked && !current.chosen && !current.asked && !current.finishing
+    && current.elsewhere && (!current.elsewhere.here || current.elsewhere.kept || current.failed)) {
+    const next = list.find(item => item.id !== current.id && opens(item));
+    if (next) return pick(next);
+  }
   const others = list.filter(item => item.id !== current?.id);
   inPlace(() => {
     $('needs').hidden = !current;
@@ -242,7 +259,8 @@ function requests() {
         row.append(el('b',''),el('span',''));
         rows.set(item.id,row);
       }
-      row.onclick = () => { pick(item); toTop(); };
+      // The owner asked for this one, so it opens here wherever it was.
+      row.onclick = () => { stuck.delete(item.id); pick(item,{chosen:true,asked:true}); toTop(); };
       row.children[0].textContent = site(item);
       row.children[1].textContent = words(item);
       if ($('rest').children[i] !== row) $('rest').insertBefore(row,$('rest').children[i] || null);
@@ -287,6 +305,7 @@ function pick(item,extra={}) {
   requests();
   if (!still.matches) $('card').animate?.([{opacity:0,transform:'translateY(-14px)'},{}],{duration:280,easing:'ease-out'});
   schedule();
+  clock();
   run(mine);
 }
 // Stops showing the request on the card. The request itself is untouched.
@@ -343,8 +362,8 @@ function cover(text='') {
 function arrange() {
   const mine = current;
   if (!mine) return;
-  // A page that comes here by itself is only still opening.
-  const away = !!mine.elsewhere && (near || !mine.elsewhere.here || !!mine.failed);
+  // A page comes here by itself, so it is only still opening, unless it cannot or the owner put it in Chrome.
+  const away = !!mine.elsewhere && (!mine.elsewhere.here || !mine.asked && (mine.elsewhere.kept || !!mine.failed));
   const check = mine.mode === 'check' && !mine.slow;
   $('stage').hidden = away;
   $('done').hidden = away || check;
@@ -355,11 +374,12 @@ function arrange() {
   $('skip').hidden = away || !mine.mode || mine.mode === 'page';
   $('skip').disabled = !mine.key;
   $('here').hidden = !away || !mine.elsewhere.here;
-  $('here').disabled = !!mine.asked;
-  $('here').classList.toggle('quiet',near);
+  $('here').textContent = mine.failed ? 'Try again' : 'Do it here';
   $('chrome').hidden = !mine.id || !(near || away);
+  // On its way here, it cannot also be sent back.
+  $('chrome').disabled = !(mine.key || away);
   $('chrome').textContent = near ? 'Open in Chrome' : 'Show it on the computer';
-  $('chrome').className = away && (near || !mine.elsewhere.here) ? 'main' : 'link';
+  $('chrome').className = away && !mine.elsewhere.here ? 'main' : 'link';
   offer(mine);
 }
 
@@ -379,8 +399,9 @@ async function answer(response) {
   throw error;
 }
 const rpc = async (mine,action,args={}) => answer(await viewer(mine,action,args,AbortSignal.timeout(action === 'frame' ? 10000 : 30000)));
+// With no time given, until something wakes it.
 const nap = (mine,ms) => new Promise(done => {
-  const t = setTimeout(done,ms);
+  const t = ms === undefined ? 0 : setTimeout(done,ms);
   mine.wake = () => { clearTimeout(t); done(); };
 });
 function restart(mine) {
@@ -394,20 +415,28 @@ async function run(mine) {
     let pause = 100;
     mine.restarting = false;
     try {
-      if (document.hidden || mine.finishing || !mine.key && !session) { await nap(mine,1000); continue; }
+      // A page nobody sees runs no clock: back() wakes it.
+      if (document.hidden) { await nap(mine); continue; }
+      if (mine.finishing || !mine.key && !session) { await nap(mine,1000); continue; }
       if (!mine.key) {
-        const {state,panel,here} = await call('select',mine.id);
+        const {state,panel,here,kept} = await call('select',mine.id);
         if (mine !== current) { if (panel) call('close',panel).catch(() => {}); return; }
         const was = JSON.stringify(mine.elsewhere);
-        mine.elsewhere = state === 'elsewhere' ? {here} : null;
-        if (panel) mine.key = panel;
+        mine.elsewhere = state === 'elsewhere' ? {here,kept} : null;
+        // Once open it has had its turn: put in Chrome later, it holds up nothing.
+        if (panel) Object.assign(mine,{key:panel,chosen:false});
+        // What the owner asked for is settled, unless it still has to come here.
+        if (!mine.elsewhere?.here) mine.asked = false;
         arrange();
         if (!panel) {
-          if (mine.elsewhere?.here && (mine.asked || !near && !mine.failed && !mine.offered && attended())) {
+          // Live is in sight, so the request opens here with nothing to press first.
+          if (mine.elsewhere?.here && (mine.asked || !mine.failed && !mine.elsewhere.kept)) {
             await fetchHere(mine);
             continue;
           }
           if (mine.elsewhere && was !== JSON.stringify(mine.elsewhere)) elsewhere(mine);
+          // Another device is bringing it, and then it opens here too.
+          else if (state === 'opening') { hint(); cover(); }
           // Ended or gone: the list says so next.
           await nap(mine,mine.elsewhere ? 4000 : 1000);
           continue;
@@ -435,19 +464,17 @@ async function run(mine) {
 }
 function elsewhere(mine) {
   mine.mode = '';
-  // Nobody is at this phone: the page stays an ordinary tab until someone is, and asks for it.
-  if (!near && mine.elsewhere.here && !mine.failed) { mine.offered = true; return cover('Tap to open it here'); }
+  if (!mine.elsewhere.here) stuck.add(mine.id);
+  if (mine.failed) return;
   hint(mine.item?.kind === 'passkey' ? 'Approve this one on the computer, in its Chrome window.' :
     mine.elsewhere.here ? 'This page is open in Chrome on the computer.' : 'Finish this one in Chrome on the computer.',true);
 }
-// Whether someone is using this page, or was a moment ago: opening it counts.
+// When this page was last touched.
 let used = performance.now();
-const attended = () => !document.hidden && performance.now()-used < 120000;
 // The touch that stops a countdown is for that alone: the page never gets it.
 let stopped = -1e9;
 document.addEventListener('pointerdown',e => {
   used = performance.now();
-  if (current?.offered && $('card').contains(e.target)) { current.offered = false; current.wake?.(); }
   if (stay($('stage').contains(e.target) && current?.clip ? point(e) : null)) stopped = used;
   if (used-stopped < 400 && $('stage').contains(e.target)) { e.preventDefault(); e.stopPropagation(); }
 },true);
@@ -455,7 +482,8 @@ document.addEventListener('keydown',e => {
   used = performance.now();
   if (stay() && e.target === view.canvas) { e.preventDefault(); e.stopPropagation(); }
 },true);
-// Brings a page that is open in Chrome on the computer into this one.
+// Brings a page that is open in Chrome on the computer into this one: by itself (`bring`), which leaves one
+// the owner put there meanwhile, or as the owner asked (`here`).
 async function fetchHere(mine) {
   mine.mode = '';
   hint();
@@ -464,7 +492,7 @@ async function fetchHere(mine) {
   // The list drops the old request before this answers.
   mine.opened = Infinity;
   let reply;
-  try { reply = await call('here',mine.id,30000); }
+  try { reply = await call(mine.asked ? 'here' : 'bring',mine.id,30000); }
   catch {
     if (mine.asked) hint('Could not reach Phantab. Try again.');
     // What the card says of it is said afresh.
@@ -476,18 +504,25 @@ async function fetchHere(mine) {
   if (reply?.state === 'inline') {
     // On this page it is a new request, with its own id.
     gone.set(mine.id,performance.now());
-    Object.assign(mine,{id:reply.request || mine.id,key:reply.panel,elsewhere:null,failed:false,taken:true});
+    Object.assign(mine,{id:reply.request || mine.id,key:reply.panel,elsewhere:null,failed:false,chosen:false,taken:true});
     arrange();
     requests();
+    refresh();
   } else {
     if (reply?.state === 'unavailable') {
       mine.failed = true;
+      stuck.add(mine.id);
       hint('Chrome would not bring it here. Finish it on the computer, or try again.',true);
     }
+    if (reply?.state === 'elsewhere') {
+      mine.elsewhere = {here:reply.here,kept:reply.kept};
+      elsewhere(mine);
+    }
     arrange();
-    await nap(mine,reply ? 4000 : 1000);
+    // Another device may have brought it at the same moment: the list says what it is called now (`draw`).
+    refresh();
+    await nap(mine,mine.failed ? 4000 : 1000);
   }
-  refresh();
 }
 const UNSURE = 'That may not have reached the page. Take a look before you go on.';
 // The last picture stays, dimmed, and takes no input until a fresh one arrives.
@@ -823,6 +858,17 @@ async function finish(action) {
   } catch (failed) { error = failed; }
   if (mine !== current) return;
   mine.acted = true;
+  if (error?.ended && !mine.linked) {
+    // The request ended, or only this view of it did, and then nothing was handed back: the list knows.
+    const list = await call('list').then(data => data.waiting,() => null);
+    if (mine !== current) return;
+    if (!list || everyone(list).some(w => unmoved(w.id) === unmoved(mine.id))) {
+      error = Object.assign(Error(list ? 'That did not go through. Try again.' : ''),{said:!!list});
+      mine.key = '';
+      lost(mine);
+      restart(mine);
+    }
+  }
   if (!error || error.ended) return finished(action === 'decline' ? 'Skipped.' : 'Done. Your agent has it back.');
   mine.finishing = $('card').inert = false;
   cover();
@@ -839,16 +885,25 @@ async function ask(button,action,then) {
     if (mine === current) then(mine,reply);
     else if (reply.panel) call('close',reply.panel).catch(() => {});
   } catch { if (mine === current) hint('Could not reach Phantab. Try again.'); }
-  finally { button.disabled = false; refresh(); }
+  finally { button.disabled = false; arrange(); refresh(); }
 }
 $('here').onclick = () => {
-  current.asked = true;
+  stuck.delete(current.id);
+  Object.assign(current,{asked:true,chosen:true,failed:false});
+  hint();
+  cover();
   arrange();
   current.wake?.();
 };
 $('chrome').onclick = () => ask($('chrome'),'focus',(mine,{state}) => {
   if (state === 'unavailable') hint('Chrome could not open it. Try again.');
-  else if (state === 'opened' && !near) hint('It is in front on the computer.',true);
+  else if (state === 'ended') hint('That did not go through. Try again.');
+  else if (state === 'opened') {
+    // It is an ordinary tab there now, which the card says, unless it is one that can be in both.
+    mine.chosen = false;
+    if (mine.key && !mine.linked) { mine.key = ''; lost(mine); restart(mine); }
+    if (!near) hint('It is in front on the computer.',true);
+  }
 });
 
 function point(e) {
@@ -1374,10 +1429,16 @@ function stay(at) {
   mine.over = 0;
   return counting;
 }
+// Runs only beside an open request, and only in sight.
+let ticking;
+function clock() {
+  clearTimeout(ticking);
+  if (current && !document.hidden) ticking = setTimeout(tick,1000);
+}
 function tick() {
-  setTimeout(tick,1000);
+  clock();
   const mine = current, now = performance.now();
-  if (!mine) return;
+  if (!mine || document.hidden) return;
   if (mine.mode === 'check' && !mine.slow && now-Math.max(used,mine.opened) > 6000) {
     mine.slow = true;
     arrange();
@@ -1389,7 +1450,6 @@ function tick() {
   if (mine.over > HOLDS) going(HOLDS+COUNTS+1-mine.over);
   else if (counted) going(false);
 }
-tick();
 
 // ---- The agents' pages. One reader and one decoded picture per visible tile. A packet without a picture
 // moves only the pointer.
@@ -1613,8 +1673,11 @@ async function takeOver(g) {
 }
 
 // ---- Keeping it all current
+// A request's name without the part that changes each time its page is attached again.
+const unmoved = id => id.replace(/-\d+(?=-\d+$)/,'');
 function draw(data,asked,key) {
   waiting = data.waiting;
+  for (const id of stuck) if (!everyone().some(w => w.id === id)) stuck.delete(id);
   const mine = current;
   // Which of these the link opened, so that it is not also a row, nor opened again once done.
   if (mine?.linked && key === mine.key && data.linked) mine.id = data.linked;
@@ -1626,8 +1689,13 @@ function draw(data,asked,key) {
       // Its view lapsed while this page was away.
       if (data.panel === false && key && mine.key === key && !mine.finishing) { mine.key = ''; restart(mine); }
     } else if (asked > mine.opened+(mine.taken ? 3000 : 0)) {
-      const name = mine.site || site(mine.item);
-      finished(mine.acted ? settled(mine) : name+' no longer needs you.');
+      // Another device brought its page to Live or put it back: the same request, by a new name.
+      const now = everyone().find(w => mine.id && unmoved(w.id) === unmoved(mine.id));
+      if (now) {
+        if (mine.key) lost(mine);
+        Object.assign(mine,{id:now.id,item:now,key:'',failed:false,asked:false});
+        restart(mine);
+      } else finished(mine.acted ? settled(mine) : (mine.site || site(mine.item))+' no longer needs you.');
     }
   }
   requests();
@@ -1649,7 +1717,7 @@ function disconnected(text) {
   const box = $('connect');
   box.replaceChildren(el('b','',text));
   box.append(computer ? 'Run ' : 'On the computer, run ',el('code','',computer ? 'phantab watch' : 'phantab watch --phone'),
-    computer ? ' to open Phantab Live.' : ' and open its link here.');
+    computer ? ' to open Phantab Live.' : ' to see what is missing.');
   // The one request a link opens needs none of that.
   box.hidden = !!linked;
   $('status').textContent = '';
@@ -1661,20 +1729,24 @@ async function connect() {
     launch = '';
     return;
   }
-  let known;
-  try { known = await call('resume'); }
-  catch (error) {
-    if (error.message !== 'refused' || !code) throw error;
-    try { known = await call('connect',code); }
-    catch (failed) {
-      if (failed.message === 'refused') code = '';
-      throw failed;
-    }
-  }
-  code = '';
-  near = !!known.computer;
+  near = !!(await call('connect','',10000,asking)).computer;
   session = true;
-  renewed = Date.now();
+}
+// Phantab was updated under this page: it starts again as the new one, but never under the owner's hands,
+// with what was typed still unsent, or out of sight, where a phone's network may go before the page is there.
+let renewing = -1e9;
+async function renew(data) {
+  const due = () => data.version !== version && !local && !linked && !expanded && !typing && !document.hidden
+    && !(current && (current.acted || current.finishing || current.asked || current.opened === Infinity));
+  if (!due() || performance.now()-renewing < 30000) return;
+  renewing = performance.now();
+  try {
+    const page = await fetch('/view',{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(20000)});
+    const text = page.ok ? await page.text() : '';
+    // Only once the new page is really there: a reload that fails leaves an error page, which asks nothing more.
+    if (!text.includes('<title>Phantab Live<') || text.includes("version = '"+version+"'") || !due()) return;
+    location.reload();
+  } catch {}
 }
 async function refresh() {
   clearTimeout(timer);
@@ -1682,29 +1754,36 @@ async function refresh() {
   if (loading) { again = true; return; }
   loading = true;
   again = false;
-  const hadCode = !!code;
+  const control = asking = new AbortController();
   let delay = 1000;
   try {
-    // A page left open renews its device too, or it would lapse while in use.
-    if (!session || (!computer && Date.now()-renewed > DAY)) await connect();
+    if (!session) await connect();
     const key = current?.key || '';
     let data, asked = performance.now();
-    try { data = await call('list',key); }
+    // With nothing here to keep current, one question waits at Phantab until there is something to show.
+    const idle = drawn && !misses && !current && !groups.size && !waiting.length;
+    try { data = await (idle ? call('wait','',13000,control) : call('list',key,10000,control)); }
     catch (error) {
       if (error.message !== 'refused' || computer) throw error;
       await connect();
       asked = performance.now();
-      data = await call('list',key);
+      data = await call('list',key,10000,control);
     }
     // It was away: whatever waited for the connection goes on now.
     if (misses) current?.wake?.();
     misses = 0;
     $('status').textContent = '';
     draw(data,asked,key);
+    renew(data);
+    if (idle && !current && !groups.size) delay = 250;
   } catch (error) {
     if (error.message === 'refused') {
-      disconnected(computer ? 'This page has ended' : hadCode ? 'This link no longer works' : 'This device is not connected');
+      disconnected(computer ? 'This page has ended' : 'Phantab Live is not set up at this address');
       delay = computer ? Infinity : 15000;
+    } else if (control.signal.reason === back) {
+      // Nothing failed: the page came or went, and asks afresh.
+      misses ||= 1;
+      delay = 250;
     } else {
       // Everything stays as it was: one lost answer on a phone is ordinary.
       if (++misses > 1 || !drawn) $('status').textContent = 'Reconnecting…';
@@ -1713,11 +1792,15 @@ async function refresh() {
   } finally {
     loading = false;
     clearTimeout(timer);
-    if (isFinite(delay) && !document.hidden) timer = setTimeout(refresh,again ? 250 : delay);
+    if (isFinite(delay) && !document.hidden) timer = setTimeout(refresh,again ? Math.min(delay,250) : delay);
   }
 }
 function back(e) {
+  // Hidden, nothing is asked. Back in sight, what was asked before may never be answered.
+  asking?.abort(back);
+  clock();
   if (document.hidden) {
+    clearTimeout(timer);
     if (current) {
       shut();
       lost(current);
@@ -1726,10 +1809,7 @@ function back(e) {
     return schedule();
   }
   // Only a connection comes back with nobody there.
-  if (e?.type !== 'online') {
-    used = performance.now();
-    if (current) current.offered = false;
-  }
+  if (e?.type !== 'online') used = performance.now();
   if (current) {
     current.tries = 0;
     current.wake?.();

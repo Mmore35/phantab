@@ -556,15 +556,10 @@ pub trait PageService: Send + Sync + std::fmt::Debug {
         Ok(())
     }
     /// Open the local dashboard in Chrome. No link or key is returned to the caller.
-    async fn open_dashboard(&self) -> EngineResult {
+    async fn open_dashboard(&self, _shared: bool) -> EngineResult {
         Err(EngineError("Phantab Live is unavailable.".into()))
     }
-    /// The link that connects a device to Phantab Live, or with `forget` the end of every one
-    /// connected. Only the owner's own command line reaches it.
-    async fn phone(&self, _forget: bool) -> EngineResult {
-        Err(EngineError("Phantab Live is unavailable.".into()))
-    }
-    /// The HTTP adapter checks a panel against its listener and connected device.
+    /// The HTTP adapter checks a panel against its listener and device.
     fn panel_owner(&self, _token: &str, _owner: Option<&str>) -> bool {
         false
     }
@@ -661,10 +656,8 @@ pub fn build_engine(setup: EngineSetup) -> anyhow::Result<Arc<dyn PageService>> 
 pub const NOT_CONNECTED: &str = "The phantab bridge extension has not connected. In the usual Chrome profile open chrome://extensions, turn on Developer mode and Load unpacked ";
 pub const CONNECTION_POLICY: &str = "phantab bridge extension; reconnects automatically; never prompts";
 pub const NOT_BUILT: &str = "engine not built";
-/// Phantab Live's refusal of a page or device it does not know.
+/// Phantab Live's refusal of a page it does not know.
 pub const LIVE_AGAIN: &str = "Open Phantab Live again.";
-/// How an error starts when the file of connected devices could not be read or written.
-pub const SAVED_DEVICES: &str = "Could not read or save the connected devices";
 /// A call that came in while the service hands its pages to the next one: it did not run, so the
 /// client sends it again, to that service (`runtime::rpc`).
 pub const HANDING_OVER: &str = "Browser service handing over to its next start: the call did not run. Retry.";

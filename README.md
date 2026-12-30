@@ -307,11 +307,13 @@ top, live, under **Needs you**: a human check, a passkey or a page it handed ove
 press **Done**, and it goes away. A check goes away by itself once the site accepts it, and a sign-in a few
 seconds after it went through. **Skip** turns
 a check down. With more than one waiting, the oldest is open and the others are rows under it:
-press a row to do that one first. With nothing waiting, the page shows only the agents at work.
+press a row to do that one first. The agents at work stay in view below. With nothing waiting, the page
+shows only them.
 
-A page your agent handed over in Chrome stays an ordinary tab, with nothing of Phantab attached to it.
-On the computer Live says so: **Do it here** brings it into Live, **Open in Chrome** shows its tab. On a phone it
-comes into Live by itself when you open Live or touch it. A passkey belongs to its Chrome window.
+A page your agent handed over is an ordinary Chrome tab, with nothing of Phantab attached to it, until a Live
+you have in sight opens it. To do it in Chrome instead, press **Open in Chrome**: it is an ordinary tab again and
+stays one, unless you press **Do it here**. It holds up nothing: the next request still opens by itself. A
+passkey belongs to its Chrome window.
 
 When an agent retries one task across several pages, it can pass the same optional
 `initiative` on each `browser_open`, for example `{"url":"https://example.org","initiative":"flight-1"}`.
@@ -337,13 +339,15 @@ Personal tabs are excluded, and a page that signs in shows only that. Previews c
 page content. Check the address in Chrome before acting.
 
 **On your phone and every computer.** Live has one address on your private network, and it works on all of
-them, this computer too. [Set it up once](docs/REMOTE.md#setup-with-tailscale), run `phantab watch --phone` and
-open the link it prints on each of them within the hour. Bookmark the page: it stays connected.
-`phantab watch --forget-phones` disconnects them all. See [remote access](docs/REMOTE.md).
+them, this computer too. [Set it up once](docs/REMOTE.md#setup-with-tailscale), then open the address on any
+device signed in to that network as you, and keep it open or bookmark it. There is nothing to pair and nothing
+expires. `phantab watch --phone` prints the address. See [remote access](docs/REMOTE.md).
 
-Opening another local dashboard replaces only the previous local session.
-The page `phantab watch` opens needs it again after a reload, a restart or eight hours. A connected device
-needs none of that: it reloads as often as you like and picks up where it was.
+The page can stay open day and night. It reconnects by itself after a lost network, a restart or an
+update, and while it is out of sight it asks for nothing.
+`phantab watch` opens this same address when it works from this computer over `http://`. Otherwise it opens a
+page of this computer's own, which needs `phantab watch` again after a reload, a restart or eight hours;
+opening another replaces only that one.
 
 **Using a page in Live.** It moves as it does in Chrome, about 30 pictures a second, and the line above it
 names the site. On the computer, click and type as usual, paste included; Shift+Tab leaves the page. On a
@@ -374,7 +378,7 @@ When the agent hands you a page for a step only you can take (paying, confirming
 woken when you are done, with no button to press: `browser_show` with `wakeOn: {confirm: [...], error:
 [...]}`, up to 8 plain phrases the site shows when that step went through or failed ("Order placed",
 "Card declined"). While you have the tab, phantab reads it about once a second, through the extension
-and with nothing attached, and answers a `wake` command (`"<phantab>" handoff-wait <token>`, which the
+and with nothing attached (while it is open in Phantab Live, through what shows it there), and answers a `wake` command (`"<phantab>" handoff-wait <token>`, which the
 agent starts in the background) the first time one of those phrases shows as something new, steady for
 a second: `handoff confirm` or `handoff error`, never which phrase or any page text. The agent then
 checks the page itself and carries on. You keep the tab: nothing attaches, resumes, retries or clicks,

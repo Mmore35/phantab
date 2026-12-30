@@ -190,6 +190,80 @@ fn legacy_bookmark_redirects_only_the_exact_private_get() {
     assert_eq!(request(ports.live, "GET", "/view", &[secure, owner], b"").unwrap().status, 200);
 }
 
+/// SR-105: the address is all the owner needs, so what the proxy says of who asks is all that keeps anyone
+/// else out. Each Live call needs that, the exact Host and the exact Origin, once each, whatever cookie it
+/// brings. The page itself needs the first two.
+#[test]
+fn live_s_address_answers_only_the_owner_s_own_page() {
+    let rt = Runtime::new();
+    let mut config = json!({
+        "profileDirectory":"test",
+        "remoteViewer":{
+            "publicBaseUrl":"http://live.test:8490",
+            "trustedIdentity":{"header":"X-Owner","equals":"owner"}
+        }
+    });
+    let (_service, ports) = rt.serve_viewer(&mut config, ViewerPorts::pick(false), || rt.serve());
+    let ask = |method, path: &str, headers: &[(&str, &str)]| {
+        request(ports.live, method, path, headers, b"").unwrap()
+    };
+    let host = ("Host", "live.test:8490");
+    let owner = ("X-Owner", "owner");
+    let origin = ("Origin", "http://live.test:8490");
+    assert_eq!(ask("GET", "/view", &[host, owner]).status, 200);
+    let opened = ask("POST", "/view/live/connect", &[host, owner, origin]);
+    assert_eq!(opened.status, 200);
+    let given = opened.header("set-cookie").unwrap();
+    let known = ("Cookie", given.split(';').next().unwrap());
+    assert_eq!(ask("POST", "/view/live/list", &[host, owner, origin, known]).status, 200);
+    assert_eq!(ask("POST", "/view/live/list", &[host, owner, origin]).status, 403, "no cookie");
+    let malformed = ("Cookie", "phantab-live=short");
+    assert_eq!(ask("POST", "/view/live/list", &[host, owner, origin, malformed]).status, 403);
+
+    let someone = ("X-Owner", "someone");
+    let site = ("Origin", "https://evil.test");
+    for headers in [
+        vec![host, origin],
+        vec![host, origin, ("X-Owner", "")],
+        vec![host, origin, someone],
+        vec![host, origin, ("X-Owner", "owner,someone")],
+        vec![host, origin, owner, someone],
+        vec![host, origin, someone, owner],
+        vec![host, owner],
+        vec![host, owner, ("Origin", "")],
+        vec![host, owner, ("Origin", "null")],
+        vec![host, owner, site],
+        vec![host, owner, origin, site],
+        vec![("Host", "evil.test"), owner, origin],
+        vec![("Host", "live.test"), owner, origin],
+        vec![host, ("Host", "evil.test"), owner, origin],
+        vec![owner, origin],
+    ] {
+        for action in [
+            "connect", "resume", "list", "wait", "preview", "expand", "take", "select", "focus", "here",
+            "bring", "close",
+        ] {
+            for cookie in [None, Some(known)] {
+                let sent: Vec<_> = headers.iter().copied().chain(cookie).collect();
+                let denied = ask("POST", &format!("/view/live/{action}"), &sent);
+                assert_eq!(denied.status, 403, "{action} {sent:?}");
+                assert!(denied.header("set-cookie").is_none(), "{action} {sent:?}");
+                // What the owner is told for a picture that is not there: the call got past the guard.
+                assert_ne!(denied.json()["error"], "Preview unavailable.", "{action} {sent:?}");
+            }
+        }
+    }
+    for headers in [vec![host], vec![host, someone], vec![("Host", "evil.test"), owner], vec![owner]] {
+        assert_eq!(ask("GET", "/view", &headers).status, 403, "{headers:?}");
+    }
+    // Nothing else of the service is reached this way, by the owner either.
+    for (method, path) in
+        [("POST", "/rpc"), ("GET", "/health"), ("GET", "/view/live"), ("POST", "/view/live/start")]
+    {
+        assert_eq!(ask(method, path, &[host, owner, origin, known]).status, 404, "{path}");
+    }
+}
+
 /// SR-8, R14, L3: the remote view's listener answers a `/viewer` key that views no link before any body
 /// is read, as the local one does. It reaches the service only through the owner's route (Host and
 /// identity checked first), so the request carries both.
@@ -263,6 +337,7 @@ fn check_live_routes(port: u16, auth: &str) {
     for route in [
         "/view/live/start",
         "/view/live/list",
+        "/view/live/wait",
         "/view/live/focus",
         "/view/live/select",
         "/view/live/close",
@@ -271,7 +346,9 @@ fn check_live_routes(port: u16, auth: &str) {
         "/view/live/take",
         "/view/live/here",
     ] {
-        for key in ["", auth, &format!("Bearer {}", "x".repeat(48))] {
+        // The last two are shaped as a device's key, which only the owner's own route may make.
+        let device = |digits: usize| format!("Bearer device-{}", "a".repeat(digits));
+        for key in ["", auth, &format!("Bearer {}", "a".repeat(48)), &device(41), &device(64)] {
             let res = request(port, "POST", route, &[("Authorization", key)], b"").unwrap();
             assert_eq!(res.status, 403, "{route}");
         }

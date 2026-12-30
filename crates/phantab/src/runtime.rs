@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow};
 use bytes::Bytes;
-use http_body_util::{BodyExt as _, Full};
+use http_body_util::{BodyExt as _, Full, Limited};
 use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
 use hyper::{Method, Request, Response, StatusCode};
@@ -308,19 +308,43 @@ pub async fn http(
     body: Option<Vec<u8>>,
     timeout: Duration,
 ) -> Result<Reply, HttpError> {
+    exchange(&format!("127.0.0.1:{port}"), method, path, headers, body, usize::MAX, timeout).await
+}
+
+/// `GET /view` on `host`, a name with an optional port, as a browser on this computer would ask for it.
+/// Whoever answers there may be a stranger: an answer over `limit` bytes is an error.
+///
+/// # Errors
+/// As [`http`].
+pub async fn http_at(host: &str, limit: usize, timeout: Duration) -> Result<Reply, HttpError> {
+    exchange(host, Method::GET, "/view", &[], None, limit, timeout).await
+}
+
+async fn exchange(
+    host: &str,
+    method: Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Vec<u8>>,
+    limit: usize,
+    timeout: Duration,
+) -> Result<Reply, HttpError> {
     let exchange = async {
-        let stream = TcpStream::connect(("127.0.0.1", port)).await?;
+        // A URL leaves out HTTP's own port.
+        let port = host.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok());
+        let stream =
+            if port { TcpStream::connect(host).await? } else { TcpStream::connect((host, 80)).await? };
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
         tokio::spawn(conn);
-        let mut req = Request::builder().method(method).uri(path).header("Host", format!("127.0.0.1:{port}"));
+        let mut req = Request::builder().method(method).uri(path).header("Host", host);
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
         let req = req.body(Full::new(Bytes::from(body.unwrap_or_default())))?;
         let res = sender.send_request(req).await?;
         let status = res.status();
-        let body = res.into_body().collect().await?.to_bytes();
-        anyhow::Ok(Reply { status, body })
+        let body = Limited::new(res.into_body(), limit).collect().await.map_err(anyhow::Error::from_boxed)?;
+        anyhow::Ok(Reply { status, body: body.to_bytes() })
     };
     match tokio::time::timeout(timeout, exchange).await {
         Ok(Ok(reply)) => Ok(reply),

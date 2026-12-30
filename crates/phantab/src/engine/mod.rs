@@ -840,12 +840,8 @@ impl PageService for Engine {
         self.redacted(result.map(|()| Value::Null), false).map(|_| ())
     }
 
-    async fn open_dashboard(&self) -> EngineResult {
-        self.launch_dashboard().await
-    }
-
-    async fn phone(&self, forget: bool) -> EngineResult {
-        if forget { self.forget_devices() } else { self.connect_link() }
+    async fn open_dashboard(&self, shared: bool) -> EngineResult {
+        self.launch_dashboard(shared).await
     }
 
     fn panel_owner(&self, token: &str, owner: Option<&str>) -> bool {

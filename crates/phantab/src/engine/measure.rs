@@ -447,7 +447,8 @@ impl Engine {
     async fn trace_start(&self, owner: &str, args: &Value) -> EngineResult {
         let reload = args.get("reload").is_some_and(truthy);
         // A trace with a reload is a write: the reload is.
-        let r = self.get(&page_id(args), owner, reload)?;
+        let id = page_id(args);
+        let r = if reload { self.get(&id, owner, true)? } else { self.get_to_read(&id, owner)? };
         let seconds = match given(args, "seconds") {
             None => TRACE_SECONDS,
             Some(v) => number(v, "seconds", 1.0, TRACE_MOST_SECONDS, " (the trace's time limit)")?,

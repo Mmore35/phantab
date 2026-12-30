@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::read::Abort;
-use super::record::{Detached, Fields, Rec};
+use super::record::{Detached, Fields, Place, Rec, RecState};
 use super::relay::{Linked, fire};
 use super::{Engine, PAGE_TEXT_LIMIT, RELOAD, cut};
 use crate::bridge::{BridgeError, ForeignPage};
@@ -24,6 +24,8 @@ const MINUTE: Duration = Duration::from_secs(60);
 
 /// What a call on a page handed to its owner with no debugger attached answers.
 pub(crate) const HANDED: &str = "Page is with the owner, detached so the site sees an ordinary tab. Wait for handback (browser_wait {verification: true} for a check, else the owner's word), then browser_resume.";
+/// What an agent's read of a page its owner uses in Phantab Live answers.
+pub(crate) const IN_LIVE: &str = "Page is with the owner in Phantab Live. Wait for handback (browser_wait {verification: true} for a check, else the owner's word), then browser_resume.";
 /// The detach a hand-back re-attaches from, named in its errors.
 pub(crate) const HANDED_BACK: &str = "The page was with its owner, with no debugger attached.";
 
@@ -203,7 +205,7 @@ impl Engine {
 
     /// A page that reached Live ends (SR-105). Its tab is still there: one nobody can see is closed, any
     /// other stays the owner's, with no debugger.
-    fn ended_on_live(&self, r: &Arc<Rec>) {
+    pub(super) fn ended_on_live(&self, r: &Arc<Rec>) {
         if r.hidden_workspace() { self.ended(r, true) } else { self.forget(&r.id) }
     }
 
@@ -285,6 +287,7 @@ impl Engine {
         let (link, calls, tab) = {
             let mut s = r.lock();
             s.handed = true;
+            s.place = Place::Unset;
             s.detached = Some(Detached {
                 message: HANDED_BACK.to_owned(),
                 at: Instant::now(),
@@ -506,6 +509,9 @@ impl Engine {
         Fut: Future<Output = Result<T, E>>,
         E: Into<Failed>,
     {
+        let was_live = r.lock().in_live();
+        // The owner took the page in Live during the read, its re-attach included.
+        let taken = |s: &RecState| action.is_none() && !was_live && s.in_live();
         Self::settle_recovery(r).await;
         self.recover(r).await?;
         let mut again = action.is_none();
@@ -513,6 +519,9 @@ impl Engine {
             let (tx, rx) = watch::channel(false);
             let (seen, key, page) = {
                 let mut s = r.lock();
+                if taken(&s) {
+                    return Err(EngineError(IN_LIVE.to_owned()));
+                }
                 s.next_call += 1;
                 let key = s.next_call;
                 s.calls.insert(key, tx);
@@ -524,6 +533,9 @@ impl Engine {
             // What it read may be Live's (SR-105).
             if closed.borrow().as_deref() == Some(OFF_LIMITS) {
                 return Err(EngineError(OFF_LIMITS.to_owned()));
+            }
+            if taken(&r.lock()) {
+                return Err(EngineError(IN_LIVE.to_owned()));
             }
             let e = match result.map_err(Into::into) {
                 Ok(v) => return Ok(v),
@@ -579,7 +591,7 @@ impl Engine {
         let s = r.lock();
         let mut m = serde_json::Map::new();
         m.insert("pageId".into(), Value::String(r.id.clone()));
-        m.insert("url".into(), Value::String(super::report_url(&s.page.url())));
+        m.insert("url".into(), Value::String(super::report_url(&s.agent_url())));
         m.insert("mode".into(), Value::String(s.mode.clone()));
         m.insert("paused".into(), Value::Bool(s.paused));
         m.insert("ownsTab".into(), Value::Bool(s.owned));

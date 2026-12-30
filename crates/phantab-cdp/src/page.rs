@@ -100,10 +100,10 @@ pub struct PageOptions {
     /// Reserve an empty `WebAuthn` environment before navigating a hidden Windows tab. The
     /// browser's native picker can otherwise surface on the desktop even in headless Chrome.
     pub quiet_passkeys: bool,
-    /// phantab: an origin the page may never be on, as Chrome writes one (`http://host:port`). The page
-    /// closes ([`OFF_LIMITS`]) the moment Chrome names a document or script context of it, before any
+    /// phantab: origins the page may never be on, as Chrome writes them (`http://host:port`). The page
+    /// closes ([`OFF_LIMITS`]) the moment Chrome names a document or script context of one, before any
     /// command can reach that document; the tab itself stays open.
-    pub off_limits: Option<String>,
+    pub off_limits: Vec<String>,
 }
 
 /// Why a page closed that reached [`PageOptions::off_limits`].
@@ -342,7 +342,7 @@ impl Default for PageOptions {
             popups_as_tabs: false,
             watch_passkeys: false,
             quiet_passkeys: false,
-            off_limits: None,
+            off_limits: Vec::new(),
         }
     }
 }
@@ -1000,6 +1000,11 @@ impl Inner {
     }
 
     fn on_event(self: &Arc<Self>, session: Option<&SessionId>, method: &str, params: &Value) {
+        // Chrome reports on until the page is gone, also that it loaded: taken in, a `goto` between its two
+        // looks would answer that it had arrived.
+        if self.closed.borrow().as_deref() == Some(OFF_LIMITS) {
+            return;
+        }
         let root = self.root.as_ref();
         if crate::events::reads_devtools_event(method) {
             // Recorded only from the page's own target (SR-90); a frame in another process is not.
@@ -1018,7 +1023,7 @@ impl Inner {
             "Runtime.executionContextCreated" => &params["context"]["origin"],
             _ => &Value::Null,
         };
-        if of.is_string() && of.as_str() == self.opts.off_limits.as_deref() {
+        if of.as_str().is_some_and(|of| self.opts.off_limits.iter().any(|live| live == of)) {
             self.mark_closed(OFF_LIMITS);
             return;
         }

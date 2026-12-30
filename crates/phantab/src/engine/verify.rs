@@ -1114,11 +1114,7 @@ impl Engine {
     fn unpause(&self, r: &Rec) {
         let token = {
             let mut s = r.lock();
-            s.paused = false;
-            s.reveal = None;
-            s.task_note = None;
-            s.handback = false;
-            s.viewer_controller = None;
+            s.give_back();
             s.viewer_token.take()
         };
         if let Some(t) = token {
@@ -1133,11 +1129,7 @@ impl Engine {
             let Some(v) = s.verification.take() else { return };
             let held_site = (v.holds && v.current().live()).then(|| v.origin.clone());
             if !v.prior_paused && v.current().live() {
-                s.paused = false;
-                s.reveal = None;
-                s.task_note = None;
-                s.handback = false;
-                s.viewer_controller = None;
+                s.give_back();
             }
             // An ended one keeps its end for whoever asks late by its wake token.
             if v.current().live() {

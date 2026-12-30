@@ -456,14 +456,30 @@ impl Service {
         Value::Object(m)
     }
 
-    /// `phantab watch`: opens Phantab Live here, or with `phone` answers the link that connects one.
+    /// Whether Live's one address opens this very Live from this computer: over the owner's proxy, which
+    /// names them (SR-105). Only a plain HTTP route can be tried from here. Otherwise `phantab watch` opens
+    /// the page that needs no address.
+    async fn address_works(&self) -> bool {
+        let RemoteState::Listening(route) = &self.remote else { return false };
+        if route.identity.is_none() || !route.base.starts_with("http://") {
+            return false;
+        }
+        // Windows takes two seconds to give up a refused address before it tries the name's next one.
+        crate::runtime::http_at(&route.host, http::LIVE.len(), Duration::from_secs(5))
+            .await
+            .is_ok_and(|reply| reply.status.is_success() && reply.body == *http::LIVE)
+    }
+
+    /// `phantab watch`: opens Phantab Live here, or with `phone` answers the address for every device.
     async fn watch(&self, args: &Value) -> EngineResult {
         match args.get("phone").and_then(Value::as_str) {
-            None => self.engine.open_dashboard().await,
-            Some("forget") => self.engine.phone(true).await,
-            // A device connects only where a proxy names the owner (SR-105).
-            Some(_) if matches!(&self.remote, RemoteState::Listening(r) if r.identity.is_some()) => {
-                self.engine.phone(false).await
+            None => self.engine.open_dashboard(self.address_works().await).await,
+            // Live answers another device only where a proxy names the owner (SR-105).
+            Some(_)
+                if let RemoteState::Listening(r) = &self.remote
+                    && r.identity.is_some() =>
+            {
+                Ok(json!({"link": format!("{}/view", r.base)}))
             }
             Some(_) => Err(EngineError(
                 "Phantab Live has no private address yet. Set remoteViewer with trustedIdentity first: see docs/REMOTE.md."

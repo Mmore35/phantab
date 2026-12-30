@@ -1,7 +1,5 @@
 //! The owner's request list. Polling reads cached records only, outside the
 //! browser queue. Only an explicit selection can focus a window.
-mod devices;
-
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::time::Duration;
@@ -11,7 +9,7 @@ use tokio::time::Instant;
 
 use super::handoff_wake::website_origin;
 use super::ops::HandoffNote;
-use super::record::{CheckKind, CheckState, Rec};
+use super::record::{CheckKind, CheckState, Place, Rec};
 use super::{Engine, EngineError, EngineResult, USUAL};
 use crate::util::{random_hex, same_secret};
 
@@ -21,7 +19,6 @@ pub(super) struct Access {
     pub(super) labels: RandomState,
     launch: Option<(String, Instant)>,
     session: Option<(String, Instant)>,
-    devices: devices::Devices,
     panels: Vec<Panel>,
     refreshed: Option<Instant>,
     pub(super) previews: Vec<std::sync::Weak<super::observe::Subscription>>,
@@ -36,6 +33,10 @@ const TOUCHING: Duration = Duration::from_secs(4);
 /// Requests one session or device has open at once, its tabs and its reloads counted. One more ends the
 /// oldest, which a browser that went away can leave open for [`LEASE`].
 const PANELS: usize = 4;
+/// How long a page with nothing on it may leave one question open, and how often that looks for an answer.
+/// Each look also counts the page as open (`dashboard_visible`). Shorter than the page's own patience.
+const WAIT: Duration = Duration::from_secs(10);
+const LOOK: Duration = Duration::from_millis(500);
 
 struct Panel {
     owner: String,
@@ -67,10 +68,6 @@ fn new_key() -> Result<String, EngineError> {
     random_hex(24).map_err(|e| EngineError(e.to_string()))
 }
 
-fn devices_file() -> std::path::PathBuf {
-    crate::paths::runtime_dir().join("live-devices.json")
-}
-
 /// Another device touched the request a moment ago ([`TOUCHING`]).
 const ELSEWHERE: &str = "Another device is using this page. Try again in a moment.";
 
@@ -90,9 +87,11 @@ impl Access {
         Ok(json!({"session": session}))
     }
 
+    /// A device needs no more than its key: only the remote HTTP adapter makes one, after checking the
+    /// route, the owner's identity and the exact Origin, and the local one takes nothing shaped like it
+    /// (SR-105).
     pub(super) fn accepts(&self, key: &str) -> bool {
-        valid(self.session.as_ref(), key, Duration::from_hours(8))
-            || (key.starts_with("device-") && self.devices.accepts(key))
+        key.starts_with("device-") || valid(self.session.as_ref(), key, Duration::from_hours(8))
     }
 }
 
@@ -115,25 +114,59 @@ struct Request {
     note: Option<String>,
     /// The owner took the page from its agent ([`super::record`]'s `taken`).
     taken: bool,
+    /// The owner chose Chrome for it ([`Place::Chrome`]).
+    kept: bool,
 }
 
 impl Engine {
-    pub(super) async fn launch_dashboard(&self) -> EngineResult {
+    /// `shared`: at the address every device uses, which the caller found working here. Its page there
+    /// outlives a reload and a restart.
+    pub(super) async fn launch_dashboard(&self, shared: bool) -> EngineResult {
         // A cold profile can take seconds to connect. Queue only the window operation.
         self.require_browser(&USUAL.into()).await?;
-        self.setup.serializer.run(self.open_dashboard_tab()).await
+        self.setup.serializer.run(self.open_dashboard_tab(shared)).await
     }
 
-    async fn open_dashboard_tab(&self) -> EngineResult {
-        let key = new_key()?;
-        // /view is already excluded from browser_tabs and browser_attach.
-        let url = format!("http://127.0.0.1:{}/view/live#{key}", self.setup.port);
-        self.st().dashboard.launch = Some((key, Instant::now()));
+    async fn open_dashboard_tab(&self, shared: bool) -> EngineResult {
+        // Both addresses are excluded from browser_tabs and browser_attach.
+        let url = if shared {
+            let base = self.setup.remote_base.as_ref().ok_or_else(denied)?;
+            format!("{base}/view")
+        } else {
+            let key = new_key()?;
+            let url = format!("http://127.0.0.1:{}/view/live#{key}", self.setup.port);
+            self.st().dashboard.launch = Some((key, Instant::now()));
+            url
+        };
         if self.bridge().op_in(USUAL, "createTab", json!({"url":url})).await.is_err() {
-            self.st().dashboard.launch = None;
+            if !shared {
+                self.st().dashboard.launch = None;
+            }
             return Err(EngineError("Could not open Phantab Live in Chrome.".into()));
         }
         Ok(json!({"opened":true}))
+    }
+
+    /// `list` for a page with nothing on it: answers as soon as there is something, or after [`WAIT`]. One
+    /// question in ten seconds then does for ten, and a request still shows at once.
+    async fn wait_for_work(&self, key: &str) -> EngineResult {
+        let until = Instant::now() + WAIT;
+        loop {
+            {
+                // The computer's own page may have been replaced meanwhile.
+                let access = &mut self.st().dashboard;
+                if !access.accepts(key) {
+                    return Err(denied());
+                }
+                access.refreshed = Some(Instant::now());
+            }
+            let list = self.dashboard_list();
+            let empty = ["waiting", "active"].iter().all(|k| list[k].as_array().is_none_or(Vec::is_empty));
+            if !empty || Instant::now() >= until {
+                return Ok(list);
+            }
+            tokio::time::sleep(LOOK).await;
+        }
     }
 
     pub(super) async fn dashboard_call(&self, key: &str, action: &str, request: &str) -> EngineResult {
@@ -144,15 +177,6 @@ impl Engine {
             let reply = self.st().dashboard.exchange(key)?;
             self.close_panels(|p| !p.owner.starts_with("device-"));
             return Ok(reply);
-        }
-        // Only the remote HTTP adapter constructs a device key, after checking
-        // the route, identity and exact Origin.
-        if key.starts_with("device-") {
-            let devices = &mut self.st().dashboard.devices;
-            if action == "connect" {
-                return devices.connect(&devices_file(), key, request);
-            }
-            devices.load(&devices_file())?;
         }
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
@@ -179,20 +203,21 @@ impl Engine {
                 }
                 Ok(list)
             }
+            "wait" => self.wait_for_work(key).await,
             "take" => self.take_control(key, request).await,
-            // Each moves a window or a debugger, as `take` does.
-            "focus" | "here" => {
+            // Each moves a window or a debugger, as `take` does. Live asks `bring` by itself, the owner `here`.
+            "focus" | "here" | "bring" => {
                 // Finished even when the phone locks and drops its request: a page brought here halfway
                 // would be neither in Chrome with the owner nor in Live.
                 let engine = self.arc().ok_or_else(denied)?;
                 let page = self.requested(request).map(|(r, _)| r.id.clone()).unwrap_or_default();
-                let (here, key, request) = (action == "here", key.to_owned(), request.to_owned());
+                let (action, key, request) = (action.to_owned(), key.to_owned(), request.to_owned());
                 let act = async move {
                     let act = async {
-                        if here {
-                            engine.bring_here(&key, &request).await
-                        } else {
+                        if action == "focus" {
                             engine.focus_request(&key, &request).await
+                        } else {
+                            engine.bring_here(&key, &request, action == "here").await
                         }
                     };
                     engine.setup.serializer.owner(&page, act).await
@@ -206,20 +231,6 @@ impl Engine {
             }
             _ => Err(denied()),
         }
-    }
-
-    /// The link that connects the owner's devices, for the owner's own command line only.
-    pub(super) fn connect_link(&self) -> EngineResult {
-        let base = self.setup.remote_base.as_ref().ok_or_else(denied)?;
-        let code = self.st().dashboard.devices.invite()?;
-        Ok(json!({"link": format!("{base}/view#connect-{code}")}))
-    }
-
-    /// Disconnects every phone, and ends what each holds.
-    pub(super) fn forget_devices(&self) -> EngineResult {
-        self.st().dashboard.devices.forget(&devices_file())?;
-        self.close_panels(|p| p.owner.starts_with("device-"));
-        Ok(json!({"forgotten":true}))
     }
 
     fn dashboard_list(&self) -> Value {
@@ -253,6 +264,9 @@ impl Engine {
             if item.taken {
                 task["taken"] = json!(true);
             }
+            if item.kept {
+                task["kept"] = json!(true);
+            }
             tasks.push((item.since, item.group, task));
         }
         tasks.sort_by_key(|(since, _, _)| *since);
@@ -272,7 +286,8 @@ impl Engine {
             }
             waiting.push(task);
         }
-        json!({"waiting":waiting, "active":active})
+        // A page left open across an update sees by the version that it is the old one.
+        json!({"waiting":waiting, "active":active, "version":env!("CARGO_PKG_VERSION")})
     }
 
     fn pending_request(&self, r: &Rec) -> Option<Request> {
@@ -326,7 +341,8 @@ impl Engine {
                 None
             };
             let taken = s.reveal.is_some_and(|(serial, _)| s.taken == Some(serial));
-            (Request { group, id, kind, since, site, note, taken }, url, s.viewer_token.is_some())
+            let kept = s.place == Place::Chrome;
+            (Request { group, id, kind, since, site, note, taken, kept }, url, s.viewer_token.is_some())
         };
         // Take the engine and page locks separately. A note belongs only to that reveal.
         if local {
@@ -503,15 +519,20 @@ impl Engine {
         let Some((r, item)) = self.requested(request) else {
             return Ok(json!({"state":"ended"}));
         };
-        let (inline, handed) = {
+        let (inline, here, kept) = {
             let s = r.lock();
+            // Another device is bringing it here: in a moment it opens on this one too, by its new name.
+            if s.place == Place::Opening {
+                return Ok(json!({"state":"opening"}));
+            }
             let isolated = s.mode == "isolated-headless" && s.viewer_token.is_some();
             let attached = s.isolated.is_none() && s.tab_id.is_some() && s.detached.is_none();
-            (isolated || attached && !s.handed, s.isolated.is_none() && s.handed && s.tab_id.is_some())
+            // With the owner as an ordinary tab, or a tab that lost its debugger while they used it here.
+            let here = s.isolated.is_none() && s.tab_id.is_some() && item.kind != "passkey";
+            (isolated || attached && !s.handed, here, here && s.place == Place::Chrome)
         };
         if item.kind == "passkey" || !inline {
-            // Only a page that is with the owner as an ordinary tab can be brought here.
-            return Ok(json!({"state":"elsewhere", "here": handed && item.kind != "passkey"}));
+            return Ok(json!({"state":"elsewhere", "here":here, "kept":kept}));
         }
         // Shared handoffs normally have only a desktop tab. Create a
         // private viewer for the alias without sending its token over HTTP.
@@ -536,9 +557,10 @@ impl Engine {
         Ok(json!({"state":"inline", "panel":token}))
     }
 
-    /// Brings a page that is with its owner as an ordinary Chrome tab (SR-69) into Phantab Live, for someone
-    /// who is there: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs.
-    async fn bring_here(&self, key: &str, request: &str) -> EngineResult {
+    /// Brings a page that is with its owner as an ordinary Chrome tab (SR-69) into Phantab Live, which is in
+    /// sight: the debugger goes back on it, as a page with a check link keeps it, and it stays theirs. Unless
+    /// they `asked` for it here, one they put in Chrome stays there.
+    async fn bring_here(&self, key: &str, request: &str, asked: bool) -> EngineResult {
         // The request can end or be replaced while this waits in the queue.
         if !self.st().dashboard.accepts(key) {
             return Err(denied());
@@ -546,10 +568,30 @@ impl Engine {
         let Some((r, item)) = self.requested(request) else {
             return Ok(json!({"state":"ended"}));
         };
-        if item.kind != "passkey" && r.lock().isolated.is_none() {
-            let handed = std::mem::take(&mut r.lock().handed);
-            if handed && self.recover(&r).await.is_err() {
-                r.lock().handed = true;
+        // Whether it was handed and where it was, when it has to be attached again.
+        let was = {
+            let mut s = r.lock();
+            if item.kind == "passkey" || s.isolated.is_some() || s.tab_id.is_none() {
+                None
+            } else if s.place == Place::Chrome && !asked {
+                return Ok(json!({"state":"elsewhere", "here":true, "kept":true}));
+            } else if s.handed || s.detached.is_some() {
+                if s.handed_url.is_none() {
+                    s.handed_url = Some(s.page.url());
+                }
+                Some((std::mem::take(&mut s.handed), std::mem::replace(&mut s.place, Place::Opening)))
+            } else {
+                None
+            }
+        };
+        if let Some((handed, place)) = was {
+            let failed = self.recover(&r).await.is_err();
+            let mut s = r.lock();
+            // Given back meanwhile, it is its agent's.
+            if s.place == Place::Opening {
+                (s.handed, s.place) = if failed { (handed, place) } else { (false, Place::Live) };
+            }
+            if failed {
                 return Ok(json!({"state":"unavailable"}));
             }
         }
@@ -557,7 +599,8 @@ impl Engine {
         self.taken_panel(key, &r).or_else(|_| Ok(json!({"state":"ended"})))
     }
 
-    /// Brings a request's own Chrome window to the front on this computer.
+    /// Brings a request's own Chrome window to the front on this computer. A page Live had is an ordinary tab
+    /// again there, and stays one until the owner asks for it in Live: no open Live takes it back by itself.
     async fn focus_request(&self, key: &str, request: &str) -> EngineResult {
         // The check can end or be replaced while this click waits in the window queue.
         if !self.st().dashboard.accepts(key) {
@@ -566,16 +609,15 @@ impl Engine {
         let Some((r, _)) = self.requested(request) else {
             return Ok(json!({"state":"ended"}));
         };
-        let queued = r.lock().verification.as_ref().filter(|v| v.queued).map(|v| v.id);
-        if let Some(id) = queued {
-            let opened = self.reveal_queued(&r, id).await;
-            return Ok(json!({"state": if opened { "opened" } else { "unavailable" }}));
-        }
-        let (isolated, tab) = {
+        let (queued, isolated, tab) = {
             let s = r.lock();
-            (s.isolated.is_some(), if s.isolated.is_some() { s.viewer_tab } else { s.tab_id })
+            let queued = s.verification.as_ref().filter(|v| v.queued).map(|v| v.id);
+            let isolated = s.isolated.is_some();
+            (queued, isolated, if isolated { s.viewer_tab } else { s.tab_id })
         };
-        let opened = if let Some(tab) = tab {
+        let opened = if let Some(id) = queued {
+            self.reveal_queued(&r, id).await
+        } else if let Some(tab) = tab {
             self.bridge().op_in(&r.profile, "focus", json!({"tabId":tab})).await.is_ok()
         } else if isolated {
             // Chrome closed the viewer tab while its handoff was still alive.
@@ -583,7 +625,34 @@ impl Engine {
         } else {
             false
         };
+        if opened {
+            self.hand_to_owner(&r).await;
+            let handed = {
+                let mut s = r.lock();
+                if s.handed {
+                    s.place = Place::Chrome;
+                }
+                s.handed
+            };
+            if handed {
+                self.close_panels(|p| p.page == r.id);
+                self.drop_local_viewer(&r);
+            }
+        }
         Ok(json!({"state": if opened { "opened" } else { "unavailable" }}))
+    }
+
+    /// Ends what Live opened of a page that is an ordinary tab again, so that a handover can take the page
+    /// (`super::handover`). What its agent said of the task goes back to the page.
+    fn drop_local_viewer(&self, r: &Rec) {
+        let note = self.st().viewers.iter().find(|v| v.page == r.id && !v.remote).map(|v| v.note.clone());
+        let Some(note) = note else { return };
+        {
+            let mut s = r.lock();
+            s.viewer_token = None;
+            s.task_note = s.task_note.take().or(note);
+        }
+        self.st().viewers.retain(|v| v.page != r.id || v.remote);
     }
 }
 

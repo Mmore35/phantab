@@ -14,25 +14,31 @@ Phantab Live has one address on your private network, `/view` on the host you se
 The agents' pages move underneath. Both change by themselves, and there is no second page. See the [phone view](images/live-phone.png) and the
 [computer view](images/live-desktop.png), both with example data.
 
-1. On the computer run `phantab watch --phone`. It prints a link that works for an hour, or until you run it again.
-2. Open the link on every phone and computer you use, this one too, and bookmark the page. Each browser stays
-   connected: 30 days from its last use, also across service restarts. Clearing its cookies takes a new link.
-   Agents share this computer's Chrome, so Phantab keeps their pages off Live's address. It cannot do that for
-   agents of another computer: there, connect a browser they do not use.
-3. A request opens by itself at the top: do it there and press **Done**, or **Skip** a check. Others wait in
+1. Open the address on any phone or computer that is signed in to your private network as you, this one too,
+   and keep it open or bookmark it. There is nothing to pair and nothing expires. `phantab watch --phone` prints
+   the address.
+2. A request opens by itself at the top: do it there and press **Done**, or **Skip** a check. Others wait in
    rows under it; tap one to do it first. A page that is open in Chrome on the computer comes to the phone by
-   itself when you open Live. Tap a text field to type in it. Once you have signed in there, the page hands itself back
+   itself when you open Live, unless you put it there with **Open in Chrome**: then tap **Do it here**. Tap a text field to type in it. Once you have signed in there, the page hands itself back
    after a few seconds, unless you touch it. Tap an agent's page to watch it larger and **Take control** to
    use it yourself. A passkey is approved on the computer.
 
-Up to eight browsers stay connected; a ninth replaces the one unused longest. A connected browser sees
-what the agents see and can control what waits for you, so when a device is lost run
-`phantab watch --forget-phones` on the computer. It disconnects every device and ends the link.
+Your network's sign-in is what lets a device in. Whoever uses a device signed in as you, on any account of that
+device, sees what the agents see and can control what waits for you. So share none of them, and when one is lost, remove it from the network: in Tailscale, on the
+**Machines** page of the admin console. Phantab keeps its agents' pages off this address. It cannot do that for another
+program that drives a browser on one of your devices, nor for the agents of another computer's Phantab.
 
-Without a private network, `phantab watch` opens the same page in Chrome on the computer itself. It holds its
-key in memory only, so it ends with the tab, a reload, the service or after eight hours.
+`phantab watch` opens this address in Chrome on the computer itself, when the address
+is `http://` and answers from there. Otherwise it opens a page of the computer's own, which holds its
+key in memory only: that one ends with the tab, a reload, the service or after eight hours.
 
-A lost connection keeps the last pictures and the page comes back by itself. How smooth they move from
+Leave the page open as long as you like. A lost connection keeps the last pictures, and the page comes back by
+itself: after a network change, a restart of the service or of the computer, and with the new version after an
+update. The service runs whenever Chrome is open or an agent works. A page nobody can see, in a background tab or on
+a locked phone, asks nothing and gets no pictures until you look at it again. One in sight with
+nothing to show asks about six times a minute, and still shows a request within a second.
+
+How smooth they move from
 outside depends on the route: when `tailscale ping <phone>` answers `via DERP`, Tailscale relays the
 traffic instead of connecting the two devices directly, and that is slower.
 
@@ -68,19 +74,19 @@ The first HTTP hop cannot authenticate its destination on its own.
 5. From an owner device, `curl -i http://mypc:8490/view` should return 302 with
    `Location: https://mypc.example.ts.net/view` and no cookie. Test the identity header
    on both routes (expect 302 on the old one). Open the old bookmark, verify the HTTPS
-   address and connect each browser as above. Subsequent opens go straight to Live.
+   address and that Live opens.
 
 Only exact `GET /view` redirects. No query, API or connect request is forwarded.
 The browser carries an old `#token` to the HTTPS page, which clears it and opens only
 that handoff. Newly issued links already use HTTPS. To retire the redirect, remove the
-old proxy rule and `legacyBookmark`, then restart. Keep the HTTPS route; connected browsers stay connected.
+old proxy rule and `legacyBookmark`, then restart. Keep the HTTPS route.
 
 ## Links to one check
 
 The loopback listener serves Live and its restricted actions. It rejects RPC,
 health and bridge requests. The exact host, any supplied Origin and configured identity
-must match. A link to one check works in a browser that is not connected. It opens the same page
-with that check and nothing else.
+must match. A link to one check opens it on the same page. On a device that may open Live the rest shows
+too, elsewhere only that check.
 
 A link is `http://<host>:<port>/view#<token>`. The token is in the fragment, so no proxy or log sees it, and
 the page drops it from the address bar at once. It dies when the check ends, the owner declines it, 15
@@ -150,12 +156,10 @@ reverse.
 3. Restart the service (restart the agent clients, or stop the `phantab` service process).
 4. Check: the MCP `browser_status` result has `remoteViewer: {listening: true, url, identityChecked:
    true}`. A bad config shows `listening: false` with the reason, and the rest of Phantab runs as usual.
-5. Run `phantab watch --phone` and open its link on the phone.
+5. Open `http://mypc:8490/view` on the phone.
 
 Tailscale encrypts the route, so `http://` is private here; never serve it on an ordinary network that way.
-Over HTTP the device cookie has no `Secure` flag, and a browser sends it to every port of that host name:
-run no service you do not trust on the same name. The cookie alone opens nothing, because the proxy must
-also name the owner. To use HTTPS instead, turn on certificates for the tailnet, serve with `--https=443`
+Live's cookie only tells one browser from another. It opens nothing, because the proxy must name the owner. To use HTTPS instead, turn on certificates for the tailnet, serve with `--https=443`
 and set `publicBaseUrl` to that `https://` address.
 
 ## Identity header

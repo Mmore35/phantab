@@ -3,7 +3,8 @@
 //! An agent that hands a page to its owner (to pay, to confirm, to answer something only they can)
 //! may declare, up front, a few plain phrases the site shows when that step went through or failed.
 //! While the owner holds the tab, Phantab reads it through the extension's `lookFor` (no debugger is
-//! attached: [`Engine::hand_to_owner`]) and, the first time one of them shows as something new,
+//! attached: [`Engine::hand_to_owner`]), or by the same script over the debugger while they use the page in
+//! Phantab Live, and, the first time one of them shows as something new,
 //! ends the watch with its category, which wakes the agent's `handoff-wait` command. That is all it
 //! does: the owner keeps the tab, nothing is attached, resumed, retried or clicked, and the agent
 //! learns only `confirm` or `error`, never which phrase or any page text.
@@ -22,13 +23,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use phantab_cdp::Arg;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::Engine;
 use super::record::Rec;
-use crate::bridge::TabId;
 use crate::engine_api::{EngineError, EngineResult};
 use crate::util::{random_hex, truthy};
 
@@ -284,6 +285,13 @@ impl Matcher {
     }
 }
 
+/// The extension's `lookFor` script as the function it exports.
+fn look_for_function() -> &'static str {
+    const SCRIPT: &str = include_str!("../../../../extension/src/look-for.js");
+    let function = SCRIPT.split_once("export const lookFor = ").map_or("", |(_, f)| f);
+    function.trim_end().trim_end_matches(';')
+}
+
 /// The `wake` command for a hand-off's token: this binary, quoted, then `handoff-wait <token>`.
 fn wake_command(token: &str) -> Option<String> {
     super::verify::wake_command_for("handoff-wait", token)
@@ -347,20 +355,20 @@ impl Engine {
     /// Arms the watch once `show` has handed the page over, and answers `show`'s `handoffWake` field.
     /// Never fails the hand-off: a page it cannot watch answers `unavailable`.
     pub(crate) async fn arm_wake(&self, r: &Arc<Rec>, wake: WakeOn) -> Value {
-        let (handed, tab, url) = {
+        let (theirs, url) = {
             let s = r.lock();
-            (s.handed, s.tab_id, s.page.url())
+            ((s.handed || s.in_live()) && s.tab_id.is_some(), s.agent_url())
         };
-        let (true, Some(tab)) = (handed, tab) else {
+        if !theirs {
             return unavailable(
                 "this page stays attached while the owner has it (a remote viewer, a passkey or a check), so it cannot be watched quietly.",
             );
-        };
+        }
         let Some(origin) = website_origin(&url) else {
             return unavailable("the page is not on an http(s) site.");
         };
         let phrases: Vec<String> = wake.phrases.iter().map(|(_, p)| p.clone()).collect();
-        let baseline = self.look_for(r, tab, &origin, &phrases).await;
+        let baseline = self.look_for(r, &origin, &phrases).await;
         let kinds: Vec<Kind> = wake.phrases.iter().map(|(k, _)| *k).collect();
         let Some(matcher) = Matcher::new(kinds, &baseline) else {
             return unavailable("the page could not be read on its site just now.");
@@ -370,7 +378,7 @@ impl Engine {
         let id = {
             let mut s = r.lock();
             // The owner may have handed it back already, while the baseline was read.
-            if !s.handed || s.wake.is_some() {
+            if !(s.handed || s.in_live()) || s.wake.is_some() {
                 drop(s);
                 return unavailable("the page was handed back before its watch began.");
             }
@@ -402,12 +410,27 @@ impl Engine {
         Value::Object(out)
     }
 
-    /// One `lookFor` read, within [`READ_BUDGET`].
-    async fn look_for(&self, r: &Rec, tab: TabId, origin: &str, phrases: &[String]) -> Read {
-        let args = json!({ "tabId": tab, "origin": origin, "phrases": phrases });
-        match tokio::time::timeout(READ_BUDGET, self.bridge().op_in(&r.profile, "lookFor", args)).await {
-            Ok(Ok(v)) => parse_read(&v, phrases.len()),
-            Ok(Err(_)) | Err(_) => Read::Failed,
+    /// One `lookFor` read, within [`READ_BUDGET`]: through the extension while the page is an ordinary tab, and
+    /// through its debugger while the owner has it in Phantab Live, where the extension reads nothing.
+    async fn look_for(&self, r: &Rec, origin: &str, phrases: &[String]) -> Read {
+        let (handed, live, tab, page) = {
+            let s = r.lock();
+            (s.handed, s.in_live(), s.tab_id, s.page.clone())
+        };
+        let read = async {
+            if let Some(tab) = tab.filter(|_| handed) {
+                let args = json!({ "tabId": tab, "origin": origin, "phrases": phrases });
+                return self.bridge().op_in(&r.profile, "lookFor", args).await.ok();
+            }
+            if !live {
+                return None;
+            }
+            let args = vec![Arg::Value(json!(origin)), Arg::Value(json!(phrases))];
+            page.evaluate(&page.main_frame().ok()?, look_for_function(), args).await.ok()
+        };
+        match tokio::time::timeout(READ_BUDGET, read).await {
+            Ok(Some(v)) => parse_read(&v, phrases.len()),
+            Ok(None) | Err(_) => Read::Failed,
         }
     }
 
@@ -416,11 +439,11 @@ impl Engine {
     async fn watch_wake(self: Arc<Self>, r: Arc<Rec>, id: u64, mut matcher: Matcher) {
         loop {
             tokio::time::sleep(POLL).await;
-            let (started, origin, phrases, tab) = {
+            let (started, origin, phrases) = {
                 let s = r.lock();
                 let Some(w) = s.wake.as_ref().filter(|w| w.id == id) else { return };
                 let phrases: Vec<String> = w.phrases.iter().map(|(_, p)| p.clone()).collect();
-                (w.started, w.origin.clone(), phrases, s.tab_id)
+                (w.started, w.origin.clone(), phrases)
             };
             if !self.alive(&r) {
                 Self::end_wake(&r, WakeState::Closed);
@@ -430,10 +453,7 @@ impl Engine {
                 Self::end_wake(&r, WakeState::Expired);
                 return;
             }
-            let read = match tab {
-                Some(tab) if Self::handed(&r) => self.look_for(&r, tab, &origin, &phrases).await,
-                _ => Read::Failed,
-            };
+            let read = self.look_for(&r, &origin, &phrases).await;
             if let Some(kind) = matcher.feed(&read, Instant::now()) {
                 let state = if kind == Kind::Confirm { WakeState::Confirm } else { WakeState::Error };
                 // Only the category is logged, never the phrase.

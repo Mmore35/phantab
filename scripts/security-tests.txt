@@ -14,15 +14,17 @@
 # Add a test here when it proves a hostile input is refused: a web origin, a forged peer, a changed
 # file, a page that lies. A renamed test must be renamed here too, or the lane fails.
 
-# Forged proxy headers, an expired or replaced link and another controller (SR-105).
-all lib engine::dashboard::devices::tests::dashboard_one_link_connects_every_device_until_it_expires_is_replaced_or_revoked
-chrome verification dashboard_connects_a_phone_by_one_link_and_binds_control_to_one_device
-chrome verification dashboard_connects_a_phone_over_the_private_http_address
+# Forged or missing proxy headers, another host or site, a missing cookie and another controller (SR-105).
+all daemon live_s_address_answers_only_the_owner_s_own_page
+chrome verification dashboard_opens_on_any_device_by_its_address_and_binds_control_to_one
+chrome verification dashboard_opens_on_any_device_over_the_private_http_address
 
 # An agent's page that goes to Live's address (SR-105).
 all lib engine::tests::no_agent_page_stays_on_live
 all lib engine::tests::a_page_given_back_on_live_ends
+all lib engine::tests::a_tab_already_on_live_is_refused
 all cdp page::tests::a_page_off_its_limits_closes_at_once
+chrome verification dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected
 
 # A stale dashboard selection must not follow an agent into private work (SR-104).
 all lib engine::tests::dashboard_watching_excludes_private_pages_and_stale_takeovers

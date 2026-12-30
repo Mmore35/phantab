@@ -1,5 +1,6 @@
 //! Read-only previews of recently active agent work. A dashboard key is never a
 //! viewer key. Only a separate, explicit takeover enters the usual show path.
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -11,7 +12,7 @@ use tokio::time::Instant;
 
 use super::cast::{REARM_AFTER, View, chunk};
 use super::handoff_wake::website_origin;
-use super::record::Rec;
+use super::record::{Place, Rec};
 use super::{Engine, EngineError, EngineResult};
 use crate::bridge::TabId;
 
@@ -140,11 +141,26 @@ impl Engine {
                     let paired = key.starts_with("device-");
                     let owner = r.lock().owner.clone();
                     let shown = engine.show_for(&owner, &json!({"pageId":r.id}), paired).await;
+                    let mut reads = HashMap::new();
                     if shown.is_ok() {
                         let mut s = r.lock();
                         s.taken = s.reveal.map(|(serial, _)| serial);
+                        if paired {
+                            // From here on its agent reads none of it, nor learns where the owner goes.
+                            s.handed_url = Some(s.page.url());
+                            s.place = Place::Live;
+                            reads = std::mem::take(&mut s.calls);
+                        } else if s.handed {
+                            // The owner is told it is theirs in Chrome, so it stays there.
+                            s.place = Place::Chrome;
+                        }
                     }
                     if shown.is_ok() && paired {
+                        // Nor does a wait or a trace it left running.
+                        for (_, read) in reads {
+                            let _ = read.send(true);
+                        }
+                        engine.stop_trace_of(&r.id).await;
                         return engine
                             .taken_panel(&key, &r)
                             .unwrap_or_else(|_| json!({"state":"unavailable"}));

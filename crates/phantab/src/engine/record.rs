@@ -84,6 +84,11 @@ pub(crate) struct RecState {
     /// Handed to the owner with the debugger detached (`Engine::hand_to_owner`, THREAT-MODEL SR-69): every
     /// read is refused until the hand-back re-attaches it. `detached` is set beside it.
     pub handed: bool,
+    /// Where Phantab Live has a page that was handed to its owner.
+    pub place: Place,
+    /// The address the page had at its hand-off, once it was in Phantab Live: where the owner goes from there
+    /// is theirs, so the agent is told this one until it has the page back (SR-69).
+    pub handed_url: Option<String>,
     pub recovering: Option<Recovery>,
     pub recoveries: Vec<Instant>,
     /// Calls in flight on the page (`r.calls`): sending `true` aborts one.
@@ -288,6 +293,43 @@ pub(crate) struct Fields {
     pub isolated: Option<Arc<Browser>>,
 }
 
+/// Where a page that was handed to its owner is, as Phantab Live has it (SR-69).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// Live has not touched it since its hand-off.
+    #[default]
+    Unset,
+    /// On its way into Live: the debugger goes back on it.
+    Opening,
+    Live,
+    /// The owner chose Chrome for it, so no Live brings it over by itself.
+    Chrome,
+}
+
+impl RecState {
+    /// Handed to the owner and in their hands in Phantab Live, or on its way there: as much theirs as an
+    /// ordinary tab, though the debugger is on it.
+    pub fn in_live(&self) -> bool {
+        matches!(self.place, Place::Opening | Place::Live)
+    }
+
+    /// The page is its agent's again, and nothing of the hand-off is left on it.
+    pub fn give_back(&mut self) {
+        self.paused = false;
+        self.reveal = None;
+        self.task_note = None;
+        self.handback = false;
+        self.viewer_controller = None;
+        self.place = Place::Unset;
+        self.handed_url = None;
+    }
+
+    /// The page's address as its agent may know it.
+    pub fn agent_url(&self) -> String {
+        self.handed_url.clone().unwrap_or_else(|| self.page.url())
+    }
+}
+
 impl Rec {
     pub fn new(id: String, engine: Weak<Engine>, page: Page, owner: String, f: Fields) -> Self {
         Self {
@@ -322,6 +364,8 @@ impl Rec {
                 viewer_tab: None,
                 detached: None,
                 handed: false,
+                place: Place::Unset,
+                handed_url: None,
                 recovering: None,
                 recoveries: Vec::new(),
                 calls: HashMap::new(),

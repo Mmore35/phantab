@@ -3,8 +3,8 @@
 
 use std::convert::Infallible;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -19,13 +19,16 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use super::{Method, RemoteState, Service};
-use crate::engine_api::{LIVE_AGAIN, SAVED_DEVICES};
+use crate::engine_api::LIVE_AGAIN;
 use crate::paths::{BRIDGE_UPGRADE, SERVICE_NAME, SERVICE_PROTOCOL};
 use crate::util::{json_error, same_secret};
 
 /// The live view of an isolated page during an owner handoff. Embedded, never read from disk
 /// (THREAT-MODEL SR-7).
-const LIVE: &[u8] = include_bytes!("../../assets/live.html");
+/// The page knows by the version written into it which Phantab it came from.
+pub(super) static LIVE: LazyLock<Bytes> = LazyLock::new(|| {
+    include_str!("../../assets/live.html").replace("{{VERSION}}", env!("CARGO_PKG_VERSION")).into()
+});
 const LIVE_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none'";
 const BODY_LIMIT: usize = 65_536;
 /// How long a request the service reads may take to deliver its body, on either listener (R14). hyper
@@ -251,12 +254,14 @@ async fn route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incoming>, aut
         return error(StatusCode::NOT_FOUND, "Not found");
     }
     if let Some(
-        action @ ("start" | "list" | "focus" | "here" | "select" | "close" | "preview" | "expand" | "take"),
+        action @ ("start" | "list" | "wait" | "focus" | "here" | "bring" | "select" | "close" | "preview"
+        | "expand" | "take"),
     ) = url.strip_prefix("/view/live/")
     {
         let key = text(h, &header::AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if key.len() != 48 {
+        // As this listener makes its keys. A device's is made by `device_key` alone, never taken from a caller.
+        if key.len() != 48 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
             return error(StatusCode::FORBIDDEN, LIVE_AGAIN);
         }
         if restarting(svc) {
@@ -285,14 +290,9 @@ fn pictures(rx: tokio::sync::mpsc::Receiver<Bytes>) -> Res {
 }
 
 /// The service is going away for a moment. The page keeps what it shows and asks again, where a 403
-/// would tell it that it is no longer connected.
+/// would tell it that it may not be here.
 fn restarting(svc: &Service) -> bool {
     svc.stopping.load(Ordering::SeqCst) || svc.handing_over.load(Ordering::SeqCst)
-}
-
-/// The computer's disk failed, not the device: a 403 would tell the owner to connect it again.
-fn unsaved() -> Res {
-    error(StatusCode::SERVICE_UNAVAILABLE, "Phantab could not read or save its connected devices.")
 }
 
 fn unavailable() -> Res {
@@ -308,13 +308,12 @@ async fn live_call(svc: &Service, key: &str, action: &str, request: &str) -> Res
     }
     match svc.engine.dashboard(key, action, request).await {
         Ok(value) => finish(StatusCode::OK, &value),
-        Err(e) if e.0.starts_with(SAVED_DEVICES) => unsaved(),
         Err(_) => error(StatusCode::FORBIDDEN, LIVE_AGAIN),
     }
 }
 
 fn live_page() -> Res {
-    let mut res = Response::new(Out::whole(Bytes::from_static(LIVE)));
+    let mut res = Response::new(Out::whole(LIVE.clone()));
     res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(LIVE_CSP));
     res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
     res
@@ -448,8 +447,8 @@ async fn remote_route(svc: &Arc<Service>, req: &Parts, body: &mut Option<Incomin
     }
     if req.method == HttpMethod::POST
         && let Some(
-            action @ ("connect" | "resume" | "list" | "preview" | "expand" | "take" | "select" | "focus"
-            | "here" | "close"),
+            action @ ("connect" | "resume" | "list" | "wait" | "preview" | "expand" | "take" | "select"
+            | "focus" | "here" | "bring" | "close"),
         ) = url.strip_prefix("/view/live/")
     {
         return remote_live(svc, h, action).await;
@@ -492,8 +491,8 @@ fn device_key(svc: &Service, h: &HeaderMap, cookie: &str) -> Option<String> {
     use sha2::{Digest as _, Sha256};
     let RemoteState::Listening(route) = &svc.remote else { return None };
     let (name, identity) = route.identity.as_ref()?;
-    // Loopback alone cannot authenticate a proxy. Even a caller forging all
-    // its headers needs the independently issued device cookie (SR-105).
+    // Who may use Live is the proxy's word for who is asking, and the exact Origin keeps any other site's
+    // page from asking in the owner's browser. The cookie only tells one browser from another (SR-105).
     if text(h, &header::ORIGIN)? != route.origin
         || h.get_all(header::ORIGIN).iter().count() != 1
         || h.get_all(header::HOST).iter().count() != 1
@@ -512,21 +511,16 @@ async fn remote_live(svc: &Service, h: &HeaderMap, action: &str) -> Res {
         return unavailable();
     }
     let request = h.get("x-phantab-request").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let fresh = if action == "connect" { crate::util::random_hex(24).ok() } else { None };
-    let Some(cookie) = fresh.as_deref().or_else(|| device_cookie(svc, h)) else { return forbidden() };
+    let known = device_cookie(svc, h).filter(|c| device_key(svc, h, c).is_some());
+    // The address is all a browser needs: its first call gives it the cookie that tells it from the owner's
+    // others. `resume` is what a page left open since before 0.6.30 asks when its cookie is not known, and
+    // it goes on by itself too.
+    let connecting = matches!(action, "connect" | "resume");
+    let fresh = if connecting && known.is_none() { crate::util::random_hex(24).ok() } else { None };
+    let Some(cookie) = known.or(fresh.as_deref()) else { return forbidden() };
     let Some(key) = device_key(svc, h, cookie) else { return forbidden() };
-    if !matches!(action, "connect" | "resume") {
+    if !connecting {
         return live_call(svc, &key, action, request).await;
-    }
-    let code = if action == "connect" { request } else { "" };
-    // An empty code only renews a device the service already knows.
-    if action == "connect" && code.len() != 48 {
-        return forbidden();
-    }
-    match svc.engine.dashboard(&key, "connect", code).await {
-        Ok(_) => {}
-        Err(e) if e.0.starts_with(SAVED_DEVICES) => return unsaved(),
-        Err(_) => return forbidden(),
     }
     let mut res = finish(StatusCode::OK, &json!({"computer": from_this_computer(h)}));
     if let RemoteState::Listening(route) = &svc.remote {
@@ -633,8 +627,10 @@ mod tests {
 
     #[test]
     fn viewer_is_the_bundled_page() {
-        let page = std::str::from_utf8(LIVE).unwrap();
+        let page = std::str::from_utf8(&LIVE).unwrap();
         assert!(page.contains("Needs you"));
+        assert!(page.contains(concat!("const version = '", env!("CARGO_PKG_VERSION"), "';")));
+        assert!(!page.contains("{{"));
         assert!(page.contains("fetch('/view/live/"));
         assert!(page.contains("fetch('/viewer'"));
     }
@@ -644,7 +640,7 @@ mod tests {
     #[test]
     fn the_page_shows_the_bridge_icon() {
         use base64::Engine as _;
-        let page = std::str::from_utf8(LIVE).unwrap();
+        let page = std::str::from_utf8(&LIVE).unwrap();
         let inline = |prefix: &str| {
             let start = page.find(prefix).unwrap_or_else(|| panic!("no {prefix}")) + prefix.len();
             let len = page[start..].find('"').unwrap();

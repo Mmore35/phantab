@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use phantab_cdp::{BoundingBox, Browser, CdpError, LaunchOptions, Page, PageOptions};
+use phantab_cdp::{BoundingBox, Browser, CdpError, LaunchOptions, OFF_LIMITS, Page, PageOptions};
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
@@ -299,6 +299,18 @@ impl Engine {
         Ok(r)
     }
 
+    /// [`Self::get`] for a read of the page itself: refused while its owner has it in Phantab Live, as every
+    /// read is while they have it as an ordinary tab ([`super::recover::HANDED`]).
+    pub(crate) fn get_to_read(&self, id: &str, owner: &str) -> EngineResult<Arc<Rec>> {
+        let r = self.get(id, owner, false)?;
+        Self::readable(&r)?;
+        Ok(r)
+    }
+
+    fn readable(r: &Rec) -> EngineResult<()> {
+        if r.lock().in_live() { Err(EngineError(super::recover::IN_LIVE.to_owned())) } else { Ok(()) }
+    }
+
     /// `pages(owner)`. Another session's orphaned handoff shows only its pageId, mode and origin (SR-29).
     pub(crate) fn pages(&self, owner: &str) -> Value {
         let records = self.st().records.clone();
@@ -397,6 +409,8 @@ impl Engine {
                 answer_dialogs: true,
                 watch_passkeys: true,
                 quiet_passkeys: cfg!(windows),
+                // The owner's proxy names the owner for every browser on this computer, this one too.
+                off_limits: self.live_origins(),
                 ..PageOptions::default()
             };
             let page = match b.new_page_with(options).await {
@@ -471,7 +485,7 @@ impl Engine {
         if let Some(e) = timed_out {
             return Err(Self::kept_after_timeout(&e, &r.id));
         }
-        Ok(Value::Object(self.looked(&r, Self::describe(&r)).await))
+        self.unless_live(&r, self.looked(&r, Self::describe(&r)).await)
     }
 
     /// An `open` whose navigation ran out of time: the page is kept where it got to, as `navigate` keeps
@@ -484,19 +498,17 @@ impl Engine {
         ))
     }
 
-    fn is_viewer(&self, url: &str) -> bool {
-        url.starts_with(&format!("http://127.0.0.1:{}/view", self.setup.port)) || self.is_live(url)
-    }
-
-    /// The origin of the address the owner's devices open Live at. Every page there is sent the owner's
-    /// device cookie, and agents' pages share the owner's Chrome, so an agent there would act as the owner:
-    /// its page ends on arrival (`PageOptions::off_limits`, SR-105).
-    pub(super) fn live_origin(&self) -> Option<String> {
-        website_origin(self.setup.remote_base.as_ref()?)
+    /// The origins Live is served at: this computer's own, and the address the owner's devices use. Any
+    /// browser at the second is the owner to Live, so an agent there would act as the owner: its page ends on
+    /// arrival at either, in the owner's Chrome and in a browser of its own alike (`PageOptions::off_limits`,
+    /// SR-105).
+    pub(super) fn live_origins(&self) -> Vec<String> {
+        let shared = self.setup.remote_base.as_ref().and_then(|base| website_origin(base));
+        std::iter::once(format!("http://127.0.0.1:{}", self.setup.port)).chain(shared).collect()
     }
 
     fn is_live(&self, url: &str) -> bool {
-        self.live_origin().is_some_and(|live| website_origin(url) == Some(live))
+        website_origin(url).is_some_and(|origin| self.live_origins().contains(&origin))
     }
 
     /// Refuses to send an agent's page to Live.
@@ -507,6 +519,17 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// The answer `out`, refused for a page found on Live as it was attached. It ends here: Chrome's word
+    /// that would end it may still be on its way, or never come when the tab is detached or leaves Live first.
+    fn unless_live(&self, r: &Arc<Rec>, out: Map<String, Value>) -> EngineResult {
+        let page = r.page();
+        if self.is_live(&page.url()) || page.closed().borrow().as_deref() == Some(OFF_LIMITS) {
+            self.ended_on_live(r);
+            return Err(EngineError(OFF_LIMITS.to_owned()));
+        }
+        Ok(Value::Object(out))
     }
 
     fn assigned(&self, profile: &Profile, tab: TabId) -> bool {
@@ -529,7 +552,7 @@ impl Engine {
             .filter(|t| {
                 let url = t.get("url").and_then(Value::as_str).unwrap_or("");
                 let tab = t.get("tabId").and_then(Value::as_i64);
-                is_website(url) && !self.is_viewer(url) && !tab.is_some_and(|id| self.assigned(&profile, id))
+                is_website(url) && !self.is_live(url) && !tab.is_some_and(|id| self.assigned(&profile, id))
             })
             .map(|t| {
                 let mut m = Map::new();
@@ -583,7 +606,7 @@ impl Engine {
             _ => return Err(EngineError("Tab no longer exists. List tabs again.".to_owned())),
         };
         let url = t.get("url").and_then(Value::as_str).unwrap_or("");
-        if !is_website(url) || self.is_viewer(url) {
+        if !is_website(url) || self.is_live(url) {
             return Err(EngineError("Select a normal website tab in the configured profile.".to_owned()));
         }
         let p = self.page_for(&profile, id, false).await?;
@@ -601,7 +624,7 @@ impl Engine {
                 ..Fields::default()
             },
         )?;
-        Ok(Value::Object(Self::describe(&r)))
+        self.unless_live(&r, Self::describe(&r))
     }
 
     // The queue keys page calls by the same function, so the page it holds for a call is the page the
@@ -636,7 +659,7 @@ impl Engine {
         let on = ReadOn { text: from("textFrom")?, elements: from("elementsFrom")? };
         let on = (on != ReadOn::default()).then_some(on);
         let follow = super::follow::wanted(args)?;
-        let r = self.get(&Self::page_id(args), owner, false)?;
+        let r = self.get_to_read(&Self::page_id(args), owner)?;
         let target = super::files::Target::of(args)?;
         // A follow snapshot binds the controls of the whole answer the agent reads, and only those.
         if follow && (on.is_some() || target.is_some()) {
@@ -734,7 +757,7 @@ impl Engine {
     /// never taken without; a service that predates masks does not know the masked method, and refuses
     /// it before it takes anything.
     pub(crate) async fn screenshot(&self, owner: &str, args: &Value, masked: bool) -> EngineResult {
-        let r = self.get(&Self::page_id(args), owner, false)?;
+        let r = self.get_to_read(&Self::page_id(args), owner)?;
         // An image of a page that showed a password or code back cannot be redacted.
         if self.echo_marked(&r) {
             return Err(EngineError(super::echo::SCREENSHOT_REFUSED.to_owned()));
@@ -812,6 +835,7 @@ impl Engine {
         let text = arg(args, "text").filter(|v| truthy(v)).cloned();
         let seconds = arg(args, "seconds").and_then(Value::as_f64).filter(|s| *s > 0.0);
         if arg(args, "settled").is_some_and(truthy) {
+            Self::readable(&r)?;
             let within = wait_within(seconds);
             let settled =
                 self.cdp(&r, None, |page, signal| async move { settle(&page, within, &signal).await }).await;
@@ -835,6 +859,7 @@ impl Engine {
             let r = self.get(&id, owner, false)?;
             return Ok(Value::Object(Self::describe(&r)));
         }
+        Self::readable(&r)?;
         let label = [&selector, &text]
             .into_iter()
             .flatten()
@@ -1234,11 +1259,7 @@ impl Engine {
         }
         let (token, tab, detached, handed, page, viewer_tab) = {
             let mut s = r.lock();
-            s.paused = false;
-            s.reveal = None;
-            s.viewer_controller = None;
-            s.task_note = None;
-            s.handback = false;
+            s.give_back();
             let handed = std::mem::take(&mut s.handed);
             let viewer_tab = if close_viewer { s.viewer_tab.take() } else { None };
             (s.viewer_token.take(), s.tab_id, s.detached.is_some(), handed, s.page.clone(), viewer_tab)
