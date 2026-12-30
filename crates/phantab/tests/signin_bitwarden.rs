@@ -763,7 +763,9 @@ async fn a_sync_that_did_not_finish_is_not_started_again_on_the_next_call() {
         }
         assert_eq!(f.commands(), ["status", "sync", "list", "status", "list"], "{fields}");
     }
-    // With `syncAfterSeconds` 0 the owner asked for a sync on every call, and gets one.
+    // With `syncAfterSeconds` 0 the owner asked for a sync on every call, and gets one. Nothing hangs here,
+    // so a call has the default 45 s: with 30 s the gate's load once took `status` past its 10 s.
+    let ms = 45_000;
     let g = Fake::new();
     g.control(&json!({"lastSync": "2020-01-01T00:00:00.000Z", "fail": ["sync"]}));
     for _ in 0..2 {

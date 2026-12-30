@@ -474,7 +474,7 @@ exists.
 
 | Hostile input | Where the tests are |
 |---|---|
-| A caller names no owner or another one, comes by another host or from another site’s page, uses another device’s open request, or an agent’s page reaches Live | `lib`, `verification` (real Chrome) |
+| A caller names no owner or another one, comes by another host or from another site’s page, uses another device’s open request, or an agent’s page reaches Live | `lib`, `cdp`, `daemon`, `verification` (real Chrome) |
 | A web page calls the local service: a foreign `Origin`, a rebound `Host`, no token or a near-miss token, a body before the key is known | `daemon` |
 | Another user or program on the machine reads the endpoint, the runtime folder or the binary folder, or links the runtime folder elsewhere | `daemon` |
 | A program posing as the service, or as our extension, asks the native host for the token | `cli_host` |

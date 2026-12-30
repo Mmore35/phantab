@@ -2321,8 +2321,9 @@ they apply; these are its own.
     device is told apart by its session or cookie, the browsers behind one check link by the link and a
     random in-memory identifier. A press left down by a device that went away is released before the next
     touch. Concurrent previews may share one cast only for the same work generation.
-  - L1 checks the plain address and that agents cannot open it. L3 checks a missing or wrong identity, Host and
-    Origin, an unknown cookie, concurrent devices, late handback, and agents' pages redirected to Live.
+  - L1 checks the plain address and that agents cannot open it. The daemon tests and L3 check a missing,
+    wrong or repeated identity, Host and Origin and an unknown cookie; L3 also checks concurrent
+    devices, late handback, and agents' pages redirected to Live.
 - **SR-106** Only `store-upload.yml` on `main`, in the `chrome-web-store` environment, can get a token for the
   Chrome Web Store account. No key exists: Google checks GitHub's signed statement of the repository's
   number, the workflow and the environment, and the token lasts 15 minutes. The job runs no pull request
