@@ -5204,6 +5204,25 @@ async fn no_agent_page_stays_on_live() {
     assert!(has(e, &r));
 }
 
+/// SR-105: a tab that a site sent to Live before the debugger was on it is refused, also when Chrome has not
+/// yet said so in an event.
+#[tokio::test]
+async fn a_tab_already_on_live_is_refused() {
+    let f = fixture_at(Recording::new(), Some("http://live.test:8490".into()));
+    let e = &f.engine;
+    let ext = Ext::connect(e.bridge()).await;
+    ext.set_handler(|op, a| match op {
+        "tab" => Some(Ok(json!({ "tabId": a["tabId"], "windowId": 3, "url": FIXTURE }))),
+        "send" if a["method"] == "Page.getFrameTree" => {
+            Some(Ok(json!({ "frameTree": { "frame": { "id": "F", "url": "http://live.test:8490/view" } } })))
+        }
+        _ => None,
+    });
+    let opened = e.open("a", &json!({ "url": FIXTURE, "mode": "visible" })).await;
+    assert_eq!(err(opened), phantab_cdp::OFF_LIMITS);
+    assert_eq!(err(e.attach("a", &json!({ "tabId": 9 })).await), phantab_cdp::OFF_LIMITS);
+}
+
 /// SR-105: a page its owner has with no debugger is not watched. One found on Live when it is given back
 /// ends there, after one try.
 #[tokio::test]
