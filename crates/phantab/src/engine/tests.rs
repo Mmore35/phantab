@@ -2792,6 +2792,7 @@ fn check_on(r: &Rec, origin: &str) {
         started: tokio::time::Instant::now(),
         since: String::new(),
         state: tokio::sync::watch::channel(super::record::CheckState::Checking).0,
+        asked: tokio::sync::watch::channel(false).0,
         prior_paused: false,
         shown: false,
         queued: false,

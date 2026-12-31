@@ -168,7 +168,7 @@ pub(crate) enum CheckState {
     /// The owner chose Skip.
     Declined,
     Expired,
-    /// More checks than a real site shows; nothing popped up.
+    /// The page or site reached its automatic pop-up limit.
     Suspected,
     /// The site rejected the check once more after [`MAX_RESETS`](super::verify::MAX_RESETS) resets.
     Rejected,
@@ -204,6 +204,8 @@ pub(crate) struct Verification {
     pub since: String,
     /// Waiters (`browser_wait {verification:true}`) watch this.
     pub state: watch::Sender<CheckState>,
+    /// An explicit request can arrive while the watcher is giving a wall time to clear.
+    pub asked: watch::Sender<bool>,
     /// The owner already held the page, so its end leaves the page with him.
     pub prior_paused: bool,
     /// The check reached the owner through a window or the local queue.
