@@ -3098,8 +3098,11 @@ async fn trace_saves_a_performance_trace_and_the_page_s_own_numbers() {
     lane.finish().await;
 }
 
-/// Phase 6 proof 3, and the trace's time limit: with the CPU slowed 4 times the load takes longer than
-/// without, and a trace that reaches its `seconds` ends by itself and says so at its stop.
+/// Phase 6 proof 3, and the trace's time limit: with the CPU slowed 4 times the load takes at least half
+/// as long again as without, and a trace that reaches its `seconds` ends by itself and says so at its
+/// stop. One load on a busy machine says little, so each time is the middle of three, and with few CPUs
+/// free Chrome starts the slowdown late, so the slowed loads go on until the middle of the last three
+/// shows it, nine at most.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cpu_slowdown_lengthens_the_load_and_a_trace_ends_at_its_time_limit() {
     let Some(chrome) = phantab_testkit::skip_unless_chrome() else { return };
@@ -3108,13 +3111,27 @@ async fn a_cpu_slowdown_lengthens_the_load_and_a_trace_ends_at_its_time_limit() 
     let a = lane.open("a", "/engine/measure?late=0").await;
     let dir = lane.rt.path().join("traces");
     std::fs::create_dir_all(&dir).unwrap();
-    let load = |v: &Value| v["numbers"]["load"]["ms"].as_f64().unwrap();
-    let plain = load(&traced_load(&lane, &a, &dir.join("plain.json")).await);
+    let load = async |name: String| {
+        let stopped = traced_load(&lane, &a, &dir.join(name)).await;
+        stopped["numbers"]["load"]["ms"].as_f64().unwrap()
+    };
+    let middle = |last: &[f64]| {
+        let mut three = last.to_vec();
+        three.sort_by(f64::total_cmp);
+        three[1]
+    };
+    let mut plain = Vec::new();
+    for n in 0..3 {
+        plain.push(load(format!("plain-{n}.json")).await);
+    }
     let slowed = lane.ok("emulate", json!({ "pageId": a, "cpu": 4 }), "a").await;
     assert_eq!(slowed["emulation"]["cpu"], json!(4), "{slowed}");
-    let slow = load(&traced_load(&lane, &a, &dir.join("slow.json")).await);
-    eprintln!("lane3 load of engine/measure: {plain} ms, with the CPU slowed 4x {slow} ms");
-    assert!(slow > plain, "{slow} > {plain}");
+    let mut slow = Vec::new();
+    while slow.len() < 3 || middle(&slow[slow.len() - 3..]) < middle(&plain) * 1.5 {
+        assert!(slow.len() < 9, "cpu 4 never slowed the load: {slow:?} ms against {plain:?} ms");
+        slow.push(load(format!("slow-{}.json", slow.len())).await);
+    }
+    eprintln!("lane3 loads of engine/measure: {plain:?} ms, with the CPU slowed 4x {slow:?} ms");
     lane.ok("emulate", json!({ "pageId": a, "clear": true }), "a").await;
 
     let file = dir.join("limit.json");
