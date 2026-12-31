@@ -520,6 +520,7 @@ impl Engine {
         let Ok(origin) = url::Url::parse(&r.page().url()).map(|u| u.origin().ascii_serialization()) else {
             return;
         };
+        let (request, requests) = watch::channel(asked);
         let id = {
             let mut s = r.lock();
             if s.verification.as_ref().is_some_and(|v| v.current().live()) {
@@ -542,6 +543,7 @@ impl Engine {
                 started: Instant::now(),
                 since: iso_now(),
                 state,
+                asked: request,
                 prior_paused,
                 shown: prior_paused,
                 queued: false,
@@ -569,12 +571,12 @@ impl Engine {
         };
         tracing::info!(page = %r.id, ?kind, asked, "verification check found");
         let (Some(me), r) = (self.arc(), Arc::clone(r)) else { return };
-        tokio::spawn(async move { me.watch_check(r, id, asked).await });
+        tokio::spawn(async move { me.watch_check(r, id, requests).await });
     }
 
     /// The hand-off's own task, outside the service queue so the agent's other pages carry on. Window
     /// work (the pop-up, the hand-back) still goes through the queue, as every other window change does.
-    async fn watch_check(self: Arc<Self>, r: Arc<Rec>, id: u64, asked: bool) {
+    async fn watch_check(self: Arc<Self>, r: Arc<Rec>, id: u64, mut requests: watch::Receiver<bool>) {
         let mut fallback_tried = false;
         let mut clear_since: Option<Instant> = None;
         // When the site's rejection was seen, while a reset waits to reload (SR-102).
@@ -663,6 +665,7 @@ impl Engine {
                     return;
                 }
             }
+            let asked = *requests.borrow_and_update();
             if state == CheckState::Checking && clear_since.is_none() && (asked || started.elapsed() >= GRACE)
             {
                 if !asked && !self.within_limits(&r) {
@@ -677,7 +680,8 @@ impl Engine {
             {
                 fallback_tried = self.reveal_unwatched(&r, id).await;
             }
-            tokio::time::sleep(POLL).await;
+            // An explicit show wakes the watcher without waiting for the next poll.
+            let _ = tokio::time::timeout(POLL, requests.changed()).await;
         }
     }
 
@@ -1161,7 +1165,7 @@ impl Engine {
     /// `browser_show {verification:true}`: Phantab checks for itself that a check is there before it
     /// asks the owner, so an agent cannot use it to pop any page up.
     pub(crate) async fn show_check(&self, r: &Arc<Rec>) -> EngineResult {
-        if r.lock().verification.as_ref().is_some_and(|v| v.current().live()) {
+        if Self::shown_soon(r).await {
             return Ok(Value::Object(self.with_verification(r, Self::describe(r))));
         }
         let page = r.page();
@@ -1208,13 +1212,21 @@ impl Engine {
         Value::Object(out)
     }
 
-    /// The pop-up runs in the hand-off's task; gives it a moment so the result can carry the link.
-    async fn shown_soon(r: &Rec) {
-        let mut state = r.lock().verification.as_ref().map(|v| v.state.subscribe());
-        if let Some(rx) = state.as_mut() {
-            let _ = tokio::time::timeout(Duration::from_secs(2), rx.wait_for(|s| *s != CheckState::Checking))
-                .await;
-        }
+    /// Ask the existing watcher to show the check and give it a moment to return the link.
+    async fn shown_soon(r: &Rec) -> bool {
+        let mut rx = {
+            let s = r.lock();
+            let Some(v) = s.verification.as_ref().filter(|v| v.current().live()) else { return false };
+            if v.current() != CheckState::Checking {
+                return true;
+            }
+            v.asked.send_replace(true);
+            v.state.subscribe()
+        };
+        let _ =
+            tokio::time::timeout(Duration::from_secs(2), rx.wait_for(|s| *s != CheckState::Checking)).await;
+        // If the automatic limit decision won the race, check the page afresh as for any ended check.
+        *rx.borrow() != CheckState::Suspected
     }
 
     /// A sign-in's `wall` / `passkey`: the tab goes to the owner at once, as a hand-off of
@@ -1438,7 +1450,7 @@ fn next_line(kind: CheckKind, state: CheckState, link: bool) -> &'static str {
             "Nobody solved the check in 15 minutes and the link has stopped working. The page is yours again; tell the owner what is waiting on it."
         }
         (CheckState::Suspected, _) => {
-            "This site keeps showing checks, more than a real site would, so nothing popped up. If the owner wants to solve it, call browser_show {pageId, verification: true}."
+            "Phantab reached the automatic pop-up limit for this page or site. If the owner wants to solve it, call browser_show {pageId, verification: true}."
         }
     }
 }

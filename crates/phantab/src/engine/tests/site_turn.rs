@@ -201,6 +201,45 @@ async fn sign_in(e: &Arc<Engine>, r: &Rec, owner: &str) -> Value {
     PageService::call(e.as_ref(), EngineMethod::SignIn, json!({ "pageId": r.id }), owner).await.unwrap()
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_explicit_show_during_grace_hands_the_same_check_to_the_owner() {
+    let f = fixture_at(Recording::new(), Some("https://viewer.invalid".into()));
+    let e = &f.engine;
+    let (r, _site) = walled(e, "a", SHOP).await;
+    r.lock().verify_history.push_back(tokio::time::Instant::now());
+    let limited = e.wait_check(&r, Duration::from_secs(15)).await;
+    assert_eq!(limited["verification"]["state"], "suspected");
+    assert!(limited["verification"].get("link").is_none());
+
+    // A snapshot before following the advice starts another automatic check.
+    assert_eq!(state(e.look(&r).await.as_ref()), "checking");
+    let id = r.lock().verification.as_ref().unwrap().id;
+    let shown = e.show_check(&r).await.unwrap();
+    assert_eq!(shown["verification"]["state"], "with-owner");
+    assert!(shown["verification"]["link"].is_string());
+    assert_eq!(r.lock().verification.as_ref().unwrap().id, id);
+    let again = e.show_check(&r).await.unwrap();
+    assert_eq!(again["verification"]["link"], shown["verification"]["link"]);
+    assert_eq!(r.lock().verify_history.len(), 1);
+    assert_eq!(
+        limited["verification"]["next"],
+        "Phantab reached the automatic pop-up limit for this page or site. If the owner wants to solve it, call browser_show {pageId, verification: true}."
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_explicit_show_during_grace_does_not_show_a_wall_that_cleared() {
+    let f = fixture_at(Recording::new(), Some("https://viewer.invalid".into()));
+    let e = &f.engine;
+    let (r, site) = walled(e, "a", SHOP).await;
+    assert_eq!(state(e.look(&r).await.as_ref()), "checking");
+    site.set(|s| s.wall = false);
+    let shown = e.show_check(&r).await.unwrap();
+    assert_eq!(shown["verification"]["state"], "cleared");
+    assert!(shown["verification"].get("link").is_none());
+    assert!(!r.lock().paused);
+}
+
 /// The owner's report: every agent's page on a site brought its own check. The second one brings none, takes
 /// no press meanwhile, and its wait returns when the first one passes; opened again, it goes on.
 #[tokio::test]
