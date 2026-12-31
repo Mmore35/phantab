@@ -2714,7 +2714,9 @@ async fn dashboard_on_the_computer_opens_at_the_one_address_and_stays_connected(
     assert_ne!(tab, own);
     let live = format!("{base}/view");
     assert!(at(tab, &live).await, "{}", lane.ext.eval(tab, "location.href").await);
-    lane.ext.eval(tab, "document.querySelector('#empty').hidden = true; location.reload(); true").await;
+    // The promise never settles, so the reload always ends this question unanswered.
+    let reload = "document.querySelector('#empty').hidden = true; location.reload(); new Promise(() => {})";
+    assert_eq!(lane.ext.eval(tab, reload).await, Value::Null);
     assert!(at(tab, &live).await, "still connected after a reload");
     // An agent that starts now shows up by itself on the page that was waiting.
     let (_, page, _) = lane.open("a", "/engine/basic").await;

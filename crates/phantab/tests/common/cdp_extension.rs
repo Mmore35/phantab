@@ -494,6 +494,7 @@ impl CdpExtension {
     }
 
     /// Runs a function in a tab's page through a separate session, as a test reads the page's own state.
+    /// Null when the page navigated before it answered: a check that polls asks the next page.
     pub async fn eval(&self, tab: i64, expression: &str) -> Value {
         let ext =
             Ext { browser: Arc::clone(&self.browser), state: Arc::clone(&self.state), out: self.out.clone() };
@@ -511,10 +512,13 @@ impl CdpExtension {
                 "Runtime.evaluate",
                 json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
             )
-            .await
-            .unwrap();
+            .await;
         let _ = conn.send(None, "Target.detachFromTarget", json!({ "sessionId": sid.as_str() })).await;
-        r["result"]["value"].clone()
+        match r {
+            Ok(r) => r["result"]["value"].clone(),
+            Err(e) if e.is_navigating() => Value::Null,
+            Err(e) => panic!("{e}"),
+        }
     }
 }
 
