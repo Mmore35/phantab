@@ -1417,6 +1417,8 @@ async fn a_hidden_page_rests_while_unused_and_wakes_for_the_next_call() {
     assert_eq!(look("seen.clicks").await, json!(1), "a click right after a rest lands");
     eprintln!("lane4 rest: after a rest, screenshot {shot_ms} ms, click {click_ms} ms");
     assert_eq!(look("seen.told").await, json!([]), "the page was told of no rest");
+    // It covers all that moves, and Live sends no picture twice.
+    look("now.remove(); 0").await;
 
     // A tab the page opens has Chrome show the window again, and the keeper hide it again in the middle of
     // that show: Chrome misses such a hide unless it is told (`tell_due` in phantab-window).
