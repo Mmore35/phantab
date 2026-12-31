@@ -204,6 +204,11 @@ nvm's or Homebrew's newer node first for the run.
   slowed yet. Chrome answers `Emulation.setCPUThrottlingRate` before the slowdown bites, and with two or
   three CPUs free, work of a few milliseconds often ends first (seen on Windows with the test held to
   that many). The case now repeats the work until it runs slowly, so a failure there is a real one.
+- `engine_chrome`'s `a_cpu_slowdown_lengthens_the_load_and_a_trace_ends_at_its_time_limit` failed once on
+  the `ci` macOS runner (2026-12-31, PR 204's first run) with "538.4 > 646.8": it held one slowed load
+  against one plain one, and that load ran as if nothing was slowed. It now takes the middle of three on
+  both sides, asks for half as long again, and goes on loading until the middle of the last three shows
+  it, nine loads at most, so a failure there is a real one.
 - `engine_chrome`'s `shared_pages_through_the_service_ownership_site_locks_waits_actions_and_tab_end`
   failed once on the `ci` macOS runner (2026-12-10, PR 76's first run): 10 s after the test hung up the
   bridge, the service still answered `connected: true` (the assert under "A dropped bridge ends every
