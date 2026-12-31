@@ -2174,6 +2174,11 @@ async fn a_page_a_call_waits_on_counts_as_used_until_the_call_ends() {
     });
     slow.await.unwrap();
     assert_eq!(used().len() - told.len(), 2);
+
+    // And for sign-in, which opens a passkey page again outside `cdp`.
+    let waits = crate::signin::Host::keep_used(&**e, r.as_ref());
+    tokio::time::timeout(Duration::from_secs(5), waits).await.unwrap_err();
+    assert_eq!(used().len() - told.len(), 4);
 }
 
 /// The ops the fake extension saw for a window, in order, with their args.

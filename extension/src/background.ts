@@ -61,7 +61,8 @@ function restLater(tabId: number): void {
   if (u.running > 0 || recording.get(tabId)?.has('trace')) return;
   u.timer = setTimeout(() => {
     // A live view's screencast is not this one; its end asks again (liveCastStop).
-    if (uses.get(tabId) !== u || liveCasting.has(tabId) || resting.has(tabId)) return;
+    // One already resting is stopped once more: a wake counts as failed when only its stop did.
+    if (uses.get(tabId) !== u || liveCasting.has(tabId)) return;
     resting.add(tabId);
     chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast').catch(() => {});
   }, REST_AFTER);

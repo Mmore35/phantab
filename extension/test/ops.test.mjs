@@ -170,6 +170,20 @@ test('a live view that Chrome will not start leaves a hidden tab on its tiny scr
   assert.equal(fake.state.screencasts.get(5)?.maxWidth, 32);
 });
 
+test('a live view that would not start leaves a resting tab to rest again', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  await pass(3000);
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Page.startScreencast' && params.maxWidth !== TINY) throw Error('Not active');
+    if (method === 'Page.stopScreencast') fake.state.screencasts.delete(target.tabId);
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  assert.match((await fake.op('liveCast', { tabId: 5, ...LIVE }, 1)).error, /Not active/);
+  assert.equal(width(), TINY);
+  await pass(3000);
+  assert.equal(width(), undefined);
+});
+
 // A hidden page nobody uses must not go on drawing at the screen's rate (REST_AFTER in background.ts).
 const TINY = 32, LIVE = { quality: 60, maxWidth: 800, maxHeight: 600 };
 async function hiddenTab(t) {
@@ -314,6 +328,20 @@ test('a wake that failed is tried again by the next command', async t => {
   assert.equal(width(), undefined);
   await fake.op('send', { tabId: 5, method: 'Page.enable' });
   assert.equal(width(), TINY);
+});
+
+test('a wake whose stop failed but whose start did not still rests', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  await pass(3000);
+  let fails = 1;
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Page.stopScreencast') { if (fails-- > 0) throw Error('no'); fake.state.screencasts.delete(target.tabId); }
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  await fake.op('send', { tabId: 5, method: 'Page.enable' });
+  assert.equal(width(), TINY);
+  await pass(3000);
+  assert.equal(width(), undefined);
 });
 
 test('a watched tab never rests; it does once the live view ends', async t => {

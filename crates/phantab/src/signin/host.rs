@@ -146,6 +146,11 @@ pub trait Host: Send + Sync {
     async fn mark_fill(&self, _record: &dyn SignInRecord) -> bool {
         true
     }
+    /// Never returns: keeps the record's hidden page drawing while the caller waits on it and sends it
+    /// nothing, until dropped. A host whose pages never rest (a test's) keeps the default.
+    async fn keep_used(&self, _record: &dyn SignInRecord) {
+        std::future::pending::<()>().await;
+    }
     /// Whether a passkey wall may first be signed in with a saved passkey the provider releases
     /// (README § When a site wants your passkey; THREAT-MODEL SR-93). Off by default: the wall goes to
     /// the owner.

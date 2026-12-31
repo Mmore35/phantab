@@ -510,17 +510,19 @@ impl Engine {
         work: impl Future<Output = T>,
     ) -> T {
         let Some(tab) = tab else { return work.await };
-        let used = async {
-            loop {
-                tokio::time::sleep(USED_EVERY).await;
-                // An extension not yet reloaded refuses it, and needs none of it.
-                let _ = self.bridge().op_in(profile, "used", json!({ "tabId": tab })).await;
-            }
-        };
         tokio::select! {
             biased;
             out = work => out,
-            () = used => unreachable!("it never ends"),
+            () = self.keep_used(profile, tab) => unreachable!("it never ends"),
+        }
+    }
+
+    /// Says every [`USED_EVERY`] that `tab` is in use, until dropped.
+    pub(crate) async fn keep_used(&self, profile: &Profile, tab: TabId) {
+        loop {
+            tokio::time::sleep(USED_EVERY).await;
+            // An extension not yet reloaded refuses it, and needs none of it.
+            let _ = self.bridge().op_in(profile, "used", json!({ "tabId": tab })).await;
         }
     }
 
