@@ -494,7 +494,7 @@ impl CdpExtension {
     }
 
     /// Runs a function in a tab's page through a separate session, as a test reads the page's own state.
-    /// Null when the page navigated before it answered: a check that polls asks the next page.
+    /// Null when the page navigated or closed before it answered: a check that polls asks the next page.
     pub async fn eval(&self, tab: i64, expression: &str) -> Value {
         let ext =
             Ext { browser: Arc::clone(&self.browser), state: Arc::clone(&self.state), out: self.out.clone() };
