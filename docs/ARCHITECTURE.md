@@ -302,7 +302,9 @@ The `WindowControl` trait: `arm_hide(spec) -> Guard` (`guard.settle() -> Option<
     process's kept windows shown while it had none, after answering its calls, and a window let go
     unwatched is hidden first. A release waits for a keeper hide of that window under way. The thread
     ends when none is kept. The engine hides the window whatever its keep answers; a hand-back that fails
-    with its window hidden marks it hidden, and `show` shows such a window again.
+    with its window hidden marks it hidden, and `show` shows such a window again. Chrome misses a hide
+    that cuts into its own show and then draws the page at the monitor's full rate for good, so 3 s after
+    each keep or re-hide the keeper sends the window the `WM_WINDOWPOSCHANGED` of a hide (`tell_due`).
   - `quiet` adds or removes `--silent-debugger-extension-api` and `--disable-renderer-backgrounding`
     (`START_FLAGS`), and only those, on the HKCU Run values
     and this user's own `.lnk` shortcuts (the user Start menu, Quick Launch with its `User Pinned`

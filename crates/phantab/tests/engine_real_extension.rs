@@ -229,6 +229,26 @@ async fn ok(svc: &Service, method: &str, args: Value) -> Value {
     }
 }
 
+/// How many pixels of a PNG picture are magenta, and how many there are.
+fn magenta_of(shot: &Value) -> (usize, usize) {
+    let png =
+        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, shot["data"].as_str().unwrap())
+            .unwrap();
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    decoder.set_transformations(png::Transformations::EXPAND);
+    let mut reader = decoder.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let pixels = buf[..info.buffer_size()].chunks(info.color_type.samples());
+    let all = pixels.len();
+    let magenta = pixels
+        .filter(|p| {
+            p.len() >= 3 && i32::from(p[0]) - i32::from(p[1]) > 12 && i32::from(p[2]) - i32::from(p[1]) > 12
+        })
+        .count();
+    (magenta, all)
+}
+
 /// SR-95, L4: a masked picture through the real bridge, of the mask fixture's canaries, a card in a
 /// cross-site (out-of-process) frame among them. The first try comes right after the page opens, when
 /// Chrome has handed back a frame drawn before the page's layout (SR-95 waits for drawn frames). Every
@@ -253,24 +273,7 @@ async fn masked_through_the_bridge(svc: &Service, fixtures: &FixtureServer) {
     loop {
         let shot =
             ok(svc, "screenshot_masked", json!({ "pageId": page, "format": "png", "mask": canaries })).await;
-        let png = base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            shot["data"].as_str().unwrap(),
-        )
-        .unwrap();
-        let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
-        decoder.set_transformations(png::Transformations::EXPAND);
-        let mut reader = decoder.read_info().unwrap();
-        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut buf).unwrap();
-        let magenta = buf[..info.buffer_size()]
-            .chunks(info.color_type.samples())
-            .filter(|p| {
-                p.len() >= 3
-                    && i32::from(p[0]) - i32::from(p[1]) > 12
-                    && i32::from(p[2]) - i32::from(p[1]) > 12
-            })
-            .count();
+        let (magenta, _) = magenta_of(&shot);
         assert_eq!(magenta, 0, "a masked canary showed through the bridge: {}", shot["masked"]);
         if shot["masked"] == json!([5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]) {
             break;
@@ -1158,20 +1161,22 @@ async fn the_real_extension_opens_a_hidden_window_shows_it_and_resumes() {
     drop(fixtures);
 }
 
-/// Docs/ARCHITECTURE.md § Handover, in real Chrome with the built extension. Two clients each hold a
-/// hidden page on the same site; `phantab handover` passes them to the next service, which is a new
-/// process. Both pages keep their IDs, still answer and act, their windows stay hidden, and no
-/// `handover.json` is left behind.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_handover_keeps_two_clients_hidden_pages_in_the_next_service() {
-    let Some(chrome) = std::env::var_os("PHANTAB_TEST_CHROME").map(PathBuf::from) else { return };
-    if std::env::var("PHANTAB_TEST_REAL_EXTENSION").as_deref() != Ok("1") {
-        eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
-        return;
-    }
+/// One test's own service, Chrome and built extension, connected, with no page open yet. The fields drop in
+/// this order, so Chrome is gone before the service's folder is.
+struct Lane {
+    chrome_proc: Chrome,
+    browser: Arc<Browser>,
+    svc: Service,
+    key: HostKey,
+    rt: Runtime,
+    fixtures: FixtureServer,
+}
+
+/// Starts a [`Lane`]; `test` tells its native host from the other tests'.
+async fn start_lane(chrome: &Path, test: &str) -> Lane {
     let fixtures = FixtureServer::start().unwrap();
     let rt = Runtime::new();
-    let host = format!("{TEST_HOST_PREFIX}{}_handover", std::process::id());
+    let host = format!("{TEST_HOST_PREFIX}{}_{test}", std::process::id());
     let ext_dir = rt.path().join("extension");
     build_extension(&host, &ext_dir);
     let manifest = rt.path().join(format!("{host}.json"));
@@ -1187,10 +1192,10 @@ async fn a_handover_keeps_two_clients_hidden_pages_in_the_next_service() {
     rt.write_config(
         &json!({ "profileDirectory": "Default", "userDataDir": user_data, "chromeExecutable": chrome }),
     );
-    let mut svc = tokio::task::block_in_place(|| rt.serve());
+    let svc = tokio::task::block_in_place(|| rt.serve());
 
     let env = rt.command(&[]);
-    let mut cmd = Command::new(&chrome);
+    let mut cmd = Command::new(chrome);
     for (k, v) in env.get_envs() {
         match v {
             Some(v) => cmd.env(k, v),
@@ -1241,6 +1246,177 @@ async fn a_handover_keeps_two_clients_hidden_pages_in_the_next_service() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert_eq!(status["profileVerified"], json!(true), "{status}");
+    Lane { chrome_proc, browser, svc, key, rt, fixtures }
+}
+
+/// CPU seconds Chrome's processes have used so far.
+async fn chrome_cpu(browser: &Browser) -> f64 {
+    let info = browser.connection().send(None, "SystemInfo.getProcessInfo", json!({})).await.unwrap();
+    info["processInfo"].as_array().unwrap().iter().filter_map(|p| p["cpuTime"].as_f64()).sum()
+}
+
+/// A hidden page nobody is using draws a few frames a second, not the screen's full rate (extension
+/// `REST_AFTER`), and notices nothing: it stays visible to itself and its timers run. The next call finds it
+/// drawing again: a picture shows what changed meanwhile, and a click works. The page is animated, as a page
+/// with a spinner or a video is. macOS keeps drawing under focus emulation alone (docs/MAC.md), so the frame
+/// count is Windows' only. Shows no window.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hidden_page_rests_while_unused_and_wakes_for_the_next_call() {
+    let Some(chrome) = std::env::var_os("PHANTAB_TEST_CHROME").map(PathBuf::from) else { return };
+    if std::env::var("PHANTAB_TEST_REAL_EXTENSION").as_deref() != Ok("1") {
+        eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
+        return;
+    }
+    let Lane { fixtures, rt, svc, chrome_proc, browser, key } = start_lane(&chrome, "rest").await;
+    let url = fixtures.url("/engine/basic");
+    let opened = ok(&svc, "open", json!({ "url": url })).await;
+    assert_eq!(opened["mode"], json!("shared-hidden"), "{opened}");
+    let page = opened["pageId"].as_str().unwrap().to_owned();
+
+    // The test's own session: what it asks does not pass the extension, so it wakes nothing.
+    let target = target_of(&browser, &url).await.unwrap();
+    let session = browser
+        .connection()
+        .send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }))
+        .await
+        .unwrap();
+    let session = phantab_cdp::SessionId(session["sessionId"].as_str().unwrap().to_owned());
+    let look = |expression: &'static str| {
+        let (browser, session) = (Arc::clone(&browser), session.clone());
+        async move {
+            let ask = json!({ "expression": expression, "returnByValue": true });
+            let v = browser.connection().send(Some(&session), "Runtime.evaluate", ask).await.unwrap();
+            assert!(v["exceptionDetails"].is_null(), "{v}");
+            v["result"]["value"].clone()
+        }
+    };
+    look(
+        "window.seen = { frames: 0, ticks: 0, told: [], clicks: 0 };
+         const box = document.body.appendChild(document.createElement('canvas'));
+         box.id = 'moving'; box.width = 600; box.height = 300;
+         const pen = box.getContext('2d');
+         (function draw() {
+           seen.frames++; pen.clearRect(0, 0, 600, 300);
+           for (let i = 0; i < 40; i++) pen.fillRect((seen.frames * 3 + i * 40) % 600, i * 7, 30, 5);
+           requestAnimationFrame(draw);
+         })();
+         setInterval(() => seen.ticks++, 100);
+         for (const kind of ['visibilitychange', 'freeze', 'pagehide']) document.addEventListener(kind, () => seen.told.push(kind));
+         for (const kind of ['blur', 'focus']) window.addEventListener(kind, () => seen.told.push(kind));
+         0",
+    )
+    .await;
+    // Frames, timer ticks and Chrome's CPU per second over `secs`.
+    let measure = |secs: u32| {
+        let look = &look;
+        let browser = &browser;
+        async move {
+            let (cpu, t) = (chrome_cpu(browser).await, Instant::now());
+            let before = look("[seen.frames, seen.ticks]").await;
+            tokio::time::sleep(Duration::from_secs(secs.into())).await;
+            let after = look("[seen.frames, seen.ticks]").await;
+            let took = t.elapsed().as_secs_f64();
+            let per_s = |i: usize| (after[i].as_f64().unwrap() - before[i].as_f64().unwrap()) / took;
+            (per_s(0), per_s(1), (chrome_cpu(browser).await - cpu) / took * 100.0)
+        }
+    };
+
+    // Used: a snapshot every second, less than the extension's wait for a rest.
+    let used = async {
+        loop {
+            ok(&svc, "snapshot", json!({ "pageId": page })).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    // On a busy PC Chrome's hidden renderer, at idle priority, gets hardly any time: neither its frames nor its
+    // timers then say anything, so each state is measured again until the PC lets the page run.
+    let end = Instant::now() + Duration::from_secs(60);
+    let awake = async {
+        loop {
+            let m = measure(4).await;
+            if m.0 > 25.0 || Instant::now() > end {
+                return m;
+            }
+        }
+    };
+    let (frames, ticks, cpu) = tokio::select! { m = awake => m, () = used => unreachable!() };
+    eprintln!("lane4 rest: used, {frames:.1} frames/s, {ticks:.1} ticks/s, Chrome {cpu:.1}% of a core");
+    assert!(frames > 25.0, "a used hidden page draws: {frames:.1} frames/s");
+
+    let rests = |when: &'static str| {
+        let measure = &measure;
+        async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let end = Instant::now() + Duration::from_secs(60);
+            let (frames, ticks, cpu) = loop {
+                let m = measure(6).await;
+                if m.1 > 7.0 || Instant::now() > end {
+                    break m;
+                }
+            };
+            eprintln!(
+                "lane4 rest: {when}, {frames:.1} frames/s, {ticks:.1} ticks/s, Chrome {cpu:.1}% of a core"
+            );
+            // A page Chrome counts as hidden gets one tick a second. More shows it is not one, on a busy PC too.
+            assert!(ticks > 1.5, "{when}, a resting page's timers run: {ticks:.1} of 10 a second");
+            if cfg!(windows) {
+                assert!(frames < 10.0, "{when}, an unused hidden page still draws {frames:.1} frames/s");
+            }
+        }
+    };
+    rests("resting").await;
+    assert_eq!(look("document.visibilityState + ' ' + document.hasFocus()").await, json!("visible true"));
+
+    // Changed while it rests, by the page itself. The picture is of now, not of the last frame drawn.
+    look(
+        "const now = document.body.appendChild(document.createElement('button'));
+         now.id = 'now'; now.textContent = 'now'; now.onclick = () => seen.clicks++;
+         now.style.cssText = 'position:fixed;inset:0;background:#f0f;z-index:9';
+         0",
+    )
+    .await;
+    let t = Instant::now();
+    let shot = ok(&svc, "screenshot", json!({ "pageId": page, "format": "png" })).await;
+    let shot_ms = ms(t);
+    let (magenta, all) = magenta_of(&shot);
+    assert!(magenta * 10 > all * 9, "the picture shows the page as it is now: {magenta} of {all} pixels");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let t = Instant::now();
+    ok(&svc, "act", json!({ "pageId": page, "action": "click", "selector": "#now" })).await;
+    let click_ms = ms(t);
+    assert_eq!(look("seen.clicks").await, json!(1), "a click right after a rest lands");
+    eprintln!("lane4 rest: after a rest, screenshot {shot_ms} ms, click {click_ms} ms");
+    assert_eq!(look("seen.told").await, json!([]), "the page was told of no rest");
+
+    // A tab the page opens has Chrome show the window again, and the keeper hide it again in the middle of
+    // that show: Chrome misses such a hide unless it is told (`tell_due` in phantab-window).
+    let ask = json!({ "expression": "window.open('about:blank#opened'); 0", "userGesture": true });
+    browser.connection().send(Some(&session), "Runtime.evaluate", ask).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let opened = target_of(&browser, "about:blank#opened").await.expect("the page opened a tab");
+    browser.connection().send(None, "Target.closeTarget", json!({ "targetId": opened })).await.unwrap();
+    rests("resting after a popup").await;
+
+    ok(&svc, "close", json!({ "pageId": page })).await;
+    chrome_proc.close().await;
+    drop(svc);
+    drop(key);
+    drop(rt);
+    drop(fixtures);
+}
+
+/// Docs/ARCHITECTURE.md § Handover, in real Chrome with the built extension. Two clients each hold a
+/// hidden page on the same site; `phantab handover` passes them to the next service, which is a new
+/// process. Both pages keep their IDs, still answer and act, their windows stay hidden, and no
+/// `handover.json` is left behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handover_keeps_two_clients_hidden_pages_in_the_next_service() {
+    let Some(chrome) = std::env::var_os("PHANTAB_TEST_CHROME").map(PathBuf::from) else { return };
+    if std::env::var("PHANTAB_TEST_REAL_EXTENSION").as_deref() != Ok("1") {
+        eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
+        return;
+    }
+    let Lane { fixtures, rt, mut svc, chrome_proc, browser, key } = start_lane(&chrome, "handover").await;
 
     let urls = [fixtures.url("/engine/basic"), format!("{}#b", fixtures.url("/engine/basic"))];
     let mut pages = Vec::new();

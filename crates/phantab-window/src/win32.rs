@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
 use windows::Win32::Foundation::{
-    CloseHandle, HANDLE, HWND, LPARAM, RECT, SetLastError, UNICODE_STRING, WAIT_OBJECT_0, WIN32_ERROR, WPARAM,
+    CloseHandle, HANDLE, HWND, LPARAM, RECT, SetLastError, UNICODE_STRING, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
@@ -35,10 +36,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindow, GetWindowInfo, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
     MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjects, MsgWaitForMultipleObjectsEx, OBJID_WINDOW,
-    PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SW_HIDE, SW_SHOWNA,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos,
-    ShowWindow, WINDOWINFO, WINEVENT_OUTOFCONTEXT, WM_APP, WM_NULL, WM_QUIT, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, QS_ALLINPUT, SMTO_ABORTIFHUNG, SW_HIDE,
+    SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SendMessageTimeoutW, SetWindowPos, ShowWindow, WINDOWINFO, WINDOWPOS,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_NULL, WM_QUIT, WM_WINDOWPOSCHANGED, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::{BOOL, PWSTR, s, w};
 
@@ -345,6 +346,12 @@ unsafe extern "system" fn on_show(
 // that ends, killed or crashed, takes its kept windows and its hook with it at once, whether or not a DESTROY
 // came for each window; and while the keeper holds it, Windows gives its id to no other process, so a hook
 // is never left over for a new process that reuses the number.
+//
+// Chrome misses a hide that lands while it is still showing the window, which is when both hooks hide it: it
+// goes on believing the window is on screen, and draws its page at the monitor's full rate for as long as the
+// window lives (measured 2026-12 on Chrome's stable channel: 140 frames a second, against 1 once it knows).
+// Hiding it again tells it nothing, as Windows sends no message for a window already hidden. So the keeper
+// sends each kept window that message itself, a while after its last hide (`tell_due`).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeeperThread {
@@ -368,6 +375,8 @@ struct Keeper {
     busy: bool,
     /// Kept windows the keeper thread is hiding now, marked under the same lock that found them kept.
     hiding: Vec<isize>,
+    /// Kept windows whose browser is still to be told they are hidden, and when.
+    untold: Vec<(isize, Instant)>,
 }
 
 static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
@@ -377,6 +386,7 @@ static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
     thread: KeeperThread::Stopped,
     busy: false,
     hiding: Vec::new(),
+    untold: Vec::new(),
 });
 
 /// Signalled each time a keeper hide ends (`hiding`).
@@ -390,6 +400,13 @@ const KEEPER_WAKE: u32 = WM_APP;
 /// and the window stays kept for the keeper to hook once it answers. Shorter in tests, which wait it out, but
 /// long enough there for a keeper slowed by a loaded machine.
 const KEEP_DEADLINE: Duration = if cfg!(test) { Duration::from_secs(2) } else { Duration::from_secs(5) };
+
+/// How long after a kept window's last hide its browser is told of it: long enough for the show that hide cut
+/// into to be over, or the message would be missed as the hide was.
+const TELL_AFTER: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(3) };
+
+/// How long the keeper waits for a browser to take that message. Missing it costs only CPU.
+const TELL_WAIT_MS: u32 = 1000;
 
 /// Processes watched at once: `MsgWaitForMultipleObjectsEx` takes at most 63 handles beside the queue.
 const MAX_WATCHED: usize = 63;
@@ -412,8 +429,11 @@ async fn keep(h: isize, pid: u32) -> Result<()> {
         let mut k = keeper();
         k.kept.retain(|&(w, _)| w != h);
         k.kept.push((h, pid));
+        tell_later(&mut k, h);
         // A hooked process is held open, so it is still the process that owns `h`.
         if !k.busy && k.hooked.iter().any(|&(p, _)| p == pid) {
+            // Only so the keeper's wait ends in time to tell the browser.
+            let _ = wake(&mut k);
             return Ok(());
         }
         let (tx, rx) = oneshot::channel();
@@ -443,6 +463,7 @@ fn forget(h: isize) -> bool {
     let mut k = keeper();
     let before = k.kept.len();
     k.kept.retain(|&(w, _)| w != h);
+    k.untold.retain(|&(w, _)| w != h);
     if k.kept.len() != before {
         // Best effort: a wake that fails leaves the hook until the next keep or forget, never a window shown.
         let _ = wake(&mut k);
@@ -479,6 +500,48 @@ fn end_hide(h: isize) {
     KEEPER_HID.notify_all();
 }
 
+/// Has the keeper tell `h`'s browser it is hidden, `TELL_AFTER` from now.
+fn tell_later(k: &mut Keeper, h: isize) {
+    k.untold.retain(|&(w, _)| w != h);
+    k.untold.push((h, Instant::now() + TELL_AFTER));
+}
+
+/// Tells the browser of each kept window whose time has come that the window is hidden, with the message
+/// Windows sends at a hide (see the section's top). It is marked as a hide under way, so a hand-off's show
+/// waits for it and comes after it. Returns how long until the next one, if any.
+fn tell_due() -> Option<Duration> {
+    let now = Instant::now();
+    let due: Vec<(isize, Instant)> = keeper().untold.extract_if(.., |&mut (_, at)| at <= now).collect();
+    for (h, _) in due {
+        if !start_hide(h, None) {
+            continue;
+        }
+        // SAFETY: by-value query on a kept window; a window gone since makes it false.
+        if unsafe { IsWindow(Some(hwnd(h))) }.as_bool() && !unsafe { IsWindowVisible(hwnd(h)) }.as_bool() {
+            let hidden = WINDOWPOS {
+                hwnd: hwnd(h),
+                flags: SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                ..Default::default()
+            };
+            // SAFETY: `hidden` outlives this synchronous call, and Windows copies a WINDOWPOS to the window's
+            // process itself, as for every message below WM_USER. A window gone since makes it fail.
+            let _ = unsafe {
+                SendMessageTimeoutW(
+                    hwnd(h),
+                    WM_WINDOWPOSCHANGED,
+                    WPARAM(0),
+                    LPARAM(&raw const hidden as isize),
+                    SMTO_ABORTIFHUNG,
+                    TELL_WAIT_MS,
+                    None,
+                )
+            };
+        }
+        end_hide(h);
+    }
+    keeper().untold.iter().map(|&(_, at)| at.saturating_duration_since(Instant::now())).min()
+}
+
 /// Has the keeper thread bring its hooks in line with `kept`, starting it if it has stopped.
 fn wake(k: &mut Keeper) -> std::result::Result<(), String> {
     match k.thread {
@@ -512,13 +575,15 @@ fn run_keeper() {
     keeper().thread = KeeperThread::Running(id);
     let mut watched: Watched = Vec::new();
     while reconcile(&mut watched) {
-        match next_wake(&watched) {
+        let next = tell_due();
+        match next_wake(&watched, next) {
             Woke::Queue => {
                 if !pump_keeper() {
                     abandon(watched, true);
                     return;
                 }
             }
+            Woke::Time => {}
             // Its windows go now; the next pass removes its hook, then lets go of the process.
             Woke::Exited(pid) => keeper().kept.retain(|&(_, p)| p != pid),
             // Not restarted: a wait that failed on handles this thread owns would fail again at once.
@@ -535,20 +600,27 @@ enum Woke {
     Queue,
     /// A hooked process ended.
     Exited(u32),
+    /// The time given to wait is over.
+    Time,
     Failed,
 }
 
-/// Waits, without a timeout, for the queue or for a watched process to end.
-fn next_wake(watched: &Watched) -> Woke {
+/// Waits for the queue or for a watched process to end, at most `within` if given.
+fn next_wake(watched: &Watched, within: Option<Duration>) -> Woke {
+    // Rounded up, so a wait never ends just before its time and spins.
+    let ms =
+        within.map_or(INFINITE, |d| u32::try_from(d.as_millis()).unwrap_or(INFINITE - 1).saturating_add(1));
     let handles: Vec<HANDLE> = watched.iter().map(|(_, process)| process.0).collect();
     // SAFETY: `handles` are process handles this thread holds open for the whole call, at most MAX_WATCHED of
     // them (`reconcile` refuses more). MWMO_INPUTAVAILABLE returns at once for input already queued, so no
     // event waits behind one a peek has already seen.
-    let woke =
-        unsafe { MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+    let woke = unsafe { MsgWaitForMultipleObjectsEx(Some(&handles), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
     #[cfg(test)]
     if tests::wait_fails() {
         return Woke::Failed;
+    }
+    if woke == WAIT_TIMEOUT {
+        return Woke::Time;
     }
     let index = usize::try_from(woke.0.wrapping_sub(WAIT_OBJECT_0.0)).unwrap_or(usize::MAX);
     match watched.get(index) {
@@ -688,6 +760,7 @@ fn hide_if_kept(h: isize, pid: u32) {
     if window_pid(h) == pid && unsafe { IsWindowVisible(hwnd(h)) }.as_bool() {
         // SAFETY: by-value call on the same window.
         let _ = unsafe { ShowWindow(hwnd(h), SW_HIDE) };
+        tell_later(&mut keeper(), h);
     }
     end_hide(h);
 }
@@ -809,6 +882,7 @@ unsafe extern "system" fn on_kept_event(
     if event == EVENT_OBJECT_SHOW && start_hide(h, None) {
         // SAFETY: by-value call on the window the event named; a window gone since then makes it fail.
         let _ = unsafe { ShowWindow(window, SW_HIDE) };
+        tell_later(&mut keeper(), h);
         end_hide(h);
         #[cfg(test)]
         tests::REHIDDEN.fetch_add(1, Ordering::SeqCst);
@@ -1742,8 +1816,22 @@ mod tests {
             info.ptMaxTrackSize = POINT { x: 1, y: 1 };
             return LRESULT(0);
         }
+        if message == WM_WINDOWPOSCHANGED {
+            // SAFETY: for WM_WINDOWPOSCHANGED, LPARAM points to a WINDOWPOS for the call.
+            let pos = unsafe { &*(l.0 as *const WINDOWPOS) };
+            if pos.flags.contains(SWP_HIDEWINDOW) {
+                HEARD_HIDDEN.lock().unwrap_or_else(PoisonError::into_inner).push(window.0 as isize);
+            }
+        }
         // SAFETY: the STATIC class's own procedure, with the arguments this one was called with.
         unsafe { CallWindowProcW(static_proc, window, message, w, l) }
+    }
+
+    /// Test windows told they are hidden, once per message: by Windows at a hide, or by the keeper.
+    static HEARD_HIDDEN: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+
+    fn heard_hidden(h: isize) -> usize {
+        HEARD_HIDDEN.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|&&w| w == h).count()
     }
 
     /// The STATIC class's window procedure, which `test_window_proc` passes all else on to.
@@ -2345,6 +2433,35 @@ mod tests {
         shown.recv_timeout(Duration::from_secs(10)).unwrap();
         wait_until("the hook and its thread are gone", stopped);
         assert!(visible(a), "the keeper's hide landed after the release's show");
+        post(thread, WM_QUIT, 0);
+    }
+
+    /// A browser misses a hide that cuts into its own show, so the keeper tells it again: once after a window is
+    /// kept, though Windows has nothing to say about a window hidden all along, once after each re-hide, and
+    /// never once the window is let go.
+    #[test]
+    fn a_kept_window_is_told_it_is_hidden() {
+        let _serial = serial();
+        let own = std::process::id();
+        let (thread, a, b) = window_thread();
+        let rt = runtime();
+        rt.block_on(keep(a, own)).unwrap();
+        wait_until("a newly kept window is told", || heard_hidden(a) == 1);
+        // Its process is hooked already, so this keep returns without waiting on the keeper.
+        rt.block_on(keep(b, own)).unwrap();
+        wait_until("a second window is told", || heard_hidden(b) == 1);
+        show(a);
+        wait_until("it is hidden again, by Windows' own message, and told", || heard_hidden(a) == 3);
+        assert!(!visible(a) && !visible(b), "telling a window it is hidden showed it");
+        rt.block_on(keep(a, own)).unwrap();
+        let _ = forget(a);
+        show(a);
+        std::thread::sleep(TELL_AFTER * 4);
+        assert!(visible(a), "a window let go was hidden");
+        assert_eq!((heard_hidden(a), heard_hidden(b)), (3, 1), "told after it was let go, or more than once");
+        let _ = forget(b);
+        wait_until("the keeper is gone", stopped);
+        assert_eq!(keeper().untold, [], "nothing is left to tell");
         post(thread, WM_QUIT, 0);
     }
 

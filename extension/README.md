@@ -81,7 +81,7 @@ Native messaging: JSON messages, each way.
   | `ping` | | `{}` |
   | `attach` / `detach` | `tabId` | `{}` |
   | `send` | `tabId`, `sessionId?`, `method`, `params` | the CDP result |
-  | `keepRendering` | `tabId` | `{}`: a tiny screencast keeps a hidden window painting |
+  | `keepRendering` | `tabId` | `{}`: a tiny screencast keeps a hidden window painting while it is used. It stops 3 s after the tab's last command was answered, and the next command starts it again first (`REST_AFTER` in `src/background.ts`) |
   | `createWindow` | `url`, `left`, `top`, `width`, `height`, `state?` | `{windowId, tabId}`: an unfocused agent window, recorded as hidden. `state: 'minimized'` (macOS, `docs/MAC.md`) creates it minimized and without the bounds, which Chrome refuses together with minimized |
   | `createTab` | `url` | `{windowId, tabId}`: in an owner window, never an agent window |
   | `tabs` | | `[{tabId, windowId, title, url}]` |
