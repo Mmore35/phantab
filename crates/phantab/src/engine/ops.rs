@@ -855,7 +855,9 @@ impl Engine {
                     "Supply a selector, visible text or seconds to wait for.".to_owned(),
                 ));
             };
-            tokio::time::sleep(Duration::from_secs_f64(seconds.min(60.0))).await;
+            let tab = r.lock().tab_id;
+            let wait = tokio::time::sleep(Duration::from_secs_f64(seconds.min(60.0)));
+            self.awake(&r.profile, tab, wait).await;
             let r = self.get(&id, owner, false)?;
             return Ok(Value::Object(Self::describe(&r)));
         }

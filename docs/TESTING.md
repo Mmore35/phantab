@@ -841,7 +841,8 @@ Test files, by the short names used above:
   (`SW_SHOWNOACTIVATE`, `SW_SHOW`, `SW_SHOWNORMAL`, `SW_SHOWMAXIMIZED`, `SW_RESTORE` from maximized and
   from minimized, `SW_MINIMIZE`, `ShowWindowAsync`, `SetWindowPos` with `SWP_SHOWWINDOW`, sync and async).
   `a_kept_window_is_told_it_is_hidden`: the message Chrome needs after a hide it missed, once per keep and
-  re-hide, never after a release. What Chrome does with it is lane 4's `a_hidden_page_rests`.
+  re-hide, never after a release; `a_busy_window_is_told_again`: sent again when it was not taken.
+  What Chrome does with it is lane 4's `a_hidden_page_rests`.
   A test window answers `WM_GETMINMAXINFO` with 1x1 off screen, so maximized it stays off the owner's
   screen (`a_maximized_test_window_stays_off_screen`). Its neighbours:
   `a_failed_hook_fails_its_own_calls`, `an_ended_process_takes_its_windows_and_hook` (a process that

@@ -375,8 +375,16 @@ struct Keeper {
     busy: bool,
     /// Kept windows the keeper thread is hiding now, marked under the same lock that found them kept.
     hiding: Vec<isize>,
-    /// Kept windows whose browser is still to be told they are hidden, and when.
-    untold: Vec<(isize, Instant)>,
+    /// Kept windows whose browser is still to be told they are hidden.
+    untold: Vec<Untold>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Untold {
+    window: isize,
+    at: Instant,
+    /// Tries left, this one included.
+    tries: u8,
 }
 
 static KEEPER: Mutex<Keeper> = Mutex::new(Keeper {
@@ -405,8 +413,10 @@ const KEEP_DEADLINE: Duration = if cfg!(test) { Duration::from_secs(2) } else { 
 /// into to be over, or the message would be missed as the hide was.
 const TELL_AFTER: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(3) };
 
-/// How long the keeper waits for a browser to take that message. Missing it costs only CPU.
-const TELL_WAIT_MS: u32 = 1000;
+/// How long the keeper waits for a browser to take that message, and how often it tries, `TELL_AFTER` apart: a
+/// browser too busy to take it in time never gets it. Missing them all costs only CPU.
+const TELL_WAIT_MS: u32 = if cfg!(test) { 200 } else { 1000 };
+const TELL_TRIES: u8 = 10;
 
 /// Processes watched at once: `MsgWaitForMultipleObjectsEx` takes at most 63 handles beside the queue.
 const MAX_WATCHED: usize = 63;
@@ -463,7 +473,7 @@ fn forget(h: isize) -> bool {
     let mut k = keeper();
     let before = k.kept.len();
     k.kept.retain(|&(w, _)| w != h);
-    k.untold.retain(|&(w, _)| w != h);
+    k.untold.retain(|u| u.window != h);
     if k.kept.len() != before {
         // Best effort: a wake that fails leaves the hook until the next keep or forget, never a window shown.
         let _ = wake(&mut k);
@@ -502,20 +512,23 @@ fn end_hide(h: isize) {
 
 /// Has the keeper tell `h`'s browser it is hidden, `TELL_AFTER` from now.
 fn tell_later(k: &mut Keeper, h: isize) {
-    k.untold.retain(|&(w, _)| w != h);
-    k.untold.push((h, Instant::now() + TELL_AFTER));
+    k.untold.retain(|u| u.window != h);
+    k.untold.push(Untold { window: h, at: Instant::now() + TELL_AFTER, tries: TELL_TRIES });
 }
 
-/// Tells the browser of each kept window whose time has come that the window is hidden, with the message
+/// Tells the browser of one kept window whose time has come that the window is hidden, with the message
 /// Windows sends at a hide (see the section's top). It is marked as a hide under way, so a hand-off's show
-/// waits for it and comes after it. Returns how long until the next one, if any.
+/// waits for it and comes after it. One a call, so a browser slow to take it holds up the keeper's other work
+/// once and not for every window it has. Returns how long until the next one, if any.
 fn tell_due() -> Option<Duration> {
     let now = Instant::now();
-    let due: Vec<(isize, Instant)> = keeper().untold.extract_if(.., |&mut (_, at)| at <= now).collect();
-    for (h, _) in due {
-        if !start_hide(h, None) {
-            continue;
-        }
+    let due = {
+        let mut k = keeper();
+        k.untold.iter().position(|u| u.at <= now).map(|i| k.untold.remove(i))
+    };
+    if let Some(Untold { window: h, tries, .. }) = due
+        && start_hide(h, None)
+    {
         // SAFETY: by-value query on a kept window; a window gone since makes it false.
         if unsafe { IsWindow(Some(hwnd(h))) }.as_bool() && !unsafe { IsWindowVisible(hwnd(h)) }.as_bool() {
             let hidden = WINDOWPOS {
@@ -525,7 +538,7 @@ fn tell_due() -> Option<Duration> {
             };
             // SAFETY: `hidden` outlives this synchronous call, and Windows copies a WINDOWPOS to the window's
             // process itself, as for every message below WM_USER. A window gone since makes it fail.
-            let _ = unsafe {
+            let took = unsafe {
                 SendMessageTimeoutW(
                     hwnd(h),
                     WM_WINDOWPOSCHANGED,
@@ -536,10 +549,17 @@ fn tell_due() -> Option<Duration> {
                     None,
                 )
             };
+            if took.0 == 0 && tries > 1 {
+                let mut k = keeper();
+                // Let go meanwhile, it is not told; hidden again meanwhile, it has a newer time.
+                if k.kept.iter().any(|&(w, _)| w == h) && !k.untold.iter().any(|u| u.window == h) {
+                    k.untold.push(Untold { window: h, at: Instant::now() + TELL_AFTER, tries: tries - 1 });
+                }
+            }
         }
         end_hide(h);
     }
-    keeper().untold.iter().map(|&(_, at)| at.saturating_duration_since(Instant::now())).min()
+    keeper().untold.iter().map(|u| u.at.saturating_duration_since(Instant::now())).min()
 }
 
 /// Has the keeper thread bring its hooks in line with `kept`, starting it if it has stopped.
@@ -2453,15 +2473,48 @@ mod tests {
         show(a);
         wait_until("it is hidden again, by Windows' own message, and told", || heard_hidden(a) == 3);
         assert!(!visible(a) && !visible(b), "telling a window it is hidden showed it");
+        std::thread::sleep(TELL_AFTER * 4);
+        assert_eq!((heard_hidden(a), heard_hidden(b)), (3, 1), "told more than once");
         rt.block_on(keep(a, own)).unwrap();
-        let _ = forget(a);
+        if forget(a) {
+            wait_hidden(a);
+        }
+        // One more if this thread was held up past the keep's own tell.
+        let told = heard_hidden(a);
         show(a);
         std::thread::sleep(TELL_AFTER * 4);
         assert!(visible(a), "a window let go was hidden");
-        assert_eq!((heard_hidden(a), heard_hidden(b)), (3, 1), "told after it was let go, or more than once");
+        assert_eq!(heard_hidden(a), told, "told after it was let go");
         let _ = forget(b);
         wait_until("the keeper is gone", stopped);
         assert_eq!(keeper().untold, [], "nothing is left to tell");
+        post(thread, WM_QUIT, 0);
+    }
+
+    /// A browser too busy to take the message in time never gets that one, so it is told again once it can be.
+    #[test]
+    fn a_busy_window_is_told_again() {
+        let _serial = serial();
+        let (tx, rx) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            tx.send((thread_queue(), test_window())).unwrap();
+            // Busy: no message is taken until released.
+            let _ = released.recv();
+            pump_test_windows();
+        });
+        let (thread, a) = rx.recv().unwrap();
+        runtime().block_on(keep(a, std::process::id())).unwrap();
+        let tries = |k: &Keeper| k.untold.iter().find(|u| u.window == a).map(|u| u.tries);
+        wait_until("a message it did not take is to be sent again", || {
+            tries(&keeper()).is_some_and(|t| t < TELL_TRIES)
+        });
+        assert_eq!(heard_hidden(a), 0);
+        release.send(()).unwrap();
+        wait_until("it is told once it takes messages", || heard_hidden(a) > 0);
+        wait_until("and then no more", || tries(&keeper()).is_none());
+        forget(a);
+        wait_until("the keeper is gone", stopped);
         post(thread, WM_QUIT, 0);
     }
 

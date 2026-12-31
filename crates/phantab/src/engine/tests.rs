@@ -2150,6 +2150,32 @@ async fn another_sessions_orphan_shows_only_its_page_id_mode_and_origin() {
     assert_eq!(list[1]["orphaned"], true);
 }
 
+/// A page only waited on is in use: the extension hears so every 2 s, or it would stop drawing the page and
+/// one that moves on by its frames would not get there. Once the call is over it hears nothing more.
+#[tokio::test(start_paused = true)]
+async fn a_page_a_call_waits_on_counts_as_used_until_the_call_ends() {
+    let (f, ext) = connected(Recording::new().with_arm_answer(Some(NativeHandle(7)))).await;
+    let e = &f.engine;
+    let opened = e.open("a", &json!({ "url": "https://fixture.invalid/x" })).await.unwrap();
+    let used = || ext.calls().into_iter().filter(|(op, _)| op == "used").collect::<Vec<_>>();
+    let before = used().len();
+    e.wait("a", &json!({ "pageId": opened["pageId"], "seconds": 7 })).await.unwrap();
+    let told = used();
+    assert_eq!(told.len() - before, 3, "{told:?}");
+    assert_eq!(told.last().unwrap().1, json!({ "tabId": 11 }));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(used().len(), told.len(), "told after the call");
+
+    // The same for a call that runs in `cdp`, such as a navigation: here one that only takes its time.
+    let r = e.find(opened["pageId"].as_str().unwrap()).unwrap();
+    let slow = e.cdp(&r, None, |_, _| async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        Ok::<_, EngineError>(())
+    });
+    slow.await.unwrap();
+    assert_eq!(used().len() - told.len(), 2);
+}
+
 /// The ops the fake extension saw for a window, in order, with their args.
 fn window_ops(ext: &Ext) -> Vec<(String, Value)> {
     let watched = ["createWindow", "markShown", "windowState", "focus", "keepRendering", "closeTab"];

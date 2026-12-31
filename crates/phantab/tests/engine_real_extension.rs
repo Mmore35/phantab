@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use common::{BIN, Runtime, Service};
+use common::{BIN, Runtime, Service, ViewerPorts};
 use phantab_cdp::{Browser, Transport as _, TransportEvent};
 use phantab_testkit::FixtureServer;
 use serde_json::{Value, json};
@@ -1170,10 +1170,12 @@ struct Lane {
     key: HostKey,
     rt: Runtime,
     fixtures: FixtureServer,
+    /// Where a paired device reaches Phantab Live ([`live`]), when the test asked for it.
+    live: Option<u16>,
 }
 
 /// Starts a [`Lane`]; `test` tells its native host from the other tests'.
-async fn start_lane(chrome: &Path, test: &str) -> Lane {
+async fn start_lane(chrome: &Path, test: &str, live: bool) -> Lane {
     let fixtures = FixtureServer::start().unwrap();
     let rt = Runtime::new();
     let host = format!("{TEST_HOST_PREFIX}{}_{test}", std::process::id());
@@ -1189,10 +1191,20 @@ async fn start_lane(chrome: &Path, test: &str) -> Lane {
     let user_data = rt.path().join("chrome-l4");
     std::fs::create_dir_all(&user_data).unwrap();
     let key = HostKey::register(&host, &manifest, &user_data);
-    rt.write_config(
-        &json!({ "profileDirectory": "Default", "userDataDir": user_data, "chromeExecutable": chrome }),
-    );
-    let svc = tokio::task::block_in_place(|| rt.serve());
+    let mut config =
+        json!({ "profileDirectory": "Default", "userDataDir": user_data, "chromeExecutable": chrome });
+    let (svc, live) = tokio::task::block_in_place(|| {
+        if !live {
+            rt.write_config(&config);
+            return (rt.serve(), None);
+        }
+        config["remoteViewer"] = json!({
+            "publicBaseUrl": format!("http://{LIVE_HOST}"),
+            "trustedIdentity": { "header": "X-Owner", "equals": "owner" },
+        });
+        let (svc, ports) = rt.serve_viewer(&mut config, ViewerPorts::pick(false), || rt.serve());
+        (svc, Some(ports.live))
+    });
 
     let env = rt.command(&[]);
     let mut cmd = Command::new(chrome);
@@ -1246,7 +1258,24 @@ async fn start_lane(chrome: &Path, test: &str) -> Lane {
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
     assert_eq!(status["profileVerified"], json!(true), "{status}");
-    Lane { chrome_proc, browser, svc, key, rt, fixtures }
+    Lane { chrome_proc, browser, svc, key, rt, fixtures, live }
+}
+
+const LIVE_HOST: &str = "live.test:8490";
+
+/// Watches the one agent page there is on Phantab Live, as a paired device does: `route` is `preview` (its
+/// tile) or `expand` (large). `phantab watch` would open Live in Chrome and take the owner's focus.
+fn live(port: u16, route: &str) -> common::Pictures {
+    let origin = format!("http://{LIVE_HOST}");
+    let owner = [("Host", LIVE_HOST), ("X-Owner", "owner"), ("Origin", origin.as_str())];
+    let connected = common::request(port, "POST", "/view/live/connect", &owner, b"").unwrap();
+    let cookie = connected.header("set-cookie").unwrap();
+    let known = [&owner[..], &[("Cookie", cookie.split(';').next().unwrap())]].concat();
+    let list = common::request(port, "POST", "/view/live/list", &known, b"").unwrap().json();
+    let id = list["active"][0]["id"].as_str().unwrap_or_else(|| panic!("no page on Live: {list}"));
+    let watched = [&known[..], &[("X-Phantab-Request", id)]].concat();
+    common::stream(port, &format!("/view/live/{route}"), &watched, b"")
+        .unwrap_or_else(|r| panic!("{route}: {} {}", r.status, String::from_utf8_lossy(&r.body)))
 }
 
 /// CPU seconds Chrome's processes have used so far.
@@ -1267,7 +1296,8 @@ async fn a_hidden_page_rests_while_unused_and_wakes_for_the_next_call() {
         eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
         return;
     }
-    let Lane { fixtures, rt, svc, chrome_proc, browser, key } = start_lane(&chrome, "rest").await;
+    let Lane { fixtures, rt, svc, chrome_proc, browser, key, live: port } =
+        start_lane(&chrome, "rest", true).await;
     let url = fixtures.url("/engine/basic");
     let opened = ok(&svc, "open", json!({ "url": url })).await;
     assert_eq!(opened["mode"], json!("shared-hidden"), "{opened}");
@@ -1397,6 +1427,41 @@ async fn a_hidden_page_rests_while_unused_and_wakes_for_the_next_call() {
     browser.connection().send(None, "Target.closeTarget", json!({ "targetId": opened })).await.unwrap();
     rests("resting after a popup").await;
 
+    // Someone watches it on Live while no agent uses it: it draws at once, and for as long as they watch,
+    // well past `REST_AFTER`. When they stop, it rests again.
+    for route in ["preview", "expand"] {
+        // Live shows a page for five minutes after its agent's last call.
+        ok(&svc, "snapshot", json!({ "pageId": page })).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let t = Instant::now();
+        let watching = tokio::task::block_in_place(|| live(port.unwrap(), route));
+        let pictures = || watching.all().iter().filter(|p| !p.jpeg.is_empty()).count();
+        while pictures() < 3 {
+            assert!(t.elapsed() < Duration::from_secs(20), "{route}: {} pictures", pictures());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let third_ms = ms(t);
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let end = Instant::now() + Duration::from_secs(60);
+        let (shown, (frames, ticks, cpu)) = loop {
+            let (before, t) = (pictures(), Instant::now());
+            let m = measure(6).await;
+            let shown = f64::from(u32::try_from(pictures() - before).unwrap()) / t.elapsed().as_secs_f64();
+            if (m.0 > 25.0 && shown > 8.0) || Instant::now() > end {
+                break (shown, m);
+            }
+        };
+        eprintln!(
+            "lane4 rest: watched ({route}), third picture after {third_ms} ms, {shown:.1} pictures/s, \
+             {frames:.1} frames/s, {ticks:.1} ticks/s, Chrome {cpu:.1}% of a core"
+        );
+        assert!(frames > 25.0, "a watched page draws: {frames:.1} frames/s");
+        assert!(shown > 8.0, "whoever watches sees it move: {shown:.1} pictures/s");
+        assert!(watching.ended().is_none(), "Live still shows it");
+        drop(watching);
+        rests("resting after it was watched").await;
+    }
+
     ok(&svc, "close", json!({ "pageId": page })).await;
     chrome_proc.close().await;
     drop(svc);
@@ -1416,7 +1481,8 @@ async fn a_handover_keeps_two_clients_hidden_pages_in_the_next_service() {
         eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
         return;
     }
-    let Lane { fixtures, rt, mut svc, chrome_proc, browser, key } = start_lane(&chrome, "handover").await;
+    let Lane { fixtures, rt, mut svc, chrome_proc, browser, key, .. } =
+        start_lane(&chrome, "handover", false).await;
 
     let urls = [fixtures.url("/engine/basic"), format!("{}#b", fixtures.url("/engine/basic"))];
     let mut pages = Vec::new();

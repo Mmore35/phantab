@@ -19,8 +19,9 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Performance
 - A page an agent has open but is not using no longer keeps your processor busy (Windows). Three seconds after the
-  agent's last action Phantab stops making Chrome draw it, and starts again with the next one. The page still
-  counts as visible, and its timers and loading go on; only its animations slow down meanwhile.
+  agent's last action Phantab stops making Chrome draw it, and starts again with the next one. An agent's wait,
+  a page still opening and a trace count as use. The page still counts as visible, and its timers and loading
+  go on; its animations, and anything a page does frame by frame, slow down meanwhile.
 - Phantab Live costs next to nothing while you are not looking. A page in a background tab or on a locked phone
   asks nothing and runs no timer; before, its clock went on every second. One in sight with nothing to show asks
   6 times a minute, from about 60, and still shows a new request within a second.

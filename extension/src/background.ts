@@ -42,11 +42,15 @@ const startCast = (tabId: number, params: object) => Promise.all([
 // That screencast makes Chrome draw a hidden page at the screen's full rate: an animated one took about 30%
 // of a core for as long as it was open (Windows, 144 Hz), though nobody saw a frame. So it runs only while
 // the page is used, and stops REST_AFTER after the last command to it was answered. Focus emulation stays on,
-// so a resting page still reads `visible`, gets no visibilitychange and keeps its timers; it only draws about
-// one frame a second. That takes a Chrome that knows the window is hidden, which the service sees to
+// so a resting page still reads `visible`, gets no visibilitychange and keeps its timers; it only draws one
+// to eight frames a second. That takes a Chrome that knows the window is hidden, which the service sees to
 // (`tell_due` in crates/phantab-window/src/win32.rs). A screenshot of a page that does not draw hangs, so the
-// next command to the tab starts the screencast again first (`use`).
+// next command to the tab starts the screencast again first (`use`). A call that waits on the page without
+// sending it anything says so meanwhile (`used`), and a trace keeps the page drawing: it records that.
 const REST_AFTER = 3000;
+// Chrome may never answer a command whose child session ended under it, so one stops counting as use after
+// this long. The service gives up on a command after 30 s.
+const COMMAND_MAX = 60000;
 const resting = new Set<number>(); // tabs of `casting` whose screencast is stopped
 interface Use { running: number; timer?: ReturnType<typeof setTimeout> }
 const uses = new Map<number, Use>(); // the tabs of `casting`: their unanswered commands, else their rest timer
@@ -54,7 +58,7 @@ function restLater(tabId: number): void {
   const u = uses.get(tabId);
   if (!u) return;
   clearTimeout(u.timer);
-  if (u.running > 0) return;
+  if (u.running > 0 || recording.get(tabId)?.has('trace')) return;
   u.timer = setTimeout(() => {
     // A live view's screencast is not this one; its end asks again (liveCastStop).
     if (uses.get(tabId) !== u || liveCasting.has(tabId) || resting.has(tabId)) return;
@@ -79,8 +83,18 @@ async function use<T>(tabId: number, command: () => Promise<T>): Promise<T> {
   if (!u) return command();
   clearTimeout(u.timer);
   u.running++;
-  if (resting.delete(tabId) && !liveCasting.has(tabId)) startCast(tabId, KEEP_RENDERING).catch(() => {});
-  try { return await command(); } finally { u.running--; if (uses.get(tabId) === u) restLater(tabId); }
+  // A start that failed leaves the tab resting, so the next command tries again.
+  if (resting.delete(tabId) && !liveCasting.has(tabId)) startCast(tabId, KEEP_RENDERING).catch(() => { if (uses.get(tabId) === u) resting.add(tabId); });
+  let counted = true;
+  const over = () => {
+    if (!counted) return;
+    counted = false;
+    clearTimeout(limit);
+    u.running--;
+    if (uses.get(tabId) === u) restLater(tabId);
+  };
+  const limit = setTimeout(over, COMMAND_MAX);
+  try { return await command(); } finally { over(); }
 }
 // A service handing its pages to the next one (docs/ARCHITECTURE.md, Handover). Until `handoverUntil`
 // (Date.now() ms, at most HANDOVER_MAX after the `handover` op) a dropped link is not cleaned up: the tabs
@@ -608,7 +622,7 @@ const ops: Record<string, (args: Args) => unknown> = {
     const starts = sessionId ? undefined : recordedBy[method];
     if (starts) { if (!recording.has(tabId)) recording.set(tabId, new Set()); recording.get(tabId)!.add(starts); }
     try { return await use(tabId, () => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params)); }
-    catch (e) { if (starts) recording.get(tabId)?.delete(starts); throw e; }
+    catch (e) { if (starts) { recording.get(tabId)?.delete(starts); restLater(tabId); } throw e; }
   },
   // A window hidden before its first paint stops rendering, and screenshots then hang. A running screencast
   // (tiny, every 60th frame, each acked below) keeps it producing frames while hidden and used (REST_AFTER).
@@ -621,6 +635,8 @@ const ops: Record<string, (args: Args) => unknown> = {
     catch (e) { endCasting(tabId); throw e; }
     return {};
   },
+  // A call is waiting on the page and sends it nothing meanwhile: that is use too (REST_AFTER).
+  async used({ tabId }) { ownTab(tabId); return use(tabId, async () => ({})); },
   // SR-101: the live view's pictures. The tab's screencast restarts at the view's size, every frame, and its
   // frames go to the service, which acks each one it takes (liveCastAck), so Chrome sends no faster than the
   // service reads. Only the page's own picture: no input, and only for a tab this service attached.
@@ -878,6 +894,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       // A finished trace stops its recording, and leaves its stream for IO.read (SR-91).
       if (method === 'Tracing.tracingComplete') {
         recording.get(tabId)!.delete('trace');
+        restLater(tabId);
         const stream = (params as CdpParams | undefined)?.stream;
         if (typeof stream === 'string') streams.set(tabId, stream);
       }

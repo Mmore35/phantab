@@ -232,7 +232,8 @@ impl Engine {
         let _ = spare.blanked.await;
         // What the closed page left (an answered "Leave site?") is not the new page's to report.
         let _ = spare.linked.page.take_dialogs();
-        let timed_out = match spare.linked.page.goto(url, super::ops::open_wait()).await {
+        let goto = spare.linked.page.goto(url, super::ops::open_wait());
+        let timed_out = match self.awake(profile, Some(spare.tab_id), goto).await {
             Ok(()) => None,
             Err(e) if e.is_timeout() => Some(e.into()),
             Err(_) => {
@@ -369,7 +370,7 @@ impl Engine {
         Self::prepare(&page).await?;
         let wait = super::ops::open_wait();
         let end = Instant::now() + wait;
-        let navigated = page.goto(url, wait).await;
+        let navigated = self.awake(profile, Some(tab), page.goto(url, wait)).await;
         if let Err(e) = &navigated {
             self.await_detach_report(key, &e.to_string()).await;
         }
