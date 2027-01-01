@@ -274,9 +274,12 @@ async fn with_control(
     if reopen {
         let page = r.page();
         let left = (start + ms(t.call_ms)).saturating_duration_since(Instant::now());
-        let arrived = page.goto(&top, ms(t.observe_ms).min(left)).await.is_ok()
-            && !r.detached()
-            && landed(&page, main, &top);
+        let loaded = tokio::select! {
+            biased;
+            loaded = page.goto(&top, ms(t.observe_ms).min(left)) => loaded.is_ok(),
+            () = host.keep_used(r) => unreachable!("it never ends"),
+        };
+        let arrived = loaded && !r.detached() && landed(&page, main, &top);
         if !arrived {
             armed.remove().await;
             if r.is_current() {

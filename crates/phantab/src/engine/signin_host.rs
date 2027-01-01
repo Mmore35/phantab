@@ -209,6 +209,14 @@ impl Host for Engine {
 
     /// A Phantab guardrail (`docs/GUARDRAILS.md`): on at `parity`, where the agent has the owner's
     /// access; under `light` and `full` a passkey stays the owner's to give, by the hand-off.
+    async fn keep_used(&self, record: &dyn SignInRecord) {
+        let tab = self.rec_of(record).and_then(|r| r.lock().tab_id.map(|tab| (r.profile.clone(), tab)));
+        match tab {
+            Some((profile, tab)) => Engine::keep_used(self, &profile, tab).await,
+            None => std::future::pending().await,
+        }
+    }
+
     fn passkeys(&self) -> bool {
         !self.guardrails().confirms()
     }

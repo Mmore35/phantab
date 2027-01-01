@@ -77,6 +77,7 @@ behind `debug/phantab.exe` even after cargo re-links `debug/phantab.exe` elsewhe
 | Extension unit tests | `cd extension && npm ci --ignore-scripts && npm run check && npm test` |
 | Lane 4 (real extension, shows a window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- --nocapture`; in a fresh checkout run `cd extension && npm ci --ignore-scripts` first, or it fails at once on `'tsc' is not recognized` (check.sh does it before the lane) |
 | Lane 4 handover only (shows no window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- a_handover_keeps --nocapture` |
+| Lane 4 rest only (shows no window; prints Chrome's CPU for a hidden page in use and at rest) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- a_hidden_page_rests --nocapture` |
 | Test build of the extension | `cd extension && npm run build:test -- --host dev.phantab.bridge_test_<pid> [--out <dir>]` |
 
 `PHANTAB_TEST_CHROME` may be branded Chrome, Chrome for Testing or Chromium. Branded Chrome 137+
@@ -839,6 +840,9 @@ Test files, by the short names used above:
   gone with the last kept window. Its shows from the other process are ten show calls
   (`SW_SHOWNOACTIVATE`, `SW_SHOW`, `SW_SHOWNORMAL`, `SW_SHOWMAXIMIZED`, `SW_RESTORE` from maximized and
   from minimized, `SW_MINIMIZE`, `ShowWindowAsync`, `SetWindowPos` with `SWP_SHOWWINDOW`, sync and async).
+  `a_kept_window_is_told_it_is_hidden`: the message Chrome needs after a hide it missed, once per keep and
+  re-hide, never after a release; `a_busy_window_is_told_again`: sent again when it was not taken.
+  What Chrome does with it is lane 4's `a_hidden_page_rests`.
   A test window answers `WM_GETMINMAXINFO` with 1x1 off screen, so maximized it stays off the owner's
   screen (`a_maximized_test_window_stays_off_screen`). Its neighbours:
   `a_failed_hook_fails_its_own_calls`, `an_ended_process_takes_its_windows_and_hook` (a process that

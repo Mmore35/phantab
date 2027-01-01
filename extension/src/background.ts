@@ -39,6 +39,64 @@ const startCast = (tabId: number, params: object) => Promise.all([
   chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast'),
   chrome.debugger.sendCommand({ tabId }, 'Page.startScreencast', params),
 ]);
+// That screencast makes Chrome draw a hidden page at the screen's full rate: an animated one took about 30%
+// of a core for as long as it was open (Windows, 144 Hz), though nobody saw a frame. So it runs only while
+// the page is used, and stops REST_AFTER after the last command to it was answered. Focus emulation stays on,
+// so a resting page still reads `visible`, gets no visibilitychange and keeps its timers; it only draws one
+// to eight frames a second. That takes a Chrome that knows the window is hidden, which the service sees to
+// (`tell_due` in crates/phantab-window/src/win32.rs). A screenshot of a page that does not draw hangs, so the
+// next command to the tab starts the screencast again first (`use`). A call that waits on the page without
+// sending it anything says so meanwhile (`used`), and a trace keeps the page drawing: it records that.
+const REST_AFTER = 3000;
+// Chrome may never answer a command whose child session ended under it, so one stops counting as use after
+// this long. The service gives up on a command after 30 s.
+const COMMAND_MAX = 60000;
+const resting = new Set<number>(); // tabs of `casting` whose screencast is stopped
+interface Use { running: number; timer?: ReturnType<typeof setTimeout> }
+const uses = new Map<number, Use>(); // the tabs of `casting`: their unanswered commands, else their rest timer
+function restLater(tabId: number): void {
+  const u = uses.get(tabId);
+  if (!u) return;
+  clearTimeout(u.timer);
+  if (u.running > 0 || recording.get(tabId)?.has('trace')) return;
+  u.timer = setTimeout(() => {
+    // A live view's screencast is not this one; its end asks again (liveCastStop).
+    // One already resting is stopped once more: a wake counts as failed when only its stop did.
+    if (uses.get(tabId) !== u || liveCasting.has(tabId)) return;
+    resting.add(tabId);
+    chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast').catch(() => {});
+  }, REST_AFTER);
+}
+// The tab is kept rendering from now on (keepRendering), or no longer (every way it stops being the service's).
+function keepCasting(tabId: number): void {
+  casting.add(tabId); resting.delete(tabId);
+  if (!uses.has(tabId)) uses.set(tabId, { running: 0 });
+  restLater(tabId);
+}
+function endCasting(tabId: number): void {
+  clearTimeout(uses.get(tabId)?.timer);
+  uses.delete(tabId); casting.delete(tabId); resting.delete(tabId);
+}
+// Sends a command to the tab, awake until it is answered. The screencast's start goes out in the same turn,
+// before the command, and is not waited for: Chrome takes a tab's commands in order, so no call is slower.
+async function use<T>(tabId: number, command: () => Promise<T>): Promise<T> {
+  const u = uses.get(tabId);
+  if (!u) return command();
+  clearTimeout(u.timer);
+  u.running++;
+  // A start that failed leaves the tab resting, so the next command tries again.
+  if (resting.delete(tabId) && !liveCasting.has(tabId)) startCast(tabId, KEEP_RENDERING).catch(() => { if (uses.get(tabId) === u) resting.add(tabId); });
+  let counted = true;
+  const over = () => {
+    if (!counted) return;
+    counted = false;
+    clearTimeout(limit);
+    u.running--;
+    if (uses.get(tabId) === u) restLater(tabId);
+  };
+  const limit = setTimeout(over, COMMAND_MAX);
+  try { return await command(); } finally { over(); }
+}
 // A service handing its pages to the next one (docs/ARCHITECTURE.md, Handover). Until `handoverUntil`
 // (Date.now() ms, at most HANDOVER_MAX after the `handover` op) a dropped link is not cleaned up: the tabs
 // it held stay attached and their hidden windows stay open, for the next service to adopt (`handedOver`).
@@ -253,7 +311,7 @@ async function cleanup(keep: ReadonlySet<number> = new Set()): Promise<void> {
     if (keep.has(tabId)) continue;
     if (attached.get(tabId) !== token) continue; // no longer this attach: the next service's
     attached.delete(tabId);
-    casting.delete(tabId); liveCasting.delete(tabId);
+    endCasting(tabId); liveCasting.delete(tabId);
     const windowId = owned.get(tabId);
     if (windowId !== undefined) temporary.set(tabId, { windowId }); // its window's close owns it
     else chrome.debugger.detach({ tabId }).catch(() => {});
@@ -526,7 +584,7 @@ const ops: Record<string, (args: Args) => unknown> = {
   },
   // The next service has taken back what it could; the rest is cleaned up now.
   async handoverDone() { await endHandover(); return {}; },
-  async detach({ tabId, handed: toOwner }) { ownTab(tabId); attached.delete(tabId); casting.delete(tabId); liveCasting.delete(tabId); stopRecording(tabId); if (toOwner) handed.add(tabId); showWorking(); await chrome.debugger.detach({ tabId }); return {}; },
+  async detach({ tabId, handed: toOwner }) { ownTab(tabId); attached.delete(tabId); endCasting(tabId); liveCasting.delete(tabId); stopRecording(tabId); if (toOwner) handed.add(tabId); showWorking(); await chrome.debugger.detach({ tabId }); return {}; },
   // A handed tab's check, read with no debugger attached: what src/look-quiet.js says it reads.
   async lookQuiet({ tabId }) {
     if (!handed.has(tabId)) throw Error(`Tab ${tabId} was not handed to its owner; it is read through the debugger.`);
@@ -564,20 +622,22 @@ const ops: Record<string, (args: Args) => unknown> = {
     // causes is dropped; a failed start unmarks it again.
     const starts = sessionId ? undefined : recordedBy[method];
     if (starts) { if (!recording.has(tabId)) recording.set(tabId, new Set()); recording.get(tabId)!.add(starts); }
-    try { return await chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params); }
-    catch (e) { if (starts) recording.get(tabId)?.delete(starts); throw e; }
+    try { return await use(tabId, () => chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params)); }
+    catch (e) { if (starts) { recording.get(tabId)?.delete(starts); restLater(tabId); } throw e; }
   },
   // A window hidden before its first paint stops rendering, and screenshots then hang. A running screencast
-  // (tiny, every 60th frame, each acked below) keeps it producing frames while hidden.
+  // (tiny, every 60th frame, each acked below) keeps it producing frames while hidden and used (REST_AFTER).
   async keepRendering({ tabId }) {
     ownTab(tabId);
     // A live view's screencast already keeps it rendering; its end puts this one back (liveCastStop).
     // Counted before the wait, so that a live view that ends meanwhile puts it back too.
-    casting.add(tabId);
+    keepCasting(tabId);
     try { if (!liveCasting.has(tabId)) await startCast(tabId, KEEP_RENDERING); }
-    catch (e) { casting.delete(tabId); throw e; }
+    catch (e) { endCasting(tabId); throw e; }
     return {};
   },
+  // A call is waiting on the page and sends it nothing meanwhile: that is use too (REST_AFTER).
+  async used({ tabId }) { ownTab(tabId); return use(tabId, async () => ({})); },
   // SR-101: the live view's pictures. The tab's screencast restarts at the view's size, every frame, and its
   // frames go to the service, which acks each one it takes (liveCastAck), so Chrome sends no faster than the
   // service reads. Only the page's own picture: no input, and only for a tab this service attached.
@@ -590,7 +650,7 @@ const ops: Record<string, (args: Args) => unknown> = {
     catch (e) {
       liveCasting.delete(tabId);
       // The stop ended the one that keeps a hidden tab rendering.
-      if (casting.has(tabId)) await startCast(tabId, KEEP_RENDERING).catch(() => {});
+      if (casting.has(tabId)) { keepCasting(tabId); await startCast(tabId, KEEP_RENDERING).catch(() => {}); }
       throw e;
     }
     return {};
@@ -605,7 +665,7 @@ const ops: Record<string, (args: Args) => unknown> = {
   async liveCastStop({ tabId }) {
     ownTab(tabId);
     if (!liveCasting.delete(tabId)) return {};
-    if (casting.has(tabId)) await startCast(tabId, KEEP_RENDERING);
+    if (casting.has(tabId)) { keepCasting(tabId); await startCast(tabId, KEEP_RENDERING); }
     else await chrome.debugger.sendCommand({ tabId }, 'Page.stopScreencast');
     return {};
   },
@@ -835,6 +895,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
       // A finished trace stops its recording, and leaves its stream for IO.read (SR-91).
       if (method === 'Tracing.tracingComplete') {
         recording.get(tabId)!.delete('trace');
+        restLater(tabId);
         const stream = (params as CdpParams | undefined)?.stream;
         if (typeof stream === 'string') streams.set(tabId, stream);
       }
@@ -848,7 +909,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.debugger.onDetach.addListener((source, reason) => {
   const tabId = source.tabId!, at = Date.now();
   const held = temporary.delete(tabId);
-  attached.delete(tabId); casting.delete(tabId); liveCasting.delete(tabId); nextAnswers.delete(tabId); handedOver.delete(tabId); stopRecording(tabId); showWorking();
+  attached.delete(tabId); endCasting(tabId); liveCasting.delete(tabId); nextAnswers.delete(tabId); handedOver.delete(tabId); stopRecording(tabId); showWorking();
   if (held) { foreign.delete(tabId); return; } // not the service's: nothing to report
   // A closing tab detaches first; its removal usually follows within a few ms.
   setTimeout(async () => {
@@ -862,7 +923,7 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 // that close (Hold) so the close stays quiet, and ends with it; every other one is detached now.
 chrome.action.onClicked.addListener(() => {
   for (const tabId of [...attached.keys()]) {
-    attached.delete(tabId); casting.delete(tabId); liveCasting.delete(tabId); foreign.delete(tabId); stopRecording(tabId);
+    attached.delete(tabId); endCasting(tabId); liveCasting.delete(tabId); foreign.delete(tabId); stopRecording(tabId);
     post({ event: 'detach', tabId, reason: 'canceled_by_user' });
     const hold: Hold = {};
     temporary.set(tabId, hold);

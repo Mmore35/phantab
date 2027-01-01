@@ -14,7 +14,7 @@ use super::read::Abort;
 use super::record::{Detached, Fields, Place, Rec, RecState};
 use super::relay::{Linked, fire};
 use super::{Engine, PAGE_TEXT_LIMIT, RELOAD, cut};
-use crate::bridge::{BridgeError, ForeignPage};
+use crate::bridge::{BridgeError, ForeignPage, Profile, TabId};
 use crate::engine_api::{EngineError, EngineResult};
 use crate::util::{js_string, truthy, uuid_v4};
 
@@ -36,6 +36,10 @@ pub(crate) const SHOW_IT: &str = "or call browser_show on this pageId: it works 
 
 /// How long a failed call waits for Chrome to report a detach that may have caused it.
 const DETACH_REPORT: Duration = Duration::from_millis(500);
+
+/// How often the extension hears that a page is in use while a call waits on it (`Engine::awake`): sooner than
+/// it puts an unused page to rest (`REST_AFTER` in extension/src/background.ts).
+const USED_EVERY: Duration = Duration::from_secs(2);
 
 async fn sleep_ms(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -497,6 +501,31 @@ impl Engine {
         Ok(())
     }
 
+    /// Runs `work`, which waits on `tab`'s page, with the page drawing throughout. A hidden page rests while
+    /// nothing is sent to it, and a page that moves on by its frames would then not get to what is waited for.
+    pub(crate) async fn awake<T>(
+        &self,
+        profile: &Profile,
+        tab: Option<TabId>,
+        work: impl Future<Output = T>,
+    ) -> T {
+        let Some(tab) = tab else { return work.await };
+        tokio::select! {
+            biased;
+            out = work => out,
+            () = self.keep_used(profile, tab) => unreachable!("it never ends"),
+        }
+    }
+
+    /// Says every [`USED_EVERY`] that `tab` is in use, until dropped.
+    pub(crate) async fn keep_used(&self, profile: &Profile, tab: TabId) {
+        loop {
+            tokio::time::sleep(USED_EVERY).await;
+            // An extension not yet reloaded refuses it, and needs none of it.
+            let _ = self.bridge().op_in(profile, "used", json!({ "tabId": tab })).await;
+        }
+    }
+
     /// `cdp(r, fn, action)`: runs `f` on the record's current page, re-attaching first when detached. A
     /// detach during `f` re-attaches. A read (`action` `None`) then runs once more, so a password manager's
     /// menu costs an agent nothing; an action fails with what happened and is never replayed, since it may
@@ -517,7 +546,7 @@ impl Engine {
         let mut again = action.is_none();
         loop {
             let (tx, rx) = watch::channel(false);
-            let (seen, key, page) = {
+            let (seen, key, page, tab) = {
                 let mut s = r.lock();
                 if taken(&s) {
                     return Err(EngineError(IN_LIVE.to_owned()));
@@ -525,10 +554,10 @@ impl Engine {
                 s.next_call += 1;
                 let key = s.next_call;
                 s.calls.insert(key, tx);
-                (s.detaches, key, s.page.clone())
+                (s.detaches, key, s.page.clone(), s.tab_id)
             };
             let closed = page.closed();
-            let result = f(page, rx).await;
+            let result = self.awake(&r.profile, tab, Box::pin(f(page, rx))).await;
             r.lock().calls.remove(&key);
             // What it read may be Live's (SR-105).
             if closed.borrow().as_deref() == Some(OFF_LIMITS) {

@@ -3,6 +3,14 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
+## Unreleased
+
+### Performance
+- A page an agent has open but is not using no longer keeps your processor busy (Windows). Three seconds after the
+  agent's last action Phantab stops making Chrome draw it, and starts again with the next one. An agent's wait,
+  a page still opening and a trace count as use. The page still counts as visible, and its timers and loading
+  go on; its animations, and anything a page does frame by frame, slow down meanwhile.
+
 ## 0.6.30 (2026-12-31)
 
 ### Changed

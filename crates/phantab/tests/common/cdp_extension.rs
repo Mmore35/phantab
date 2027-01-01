@@ -948,7 +948,7 @@ impl Ext {
     async fn run(&self, op: &str, a: &Value) -> Result<Value, String> {
         let tab = a["tabId"].as_i64().unwrap_or(-1);
         match op {
-            "ping" | "keepRendering" => Ok(json!({})),
+            "ping" | "keepRendering" | "used" => Ok(json!({})),
             "attach" => {
                 lock(&self.state).handed.remove(&tab);
                 self.attach(tab).await

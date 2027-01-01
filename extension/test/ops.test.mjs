@@ -170,6 +170,218 @@ test('a live view that Chrome will not start leaves a hidden tab on its tiny scr
   assert.equal(fake.state.screencasts.get(5)?.maxWidth, 32);
 });
 
+test('a live view that would not start leaves a resting tab to rest again', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  await pass(3000);
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Page.startScreencast' && params.maxWidth !== TINY) throw Error('Not active');
+    if (method === 'Page.stopScreencast') fake.state.screencasts.delete(target.tabId);
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  assert.match((await fake.op('liveCast', { tabId: 5, ...LIVE }, 1)).error, /Not active/);
+  assert.equal(width(), TINY);
+  await pass(3000);
+  assert.equal(width(), undefined);
+});
+
+// A hidden page nobody uses must not go on drawing at the screen's rate (REST_AFTER in background.ts).
+const TINY = 32, LIVE = { quality: 60, maxWidth: 800, maxHeight: 600 };
+async function hiddenTab(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const fake = await startWorker();
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('keepRendering', { tabId: 5 });
+  const pass = async ms => { t.mock.timers.tick(ms); await settle(); };
+  return { fake, pass, width: () => fake.state.screencasts.get(5)?.maxWidth };
+}
+
+test('a hidden tab rests 3 s after its last command, and the next one wakes it first', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  await pass(2000);
+  await fake.op('send', { tabId: 5, method: 'Page.enable' });
+  await pass(2999);
+  assert.equal(width(), TINY, 'still in use');
+  await pass(1);
+  assert.equal(width(), undefined, 'resting');
+  // Only the screencast ends: the page is told nothing, so focus emulation is left alone.
+  assert.deepEqual(fake.callsOf('debugger.sendCommand').at(-1), [{ tabId: 5 }, 'Page.stopScreencast']);
+  const before = fake.callsOf('debugger.sendCommand').length;
+  await pass(60000);
+  assert.equal(fake.callsOf('debugger.sendCommand').length, before, 'a resting tab costs nothing');
+  await fake.op('send', { tabId: 5, method: 'Page.captureScreenshot' });
+  assert.deepEqual(fake.callsOf('debugger.sendCommand').slice(before).map(c => c[1]),
+    ['Page.stopScreencast', 'Page.startScreencast', 'Page.captureScreenshot'], 'drawing again before the screenshot');
+  assert.equal(width(), TINY);
+  await pass(3000);
+  assert.equal(width(), undefined, 'and it rests again');
+});
+
+test('a command to a child session wakes the tab on its own target', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  await pass(3000);
+  await fake.op('send', { tabId: 5, sessionId: 'S1', method: 'Page.enable' });
+  assert.equal(width(), TINY);
+  assert.deepEqual(fake.callsOf('debugger.sendCommand').at(-2)[0], { tabId: 5 });
+});
+
+test('a tab does not rest while a command to it runs, though long', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  let answer;
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Runtime.callFunctionOn') return new Promise(resolve => { answer = resolve; });
+    if (method === 'Page.stopScreencast') fake.state.screencasts.delete(target.tabId);
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  await fake.op('send', { tabId: 5, method: 'Runtime.callFunctionOn' }, 1); // not answered yet
+  // One that ends meanwhile does not end the other's use.
+  await fake.op('send', { tabId: 5, method: 'Page.enable' }, 2);
+  await pass(50000);
+  assert.equal(width(), TINY);
+  answer({});
+  await settle();
+  await pass(2999);
+  assert.equal(width(), TINY);
+  await pass(1);
+  assert.equal(width(), undefined);
+});
+
+test('a failed command still lets the tab rest', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Page.enable') throw Error('no');
+    if (method === 'Page.stopScreencast') fake.state.screencasts.delete(target.tabId);
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  assert.match((await fake.op('send', { tabId: 5, method: 'Page.enable' }, 1)).error, /no/);
+  await pass(3000);
+  assert.equal(width(), undefined);
+});
+
+test('a tab a call only waits on is used, and is sent nothing for it', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  const before = fake.callsOf('debugger.sendCommand').length;
+  for (let i = 0; i < 5; i++) {
+    await pass(2000);
+    assert.deepEqual(await fake.op('used', { tabId: 5 }, 10 + i), { id: 10 + i, result: {} });
+  }
+  assert.equal(width(), TINY);
+  assert.equal(fake.callsOf('debugger.sendCommand').length, before);
+  await pass(3000);
+  assert.equal(width(), undefined);
+  await fake.op('used', { tabId: 5 });
+  assert.equal(width(), TINY, 'it wakes a resting tab too');
+});
+
+test('a tab does not rest while it is traced', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const fake = await startWorker();
+  fake.port.receive({ welcome: true, devTools: true });
+  await settle();
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('keepRendering', { tabId: 5 });
+  const pass = async ms => { t.mock.timers.tick(ms); await settle(); };
+  const width = () => fake.state.screencasts.get(5)?.maxWidth;
+  assert.equal((await fake.op('send', { tabId: 5, method: 'Tracing.start' }, 1)).error, undefined);
+  await pass(120000);
+  assert.equal(width(), TINY);
+  fake.chrome.debugger.onEvent.fire({ tabId: 5 }, 'Tracing.tracingComplete', { stream: 'S' });
+  await pass(2999);
+  assert.equal(width(), TINY);
+  await pass(1);
+  assert.equal(width(), undefined, 'the trace is over');
+  // One that did not start holds nothing awake.
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Tracing.start') throw Error('no');
+    if (method === 'Page.stopScreencast') fake.state.screencasts.delete(target.tabId);
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  assert.match((await fake.op('send', { tabId: 5, method: 'Tracing.start' }, 2)).error, /no/);
+  assert.equal(width(), TINY);
+  await pass(3000);
+  assert.equal(width(), undefined);
+});
+
+test('a command Chrome never answers holds the tab awake for a minute, not for good', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (target.sessionId) return new Promise(() => {}); // its session ended under the command
+    if (method === 'Page.stopScreencast') fake.state.screencasts.delete(target.tabId);
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  await fake.op('send', { tabId: 5, sessionId: 'S1', method: 'Page.enable' }, 1);
+  await pass(60000);
+  assert.equal(width(), TINY);
+  await pass(3000);
+  assert.equal(width(), undefined);
+});
+
+test('a wake that failed is tried again by the next command', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  await pass(3000);
+  let fails = 1;
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Page.startScreencast' && fails-- > 0) throw Error('no');
+    if (method === 'Page.stopScreencast') fake.state.screencasts.delete(target.tabId);
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  await fake.op('send', { tabId: 5, method: 'Page.enable' });
+  assert.equal(width(), undefined);
+  await fake.op('send', { tabId: 5, method: 'Page.enable' });
+  assert.equal(width(), TINY);
+});
+
+test('a wake whose stop failed but whose start did not still rests', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  await pass(3000);
+  let fails = 1;
+  fake.overrides['debugger.sendCommand'] = async (target, method, params) => {
+    if (method === 'Page.stopScreencast') { if (fails-- > 0) throw Error('no'); fake.state.screencasts.delete(target.tabId); }
+    if (method === 'Page.startScreencast') fake.state.screencasts.set(target.tabId, params);
+  };
+  await fake.op('send', { tabId: 5, method: 'Page.enable' });
+  assert.equal(width(), TINY);
+  await pass(3000);
+  assert.equal(width(), undefined);
+});
+
+test('a watched tab never rests; it does once the live view ends', async t => {
+  const { fake, pass, width } = await hiddenTab(t);
+  await pass(3000);
+  await fake.op('liveCast', { tabId: 5, ...LIVE });
+  await fake.op('send', { tabId: 5, method: 'Page.enable' });
+  assert.equal(width(), 800, 'a command leaves the live picture alone');
+  await pass(60000);
+  assert.equal(width(), 800);
+  await fake.op('liveCastStop', { tabId: 5 });
+  assert.equal(width(), TINY);
+  await pass(3000);
+  assert.equal(width(), undefined);
+});
+
+test('a tab that is no longer the service\'s is sent nothing when its rest would have come', async t => {
+  for (const end of ['detach', 'lost', 'stopped']) {
+    const { fake, pass } = await hiddenTab(t);
+    if (end === 'detach') await fake.op('detach', { tabId: 5 });
+    else if (end === 'lost') fake.chrome.debugger.onDetach.fire({ tabId: 5 }, 'target_closed');
+    else fake.chrome.action.onClicked.fire();
+    await settle();
+    const before = fake.callsOf('debugger.sendCommand').length;
+    await pass(4000);
+    assert.equal(fake.callsOf('debugger.sendCommand').slice(before).filter(c => /Screencast/.test(c[1])).length, 0, end);
+    t.mock.timers.reset();
+  }
+});
+
+test('a tab never kept rendering gets no screencast from its commands', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 });
+  const fake = await startWorker();
+  await fake.op('attach', { tabId: 5 });
+  await fake.op('send', { tabId: 5, method: 'Page.enable' });
+  t.mock.timers.tick(10000); await settle();
+  await fake.op('send', { tabId: 5, method: 'Page.enable' });
+  assert.deepEqual(fake.callsOf('debugger.sendCommand').map(c => c[1]), ['Page.enable', 'Page.enable']);
+});
+
 test('liveCastStop on a tab not kept rendering stops the screencast', async () => {
   const fake = await startWorker();
   await fake.op('attach', { tabId: 5 });

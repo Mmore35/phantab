@@ -82,8 +82,11 @@ not from looking. `trials/mac/observe.mjs` checks those points in one run on an 
 - Focus emulation is what keeps the page alive. In this Chrome it holds the page "visible": full-rate
   timers, rAF at 120 Hz, `visibilityState === 'visible'`. That held for every method, including a
   minimized window behind a locked screen. **The screencast keepalive does nothing on macOS**: with it
-  alone the page stays `hidden`, rAF stays at 0 and no frames arrive. It can be left off on macOS. It
-  is worth checking on Windows too: focus emulation alone may be enough there as well.
+  alone the page stays `hidden`, rAF stays at 0 and no frames arrive. It can be left off on macOS. On
+  Windows it is needed (checked 2026-12-31): focus emulation alone keeps the page visible and its timers at
+  full rate there, but once Chrome knows the window is hidden the page draws only 1 to 8 frames a second
+  and a screenshot stalls for seconds. So the extension runs the screencast only while the page is used
+  (`REST_AFTER`).
 - `Page.captureScreenshot` returned a current 1280x900 image in **every** case, hidden or not and with
   or without the keepalives, in 25–60 ms. Screenshots alone need nothing.
 
