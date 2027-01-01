@@ -3,7 +3,7 @@
 What changed in each release. Numbers in brackets are pull requests. Releases are on the repository's
 Releases page; `CONTRIBUTING.md` says how one is made.
 
-## Unreleased
+## 0.6.30 (2026-12-31)
 
 ### Changed
 - Phantab Live is just its address. Open it on any phone or computer signed in to your private network as you,
