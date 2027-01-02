@@ -66,7 +66,7 @@ behind `debug/phantab.exe` even after cargo re-links `debug/phantab.exe` elsewhe
 | Want | Command |
 |---|---|
 | Format check | `cargo fmt --all --check` |
-| Everything `scripts/check.sh` gates (§ 3) | `scripts/check.sh` (Git Bash or macOS bash) |
+| Everything `scripts/check.sh` gates (§ 3) | `scripts/check.sh` (Git Bash or macOS bash); over half an hour on a busy machine, so give a run in the background a longer limit than that |
 | Lints, as `scripts/check.sh` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, then `cargo clippy --workspace --locked -- -D warnings` (test-seams off, as released) |
 | Lanes 1 and 3 (no Chrome) | `cargo test --workspace` |
 | One crate | `cargo test -p phantab-testkit` (or `-p phantab-cdp`, `-p phantab-window`, `-p phantab`) |

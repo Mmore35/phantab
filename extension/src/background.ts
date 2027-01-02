@@ -777,10 +777,10 @@ const ops: Record<string, (args: Args) => unknown> = {
   // it has already started loading by then, so that one still detaches the agent once.
   // executeScript across frames turns a throw into a null result with no error, which reads
   // as "nothing found"; the script reports its own failure so the caller can name it.
-  // A frame goes only once its element has let go of its first, empty document, so once the page has heard
-  // that Chrome moved the frame to the other extension's process. Chrome waits half a second for the page to
-  // confirm that move. A page busy for longer that then removes the element first never tells Chrome, which
-  // keeps the frame, and with it refuses every debugger, until the page ends.
+  // A frame goes only once the page has heard that Chrome moved it to the other extension's process: its
+  // element has let go of its first, empty document, or, for a sandboxed frame, it has loaded. Chrome waits
+  // half a second for the page to confirm that move. A page busy for longer that then removes the element
+  // first never tells Chrome, which keeps the frame, and with it refuses every debugger, until the page ends.
   async clearForeignFrames({ tabId }) {
     const t = await chrome.tabs.get(tabId);
     if ((await agentWindows())[t.windowId] !== false) throw Error(`Tab ${tabId} is not in a hidden agent window; its frames are left alone.`);
@@ -802,14 +802,23 @@ const ops: Record<string, (args: Args) => unknown> = {
             return src.startsWith('chrome-extension://') && !src.startsWith(`chrome-extension://${own}/`) ? src.split(/[?#]/)[0]! : '';
           };
           const out = (el: Element): void => { const src = sourceOf(el); if (stopped || !src) return; guard.removed.push(src); el.remove(); };
-          // One turn of the page's event loop counts for a fifth of a second at most: after a busy spell the
-          // clock has run out before the page has heard anything. A frame that never loads goes after a second,
-          // five turns where Chrome slows a hidden page's timers down.
+          // A sandboxed frame is another origin's from the start, so it never shows the page a document.
+          const sealed = (el: Element): boolean => { const box = el.getAttribute('sandbox'); return box !== null && !/allow-same-origin/i.test(box); };
+          const moved = (el: Element): boolean => !el.isConnected || !(el as HTMLIFrameElement).contentDocument && !sealed(el);
+          // Waits for the frame to load, 10 ms at most, and says whether it did. Chrome runs a hidden page's
+          // timers once a second; the load comes at once.
+          const turn = (el: Element): Promise<boolean> => new Promise(done => {
+            const over = (e?: Event): void => { clearTimeout(timer); el.removeEventListener('load', over); done(!!e); };
+            const timer = setTimeout(() => over(), 10);
+            el.addEventListener('load', over);
+          });
+          // A frame that never loads goes after a second. One turn counts for half of it at most: after a busy
+          // spell the clock has run out before the page has heard anything.
           const leave = async (el: Element): Promise<void> => {
-            for (let left = 1000; left > 0 && !stopped && (el as HTMLIFrameElement).contentDocument;) {
+            for (let left = 1000; left > 0 && !stopped && !moved(el);) {
               const from = Date.now();
-              await new Promise(done => setTimeout(done, 10));
-              left -= Math.min(Math.max(Date.now() - from, 10), 200);
+              if (await turn(el) && sealed(el)) break;
+              left -= Math.min(Math.max(Date.now() - from, 10), 500);
             }
             guard.leaving.delete(el); out(el);
           };
@@ -819,7 +828,7 @@ const ops: Record<string, (args: Args) => unknown> = {
             if (shadow) { watch(shadow); for (const child of [...shadow.children]) scan(child); }
             if (/^(IFRAME|FRAME|EMBED|OBJECT)$/.test(tagOf.call(el) as string)) {
               if (sourceOf(el)) {
-                if (!(el as HTMLIFrameElement).contentDocument) out(el);
+                if (moved(el)) out(el);
                 else if (!guard.leaving.has(el)) guard.leaving.set(el, leave(el));
                 return;
               }
@@ -834,7 +843,8 @@ const ops: Record<string, (args: Args) => unknown> = {
           return { removed: [], leaving: new Map(), scan, watch, stop() { stopped = true; observer.disconnect(); delete globalThis.phantabForeignFrames; } };
         })());
         guard.watch(document); guard.scan(get(Document.prototype, 'documentElement').call(document) as Element);
-        await Promise.all(guard.leaving.values());
+        // A page left meanwhile runs no more timers, and Chrome would wait for its answer.
+        if (guard.leaving.size) await Promise.race([Promise.all(guard.leaving.values()), new Promise(done => addEventListener('pagehide', done, { once: true }))]);
         const removed = guard.removed; guard.removed = []; return { removed };
       } catch (e) { return { removed: [] as string[], error: `${location.origin}: ${(e as Error).message}` }; }
     } });

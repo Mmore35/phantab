@@ -48,7 +48,11 @@ function page({ failShadow = false, named = false } = {}) {
       append(...kids) { for (const k of kids) { k.parent = this; this.kids.push(k); } return this; }
       remove() { const i = this.parent.kids.indexOf(this); this.parent.kids.splice(i, 1); this.parent = null; } }
     class Element extends Node { constructor(tagName, props = {}) { super(); this.tag = tagName; Object.assign(this, props); }
-      get tagName() { return this.tag; } get children() { return this.kids; } }
+      get tagName() { return this.tag; } get children() { return this.kids; }
+      get isConnected() { let n = this; while (n.parent || hosts.has(n)) n = n.parent || hosts.get(n); return n === document.documentElement; }
+      getAttribute(name) { return this[name] ?? null; }
+      addEventListener(type, heard) { (this.heard ||= new Set()).add(heard); } removeEventListener(type, heard) { this.heard.delete(heard); }
+      load() { for (const heard of [...this.heard || []]) heard({ type: 'load' }); } }
     class HTMLElement extends Element {}
     class SVGElement extends Element {}
     class ShadowRoot extends Node { get nodeType() { return 11; } get children() { return this.kids; } }
@@ -58,7 +62,7 @@ function page({ failShadow = false, named = false } = {}) {
     const observers = [];
     class MutationObserver { constructor(cb) { this.cb = cb; this.roots = []; this.connected = true; observers.push(this); }
       observe(root, options) { this.roots.push({ root, options }); } disconnect() { this.connected = false; } }
-    const shadows = new WeakMap();
+    const shadows = new WeakMap(), hosts = new WeakMap();
     globalThis.chrome = { dom: { openOrClosedShadowRoot(el) {
       if (!(el instanceof HTMLElement)) throw TypeError('not an HTMLElement');
       if (${failShadow}) throw Error('boom');
@@ -66,12 +70,15 @@ function page({ failShadow = false, named = false } = {}) {
     globalThis.location = { origin: 'https://site.test' };
     globalThis.h = (tag, props, ...kids) => new HTMLElement(tag, props).append(...kids);
     globalThis.svg = (...kids) => new SVGElement('svg').append(...kids);
-    globalThis.attachShadow = (host, ...kids) => { const s = new ShadowRoot().append(...kids); shadows.set(host, s); return s; };
+    globalThis.attachShadow = (host, ...kids) => { const s = new ShadowRoot().append(...kids); shadows.set(host, s); hosts.set(s, host); return s; };
     globalThis.observers = observers;
     globalThis.turns = [];
     globalThis.clock = 0;
     Date.now = () => clock;
-    globalThis.setTimeout = (done, wait) => { turns.push(() => { clock += wait; done(); }); };
+    globalThis.setTimeout = (done, wait) => { const t = () => { clock += wait; done(); }; turns.push(t); return t; };
+    globalThis.clearTimeout = t => { const i = turns.indexOf(t); if (i >= 0) turns.splice(i, 1); };
+    globalThis.leavePage = [];
+    globalThis.addEventListener = (type, heard) => { if (type === 'pagehide') leavePage.push(heard); };
     Object.assign(globalThis, { Node, Element, HTMLElement, Document, MutationObserver });
   `, context);
   return context;
@@ -187,44 +194,111 @@ test('an element named phantabForeignFrames neither ends the scan nor is taken f
   assert.equal(vm.runInContext('globalThis.phantabForeignFrames.id', ctx), 'phantabForeignFrames', 'the name reads the element again');
 });
 
-test('a frame still on its first document leaves only once the page has heard that Chrome moved it', async () => {
+// Lets everything that waits on a promise run, then the timers it set: one turn of the page's event loop.
+async function turn(ctx) {
+  await new Promise(setImmediate);
+  vm.runInContext('turns.splice(0).forEach(over => over())', ctx);
+  await new Promise(setImmediate);
+}
+// A page where another extension's frame has just been added, and a sweep that has begun on it.
+async function opened(props) {
   const { guard, stop } = await guardSource();
-  // Lets everything that waits on a promise run, then the timers it set: one turn of the page's event loop.
-  const turn = async ctx => { await new Promise(setImmediate); vm.runInContext('turns.splice(0).forEach(done => done())', ctx); await new Promise(setImmediate); };
-  const opened = async () => {
-    const ctx = page();
-    vm.runInContext(`
-      globalThis.frame = h('IFRAME', { src: 'chrome-extension://other/menu.html', contentDocument: {} });
-      globalThis.body = h('BODY', {}, frame);
-      globalThis.document = doc(h('HTML', {}, body));
-    `, ctx);
-    return { ctx, swept: inPage(ctx, `(${guard})('x')`), there: () => vm.runInContext('body.children.length', ctx) };
-  };
+  const ctx = page();
+  vm.runInContext(`
+    globalThis.frame = h('IFRAME', { src: 'chrome-extension://other/menu.html', ...${JSON.stringify(props)} });
+    globalThis.body = h('BODY', {}, frame);
+    globalThis.document = doc(h('HTML', {}, body));
+  `, ctx);
+  const run = () => inPage(ctx, `(${guard})('x')`);
+  const swept = run();
+  await new Promise(setImmediate);
+  return { ctx, run, stop, swept, in: code => vm.runInContext(code, ctx), there: () => vm.runInContext('body.children.length', ctx) };
+}
+const MENU = { removed: ['chrome-extension://other/menu.html'] };
 
-  const moved = await opened();
+test('a frame still on its first document leaves only once the page has heard that Chrome moved it', async () => {
+  const moved = await opened({ contentDocument: {} });
   await turn(moved.ctx); await turn(moved.ctx);
   // Seen again meanwhile, by the observer: it still leaves once.
-  vm.runInContext(`observers[0].cb([{ type: 'childList', addedNodes: [frame], removedNodes: [] }])`, moved.ctx);
+  moved.in(`observers[0].cb([{ type: 'childList', addedNodes: [frame], removedNodes: [] }])`);
   assert.equal(moved.there(), 1);
-  vm.runInContext('frame.contentDocument = null', moved.ctx);
+  moved.in('frame.contentDocument = null');
   await turn(moved.ctx);
   assert.equal(moved.there(), 0);
-  assert.deepEqual(await moved.swept, { removed: ['chrome-extension://other/menu.html'] }, 'the sweep answers once it is out');
+  assert.deepEqual(await moved.swept, MENU, 'the sweep answers once it is out');
 
-  // One that never loads goes all the same, after a second of turns; a busy spell is one turn, however long.
-  const stuck = await opened();
-  await turn(stuck.ctx);
-  vm.runInContext('clock += 60_000', stuck.ctx);
-  for (let i = 0; i < 79; i++) await turn(stuck.ctx);
-  assert.equal(stuck.there(), 1);
-  await turn(stuck.ctx);
-  assert.equal(stuck.there(), 0);
-  assert.deepEqual(await stuck.swept, { removed: ['chrome-extension://other/menu.html'] });
+  // Its load ends the wait with no timer: Chrome runs a hidden page's timers once a second.
+  const loaded = await opened({ contentDocument: {} });
+  loaded.in('frame.contentDocument = null; frame.load()');
+  assert.deepEqual(await loaded.swept, MENU);
+  assert.equal(loaded.in('turns.length + frame.heard.size'), 0, 'nothing of the wait is left');
+
+  // A load that leaves the element on a document of the page's own is not the move.
+  const own = await opened({ contentDocument: {} });
+  own.in('frame.load()');
+  await new Promise(setImmediate);
+  assert.equal(own.there(), 1);
+
+  // Given another source meanwhile, it is not another extension's frame any more.
+  const changed = await opened({ contentDocument: {} });
+  changed.in(`frame.src = 'https://site.test/mine'; frame.contentDocument = null`);
+  await turn(changed.ctx);
+  assert.equal(changed.there(), 1);
+  assert.deepEqual(await changed.swept, { removed: [] });
 
   // A window shown to its owner meanwhile keeps the menu.
-  const shown = await opened();
-  vm.runInContext(`(${stop})(); frame.contentDocument = null`, shown.ctx);
+  const shown = await opened({ contentDocument: {} });
+  shown.in(`(${shown.stop})(); frame.contentDocument = null`);
   await turn(shown.ctx);
   assert.equal(shown.there(), 1);
   assert.deepEqual(await shown.swept, { removed: [] });
+});
+
+test('a frame that never loads leaves after a second, a busy spell counting for half of one', async () => {
+  const stuck = await opened({ contentDocument: {} });
+  await turn(stuck.ctx);
+  stuck.in('clock += 60_000');
+  for (let i = 0; i < 49; i++) await turn(stuck.ctx);
+  assert.equal(stuck.there(), 1);
+  await turn(stuck.ctx);
+  assert.equal(stuck.there(), 0);
+  assert.deepEqual(await stuck.swept, MENU);
+
+  // A hidden page whose timers Chrome slows down to one a second.
+  const slowed = await opened({ contentDocument: {} });
+  slowed.in('clock += 1000'); await turn(slowed.ctx);
+  assert.equal(slowed.there(), 1);
+  slowed.in('clock += 1000'); await turn(slowed.ctx);
+  assert.equal(slowed.there(), 0);
+});
+
+test('a sandboxed frame, which never shows the page a document, leaves once it has loaded', async () => {
+  const sealed = await opened({ contentDocument: null, sandbox: 'allow-scripts' });
+  await turn(sealed.ctx); await turn(sealed.ctx);
+  assert.equal(sealed.there(), 1);
+  sealed.in('frame.load()');
+  assert.deepEqual(await sealed.swept, MENU);
+  assert.equal(sealed.there(), 0);
+
+  // Taken out by its own extension, it loads no more: it is emptied at once.
+  const closed = await opened({ contentDocument: null, sandbox: '' });
+  closed.in('globalThis.host = h("DIV", {}); frame.remove(); host.append(frame)');
+  await turn(closed.ctx);
+  assert.equal(closed.in('host.children.length'), 0);
+
+  // One that keeps the page's origin does show its document, so that is what tells.
+  const open = await opened({ contentDocument: null, sandbox: 'allow-scripts allow-same-origin' });
+  assert.equal(open.there(), 0);
+  assert.deepEqual(await open.swept, MENU);
+});
+
+test('a page left while a frame is on its way out answers the sweep at once', async () => {
+  const left = await opened({ contentDocument: {} });
+  left.in('leavePage.forEach(heard => heard({}))');
+  assert.deepEqual(await left.swept, { removed: [] });
+  // Brought back by the Back button, its guard goes on.
+  left.in('frame.contentDocument = null');
+  await turn(left.ctx);
+  assert.equal(left.there(), 0);
+  assert.deepEqual(await left.run(), MENU);
 });

@@ -18,6 +18,7 @@ let fresh = query.has('reinit') ? Number(query.get('reinit')) || Infinity : 0;
 function make(tag) {
   const host = document.createElement(tag);
   const frame = document.createElement('iframe');
+  // As Bitwarden's has; Chrome loads such a frame in a partition of its own.
   frame.setAttribute('credentialless', '');
   frame.src = chrome.runtime.getURL('overlay/menu.html');
   host.attachShadow({mode: 'closed'}).append(frame);

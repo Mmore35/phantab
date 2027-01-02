@@ -566,16 +566,17 @@ its anchored words and a test where it must not fire.
   unknown window is refused). It runs in the isolated world, removes only `iframe`, `frame`, `embed`
   and `object` elements whose source is another extension's `chrome-extension://` URL, never their
   hosts, and stops on `markShown(true)`. phantab: such an element goes once it has let go of its first,
-  empty document (`contentDocument` is null), or after a second of the page's own turns, a busy spell
-  counting for a fifth of one: removed before the page has heard that Chrome moved the frame, it would leave
-  the frame with Chrome and keep every debugger off the tab until the page ends. phantab: it reads `children`, `tagName`, `nodeType` and
-  `documentElement` through the prototypes' getters, so markup that shadows a form's or the
+  empty document (`contentDocument` is null), a sandboxed one, which never shows a document, once it has
+  loaded, and either after a second of the page's own turns, a busy spell counting for half of one: removed
+  before the page has heard that Chrome moved the frame, it would leave the frame with Chrome and keep every
+  debugger off the tab until the page ends. A page left meanwhile answers at once. phantab: it reads
+  `children`, `tagName`, `nodeType` and `documentElement` through the prototypes' getters, so markup that shadows a form's or the
   document's own properties neither ends a frame's scan nor hides an added form's subtree. The guard
   it keeps per frame is read only as the global's own `phantabForeignFrames`, never by name, so
   `<div id=phantabForeignFrames>`, which the window's named properties give for that name, is not
   taken for it. *L1: `extension/test/frames.test.mjs`, the guard in a fake DOM, a clobbered form and
-  document, an element named like the guard and a frame still on its first document included; L4: the
-  foreign-extension fixture, a fill and a sign-in on a page busy as the menu opens included; refused
+  document, an element named like the guard, a frame still on its first document, a sandboxed one and a page
+  left meanwhile included; L4: the foreign-extension fixture, a fill and a sign-in on a page busy as the menu opens included; refused
   on an owner tab and a shown window.*
 
 ### Window control
