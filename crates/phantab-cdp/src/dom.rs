@@ -520,6 +520,8 @@ pub struct Focused {
     /// The frame's document then ([`Page::document_of`]).
     document: String,
     field: Value,
+    /// Whether its text is typed. A date's is set, on the field itself and nowhere else.
+    typed: bool,
     /// What had the focus before it.
     before: Option<Value>,
     /// [`JS_FIELD_NAMES`], before and once it had the focus: some pages change a field's type then.
@@ -1876,8 +1878,8 @@ impl Page {
     }
 
     /// The field `selector` names in `frame`, for a [`Page::fill_focused`] of `text` that gives it the focus a
-    /// while before. `None` for one that needs none of that: only a field a short text is typed in does (not a
-    /// date, a checkbox, a list or an editable block), and not one that holds `text`.
+    /// while before. `None` for one that needs none of that: only an input or a text area does, one that is set
+    /// and not typed in (a date) too (not a checkbox, a list or an editable block), and not one that holds `text`.
     pub async fn find_field_in(
         &self,
         frame: &FrameId,
@@ -1887,7 +1889,9 @@ impl Page {
         let Some(document) = self.document_of(frame).await? else { return Ok(None) };
         let Some(el) = self.query_selector_in(frame, selector).await? else { return Ok(None) };
         let el = DisposeOnDrop(el);
-        if el.0.evaluate(JS_INPUT_KIND, vec![]).await? != json!("typeable-input")
+        let kind = el.0.evaluate(JS_INPUT_KIND, vec![]).await?;
+        let typed = kind == json!("typeable-input");
+        if !(typed || kind == json!("other-input"))
             || el.0.evaluate(JS_CURRENT_TEXT, vec![]).await?["text"] == text
         {
             return Ok(None);
@@ -1900,6 +1904,7 @@ impl Page {
             selector,
             document,
             field,
+            typed,
             before,
             names,
             moved_on: None,
@@ -1984,8 +1989,8 @@ impl Page {
     /// [`Page::fill_in`] for a field that [`Page::focus_found`] gave the focus a moment ago, or nothing is
     /// typed: into that field, or one of the same name that the page drew anew in its place. Where the page
     /// answered the focus by moving it on, as a search box that opens a dialog does, and it is still there, the
-    /// text goes there, as it does when `fill_in`'s own focus sets that off. Refused once the frame shows
-    /// another document.
+    /// text goes there, as it does when `fill_in`'s own focus sets that off; a date goes to its own field all the
+    /// same. Refused once the frame shows another document.
     pub async fn fill_focused(&self, at: &Focused, text: &str) -> Result<(), CdpError> {
         if at.left {
             return Err(CdpError::Other(FOCUS_LEFT.to_owned()));
@@ -1996,6 +2001,10 @@ impl Page {
             found => found?.ok_or_else(left)?,
         };
         let Some(el) = el else { return self.type_text(text).await };
+        // Set as it was found, also when the page has made it a text box since.
+        if !at.typed {
+            return self.write_text(&el.0, "other-input", text, !moved_on).await;
+        }
         match self.fill_element(&el.0, text, !moved_on).await {
             // Drawn anew as its old text was cleared, as a filter box does with what it filters.
             Err(CdpError::NoFocus) if !self.in_page(&el).await? => match self.find_focused(at).await? {
@@ -2019,13 +2028,14 @@ impl Page {
             return Ok(None);
         }
         let el = self.field_of(at).await?;
-        let found = if at.moved_to.is_some() && self.focused_in(&at.frame).await? == at.moved_to {
+        let there = match &el {
+            Some(el) => self.in_page(el).await?,
+            None => false,
+        };
+        let moved_on = at.moved_to.is_some() && self.focused_in(&at.frame).await? == at.moved_to;
+        let found = if moved_on && (at.typed || there) {
             Some((el, true))
         } else {
-            let there = match &el {
-                Some(el) => self.in_page(el).await?,
-                None => false,
-            };
             let el = if there { el } else { self.redrawn(at).await? };
             match el {
                 Some(el) if at.names.contains(&el.0.evaluate(JS_FIELD_NAMES, vec![]).await?) => {

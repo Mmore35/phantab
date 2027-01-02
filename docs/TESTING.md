@@ -75,7 +75,7 @@ behind `debug/phantab.exe` even after cargo re-links `debug/phantab.exe` elsewhe
 | Lanes 2 to 5 | `PHANTAB_TEST_CHROME="/c/Program Files/Google/Chrome/Application/chrome.exe" cargo test --workspace` |
 | Window lane only | `PHANTAB_TEST_CHROME=... cargo test -p phantab-window --test window_lane -- --nocapture` |
 | Extension unit tests | `cd extension && npm ci --ignore-scripts && npm run check && npm test` |
-| Lane 4 (real extension, shows a window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- --nocapture`; in a fresh checkout run `cd extension && npm ci --ignore-scripts` first, or it fails at once on `'tsc' is not recognized` (check.sh does it before the lane) |
+| Lane 4 (real extension, shows a window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- --nocapture`; in a fresh checkout run `cd extension && npm ci --ignore-scripts` first, or it fails at once on `'tsc' is not recognized` (check.sh does it before the lane). On Windows add `--test-threads=1`: the old-worker case shows a window, and the handover case, run beside it, fails on any window that appears |
 | Lane 4 handover only (shows no window) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- a_handover_keeps --nocapture` |
 | Lane 4 rest only (shows no window; prints Chrome's CPU for a hidden page in use and at rest) | `PHANTAB_TEST_CHROME=... PHANTAB_TEST_REAL_EXTENSION=1 cargo test -p phantab --test engine_real_extension -- a_hidden_page_rests --nocapture` |
 | Test build of the extension | `cd extension && npm run build:test -- --host dev.phantab.bridge_test_<pid> [--out <dir>]` |
