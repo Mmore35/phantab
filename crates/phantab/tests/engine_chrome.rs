@@ -105,17 +105,7 @@ impl Lane {
             config[k] = v.clone();
         }
         if signing {
-            use phantab_testkit::sign_in::{CODE, PASSWORD, USERNAME};
-            use sha2::{Digest as _, Sha256};
-            let provider = env!("CARGO_BIN_EXE_phantab-fixture-provider");
-            let vault = rt.path().join("vault.json");
-            let saved = json!({ "log": rt.path().join("provider-log.jsonl"),
-                                "logins": [{ "id": "fixture-1", "origin": fixtures.origin(), "username": USERNAME,
-                                             "password": PASSWORD, "totp": CODE }] });
-            std::fs::write(&vault, saved.to_string()).unwrap();
-            let pin = phantab::util::hex(&Sha256::digest(std::fs::read(provider).unwrap()));
-            config["signInProviders"] = json!([{ "name": "default", "command": [provider, vault],
-                                                 "caps": ["lookup", "totp", "create"], "pin": { provider: pin } }]);
+            config["signInProviders"] = rt.sign_in_providers(fixtures.origin());
         }
         rt.write_config(&config);
         let svc = tokio::task::block_in_place(|| {

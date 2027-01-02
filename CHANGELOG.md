@@ -7,11 +7,17 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ### Fixed
 - When a site offers a code alongside a passkey after sign-in, the agent can enter an authorized emailed code without waiting for you.
-- A password manager's menu, such as Bitwarden's, no longer interrupts an agent that fills in a field, types
-  after a click or signs in. Chrome disconnects Phantab when that menu opens, and the text was cut off or the
+- An agent that fills in a field, types after a click or signs in now goes on after a password manager's menu,
+  such as Bitwarden's, opens. Chrome disconnects Phantab when that menu opens, and the text was cut off or the
   sign-in answered `detached`. Phantab now lets the menu open and go first. Filling a field, or a step right
   after a click, takes up to about a tenth of a second longer for it, and about a second the first time the
   menu opens on a page.
+- A page that was busy for more than half a second as that menu opened could keep Phantab off its tab until the
+  page was left, and a sign-in there answered `unknown`, which stops the account. Phantab now reconnects once
+  the page is free again. One case is left, in Chrome itself: a password manager that takes its own menu away
+  the moment a busy page is free. Showing the page with `browser_show` works there.
+- After a passkey sign-in that such a menu cut off, the page's later passkey requests went past the password
+  manager until the page was left. They reach it again.
 - Typing in a field that does not take the focus, such as one behind a dialog, is refused. The text used to go
   to the field that had it.
 - The Bitwarden and guardrails guides now explain why an agent can open a site on your ask-first list

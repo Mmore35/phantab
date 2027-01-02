@@ -185,14 +185,17 @@ pub const POPUPS_AS_TABS: &str = "(() => { const open = window.open; \
 /// do anyway (THREAT-MODEL SR-75).
 ///
 /// `direct(true)` ([`PASSKEY_DIRECT`]) makes `navigator.credentials.get` and `.create` answer the
-/// browser's own methods, still counted, whatever was assigned over them, until `direct(false)` or the
-/// document ends: a sign-in that armed a virtual authenticator ([`Page::arm_passkey`]) sends the site's
-/// request to it, past a password manager's override (Bitwarden's would open its own pop-up). The page
+/// browser's own methods, still counted, whatever was assigned over them, until `direct(false)`, the
+/// document ends or this script runs in it again: a sign-in that armed a virtual authenticator
+/// ([`Page::arm_passkey`]) sends the site's request to it, past a password manager's override
+/// (Bitwarden's would open its own pop-up). Each new link to the tab runs the script again, and a key
+/// that was up when the last link was lost went with that link. The page
 /// can call it too, which gives it nothing it lacks: `CredentialsContainer.prototype.get.call` reaches
 /// the same method (THREAT-MODEL SR-93). So does `reask()`, which only asks that method again.
 pub const PASSKEY_WATCH: &str = "(() => { try { \
     const C = window.CredentialsContainer, creds = window.navigator && navigator.credentials; \
-    if (!C || !creds || Object.prototype.hasOwnProperty.call(window, '__phantabPasskeys')) return; \
+    if (!C || !creds) return; \
+    if (Object.prototype.hasOwnProperty.call(window, '__phantabPasskeys')) { __phantabPasskeys.direct(false); return; } \
     const apply = Reflect.apply, P = Promise, then = P.prototype.then, toP = P.resolve; \
     const own = Object.prototype.hasOwnProperty, create = Object.create, def = Object.defineProperty; \
     const proto = Object.getPrototypeOf, descs = Object.getOwnPropertyDescriptors; \

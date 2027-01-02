@@ -565,14 +565,20 @@ its anchored words and a test where it must not fire.
 - **SR-23** `clearForeignFrames` runs only in a tab whose window is recorded hidden (`=== false`; an
   unknown window is refused). It runs in the isolated world, removes only `iframe`, `frame`, `embed`
   and `object` elements whose source is another extension's `chrome-extension://` URL, never their
-  hosts, and stops on `markShown(true)`. phantab: it reads `children`, `tagName`, `nodeType` and
-  `documentElement` through the prototypes' getters, so markup that shadows a form's or the
-  document's own properties neither ends a frame's scan nor hides an added form's subtree. The guard
-  it keeps per frame is read only as the global's own `phantabForeignFrames`, never by name, so
-  `<div id=phantabForeignFrames>`, which the window's named properties give for that name, is not
-  taken for it. *L1: `extension/test/frames.test.mjs`, the guard in a fake DOM, a clobbered form and
-  document and an element named like the guard included; L4: the foreign-extension fixture; refused
-  on an owner tab and a shown window.*
+  hosts, and stops on `markShown(true)`. phantab: such an element goes once it has let go of its
+  first, empty document (`contentDocument` is null), a sandboxed one or one in a sandboxed page, which
+  never shows a document, once it has loaded, and either after a second of the page's own turns, a
+  busy spell counting for half of one: removed before the page has heard that Chrome moved the frame,
+  it would leave the frame with Chrome and keep every debugger off the tab until the page ends. A page
+  left meanwhile answers at once. phantab: it reads `children`, `tagName`, `nodeType` and
+  `documentElement` through the prototypes' getters, so markup that shadows a form's or the document's
+  own properties neither ends a frame's scan nor hides an added form's subtree. The guard it keeps per
+  frame is read only as the global's own `phantabForeignFrames`, never by name, so
+  `<div id=phantabForeignFrames>`, which the window's named properties give for that name, is not taken
+  for it. *L1: `extension/test/frames.test.mjs`, the guard in a fake DOM, a clobbered form and document,
+  an element named like the guard, a frame still on its first document, a sandboxed one and a page
+  left meanwhile included; L4: the foreign-extension fixture, a fill and a sign-in on a page busy as
+  the menu opens included; refused on an owner tab and a shown window.*
 
 ### Window control
 - **SR-24** A window is hidden, shown or moved only when it belongs to a process whose image path is
@@ -1337,7 +1343,8 @@ its anchored words and a test where it must not fire.
     `WebAuthn.disable` outside quiet mode once it is the tab's last key) as soon as the page's request settles, the
     page moves on or the observe window ends, whatever the outcome, in a task of its own so a call
     dropped mid-way still finishes it; a step that fails takes down what was set up and hands the wall
-    over. Outside quiet mode, a request after the last key is down reaches the owner's
+    over. A lost link takes the authenticator with it, and the next link to the tab turns direct mode off
+    in the document still there. Outside quiet mode, a request after the last key is down reaches the owner's
     authenticators, which answer only with the owner's action.
   - *A request already waiting.* Chrome does not move a request already made to a new authenticator,
     so phantab makes it again. A request the main document made as it loaded (the watch counts those
@@ -1395,7 +1402,8 @@ its anchored words and a test where it must not fire.
   *L1: the protocol's shape, Bitwarden's read of `fido2Credentials`, the `rpId` rule, the allow-list's
   `WebAuthn` commands; L2: on a real tab, a request waiting on an override that never answers is asked
   again past it once a key is armed, an armed key answers past such an override, on the
-  next document too, and once removed the environment and direct mode are off, the next document too;
+  next document too, and once removed the environment and direct mode are off, the next document too,
+  as they are after a link lost with the key armed;
   L3: a fixture site that checks the assertion against the fixture key signs in, a site it turns down
   and a counting key hand the wall over, a key for another site never loads, passkeys off asks
   nothing, and no form of the key is in a result or a runtime file; a request made as the page loaded signs in after one GET reload, also after a POST's

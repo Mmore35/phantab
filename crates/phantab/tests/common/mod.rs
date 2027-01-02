@@ -162,14 +162,35 @@ impl Runtime {
 
     /// Starts `phantab serve` as a child this test owns.
     pub fn serve(&self) -> Service {
+        self.serve_with(&[])
+    }
+
+    pub fn serve_with(&self, env: &[(&str, &str)]) -> Service {
         let child = self
             .command(&["serve"])
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         self.adopt(child)
+    }
+
+    /// The `signInProviders` of a config: the fixture provider, which holds one login for `origin`. The
+    /// service that reads it needs `PHANTAB_TEST_ALLOW_LOOPBACK=1`.
+    pub fn sign_in_providers(&self, origin: &str) -> Value {
+        use phantab_testkit::sign_in::{CODE, PASSWORD, USERNAME};
+        use sha2::{Digest as _, Sha256};
+        let provider = env!("CARGO_BIN_EXE_phantab-fixture-provider");
+        let vault = self.path().join("vault.json");
+        let saved = json!({ "log": self.path().join("provider-log.jsonl"),
+                            "logins": [{ "id": "fixture-1", "origin": origin, "username": USERNAME,
+                                         "password": PASSWORD, "totp": CODE }] });
+        std::fs::write(&vault, saved.to_string()).unwrap();
+        let pin = phantab::util::hex(&Sha256::digest(std::fs::read(provider).unwrap()));
+        json!([{ "name": "default", "command": [provider, vault],
+                 "caps": ["lookup", "totp", "create"], "pin": { provider: pin } }])
     }
 
     /// Waits for the healthy endpoint of `child`, a `phantab serve` this test spawned, and gives it to a
