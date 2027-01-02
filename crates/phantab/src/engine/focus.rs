@@ -113,8 +113,8 @@ impl Engine {
     }
 
     /// Before a fill: waits for its field, gives it the focus, and lets a menu open and go before anything is
-    /// typed. Answers the field, for `Page::fill_focused`; `None` leaves the whole fill to the action (a
-    /// field that is not typed in opens no menu), once the last action's menu has had its time.
+    /// typed or set. Answers the field, for `Page::fill_focused`; `None` leaves the whole fill to the action (a
+    /// checkbox, a list or an editable block opens no menu), once the last action's menu has had its time.
     ///
     /// A read that runs again after a cut gives the focus again only where nothing has moved it since,
     /// and follows a move the cut run had seen (`Page::focus_found`).

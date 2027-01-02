@@ -474,8 +474,7 @@ async fn focused(page: &Page, frame: &FrameId, selector: &str, text: &str) -> Op
 
 /// A fill whose field was given the focus a while before: it replaces the text as any fill does, also in a
 /// field of the same name the page put in the old one's place, and in no other. Where the page moved the focus
-/// on, the text goes to the focus. A date is not typed in, so it is not given the focus, nor is a field that
-/// holds the text already.
+/// on, the text goes to the focus. A field that holds the text already is not given the focus.
 async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     page.goto(&format!("{}/form", fx.parent), NAV).await.unwrap();
     page.emulate_focus(true).await.unwrap();
@@ -564,8 +563,43 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     assert_eq!(values().await, json!(["", ""]));
     eval(page, "() => { document.getElementById('name').value = 'new'; }").await;
     assert!(focused(page, &main, "#name", "new").await.is_none(), "filled already");
+}
+
+/// [`fills_of_a_focused_field`] for a date, which is set and not typed in, and is given the focus too.
+async fn fills_of_a_focused_date(page: &Page, fx: &Fixtures) {
+    page.goto(&format!("{}/form", fx.parent), NAV).await.unwrap();
+    page.emulate_focus(true).await.unwrap();
+    let main = page.main_frame().unwrap();
+    let values =
+        || eval(page, "() => ['name', 'after'].map((id) => document.getElementById(id)?.value ?? null)");
+    eval(page, "() => { document.getElementById('name').value = 'new'; }").await;
     eval(page, "() => { document.getElementById('after').type = 'date'; }").await;
-    assert!(focused(page, &main, "#after", "new").await.is_none(), "a date");
+    let at = focused(page, &main, "#after", "2030-01-02").await.expect("a date");
+    assert_eq!(eval(page, "() => document.activeElement.id").await, json!("after"));
+    page.fill_focused(&at, "2030-01-02").await.unwrap();
+    assert_eq!(values().await, json!(["new", "2030-01-02"]));
+    // Where the page moves the focus on from it, a date still goes to its own field or nowhere, also once the
+    // focus has gone on from there.
+    for (and, later, goes, expected) in [
+        ("", "", true, json!(["2030-01-02", "B"])),
+        ("", "k.focus()", true, json!(["2030-01-02", "B"])),
+        ("name.type = 'text'", "", true, json!(["2030-01-02", "B"])),
+        ("name.type = 'text'", "k.focus()", true, json!(["2030-01-02", "B"])),
+        ("name.remove()", "", false, json!([null, "B"])),
+        ("name.remove()", "k.focus()", false, json!([null, "B"])),
+    ] {
+        page.reload(NAV).await.unwrap();
+        eval(page, &format!("() => {{ const name = document.getElementById('name'), after = document.getElementById('after'); name.type = 'date'; after.value = 'B'; name.addEventListener('focus', () => {{ after.focus(); {and} }}); }}")).await;
+        let at = focused(page, &main, "#name", "2030-01-02").await.expect("a date");
+        eval(page, &format!("() => {{ const k = document.getElementById('k'); {later} }}")).await;
+        // As after a while: the field that was taken out is not kept.
+        page.send("HeapProfiler.collectGarbage", json!({})).await.unwrap();
+        assert_eq!(page.fill_focused(&at, "2030-01-02").await.is_ok(), goes, "{and} / {later}");
+        assert_eq!(values().await, expected, "{and} / {later}");
+    }
+    page.reload(NAV).await.unwrap();
+    eval(page, "() => { document.getElementById('after').type = 'checkbox'; }").await;
+    assert!(focused(page, &main, "#after", "yes").await.is_none(), "a checkbox");
     assert!(focused(page, &main, "#missing", "new").await.is_none(), "no such field");
 }
 
@@ -1670,6 +1704,7 @@ async fn real_chrome() {
         forms_and_keyboard(&page, &fx).await;
         controlled_fields(&page, &fx).await;
         fills_of_a_focused_field(&page, &fx).await;
+        fills_of_a_focused_date(&page, &fx).await;
         fills_tried_again(&page).await;
         fills_of_a_field_that_takes_no_focus(&page).await;
         framed_forms(&browser, &page, &fx).await;

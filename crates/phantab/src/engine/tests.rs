@@ -1736,25 +1736,32 @@ async fn typing_right_after_a_click_waits_for_the_menu_the_click_opened() {
     }
 }
 
-/// The click before it opened a menu, and the fill is of a field that is set and not typed in, such as a date:
-/// it waits for that menu all the same.
+/// A date is set and not typed in: its fill waits for the menu of the click before it all the same, and for the
+/// one the field's own focus opens, before the one write. One of an editable block, which is given no focus
+/// first, waits for the click's.
 #[tokio::test]
-async fn a_fill_that_types_nothing_waits_for_the_menu_of_the_click_before_it() {
-    let (f, ext) = connected(Recording::new()).await;
-    let e = &f.engine;
-    let p = e.page_for(&usual(), 5, false).await.unwrap();
-    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
-    menu_on(&ext, 5, |n, a| n == 0 && a["params"]["type"] == "mouseReleased");
-    first(&ext, |args| {
-        let kind = ran(args).contains("typeable-input");
-        kind.then(|| Ok(json!({ "result": { "type": "string", "value": "other-input" } })))
-    });
-    e.act("a", &json!({ "pageId": r.id, "action": "click", "x": 20, "y": 20 }), false).await.unwrap();
-    let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#date", "text": "2030-01-02" });
-    e.act("a", &fill, false).await.unwrap();
-    let writes = ext.calls().iter().filter(|(_, a)| ran(a).contains("editable, texts, events")).count();
-    assert_eq!(writes, 1);
-    assert_eq!(r.lock().recoveries.len(), 1);
+async fn a_fill_that_sets_its_field_waits_for_the_menu_before_it_and_its_own() {
+    for (kind, own) in [("other-input", false), ("other-input", true), ("contenteditable", false)] {
+        let (f, ext) = connected(Recording::new()).await;
+        let e = &f.engine;
+        let p = e.page_for(&usual(), 5, false).await.unwrap();
+        let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+        menu_on(&ext, 5, move |n, a| {
+            n == 0 && if own { focuses(a) } else { a["params"]["type"] == "mouseReleased" }
+        });
+        first(&ext, move |args| {
+            let asks = ran(args).contains("typeable-input");
+            asks.then(|| Ok(json!({ "result": { "type": "string", "value": kind } })))
+        });
+        let click = json!({ "pageId": r.id, "action": "click", "x": 20, "y": 20 });
+        e.act("a", &click, false).await.unwrap();
+        let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#date", "text": "2030-01-02" });
+        e.act("a", &fill, false).await.unwrap();
+        let calls = ext.calls();
+        let writes = calls.iter().filter(|(_, a)| ran(a).contains("editable, texts, events")).count();
+        assert_eq!(writes, 1, "{kind} {own}");
+        assert_eq!(r.lock().recoveries.len(), 1, "{kind} {own}");
+    }
 }
 
 /// The click before it followed a link, and the page is between two documents as the wait for a menu ends: that
