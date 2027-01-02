@@ -413,8 +413,10 @@ const JS_SELECT: &str = r"(element, vals) => {
 
 // Whether keys go to the element now, or where the page moved the focus on to as the element got it. One that
 // is disabled, hidden or behind a modal dialog does not get it. A window without the focus fires no event. A
-// part of an editable block takes none of its own, so the block must have it.
-const JS_FOCUS: &str = r"(element) => {
+// part of an editable block takes none of its own, so the block must have it. Then whether the page moved it
+// on, which one built on promises does once the call has ended: so this answers a task later, by a message
+// since Chrome slows a hidden page's timers, and in the same call since a menu may cut phantab off next.
+const JS_FOCUS: &str = r"async (element) => {
   if (!(element instanceof HTMLElement)) throw new Error('Cannot focus non-HTMLElement');
   let got = false;
   const on = (e) => { got ||= Event.prototype.composedPath.call(e)[0] === element; };
@@ -422,9 +424,14 @@ const JS_FOCUS: &str = r"(element) => {
   for (const at of [window, element]) EventTarget.prototype.addEventListener.call(at, 'focus', on, true);
   HTMLElement.prototype.focus.call(element);
   for (const at of [window, element]) EventTarget.prototype.removeEventListener.call(at, 'focus', on, true);
-  const active = element.getRootNode().activeElement;
+  const holder = () => element.getRootNode().activeElement;
+  const active = holder();
   const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
-  return got || active === element || (!field && !!active?.isContentEditable && active.contains(element));
+  got ||= active === element || (!field && !!active?.isContentEditable && active.contains(element));
+  const { port1, port2 } = new MessageChannel();
+  await new Promise((done) => { port1.onmessage = done; port2.postMessage(0); });
+  port1.close();
+  return [got, holder() !== element];
 }";
 
 // The element with the focus, in an open shadow root too; null for none but the page itself.
@@ -512,7 +519,8 @@ pub struct Focused {
     before: Option<Value>,
     /// [`JS_FIELD_NAMES`], before and once it had the focus: some pages change a field's type then.
     names: Vec<Value>,
-    /// Where the page moved the focus at once, if it did.
+    /// The page moved the focus on as the field got it, and where to once that is read.
+    moved_on: bool,
     moved_to: Option<Value>,
     /// The focus had gone elsewhere when a cut try was tried again: nothing is typed.
     left: bool,
@@ -1693,8 +1701,9 @@ impl Page {
         }
     }
 
-    async fn focus_element(&self, el: &JsHandle) -> Result<bool, CdpError> {
-        el.evaluate(JS_FOCUS, vec![]).await.map(|got| got == Value::Bool(true))
+    /// Gives `el` the focus: whether it got it, and whether the page has moved it on ([`JS_FOCUS`]).
+    async fn focus_element(&self, el: &JsHandle) -> Result<(bool, bool), CdpError> {
+        el.evaluate(JS_FOCUS, vec![]).await.map(|said| (said[0] == true, said[1] == true))
     }
 
     /// The element `selector` names, as the snapshot sees the page: the first match in the main document,
@@ -1884,14 +1893,15 @@ impl Page {
             field,
             before,
             names,
+            moved_on: false,
             moved_to: None,
             left: false,
         }))
     }
 
     /// Gives `at`'s field the focus, as [`Page::fill_in`] does before it types, and notes where the page moved
-    /// it on to. `again` after a try that was cut: no fill follows when the focus has gone elsewhere since, which
-    /// may be the page's answer to that try, as a search box that opens a dialog gives, or a move of its own.
+    /// it on to. `again` after a try that was cut: no fill follows when the focus has gone elsewhere since, unless
+    /// that try had seen the page move it on, as a search box that opens a dialog does.
     pub async fn focus_found(&self, at: &mut Focused, again: bool) -> Result<(), CdpError> {
         // Another document, or a field the page has taken out, is `fill_focused`'s to answer for.
         if self.document_of(&at.frame).await?.as_ref() != Some(&at.document) {
@@ -1900,14 +1910,17 @@ impl Page {
         let Some(el) = self.field_of(at).await? else { return Ok(()) };
         let now = if again { self.focused_in(&at.frame).await? } else { None };
         if let Some(now) = now.filter(|now| *now != at.field && Some(now) != at.before.as_ref()) {
-            at.left = self.drawn_anew(at, &now).await?.is_none();
+            at.left = !at.moved_on && self.drawn_anew(at, &now).await?.is_none();
             if at.left {
                 return Ok(());
             }
-        } else if !self.focus_element(&el.0).await? {
-            return Ok(());
+        } else {
+            let (got, moved_on) = self.focus_element(&el.0).await?;
+            if !got {
+                return Ok(());
+            }
+            at.moved_on = moved_on;
         }
-        // In a call after the focus: a page built on promises moves it on once the focus call has ended.
         let (names, now) =
             try_join(el.0.evaluate(JS_FIELD_NAMES, vec![]), self.focused_in(&at.frame)).await?;
         at.names.push(names);
@@ -2086,7 +2099,7 @@ impl Page {
         main.dispose().await;
         r?;
         if !rest.is_empty() {
-            if focus && !self.focus_element(el).await? {
+            if focus && !self.focus_element(el).await?.0 {
                 return Err(CdpError::NoFocus);
             }
             self.type_text(rest).await?;

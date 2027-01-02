@@ -1551,7 +1551,10 @@ fn menu_on(
             }
             let says = |v: Value| Some(Ok(json!({ "result": { "type": "object", "value": v } })));
             let runs = |what: &str| ran(args).contains(what);
-            if runs("return 'typeable-input'") {
+            if focuses(args) {
+                // The field took the focus, and the page left it there.
+                says(json!([true, false]))
+            } else if runs("return 'typeable-input'") {
                 says(json!("typeable-input"))
             } else if runs("isContentEditable") {
                 says(json!({ "editable": false, "text": "" }))

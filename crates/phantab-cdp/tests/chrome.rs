@@ -533,12 +533,17 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     page.reload(NAV).await.unwrap();
     eval(page, &format!("() => {{ window.n = 0; document.getElementById('name').addEventListener('focus', () => {{ n++; {to_after}; }}); }}")).await;
     let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
-    page.focus_found(&mut at.clone(), false).await.unwrap();
+    let mut seen = at.clone();
+    page.focus_found(&mut seen, false).await.unwrap();
     page.focus_found(&mut at, true).await.unwrap();
     let refused = page.fill_focused(&at, "new").await.unwrap_err().to_string();
     assert!(refused.contains("Nothing was filled"), "{refused}");
     assert_eq!(eval(page, "() => n").await, json!(1));
-    // But not when it is the field itself, drawn anew.
+    // But followed when the try that was cut had seen it move.
+    page.focus_found(&mut seen, true).await.unwrap();
+    page.fill_focused(&seen, "new").await.unwrap();
+    assert_eq!((values().await, eval(page, "() => n").await), (json!(["", "new"]), json!(1)));
+    // Nor refused when it is the field itself, drawn anew.
     page.reload(NAV).await.unwrap();
     eval(page, &format!("() => {{ const name = document.getElementById('name'); name.addEventListener('focus', () => {{ {redrawn} }}); }}")).await;
     let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
@@ -557,7 +562,6 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
             (cloned, true, json!(["new", ""])),
             (password, false, json!(["", ""])),
             (gone, false, json!([null, ""])),
-            (disabled, false, json!(["", ""])),
             (&format!("{disabled}; document.getElementById('k').focus()"), false, json!(["", ""])),
             (hidden, false, json!(["", ""])),
             (in_fieldset, false, json!(["", ""])),

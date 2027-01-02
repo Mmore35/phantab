@@ -78,9 +78,10 @@ async fn give_focus(
     };
     let Some(mut field) = found else { return Ok(()) };
     *lock(aimed) = Some(Aimed { field: field.clone(), given: None });
-    p.focus_found(&mut field, again).await?;
-    *lock(aimed) = Some(Aimed { field, given: Some(Instant::now()) });
-    Ok(())
+    let gave = p.focus_found(&mut field, again).await;
+    // Cut off by then, it may have seen where the page moved the focus, for the next try.
+    *lock(aimed) = Some(Aimed { field, given: gave.is_ok().then(Instant::now) });
+    gave
 }
 
 impl Engine {
@@ -115,8 +116,8 @@ impl Engine {
     /// typed. Answers the field, for `Page::fill_focused`; `None` leaves the whole fill to the action (a
     /// field that is not typed in opens no menu), once the last action's menu has had its time.
     ///
-    /// A read that runs again after a cut gives the focus again only where nothing has moved it since
-    /// (`Page::focus_found`).
+    /// A read that runs again after a cut gives the focus again only where nothing has moved it since,
+    /// and follows a move the cut run had seen (`Page::focus_found`).
     pub(super) async fn focus_first(&self, r: &Arc<Rec>, args: &Value) -> EngineResult<Option<Focused>> {
         let Ok(text) = text_to(args, "fill") else { return Ok(None) };
         if !r.hidden_workspace() {
