@@ -50,7 +50,7 @@ const HCAPTCHA_BOX: &str = "https://newassets.hcaptcha.com/captcha/v1/x/static/h
 const HCAPTCHA_PUZZLE: &str =
     "https://newassets.hcaptcha.com/captcha/v1/x/static/hcaptcha.html#frame=challenge";
 
-/// How a frame answers a read or an index blank.
+/// How a frame answers a read or a blank.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Answer,
@@ -331,9 +331,13 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
         _ if js == BLANK_INPUTS => {
             let d = &mut s.docs[at];
             match &args.first().map(|a| a["value"].clone()).unwrap_or_default() {
-                Value::String(w) if w == "passwords" => {
-                    d.inputs.iter_mut().filter(|i| i.kind == "password").for_each(|i| i.value.clear());
-                }
+                Value::String(w) if w == "passwords" => match d.blank {
+                    Mode::Hang => return Reply::Hang,
+                    Mode::Ignore => {}
+                    Mode::Answer => {
+                        d.inputs.iter_mut().filter(|i| i.kind == "password").for_each(|i| i.value.clear());
+                    }
+                },
                 Value::Array(wanted) if blank_at(d, wanted) => return Reply::Hang,
                 _ => {}
             }
@@ -819,6 +823,10 @@ impl Lane {
     /// A call on an unblanked page: answers `blank-unconfirmed` and re-blanks; returns once that ends.
     async fn reblank(&self) {
         assert_eq!(self.sign().await, json!({"status": "failed", "reason": "blank-unconfirmed"}));
+        self.wait_for_reblank().await;
+    }
+
+    async fn wait_for_reblank(&self) {
         let end = Instant::now() + Duration::from_secs(20);
         while self.rec.st.lock().unwrap().blanking {
             assert!(Instant::now() < end, "the re-blank did not end");
@@ -1064,6 +1072,11 @@ async fn a_page_detached_with_the_password_in_it_is_held_until_it_is_blank() {
     lane.rec.detached.store(false, Ordering::SeqCst);
     let refused = check_call(&rec).unwrap_err().0;
     assert!(refused.ends_with("Retry in a moment."), "{refused}");
+    // Let the re-blank from check_call finish while the page still ignores it. Otherwise it
+    // can free the page before the next sign-in checks that it is held.
+    lane.wait_for_reblank().await;
+    assert_eq!(lane.phase(), Some(Phase::Unblanked));
+    assert!(lane.value("F", "password") == PASSWORD, "the page ignored the re-blank");
     lane.set("F", |d| d.blank = Mode::Answer);
     lane.reblank().await;
     assert_eq!(lane.phase(), None);
