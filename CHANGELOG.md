@@ -5,6 +5,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 
 ## Unreleased
 
+### Fixed
+- The Bitwarden and guardrails guides now explain why an agent can open a site on your ask-first list
+  when you're already signed in and who can grant approval.
+
 ### Performance
 - A page an agent has open but is not using no longer keeps your processor busy (Windows). Three seconds after the
   agent's last action Phantab stops making Chrome draw it, and starts again with the next one. An agent's wait,
