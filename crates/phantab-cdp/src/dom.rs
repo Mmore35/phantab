@@ -2001,8 +2001,9 @@ impl Page {
             found => found?.ok_or_else(left)?,
         };
         let Some(el) = el else { return self.type_text(text).await };
-        if moved_on && !at.typed {
-            return self.write_text(&el.0, "other-input", text, false).await;
+        // Set as it was found, also when the page has made it a text box since.
+        if !at.typed {
+            return self.write_text(&el.0, "other-input", text, !moved_on).await;
         }
         match self.fill_element(&el.0, text, !moved_on).await {
             // Drawn anew as its old text was cleared, as a filter box does with what it filters.

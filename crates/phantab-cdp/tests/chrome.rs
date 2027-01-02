@@ -569,19 +569,24 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     assert_eq!(eval(page, "() => document.activeElement.id").await, json!("after"));
     page.fill_focused(&at, "2030-01-02").await.unwrap();
     assert_eq!(values().await, json!(["new", "2030-01-02"]));
-    // Where the page moves the focus on from it, a date still goes to its own field or nowhere.
-    for (and, goes, expected) in [
-        ("", true, json!(["2030-01-02", "B"])),
-        ("name.type = 'text'", true, json!(["2030-01-02", "B"])),
-        ("name.remove()", false, json!([null, "B"])),
+    // Where the page moves the focus on from it, a date still goes to its own field or nowhere, also once the
+    // focus has gone on from there.
+    for (and, later, goes, expected) in [
+        ("", "", true, json!(["2030-01-02", "B"])),
+        ("", "k.focus()", true, json!(["2030-01-02", "B"])),
+        ("name.type = 'text'", "", true, json!(["2030-01-02", "B"])),
+        ("name.type = 'text'", "k.focus()", true, json!(["2030-01-02", "B"])),
+        ("name.remove()", "", false, json!([null, "B"])),
+        ("name.remove()", "k.focus()", false, json!([null, "B"])),
     ] {
         page.reload(NAV).await.unwrap();
         eval(page, &format!("() => {{ const name = document.getElementById('name'), after = document.getElementById('after'); name.type = 'date'; after.value = 'B'; name.addEventListener('focus', () => {{ after.focus(); {and} }}); }}")).await;
         let at = focused(page, &main, "#name", "2030-01-02").await.expect("a date");
+        eval(page, &format!("() => {{ const k = document.getElementById('k'); {later} }}")).await;
         // As after a while: the field that was taken out is not kept.
         page.send("HeapProfiler.collectGarbage", json!({})).await.unwrap();
-        assert_eq!(page.fill_focused(&at, "2030-01-02").await.is_ok(), goes, "{and}");
-        assert_eq!(values().await, expected, "{and}");
+        assert_eq!(page.fill_focused(&at, "2030-01-02").await.is_ok(), goes, "{and} / {later}");
+        assert_eq!(values().await, expected, "{and} / {later}");
     }
     page.reload(NAV).await.unwrap();
     eval(page, "() => { document.getElementById('after').type = 'checkbox'; }").await;
