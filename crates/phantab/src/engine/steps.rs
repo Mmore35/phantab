@@ -3,9 +3,10 @@
 //!
 //! The ones on an element (`click`, `fill`, `select`, `hover`, `drag`, `upload`) first wait for it
 //! (`ready_in`) and act in the frame the wait found it in, so the element waited for, and with guardrails
-//! on checked, is the one acted on. The ones at the focus or a point (`press`, `type`, `scroll`,
-//! `click_xy`, `hover_xy`, `drag_xy`) wait for nothing. The ones on the page (`navigate`, `back`,
-//! `forward`, `reload`, `dialog`) take the site lease of where they go.
+//! on checked, is the one acted on. In a hidden window `Engine::focus_first` has already done that wait for a
+//! `fill`. The ones at the focus or a point (`press`, `type`, `scroll`, `click_xy`, `hover_xy`, `drag_xy`)
+//! wait for no element. The ones on the page (`navigate`, `back`, `forward`, `reload`, `dialog`) take the
+//! site lease of where they go.
 
 use std::sync::Arc;
 use std::time::Duration;

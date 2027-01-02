@@ -40,6 +40,10 @@ path again and complete sign-in yourself in the separate console. Keep credentia
 Restart the service when idle and check the status again. Trusted agents can request matching logins.
 For custom configurations, changed executables or additional providers, follow the [provider guide](VAULTS.md).
 
+Bitwarden's Chrome extension can stay as it is. When its menu opens in an agent's page, Chrome disconnects
+Phantab, which connects again by itself in about half a second. To avoid that pause, turn off **Show autofill
+suggestions on form fields** in the extension's autofill settings; you then lose that menu on your own pages too.
+
 ## 1. Get the zip
 You need `phantab-windows-x64-bundle.zip` (about 7 MB) and its hash. Both are on each release's page
 on GitHub (`Mmore35/phantab` → Releases): the page lists a `sha256:` value beside each file. Write

@@ -62,4 +62,7 @@ run `phantab shutdown` once they are drained. Until then the agent's `browser_st
 the service's `version`, and the extension's details page in `chrome://extensions` its own. **Undo:**
 remove the extension in Chrome, quit Claude Code, then `bash install.sh --uninstall --remove-files`. Each
 new agent window shows for about a second before it minimizes (`docs/MAC.md`). Saved logins through
-Bitwarden are a separate, later step (`docs/BITWARDEN.md`).
+Bitwarden are a separate, later step (`docs/BITWARDEN.md`). Bitwarden's Chrome extension can stay as it is:
+when its menu opens in an agent's page, Chrome disconnects Phantab, which connects again by itself in about
+half a second. To avoid that pause, turn off **Show autofill suggestions on form fields** in the extension's
+autofill settings; you then lose that menu on your own pages too.

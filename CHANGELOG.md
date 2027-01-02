@@ -6,6 +6,10 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Fixed
+- A password manager's menu, such as Bitwarden's, no longer interrupts an agent that fills in a field, types
+  after a click or signs in. Chrome disconnects Phantab when that menu opens, and the text was cut off or the
+  sign-in answered `detached`. Phantab now lets the menu open and go first. Filling a field takes about a tenth
+  of a second longer for it, and about a second the first time the menu opens on a page.
 - The Bitwarden and guardrails guides now explain why an agent can open a site on your ask-first list
   when you're already signed in and who can grant approval.
 

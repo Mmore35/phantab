@@ -109,9 +109,9 @@ impl Engine {
         Ok(focused.get().map(|(frame, _)| frame.clone()))
     }
 
-    /// Whether the action can go on after the read before it: the read's failure is the action's, with nothing
-    /// done, unless the page was re-attached since and the action can be tried all the same. Refused once the owner has the page, which
-    /// they may have taken during the wait.
+    /// Whether the action can go on after the read before it. The read's failure is the action's, with nothing
+    /// done, unless the page was re-attached since: then the action can be tried all the same. Refused once the
+    /// owner has the page, which they may have taken during the wait.
     fn go_on(r: &Rec, generation: u64, read: EngineResult<()>) -> EngineResult<()> {
         let s = r.lock();
         if s.paused {

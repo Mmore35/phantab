@@ -465,6 +465,39 @@ async fn controlled_fields(page: &Page, fx: &Fixtures) {
     assert_eq!(state().await, json!(["", ""]), "cleared");
 }
 
+/// A fill whose field was given the focus a while before: it replaces the text as any fill does, also in a
+/// field the page put in the old one's place. Where the page moved the focus on, the text goes to the focus.
+/// A date is not typed in, so it is not given the focus.
+async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
+    page.goto(&format!("{}/form", fx.parent), NAV).await.unwrap();
+    page.emulate_focus(true).await.unwrap();
+    let main = page.main_frame().unwrap();
+    let values =
+        || eval(page, "() => ['name', 'after'].map((id) => document.getElementById(id)?.value ?? null)");
+    for (then, expected) in [
+        ("() => 0", json!(["new", "B"])),
+        (
+            "() => { const name = document.getElementById('name'); name.replaceWith(name.cloneNode()); }",
+            json!(["new", "B"]),
+        ),
+        ("() => document.getElementById('after').focus()", json!(["", "Bnew"])),
+        (
+            "() => { document.getElementById('after').focus(); document.getElementById('name').remove(); }",
+            json!([null, "Bnew"]),
+        ),
+    ] {
+        page.reload(NAV).await.unwrap();
+        eval(page, "() => { document.getElementById('name').value = 'A'; document.getElementById('after').value = 'B'; }").await;
+        assert!(page.focus_field_in(&main, "#name").await.unwrap(), "{then}");
+        eval(page, then).await;
+        page.fill_focused_in(&main, "#name", "new").await.unwrap();
+        assert_eq!(values().await, expected, "{then}");
+    }
+    eval(page, "() => { document.getElementById('after').type = 'date'; }").await;
+    assert!(!page.focus_field_in(&main, "#after").await.unwrap(), "a date");
+    assert!(!page.focus_field_in(&main, "#missing").await.unwrap(), "no such field");
+}
+
 /// `/xform`: a form for `/framed-form`'s frame. It has its own `#top`, which the main document's wins
 /// over, and a field in its own open shadow root.
 const XFORM: &str = "<!doctype html><body style=\"margin:0\">\
@@ -1495,6 +1528,7 @@ async fn real_chrome() {
         screenshot(&page, &fx).await;
         forms_and_keyboard(&page, &fx).await;
         controlled_fields(&page, &fx).await;
+        fills_of_a_focused_field(&page, &fx).await;
         framed_forms(&page, &fx).await;
         isolation(&page, &fx).await;
         scrolled(&page, &fx).await;
