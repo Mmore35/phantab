@@ -15,6 +15,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   to the field that had it.
 - The Bitwarden and guardrails guides now explain why an agent can open a site on your ask-first list
   when you're already signed in and who can grant approval.
+- Fixed an intermittent failure in the sign-in test for a disconnected page that still holds a password.
 
 ### Performance
 - A page an agent has open but is not using no longer keeps your processor busy (Windows). Three seconds after the
