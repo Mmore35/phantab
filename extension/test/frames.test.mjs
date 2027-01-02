@@ -37,7 +37,7 @@ test('clearForeignFrames injects into every frame and gathers removals and per-f
 // A minimal DOM, enough for the guard: elements with children, shadow roots, MutationObserver. As in a
 // browser, the properties the guard reads are getters on the prototypes, and `clobber` gives an element
 // own properties that shadow them, as a <form>'s fields do.
-function page({ failShadow = false, named = false } = {}) {
+function page({ failShadow = false, named = false, origin = 'https://site.test' } = {}) {
   // `named`: <div id=phantabForeignFrames>, which a window's named properties give for that name until
   // the global has an own property of it. Here the sandbox's prototype stands in for them.
   const context = named ? Object.create({ phantabForeignFrames: { tagName: 'DIV', id: 'phantabForeignFrames' } }) : {};
@@ -68,6 +68,7 @@ function page({ failShadow = false, named = false } = {}) {
       if (${failShadow}) throw Error('boom');
       return shadows.get(el) || null; } } };
     globalThis.location = { origin: 'https://site.test' };
+    globalThis.self = { origin: ${JSON.stringify(origin)} };
     globalThis.h = (tag, props, ...kids) => new HTMLElement(tag, props).append(...kids);
     globalThis.svg = (...kids) => new SVGElement('svg').append(...kids);
     globalThis.attachShadow = (host, ...kids) => { const s = new ShadowRoot().append(...kids); shadows.set(host, s); hosts.set(s, host); return s; };
@@ -201,9 +202,9 @@ async function turn(ctx) {
   await new Promise(setImmediate);
 }
 // A page where another extension's frame has just been added, and a sweep that has begun on it.
-async function opened(props) {
+async function opened(props, origin) {
   const { guard, stop } = await guardSource();
-  const ctx = page();
+  const ctx = page({ origin });
   vm.runInContext(`
     globalThis.frame = h('IFRAME', { src: 'chrome-extension://other/menu.html', ...${JSON.stringify(props)} });
     globalThis.body = h('BODY', {}, frame);
@@ -279,6 +280,13 @@ test('a sandboxed frame, which never shows the page a document, leaves once it h
   sealed.in('frame.load()');
   assert.deepEqual(await sealed.swept, MENU);
   assert.equal(sealed.there(), 0);
+
+  // A page that is itself sandboxed sees no frame's document, whatever the frame says.
+  const within = await opened({ contentDocument: null }, 'null');
+  await turn(within.ctx);
+  assert.equal(within.there(), 1);
+  within.in('frame.load()');
+  assert.deepEqual(await within.swept, MENU);
 
   // Taken out by its own extension, it loads no more: it is emptied at once.
   const closed = await opened({ contentDocument: null, sandbox: '' });

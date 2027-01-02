@@ -778,7 +778,7 @@ const ops: Record<string, (args: Args) => unknown> = {
   // executeScript across frames turns a throw into a null result with no error, which reads
   // as "nothing found"; the script reports its own failure so the caller can name it.
   // A frame goes only once the page has heard that Chrome moved it to the other extension's process: its
-  // element has let go of its first, empty document, or, for a sandboxed frame, it has loaded. Chrome waits
+  // element has let go of its first, empty document, or, where a sandbox hides that, it has loaded. Chrome waits
   // half a second for the page to confirm that move. A page busy for longer that then removes the element
   // first never tells Chrome, which keeps the frame, and with it refuses every debugger, until the page ends.
   async clearForeignFrames({ tabId }) {
@@ -802,8 +802,9 @@ const ops: Record<string, (args: Args) => unknown> = {
             return src.startsWith('chrome-extension://') && !src.startsWith(`chrome-extension://${own}/`) ? src.split(/[?#]/)[0]! : '';
           };
           const out = (el: Element): void => { const src = sourceOf(el); if (stopped || !src) return; guard.removed.push(src); el.remove(); };
-          // A sandboxed frame is another origin's from the start, so it never shows the page a document.
-          const sealed = (el: Element): boolean => { const box = el.getAttribute('sandbox'); return box !== null && !/allow-same-origin/i.test(box); };
+          // A sandboxed frame is another origin's from the start, and so is every frame of a page that is itself
+          // sandboxed: it never shows the page a document.
+          const sealed = (el: Element): boolean => { const box = el.getAttribute('sandbox'); return self.origin === 'null' || box !== null && !/allow-same-origin/i.test(box); };
           const moved = (el: Element): boolean => !el.isConnected || !(el as HTMLIFrameElement).contentDocument && !sealed(el);
           // Waits for the frame to load, 10 ms at most, and says whether it did. Chrome runs a hidden page's
           // timers once a second; the load comes at once.
