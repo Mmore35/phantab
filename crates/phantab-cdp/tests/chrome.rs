@@ -474,8 +474,8 @@ async fn focused(page: &Page, frame: &FrameId, selector: &str, text: &str) -> Op
 
 /// A fill whose field was given the focus a while before: it replaces the text as any fill does, also in a
 /// field of the same name the page put in the old one's place, and in no other. Where the page moved the focus
-/// on, the text goes to the focus. A date is not typed in, so it is not given the focus, nor is a field that
-/// holds the text already.
+/// on, the text goes to the focus. A date is set and not typed in, and is given the focus too; a checkbox is
+/// not, nor is a field that holds the text already.
 async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     page.goto(&format!("{}/form", fx.parent), NAV).await.unwrap();
     page.emulate_focus(true).await.unwrap();
@@ -565,7 +565,12 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     eval(page, "() => { document.getElementById('name').value = 'new'; }").await;
     assert!(focused(page, &main, "#name", "new").await.is_none(), "filled already");
     eval(page, "() => { document.getElementById('after').type = 'date'; }").await;
-    assert!(focused(page, &main, "#after", "new").await.is_none(), "a date");
+    let at = focused(page, &main, "#after", "2030-01-02").await.expect("a date");
+    assert_eq!(eval(page, "() => document.activeElement.id").await, json!("after"));
+    page.fill_focused(&at, "2030-01-02").await.unwrap();
+    assert_eq!(values().await, json!(["new", "2030-01-02"]));
+    eval(page, "() => { document.getElementById('after').type = 'checkbox'; }").await;
+    assert!(focused(page, &main, "#after", "yes").await.is_none(), "a checkbox");
     assert!(focused(page, &main, "#missing", "new").await.is_none(), "no such field");
 }
 

@@ -1876,8 +1876,8 @@ impl Page {
     }
 
     /// The field `selector` names in `frame`, for a [`Page::fill_focused`] of `text` that gives it the focus a
-    /// while before. `None` for one that needs none of that: only a field a short text is typed in does (not a
-    /// date, a checkbox, a list or an editable block), and not one that holds `text`.
+    /// while before. `None` for one that needs none of that: only an input or a text area does, one that is set
+    /// and not typed in (a date) too (not a checkbox, a list or an editable block), and not one that holds `text`.
     pub async fn find_field_in(
         &self,
         frame: &FrameId,
@@ -1887,7 +1887,8 @@ impl Page {
         let Some(document) = self.document_of(frame).await? else { return Ok(None) };
         let Some(el) = self.query_selector_in(frame, selector).await? else { return Ok(None) };
         let el = DisposeOnDrop(el);
-        if el.0.evaluate(JS_INPUT_KIND, vec![]).await? != json!("typeable-input")
+        let kind = el.0.evaluate(JS_INPUT_KIND, vec![]).await?;
+        if ![json!("typeable-input"), json!("other-input")].contains(&kind)
             || el.0.evaluate(JS_CURRENT_TEXT, vec![]).await?["text"] == text
         {
             return Ok(None);
