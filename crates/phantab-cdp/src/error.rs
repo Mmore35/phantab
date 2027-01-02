@@ -48,6 +48,11 @@ pub enum CdpError {
     /// nothing; the string says what covers it and what to do.
     #[error("{0}")]
     Covered(String),
+    /// A field that was to be typed in did not take the focus, so what was typed would have gone to another.
+    #[error(
+        "The field does not take the focus, so nothing was typed, though text it held may be cleared. It may be disabled, hidden or behind a dialog. Snapshot to see it now."
+    )]
+    NoFocus,
     /// The page or its transport closed; the string is the reason.
     #[error("{0}")]
     Closed(String),
