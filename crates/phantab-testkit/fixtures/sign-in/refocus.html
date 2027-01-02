@@ -1,0 +1,1 @@
+<title>Asks again</title><form id="f"><input name="user" id="u" autocomplete="username"><input name="pass" id="p" type="password"><button>Sign in</button></form><script>f.addEventListener('submit',e=>{e.preventDefault();fetch('/post/script',{method:'POST',body:new URLSearchParams({user:u.value,pass:p.value})});p.value='';p.focus();setTimeout(()=>u.focus(),250);});</script>

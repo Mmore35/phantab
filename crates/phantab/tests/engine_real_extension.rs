@@ -1176,6 +1176,11 @@ struct Lane {
 
 /// Starts a [`Lane`]; `test` tells its native host from the other tests'.
 async fn start_lane(chrome: &Path, test: &str, live: bool) -> Lane {
+    start_lane_with(chrome, test, live, false).await
+}
+
+/// `signing`: with the fixture provider's login for the fixture site.
+async fn start_lane_with(chrome: &Path, test: &str, live: bool, signing: bool) -> Lane {
     let fixtures = FixtureServer::start().unwrap();
     let rt = Runtime::new();
     let host = format!("{TEST_HOST_PREFIX}{}_{test}", std::process::id());
@@ -1194,9 +1199,12 @@ async fn start_lane(chrome: &Path, test: &str, live: bool) -> Lane {
     let mut config =
         json!({ "profileDirectory": "Default", "userDataDir": user_data, "chromeExecutable": chrome });
     let (svc, live) = tokio::task::block_in_place(|| {
+        if signing {
+            config["signInProviders"] = rt.sign_in_providers(&fixtures.origin());
+        }
         if !live {
             rt.write_config(&config);
-            return (rt.serve(), None);
+            return (rt.serve_with(&[("PHANTAB_TEST_ALLOW_LOOPBACK", "1")][..usize::from(signing)]), None);
         }
         config["remoteViewer"] = json!({
             "publicBaseUrl": format!("http://{LIVE_HOST}"),
@@ -1517,7 +1525,7 @@ async fn typing_goes_on_through_a_password_managers_menu() {
         // The last re-attach gives the focus back, and the menu comes a while after that.
         let mut menu = json!(false);
         for _ in 0..if url.contains("after=") { 40 } else { 1 } {
-            menu = see(url, "!!document.querySelector('phantab-test-menu-button')").await;
+            menu = see(url, "!!document.querySelector('phantab-test-menu-button, [data-menu-busy]')").await;
             if menu == json!(true) {
                 break;
             }
@@ -1582,6 +1590,12 @@ async fn typing_goes_on_through_a_password_managers_menu() {
     check("a search dialog from a promise", out, "dialog-search=shoesold", true);
     let out = run(&format!("{menu}&swap=1"), &[fill("search", "shoes")]).await;
     check("a search box a dialog replaces", out, "dialog-search=shoesold", true);
+    // The page is busy as the menu opens again, with the guard that takes such frames away on it already. Taken
+    // away before the page had heard that Chrome moved it, the frame would stay with Chrome, out of reach, and
+    // keep Phantab off the tab until the page ended.
+    let busy = fixtures.url("/engine/fields?late=0&after=30&closes=40&reinit=3&nth=2&busy=1500");
+    let out = run(&busy, &[fill("now", "ann@fixture.test"), fill("second", "two")]).await;
+    check("a page busy as the menu opens", out, &format!("now=ann@fixture.test,second=two{old}"), true);
     // The field the page itself focuses while it loads.
     let out = run(&fixtures.url("/engine/autofocus?after=30&reinit=2"), &[at_cursor("ann")]).await;
     check("a field the page focuses", out, "email=ann", true);
@@ -2065,4 +2079,44 @@ async fn tabs_and_windows(browser: &Browser) -> String {
         out.push(format!("{} in window {} {}", t["url"], w["windowId"], w["bounds"]));
     }
     out.join("; ")
+}
+
+/// A sign-in goes on through the menu too, which opens twice once the login is sent, as the page focuses its
+/// fields again, also where the page is busy the second time: the login is sent once, the answer is the page's
+/// own, and the tab is there for the next call. Kept off the tab, Phantab could only answer `unknown`, which
+/// stops the account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sign_in_goes_on_through_a_password_managers_menu() {
+    use phantab_testkit::sign_in::{PASSWORD, USERNAME};
+    let Some(chrome) = std::env::var_os("PHANTAB_TEST_CHROME").map(PathBuf::from) else { return };
+    if std::env::var("PHANTAB_TEST_REAL_EXTENSION").as_deref() != Ok("1") {
+        eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
+        return;
+    }
+    let Lane { fixtures, rt, svc, chrome_proc, browser, key, .. } =
+        start_lane_with(&chrome, "sign_in", false, true).await;
+    let stand_in = json!({ "path": phantab_testkit::foreign_extension_dir() });
+    browser.connection().send(None, "Extensions.loadUnpacked", stand_in).await.unwrap();
+    for (i, menu) in
+        ["after=30&closes=40&reinit=3", "after=30&closes=40&reinit=3&nth=2&busy=1500"].into_iter().enumerate()
+    {
+        let url = fixtures.url(&format!("/sign-in/refocus?{menu}"));
+        let opened = ok(&svc, "open", json!({ "url": url })).await;
+        let t = Instant::now();
+        let signed = ok(&svc, "sign_in", json!({ "pageId": opened["pageId"] })).await;
+        eprintln!("lane4 sign-in: ?{menu} in {} ms: {signed}", ms(t));
+        assert_eq!(signed["status"], json!("still-asking"), "?{menu}: {signed}");
+        let posts = fixtures.posts();
+        assert_eq!(posts.len(), i + 1, "?{menu}: sent once: {posts:?}");
+        let sent = (posts[i].form("user"), posts[i].form("pass"));
+        assert_eq!(sent, (Some(USERNAME.to_owned()), Some(PASSWORD.to_owned())), "?{menu}");
+        ok(&svc, "snapshot", json!({ "pageId": opened["pageId"] })).await;
+        ok(&svc, "close", json!({ "pageId": opened["pageId"] })).await;
+    }
+
+    chrome_proc.close().await;
+    drop(svc);
+    drop(key);
+    drop(rt);
+    drop(fixtures);
 }

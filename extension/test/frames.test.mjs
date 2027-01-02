@@ -68,14 +68,18 @@ function page({ failShadow = false, named = false } = {}) {
     globalThis.svg = (...kids) => new SVGElement('svg').append(...kids);
     globalThis.attachShadow = (host, ...kids) => { const s = new ShadowRoot().append(...kids); shadows.set(host, s); return s; };
     globalThis.observers = observers;
+    globalThis.turns = [];
+    globalThis.clock = 0;
+    Date.now = () => clock;
+    globalThis.setTimeout = (done, wait) => { turns.push(() => { clock += wait; done(); }); };
     Object.assign(globalThis, { Node, Element, HTMLElement, Document, MutationObserver });
   `, context);
   return context;
 }
 
 // Values from the page's realm, copied into this one so deepEqual compares content, not prototypes.
-function inPage(ctx, code) {
-  const value = vm.runInContext(code, ctx);
+async function inPage(ctx, code) {
+  const value = await vm.runInContext(code, ctx);
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 }
 
@@ -105,19 +109,19 @@ test('the injected guard is self-contained and removes only foreign extension fr
         host)));
   `, ctx);
   const run = () => inPage(ctx, `(${guard})(${JSON.stringify(EXTENSION_ID)})`);
-  assert.deepEqual(run(), { removed: [
+  assert.deepEqual(await run(), { removed: [
     'chrome-extension://other/menu.html',
     'chrome-extension://third/obj.html',
     'chrome-extension://other/inline.html',
   ] });
-  assert.deepEqual(inPage(ctx, `document.documentElement.children[0].children.map(e => e.src || e.tagName)`), ['https://site.test/frame', `chrome-extension://${EXTENSION_ID}/viewer.html`, 'svg', 'DIV']);
+  assert.deepEqual(await inPage(ctx, `document.documentElement.children[0].children.map(e => e.src || e.tagName)`), ['https://site.test/frame', `chrome-extension://${EXTENSION_ID}/viewer.html`, 'svg', 'DIV']);
   assert.equal(vm.runInContext('host.children.length', ctx), 0, 'the host element stays; only its frame goes');
 
   // Nothing new: an empty report, and the same guard keeps watching the document and the shadow root once each.
-  assert.deepEqual(run(), { removed: [] });
+  assert.deepEqual(await run(), { removed: [] });
   assert.equal(vm.runInContext('observers.length', ctx), 1);
   assert.equal(vm.runInContext('observers[0].roots.length', ctx), 2);
-  assert.deepEqual(inPage(ctx, 'observers[0].roots[0].options'), { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data'] });
+  assert.deepEqual(await inPage(ctx, 'observers[0].roots[0].options'), { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'data'] });
 
   // A frame put back on focus is caught by the observer, and the next call reports it.
   vm.runInContext(`
@@ -129,7 +133,7 @@ test('the injected guard is self-contained and removes only foreign extension fr
     renamed.src = 'chrome-extension://fourth/late.html';
     observers[0].cb([{ type: 'attributes', target: renamed, addedNodes: [], removedNodes: [] }]);
   `, ctx);
-  assert.deepEqual(run(), { removed: ['chrome-extension://other/menu.html', 'chrome-extension://fourth/late.html'] });
+  assert.deepEqual(await run(), { removed: ['chrome-extension://other/menu.html', 'chrome-extension://fourth/late.html'] });
 
   // markShown's function ends the guard in the same frame.
   vm.runInContext(`(${stop})()`, ctx);
@@ -141,7 +145,7 @@ test('the injected guard reports its own failure instead of throwing', async () 
   const { guard } = await guardSource();
   const ctx = page({ failShadow: true });
   vm.runInContext(`globalThis.document = doc(h('HTML', {}));`, ctx);
-  assert.deepEqual(inPage(ctx, `(${guard})('x')`), { removed: [], error: 'https://site.test: boom' });
+  assert.deepEqual(await inPage(ctx, `(${guard})('x')`), { removed: [], error: 'https://site.test: boom' });
 });
 
 test("markup that shadows a form's or the document's own properties does not end or steer the scan", async () => {
@@ -156,14 +160,14 @@ test("markup that shadows a form's or the document's own properties does not end
     globalThis.document = clobber(doc(h('HTML', {}, body)), { documentElement: h('IMG', {}) });
   `, ctx);
   const run = () => inPage(ctx, `(${guard})('x')`);
-  assert.deepEqual(run(), { removed: ['chrome-extension://other/in-form.html'] });
+  assert.deepEqual(await run(), { removed: ['chrome-extension://other/in-form.html'] });
   // A form added later reaches the scan through the observer, whose node-type check reads the prototype too.
   vm.runInContext(`
     globalThis.late = clobber(h('FORM', {}, h('IFRAME', { src: 'chrome-extension://other/late.html' })), { nodeType: field() });
     body.append(late);
     observers[0].cb([{ type: 'childList', addedNodes: [late], removedNodes: [] }]);
   `, ctx);
-  assert.deepEqual(run(), { removed: ['chrome-extension://other/late.html'] });
+  assert.deepEqual(await run(), { removed: ['chrome-extension://other/late.html'] });
 });
 
 test('an element named phantabForeignFrames neither ends the scan nor is taken for the guard', async () => {
@@ -174,11 +178,53 @@ test('an element named phantabForeignFrames neither ends the scan nor is taken f
   // markShown's function before any guard: nothing to stop, and the element is left alone.
   assert.doesNotThrow(() => vm.runInContext(`(${stop})()`, ctx));
   const run = () => inPage(ctx, `(${guard})('x')`);
-  assert.deepEqual(run(), { removed: ['chrome-extension://other/menu.html'] });
+  assert.deepEqual(await run(), { removed: ['chrome-extension://other/menu.html'] });
   assert.equal(vm.runInContext('Object.hasOwn(globalThis, "phantabForeignFrames")', ctx), true);
-  assert.deepEqual(run(), { removed: [] });
+  assert.deepEqual(await run(), { removed: [] });
   assert.equal(vm.runInContext('observers.length', ctx), 1, 'the second pass keeps the same guard');
   vm.runInContext(`(${stop})()`, ctx);
   assert.equal(vm.runInContext('observers[0].connected', ctx), false);
   assert.equal(vm.runInContext('globalThis.phantabForeignFrames.id', ctx), 'phantabForeignFrames', 'the name reads the element again');
+});
+
+test('a frame still on its first document leaves only once the page has heard that Chrome moved it', async () => {
+  const { guard, stop } = await guardSource();
+  // Lets everything that waits on a promise run, then the timers it set: one turn of the page's event loop.
+  const turn = async ctx => { await new Promise(setImmediate); vm.runInContext('turns.splice(0).forEach(done => done())', ctx); await new Promise(setImmediate); };
+  const opened = async () => {
+    const ctx = page();
+    vm.runInContext(`
+      globalThis.frame = h('IFRAME', { src: 'chrome-extension://other/menu.html', contentDocument: {} });
+      globalThis.body = h('BODY', {}, frame);
+      globalThis.document = doc(h('HTML', {}, body));
+    `, ctx);
+    return { ctx, swept: inPage(ctx, `(${guard})('x')`), there: () => vm.runInContext('body.children.length', ctx) };
+  };
+
+  const moved = await opened();
+  await turn(moved.ctx); await turn(moved.ctx);
+  // Seen again meanwhile, by the observer: it still leaves once.
+  vm.runInContext(`observers[0].cb([{ type: 'childList', addedNodes: [frame], removedNodes: [] }])`, moved.ctx);
+  assert.equal(moved.there(), 1);
+  vm.runInContext('frame.contentDocument = null', moved.ctx);
+  await turn(moved.ctx);
+  assert.equal(moved.there(), 0);
+  assert.deepEqual(await moved.swept, { removed: ['chrome-extension://other/menu.html'] }, 'the sweep answers once it is out');
+
+  // One that never loads goes all the same, after a second of turns; a busy spell is one turn, however long.
+  const stuck = await opened();
+  await turn(stuck.ctx);
+  vm.runInContext('clock += 60_000', stuck.ctx);
+  for (let i = 0; i < 79; i++) await turn(stuck.ctx);
+  assert.equal(stuck.there(), 1);
+  await turn(stuck.ctx);
+  assert.equal(stuck.there(), 0);
+  assert.deepEqual(await stuck.swept, { removed: ['chrome-extension://other/menu.html'] });
+
+  // A window shown to its owner meanwhile keeps the menu.
+  const shown = await opened();
+  vm.runInContext(`(${stop})(); frame.contentDocument = null`, shown.ctx);
+  await turn(shown.ctx);
+  assert.equal(shown.there(), 1);
+  assert.deepEqual(await shown.swept, { removed: [] });
 });

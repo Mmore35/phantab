@@ -173,6 +173,7 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("sign-in/react", include_str!("../fixtures/sign-in/react.html")),
     ("sign-in/readonly", include_str!("../fixtures/sign-in/readonly.html")),
     ("sign-in/registry-step", include_str!("../fixtures/sign-in/registry-step.html")),
+    ("sign-in/refocus", include_str!("../fixtures/sign-in/refocus.html")),
     ("sign-in/rerender", include_str!("../fixtures/sign-in/rerender.html")),
     ("sign-in/securitykey", include_str!("../fixtures/sign-in/securitykey.html")),
     ("sign-in/shadow", include_str!("../fixtures/sign-in/shadow.html")),
@@ -264,7 +265,9 @@ pub fn fixtures_dir() -> PathBuf {
 /// Chrome detach a debugger. Load it into a disposable test profile only.
 /// Page query switches: `?sticky` keeps the menu through blur, `?reinit` makes fresh
 /// elements on every focus (`?reinit=<n>`: the first n), `?autoclose=<ms>` removes the menu
-/// after that long, `?after=<ms>` opens it that long after the focus.
+/// after that long, `?after=<ms>` opens it that long after the focus, `?closes=<ms>` removes it
+/// that long after the blur, `?busy=<ms>` blocks the page for that long as the menu opens (with
+/// `?nth=<n>`, only the nth time).
 pub fn foreign_extension_dir() -> PathBuf {
     fixtures_dir().join("foreign-extension")
 }

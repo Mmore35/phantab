@@ -1597,6 +1597,7 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
     assert_eq!(asks, Some(PasskeyAsks { asked: 2, pending: 0, answered: 1, loading: 0 }));
     armed.remove().await;
     reask_closing(&page, &main, &key).await;
+    cut_while_armed(browser, &site, &key, ask).await;
 
     let armed = page.arm_passkey_on_load(&main, &key).await.unwrap();
     assert_eq!(asked().await, json!(id), "the armed key answered past the override");
@@ -1626,6 +1627,33 @@ async fn virtual_keys(browser: &Browser, fx: &Fixtures) {
         json!("NotAllowedError"),
         "the key is gone"
     );
+    page.close().await.unwrap();
+}
+
+/// A link to the tab that is lost with a key up, as another extension's menu cuts it, takes the key with it but
+/// cannot reach the page to end direct mode. The next link ends it, so the page's requests go to the
+/// password manager again and not past it until the page moves on.
+async fn cut_while_armed(browser: &Browser, site: &str, key: &phantab_cdp::VirtualPasskey<'_>, ask: &str) {
+    let watched = PageOptions { watch_passkeys: true, ..PageOptions::default() };
+    let page = browser.new_page_with(watched.clone()).await.unwrap();
+    page.goto(site, NAV).await.unwrap();
+    let armed = page.arm_passkey(&page.main_frame().unwrap(), key).await.unwrap();
+    let target = page.target_id().unwrap().to_owned();
+    let cut = json!({ "sessionId": page.session().unwrap().0 });
+    browser.connection().send(None, "Target.detachFromTarget", cut).await.unwrap();
+    armed.remove().await;
+
+    let page = browser.attach_target(&target, watched).await.unwrap();
+    virtual_authenticator(&page).await;
+    let said = page
+        .evaluate_main(
+            &page.main_frame().unwrap(),
+            ask,
+            vec![phantab_cdp::Arg::Value(json!(key.credential_id))],
+        )
+        .await
+        .unwrap();
+    assert_eq!(said, json!("override"), "the password manager is asked again after the link was lost");
     page.close().await.unwrap();
 }
 
