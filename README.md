@@ -558,7 +558,10 @@ its answer, and the agent goes on. Only a passkey saved in your vault is ever us
 Hello, your phone or a security key answer only when you confirm them. A page that asks for a passkey
 and also offers another way in ("Try another way", "Use your password", "Use your authenticator app")
 is not shown to you: the answer says `anotherWay: true`, and the agent takes that way and calls sign-in
-again, which fills the password or a saved code. A page that only offers to set up a passkey or
+again, which fills the password or a saved code. If a code field appears beside a pending passkey
+request after a username or password step and no saved passkey can be used, the agent gets
+`code-or-passkey` instead. It follows `next` without calling sign-in again.
+A page that only offers to set up a passkey or
 two-step verification, with a control that goes on without it, is no passkey ask at all: the agent
 skips it. An older bridge extension refuses the new `WebAuthn` commands until it reloads (it
 does so on its own once it holds no page). On Windows, wait for the reload before opening a hidden tab.
@@ -676,7 +679,7 @@ password manager does, `logins`: the usernames saved for this site, and an item'
 | Status | What it means | What the agent does next |
 |---|---|---|
 | `submitted` | The login was typed and sent, and what the page shows next is not a sign-in step phantab can go on with. It may be the signed-in page, or a human check. | Read the page to see where it landed; the answer ends with its snapshot. phantab never claims "signed in". With `form-still-shown`, wait and read it again first, as its `next` says. |
-| `next-step` | It was sent, and the page now asks for the next part: a password after the email, or a code. | Call `browser_sign_in` again, whatever the next step asks (its `next` says so). The answer ends with the page's snapshot. |
+| `next-step` | It was sent, and the page now asks for the next part: a password after the email, or a code. | Follow `next`. Usually it says to call `browser_sign_in` again. The answer ends with the page's snapshot. |
 | `still-asking` | The password was sent and the page asks for it again. The site most likely rejected it. | Stop and tell the owner. Do not retry. |
 | `unknown` | It was sent, and phantab could not tell what the page did. | Read the page before anything else. |
 | `wall` | Something only the owner can pass, or a form phantab will not fill. The reason says which. | For `emailed-code`, follow the permissions and handoff guidance in the reasons table below. With `anotherWay: true` (a passkey ask on a page that offers another way in), take that way with `browser_act` and call again, as its `next` says. For other walls, show the owner the page (`browser_show`) or tell them. |
@@ -703,6 +706,7 @@ Reasons, by status:
 | Status | Reason | What it means |
 |---|---|---|
 | `submitted` | `form-still-shown` | A saved passkey was given to the site, and its page still shows the sign-in form. The site may still be signing in: read the page again after a few seconds, before another call. |
+| `next-step` | `code-or-passkey` | The page accepts a code while a passkey request is waiting. Do not call `browser_sign_in` again here. Only with prior permission for email access and an emailed code for this sign-in, enter the site's newest code with `browser_act`. Otherwise, or if unsure, use `browser_show` so the owner can finish. |
 | `wall` | `passkey` | The site asks for a passkey that phantab cannot give from your vault, or the login holds only a passkey (README § When a site wants your passkey). `passkey` says why, as one fixed word. With `anotherWay: true` the page offers another way in, which the agent takes. |
 | `wall` | `captcha` | The page shows a human check. Use `browser_show` for the owner to complete it. |
 | `wall` | `code-not-saved` | The saved login cannot supply the one-time code. `browser_sign_in` cannot read email. Use `browser_show` for the owner to enter the code. |

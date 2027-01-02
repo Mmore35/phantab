@@ -105,6 +105,7 @@ const OTHER_REASONS: &[&str] = &[
     "error",
     // A code step on a site the call opted in for (SR-97). The email may contain only a link.
     "emailed-code",
+    "code-or-passkey",
     // `submitted`: a saved passkey was given to the site, and its page still shows the form.
     "form-still-shown",
     // `busy`: another session has the site's sign-in or check, or has just ended it (`Host::take_turn`).
@@ -226,17 +227,29 @@ pub(crate) struct Outcome {
     pub(crate) echoed: Option<Echoed>,
     /// On a passkey wall: why the saved passkey was not used ([`PASSKEY_WHY`]).
     pub(crate) why: Option<&'static str>,
+    /// A request after a username or password submit can have a code field as an alternative.
+    pub(crate) check_code: bool,
     /// The logins saved for this page, where the call named none or more than one of them.
     pub(crate) logins: Vec<Login>,
 }
 
 impl Outcome {
     pub(crate) const fn of(status: &'static str) -> Self {
-        Outcome { status, reason: None, count: None, echoed: None, why: None, logins: Vec::new() }
+        Outcome {
+            status,
+            reason: None,
+            count: None,
+            echoed: None,
+            why: None,
+            check_code: false,
+            logins: Vec::new(),
+        }
     }
 
     pub(crate) const fn with(status: &'static str, reason: &'static str) -> Self {
-        Outcome { status, reason: Some(reason), count: None, echoed: None, why: None, logins: Vec::new() }
+        let mut outcome = Self::of(status);
+        outcome.reason = Some(reason);
+        outcome
     }
 
     pub(crate) fn echoed(self, echoed: Echoed) -> Self {
@@ -269,10 +282,15 @@ pub(crate) const DETACHED: &str = "phantab lost its connection to this page and 
 /// signing in is asked twice (`PayPal`, 2026-12-26).
 pub(crate) const FORM_STILL_SHOWN: &str = "The passkey was given to the site, and its page still shows the sign-in form. The site may still be signing in. Do not press its passkey button or call browser_sign_in again yet: wait a few seconds and read the page again. If the form is still there, open the page the task needs in this site: it shows whether the owner is signed in. Call again only if it does not: once, with passkeyOnly true, never with a password instead.";
 
-/// Adds [`FORM_STILL_SHOWN`] to its answer.
+/// A second sign-in would meet the same pending passkey before it could use the code field.
+const CODE_OR_PASSKEY: &str = "The page offers a code or a passkey. Do not call browser_sign_in again here. Only if the owner already authorized email access and an emailed code for this sign-in, use browser_act to enter the site's newest code. Otherwise, or if unsure, use browser_show so the owner can finish.";
+
+/// Specific directions take precedence over the usual next step in the MCP answer.
 fn form_next(v: &Outcome, out: &mut Map<String, Value>) {
     if v.status == "submitted" && v.reason == Some("form-still-shown") {
         out.insert("next".into(), FORM_STILL_SHOWN.into());
+    } else if v.status == "next-step" && v.reason == Some("code-or-passkey") {
+        out.insert("next".into(), CODE_OR_PASSKEY.into());
     }
 }
 

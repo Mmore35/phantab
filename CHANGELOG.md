@@ -6,6 +6,7 @@ Releases page; `CONTRIBUTING.md` says how one is made.
 ## Unreleased
 
 ### Fixed
+- When a site offers a code alongside a passkey after sign-in, the agent can enter an authorized emailed code without waiting for you.
 - The Bitwarden and guardrails guides now explain why an agent can open a site on your ask-first list
   when you're already signed in and who can grant approval.
 

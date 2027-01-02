@@ -135,6 +135,26 @@ enum FillGoes {
     ReportedLate,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasskeyAfterSubmit {
+    None,
+    Waiting,
+    BeforeForm,
+}
+
+impl PasskeyAfterSubmit {
+    fn read(&mut self, js: &str) -> Option<Reply> {
+        if *self != Self::None && js.contains("window.__phantabPasskeys") {
+            return Some(by_value(json!({"asked": 1, "pending": 1, "answered": 0, "loading": 0})));
+        }
+        if *self == Self::BeforeForm && js == "o=>o.report" {
+            *self = Self::Waiting;
+            return Some(by_value(json!({})));
+        }
+        None
+    }
+}
+
 /// The page: the main frame first, then its children. The report is the main frame's sign-in, until the
 /// submit; after it the form is gone, and the report is `then`.
 struct Script {
@@ -142,6 +162,7 @@ struct Script {
     report: Value,
     then: Value,
     submitted: bool,
+    passkey: PasskeyAfterSubmit,
     on_submit: Option<OnSubmit>,
     /// A frame and the URL Chrome reports it moved to, at the first `location.href` read after the
     /// provider was asked.
@@ -181,6 +202,7 @@ impl Script {
             report,
             then: json!({}),
             submitted: false,
+            passkey: PasskeyAfterSubmit::None,
             on_submit: None,
             moves_when_asked: None,
             fills: VecDeque::new(),
@@ -266,6 +288,11 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
         };
     }
     let Some(at) = s.docs.iter().position(|d| d.ctx == ctx) else { return by_value(Value::Null) };
+    if s.submitted
+        && let Some(reply) = s.passkey.read(js)
+    {
+        return reply;
+    }
     match js {
         _ if js == FIND_SIGN_IN && s.docs[at].silent => {
             s.docs[at].asked += 1;
@@ -1104,6 +1131,49 @@ async fn a_second_fill_that_finds_the_form_moved_clears_what_the_first_typed() {
         assert!(lane.value("F", "password").is_empty() == cleared, "the password field");
         assert_eq!(lane.phase(), if cleared { None } else { Some(Phase::Unblanked) });
     }
+}
+
+/// An email-code form is already another way in. A second sign-in would meet the pending request
+/// before it could read the code step, so the first answer must say how to use the field.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_field_beside_a_waiting_passkey_stays_with_the_agent() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username", "password"]))
+        .on_submit(|docs| docs[0].inputs = vec![input("text", "code")]);
+    script.then = report(&["code"]);
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    assert_eq!(
+        lane.sign().await,
+        json!({"status": "next-step", "reason": "code-or-passkey",
+            "next": "The page offers a code or a passkey. Do not call browser_sign_in again here. Only if the owner already authorized email access and an emailed code for this sign-in, use browser_act to enter the site's newest code. Otherwise, or if unsure, use browser_show so the owner can finish."})
+    );
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
+    assert_eq!(lane.requests(), 1);
+    assert_eq!(lane.value("F", "code"), "");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_step_can_appear_just_after_the_waiting_passkey() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username"]));
+    script.then = report(&["code"]);
+    script.passkey = PasskeyAfterSubmit::BeforeForm;
+    let mut lane = Lane::new(script).await;
+    lane.passkeys = true;
+    let said = lane.sign().await;
+    assert_eq!(said["status"], "next-step", "{said}");
+    assert_eq!(said["reason"], "code-or-passkey", "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_passkey_without_a_code_alternative_still_needs_the_owner() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username"]));
+    script.then = report(&["password"]);
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
 }
 
 /// A saved passkey that went unused because the page could not be read: on a page that stays detached the

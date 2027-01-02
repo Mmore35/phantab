@@ -662,6 +662,9 @@ async fn observe(
 ) -> Outcome {
     let t = host.options().times();
     let end = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
+    // A field we just sent may still be on screen. Only a new code step is an alternative.
+    let pending =
+        || Outcome { check_code: sent != Sent::Code && !flag(&found.report, "code"), ..passkey_wall() };
     let mut decided = false;
     let mut answered = true;
     let mut recovered = false;
@@ -693,10 +696,9 @@ async fn observe(
         if flag(&state, "stoppedGet") {
             return Outcome::with("wall", "form-posts-in-the-clear");
         }
-        // The page asked for a passkey (its own `credentials.get`, a password manager's pop-up): only the
-        // owner can answer it, however the form looks meanwhile.
+        // Try the saved passkey first, even when the page also accepts a code.
         if passkey::waiting(&r.page()).await {
-            return passkey_wall();
+            return pending();
         }
         if flag(&state, "gone") || !flag(&state, "connected") || !flag(&state, "shown") {
             decided = true;
@@ -722,7 +724,7 @@ async fn observe(
             return Outcome::of("unknown");
         }
         if passkey::waiting(&r.page()).await {
-            return passkey_wall();
+            return pending();
         }
         return if sent == Sent::Password {
             Outcome::of("still-asking")
@@ -737,7 +739,10 @@ async fn observe(
     let refused = refusal(&next, host.refuses_pay());
     // What the page asks for next is a passkey: by its words, or by a request waiting for an answer.
     // Neither is a submit to report as done.
-    if refused.as_ref().is_some_and(is_passkey_wall) || passkey::waiting(&r.page()).await {
+    if passkey::waiting(&r.page()).await {
+        return pending();
+    }
+    if refused.as_ref().is_some_and(is_passkey_wall) {
         return passkey_wall();
     }
     let asks = match (&next.chosen, refused) {
@@ -1467,6 +1472,9 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         let mut logins = Vec::new();
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start, &mut logins)).await {
             Ok(Ok(o)) => o.keeping_echo(&outcome),
+            Ok(Err(_)) if outcome.check_code && offers_code(host, r.as_ref(), start).await => {
+                Outcome::with("next-step", "code-or-passkey").keeping_echo(&outcome)
+            }
             Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await.naming(logins),
             Err(Thrown) => Outcome::FAILED,
         }
@@ -1512,6 +1520,31 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         m.insert("verification".into(), v);
     }
     Ok(out)
+}
+
+/// The site can start its passkey request before it draws the code form. Give it the usual quiet
+/// interval before handing the tab over (SR-75), without extending the sign-in deadline.
+async fn offers_code(host: &dyn Host, r: &dyn SignInRecord, start: Instant) -> bool {
+    let t = host.options().times();
+    let stop = (Instant::now() + ms(t.quiet_ms)).min(start + ms(t.call_ms));
+    tokio::time::timeout_at(stop, async {
+        while r.is_current() && !r.paused() && !r.detached() {
+            if let Some(s) = scan(r).await
+                && s.main_read
+                && s.card_frame.is_some()
+                && refusal(&s, host.refuses_pay()).is_none()
+                && let Some(c) = s.chosen
+                && flag(&c.report, "code")
+                && !flag(&c.report, "password")
+            {
+                return true;
+            }
+            sleep(ms(200)).await;
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// The `next` of a passkey wall whose page offers another way in.
