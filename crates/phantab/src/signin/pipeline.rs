@@ -119,7 +119,12 @@ pub(super) fn gone(page: &Page, id: &FrameId) -> bool {
     page.is_closed() || page.frame_info(id).is_none_or(|f| f.detached)
 }
 
-async fn read_one(page: &Page, frame: &FrameId, main: bool) -> Result<Option<Arc<Found>>, CdpError> {
+async fn read_one(
+    page: &Page,
+    frame: &FrameId,
+    main: bool,
+    code_alternative: bool,
+) -> Result<Option<Arc<Found>>, CdpError> {
     if !main {
         // `!box?.width||!box.height`: a frame with no area holds nothing a person could use.
         let area =
@@ -128,7 +133,8 @@ async fn read_one(page: &Page, frame: &FrameId, main: bool) -> Result<Option<Arc
             return Ok(None);
         }
     }
-    let handle = page.evaluate_handle(frame, FIND_SIGN_IN, vec![]).await?;
+    let args = if code_alternative { vec![Arg::Value(Value::Bool(true))] } else { vec![] };
+    let handle = page.evaluate_handle(frame, FIND_SIGN_IN, args).await?;
     let report = handle.evaluate(REPORT, vec![]).await?;
     Ok(Some(Arc::new(Found { frame: frame.clone(), handle, report })))
 }
@@ -176,7 +182,7 @@ pub(crate) async fn challenge_shows(page: &Page, frame: &FrameId) -> bool {
 /// form's message or a sign-up's name. A page that cannot be read does not.
 pub(crate) async fn asks_to_sign_in(page: &Page) -> bool {
     let Ok(main) = page.main_frame() else { return false };
-    match read_one(page, &main, true).await {
+    match read_one(page, &main, true, false).await {
         Ok(Some(f)) => {
             ["password", "username", "code"].iter().any(|k| flag(&f.report, k))
                 && not_a_sign_in(&f.report).is_none()
@@ -288,11 +294,15 @@ async fn scan_for(r: &dyn SignInRecord, submitted: Option<&FrameId>) -> Option<S
         page.frames().into_iter().filter(|f| f.id != main && readable(&f.url)).take(20).collect();
     let frames: Vec<&FrameId> = std::iter::once(&main).chain(others.iter().map(|f| &f.id)).collect();
     // `undefined` (outer None) did not answer; `null` (inner None) has no area.
-    let reads = join_all(frames.iter().map(|f| {
-        let page = &page;
-        let is_main = *f == &main;
-        async move { timeout(ms(3000), read_one(page, f, is_main)).await.ok().and_then(Result::ok) }
-    }));
+    let reads =
+        join_all(frames.iter().map(|f| {
+            let page = &page;
+            let is_main = *f == &main;
+            let alternative = submitted == Some(*f);
+            async move {
+                timeout(ms(3000), read_one(page, f, is_main, alternative)).await.ok().and_then(Result::ok)
+            }
+        }));
     // Alongside the reads, in the same 3 s, so a scan stays inside its callers' budgets (4 s). A check
     // that does not answer in time keeps the wall: an unknown frame is not a clear one.
     let walls = join_all(others.iter().map(|f| {

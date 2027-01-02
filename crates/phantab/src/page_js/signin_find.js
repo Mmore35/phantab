@@ -1,4 +1,4 @@
-()=>{
+codeAlternative=>{
   // phantab: through the prototypes, never a document's or a form's own properties, which markup such as <img name=body> or <input name=getAttribute> shadows.
   const get=(p,k)=>Object.getOwnPropertyDescriptor(p,k).get,attr=Element.prototype.getAttribute,contains=Node.prototype.contains,rootOf=Node.prototype.getRootNode,shadowOf=get(Element.prototype,'shadowRoot'),parentOf=get(Node.prototype,'parentElement'),hostOf=get(ShadowRoot.prototype,'host'),baseOf=get(Node.prototype,'baseURI'),doc=k=>get(Document.prototype,k).call(document);
   const qsa=(r,s)=>(r instanceof Document?Document.prototype:DocumentFragment.prototype).querySelectorAll.call(r,s),hostAbove=n=>{const r=rootOf.call(n);return r instanceof ShadowRoot?hostOf.call(r):null;};
@@ -46,7 +46,30 @@
   const password=passwords.find(el=>editable(el)&&!fresh(el))||passwords.find(editable)||null;
   // phantab: what says this is no sign-in leaves out only another form that itself asks for a new password; every other password field on the page, one in no form among them, still counts.
   const mine=passwords.filter(el=>!password?.form||el.form===password.form||!el.form||!passwords.some(o=>o.form===el.form&&fresh(o)));
-  const codes=inputs.filter(el=>['text','tel','number','password'].includes(type(el))&&isCode(el)&&editable(el));
+  // A control whose words are elsewhere names them with aria-labelledby, as a screen reader reads it: Amazon's Continue is <input type=submit value="" aria-labelledby=…>.
+  const textOf=get(Node.prototype,'textContent'),byId=(r,id)=>(r instanceof Document?Document.prototype:DocumentFragment.prototype).getElementById.call(r,id);
+  const labelledBy=el=>{const ids=attr.call(el,'aria-labelledby'),r=rootOf.call(el);if(!ids||!(r instanceof Document||r instanceof ShadowRoot))return '';return ids.split(/\s+/).filter(Boolean).map(id=>{const n=byId(r,id);return n?textOf.call(n):'';}).join(' ').replace(/\s+/g,' ');};
+  // phantab: a login page marks the way this browser signed in before with a badge inside that button (Shopify's "Continue with email" / "Last used", 2026-12-25). The badge is no part of what the button does, and with it the form had no clear submit.
+  const label=el=>((tagOf.call(el)==='INPUT'?el.value||attr.call(el,'alt'):inner(el))||labelledBy(el)||attr.call(el,'aria-label')||attr.call(el,'title')||'').trim().toLowerCase().replace(/([^\s,])[\s,]*last used$/,'$1').slice(0,80);
+  let codes=inputs.filter(el=>['text','tel','number','password'].includes(type(el))&&isCode(el)&&editable(el));
+  // phantab: only on the read after a passkey request, leave a shop's discount form out
+  // before choosing the verification form. Its Apply button can also say "continue".
+  // Ordinary fills still see every code box, and split digits still count together.
+  if(codeAlternative&&codes.length){
+    const discount=/(^|[^a-z0-9])(discount|promo|promotion|promotional|coupon|voucher)(code)?([^a-z0-9]|$)/i;
+    const apply=new Set(),verify=new Set();
+    for(const el of all('button,input[type="submit"],input[type="button"],[role="button"]')){
+      const f=formOf(el);
+      if(!f||!shows(el))continue;
+      const l=label(el);
+      if(/^apply\b/.test(l))apply.add(f);
+      else if(GO.test(l)&&!AWAY.test(l))verify.add(f);
+    }
+    codes=codes.filter(el=>{
+      const names=[named(el),labelledBy(el),...Array.from(el.labels,inner)];
+      return !names.some(n=>discount.test(n))&&(authCode(el)||!apply.has(el.form)||verify.has(el.form));
+    });
+  }
   const code=codes[0]||null;
   const hinted=el=>auto(el).includes('username')||auto(el).includes('email')||type(el)==='email'||USER.test(named(el));
   const texts=inputs.filter(el=>['text','email','tel'].includes(type(el))&&editable(el)&&!isCode(el)&&!SEARCH.test(named(el))&&type(el)!=='search'&&(!(password||code)||el.form===(password||code).form));
@@ -55,11 +78,6 @@
   const primary=password||code||username;
   const form=primary?.form||null;
   const inside=(box,el)=>{for(let n=el;n;n=hostAbove(n))if(contains.call(box,n))return true;return false;};
-  // A control whose words are elsewhere names them with aria-labelledby, as a screen reader reads it: Amazon's Continue is <input type=submit value="" aria-labelledby=…>.
-  const textOf=get(Node.prototype,'textContent'),byId=(r,id)=>(r instanceof Document?Document.prototype:DocumentFragment.prototype).getElementById.call(r,id);
-  const labelledBy=el=>{const ids=attr.call(el,'aria-labelledby'),r=rootOf.call(el);if(!ids||!(r instanceof Document||r instanceof ShadowRoot))return '';return ids.split(/\s+/).filter(Boolean).map(id=>{const n=byId(r,id);return n?textOf.call(n):'';}).join(' ').replace(/\s+/g,' ');};
-  // phantab: a login page marks the way this browser signed in before with a badge inside that button (Shopify's "Continue with email" / "Last used", 2026-12-25). The badge is no part of what the button does, and with it the form had no clear submit.
-  const label=el=>((tagOf.call(el)==='INPUT'?el.value||attr.call(el,'alt'):inner(el))||labelledBy(el)||attr.call(el,'aria-label')||attr.call(el,'title')||'').trim().toLowerCase().replace(/([^\s,])[\s,]*last used$/,'$1').slice(0,80);
   // phantab: what a page with no field says about passkeys. OFFER and SKIP: a page that offers to set one up (or two-step) and has a control that goes on without it is no wall, but a nag after the sign-in went through (Atlassian's "Security review", 2026-12-10): the agent skips it with browser_act. OTHER: a control that signs in another way than the passkey (Google's "Try another way", GitHub's "Use your authenticator app"), which the agent can take itself (pipeline.rs another_way). English only, as the passkey words are.
   const OFFER=/\b(create|add|set ?up|enable|turn on|register|save) (a |an |your )?(passkey|security key|two.?step|two.?factor|2fa|mfa)\b/i;
   const SKIP=/^(skip|not now|maybe later|later|remind me later|ask me later|no,? thanks|dismiss)\b|\b(continue|proceed|go on) without\b|\bskip (this|it|for now)\b|\b(do|set (it|this) up) (it |this )?later\b/;

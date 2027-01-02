@@ -1169,6 +1169,28 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    case!("a shop's separate Apply form does not turn a verification field into split digits", async {
+        for page in ["passkey-code?first", "passkey-code?last"] {
+            cx.fx.reset();
+            let r = cx.open_watched(page).await;
+            let said = cx.sign(&r).await;
+            assert_eq!(said["status"], "next-step", "{page}: {said}");
+            assert_eq!(said["reason"], "code-or-passkey", "{page}: {said}");
+            assert!(r.input_values().await.iter().all(String::is_empty));
+            cx.lane.close(&r).await;
+        }
+    });
+
+    case!("a discount, a one-time offer and split digits leave the passkey handoff intact", async {
+        for page in ["passkey-code?continue", "passkey-code?promo", "passkey-code?once", "passkey-code?split"]
+        {
+            cx.fx.reset();
+            let r = cx.open_watched(page).await;
+            assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"), "{page}");
+            cx.lane.close(&r).await;
+        }
+    });
+
     // The page the password lands on asks for a security key, with no field: the owner's to give,
     // not a sign-in done, so it is never reported as submitted.
     case!("a password that lands on a security-key step is a passkey wall, not submitted", async {

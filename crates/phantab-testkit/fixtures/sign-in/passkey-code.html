@@ -9,8 +9,16 @@ navigator.credentials.get = () => new Promise(() => {});
 document.querySelector('form').onsubmit = event => {
   event.preventDefault();
   navigator.credentials.get({publicKey: {challenge: new Uint8Array(32)}});
-  document.body.innerHTML = location.search === '?discount'
-    ? '<form method="post"><label>Discount <input name="code"></label><button>Apply</button></form>'
-    : '<form method="post"><label>Code <input name="code"></label><button>Verify</button></form>';
+  const verify = '<form method="post"><input autocomplete="one-time-code"><button>Verify</button></form>';
+  const apply = '<form method="post"><input name="code"><button>Apply</button></form>';
+  document.body.innerHTML = ({
+    '?discount': '<form method="post"><label>Discount <input name="code"></label><button>Apply</button></form>',
+    '?continue': '<form method="post"><input name="code" placeholder="Discount code"><button>Apply and continue</button></form>',
+    '?promo': '<form method="post"><label>Promo code <input name="code"></label><button>Submit</button></form>',
+    '?once': '<form method="post"><input name="code" placeholder="One-time discount code"><button>Apply</button></form>',
+    '?first': verify + apply,
+    '?last': apply + verify,
+    '?split': '<form method="post"><input name="otp" maxlength="1"><input name="otp" maxlength="1"><button>Verify</button></form>',
+  })[location.search] || '<form method="post"><label>Code <input name="code"></label><button>Verify</button></form>';
 };
 </script>
