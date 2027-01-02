@@ -1752,6 +1752,7 @@ fn dom_handler_with(hit: Value, now: Value) -> Handler {
             "Runtime.callFunctionOn" if f.contains("elementFromPoint") => by_value(hit.clone()),
             "Runtime.callFunctionOn" if f.contains("'typeable-input'") => by_value(json!("typeable-input")),
             "Runtime.callFunctionOn" if f.contains("'isContentEditable'") => by_value(now.clone()),
+            "Runtime.callFunctionOn" if f.contains("Cannot focus") => by_value(json!([true, null])),
             // The node on top is the element's own.
             "Runtime.callFunctionOn" if f.contains("(found, target, own)") => by_value(Value::Null),
             "DOM.describeNode" => Some(Reply::Ok(json!({"node": {"backendNodeId": 31}}))),

@@ -17,6 +17,7 @@ mod devtools;
 mod echo;
 mod fields;
 mod files;
+mod focus;
 mod follow;
 mod guardrails;
 mod handoff_wake;

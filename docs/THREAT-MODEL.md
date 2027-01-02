@@ -780,9 +780,19 @@ its anchored words and a test where it must not fire.
   after re-attach. The client's own resend is a stricter form of the same rule: a call lost on a
   kept connection (perhaps written, then the connection ended before any answer) runs once more on
   a freshly proven connection only when it is one of `status`, `heartbeat`, `pages` and `tabs`,
-  which only read or say the client is still there. *L1, L3.*
+  which only read or say the client is still there. So an action must not be under way when a password
+  manager's menu opens: in a hidden agent window `act` gives a field it fills the focus first, and after a
+  step that may have moved the focus (a press, a choice, a page load) waits out the rest of 80 ms, then reads
+  the page. The menu cuts that read, which may run again, and not the action (`engine/focus.rs`). The text
+  then goes to that field, or one of the same name drawn anew in its place, or where the page moved the
+  focus as the field got it. Once the frame shows another document, or the focus has gone anywhere else while
+  phantab was cut off, or the field does not take the focus, nothing is typed. A focus the page's own script
+  moves later is not waited for. *L1, L3, L4.*
 - **SR-36** At most 6 recoveries per record per minute. Recovery clears foreign frames only in hidden
-  agent windows and never touches a visible tab. *L4.*
+  agent windows and never touches a visible tab. Chrome's start-up switch
+  `--extensions-on-extension-urls` would end these detaches, and phantab neither sets nor suggests it: it
+  lets every extension with the debugger permission, phantab's included, into other extensions' pages, a
+  password manager's among them. *L4.*
 - **SR-60** A JavaScript dialog in a hidden agent window is answered by the extension before Chrome
   draws it: leave and alert accepted, confirm and prompt dismissed. Dialogs in a window the owner can
   see are never answered. An isolated-headless page answers its own. The agent learns each dialog's

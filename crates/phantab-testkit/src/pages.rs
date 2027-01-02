@@ -26,6 +26,7 @@ pub(crate) static PAGES: &[(&str, &str)] = &[
     ("engine/drag", include_str!("../fixtures/engine/drag.html")),
     ("engine/drag-covered", include_str!("../fixtures/engine/drag-covered.html")),
     ("engine/drag-html5", include_str!("../fixtures/engine/drag-html5.html")),
+    ("engine/fields", include_str!("../fixtures/engine/fields.html")),
     ("engine/follow", include_str!("../fixtures/engine/follow.html")),
     ("engine/follow-frame", include_str!("../fixtures/engine/follow-frame.html")),
     ("engine/framed-pay", include_str!("../fixtures/engine/framed-pay.html")),
@@ -263,7 +264,8 @@ pub fn fixtures_dir() -> PathBuf {
 /// `overlay/menu.html`, when an input is focused or clicked; the frame is what makes
 /// Chrome detach a debugger. Load it into a disposable test profile only.
 /// Page query switches: `?sticky` keeps the menu through blur, `?reinit` makes fresh
-/// elements on every focus, `?autoclose=<ms>` removes the menu after that long.
+/// elements on every focus (`?reinit=<n>`: the first n), `?autoclose=<ms>` removes the menu
+/// after that long, `?after=<ms>` opens it that long after the focus.
 pub fn foreign_extension_dir() -> PathBuf {
     fixtures_dir().join("foreign-extension")
 }

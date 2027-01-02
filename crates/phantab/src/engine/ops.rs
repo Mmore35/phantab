@@ -230,6 +230,9 @@ pub(super) fn type_of(v: Option<&Value>) -> &'static str {
     }
 }
 
+/// A write on a page the owner has.
+pub(super) const HANDED_OVER: &str = "Page is handed to the owner. Wait for handback, then resume.";
+
 pub(super) fn is_website(url: &str) -> bool {
     url.starts_with("http:") || url.starts_with("https:")
 }
@@ -289,9 +292,7 @@ impl Engine {
         }
         let mut s = r.lock();
         if write && s.paused {
-            return Err(EngineError(
-                "Page is handed to the owner. Wait for handback, then resume.".to_owned(),
-            ));
+            return Err(EngineError(HANDED_OVER.to_owned()));
         }
         s.touched = Instant::now();
         s.dashboard_activity = Some(s.touched);
@@ -896,12 +897,19 @@ impl Engine {
         super::steps::check_args(&action, args)?;
         let what =
             if action == "press" { format!("press {}", js_string(arg(args, "key"))) } else { action.clone() };
+        if let Err(e) = self.let_menu_open(&r, &action).await {
+            return Err(self.explain(&r, e).await);
+        }
         // A follow is guarded on the element it presses, inside its own CDP call (`follow_click`).
         if follow.is_none()
             && let Err(e) = self.confirm_first(&r, args, &action).await
         {
             return Err(self.explain(&r, e).await);
         }
+        let focused = match if action == "fill" { self.focus_first(&r, args).await } else { Ok(None) } {
+            Ok(frame) => frame,
+            Err(e) => return Err(self.explain(&r, e).await),
+        };
         let page = r.page();
         let before = page.mouse_position().0;
         let acted = if let Some(token) = &follow {
@@ -913,6 +921,7 @@ impl Engine {
                     action: action.clone(),
                     what: what.clone(),
                     selector: js_string(arg(args, "selector")),
+                    focused: focused.clone(),
                 };
                 let r = Arc::clone(&r);
                 async move { self.run_step(&r, &p, &signal, &step).await }
@@ -922,6 +931,7 @@ impl Engine {
         // The action may have put the new password somewhere else (a copy, a reveal): swept again first,
         // so a page that leaked it is ended whatever the action answered.
         self.sweep_sign_up(&r).await?;
+        Self::note_focus(&r, &action, args);
         if let Err(e) = acted {
             return Err(self.explain(&r, e).await);
         }

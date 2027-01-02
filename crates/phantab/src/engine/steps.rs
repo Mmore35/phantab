@@ -3,14 +3,15 @@
 //!
 //! The ones on an element (`click`, `fill`, `select`, `hover`, `drag`, `upload`) first wait for it
 //! (`ready_in`) and act in the frame the wait found it in, so the element waited for, and with guardrails
-//! on checked, is the one acted on. The ones at the focus or a point (`press`, `type`, `scroll`,
-//! `click_xy`, `hover_xy`, `drag_xy`) wait for nothing. The ones on the page (`navigate`, `back`,
-//! `forward`, `reload`, `dialog`) take the site lease of where they go.
+//! on checked, is the one acted on. In a hidden window `Engine::focus_first` has already done that wait for a
+//! `fill`. The ones at the focus or a point (`press`, `type`, `scroll`, `click_xy`, `hover_xy`, `drag_xy`)
+//! wait for no element. The ones on the page (`navigate`, `back`, `forward`, `reload`, `dialog`) take the
+//! site lease of where they go.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use phantab_cdp::{FrameId, Page};
+use phantab_cdp::{Focused, FrameId, Page};
 use serde_json::{Value, json};
 
 use super::combobox::Guard;
@@ -36,6 +37,8 @@ pub(super) struct Step<'a> {
     pub action: String,
     pub what: String,
     pub selector: String,
+    /// The field of a fill that `Engine::focus_first` has already waited for and given the focus.
+    pub focused: Option<Focused>,
 }
 
 /// What a step needs before anything is sent: `act`'s refusal of a step whose arguments cannot work.
@@ -132,6 +135,11 @@ impl Engine {
         signal: &Abort,
         s: &Step<'_>,
     ) -> Result<(), Failed> {
+        if let Some(at) = &s.focused {
+            let text = text_to(s.args, "fill")?;
+            let filled = abortable(signal, p.fill_focused(at, &text)).await;
+            return Ok(filled.map_err(|e| unconfirmed(e, &s.what))?);
+        }
         let Some(frame) = ready_in(p, s, signal).await? else { return Ok(()) };
         match s.action.as_str() {
             "navigate" | "back" | "forward" | "reload" | "dialog" => self.page_step(r, p, s).await,

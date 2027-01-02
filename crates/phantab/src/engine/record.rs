@@ -65,6 +65,9 @@ pub(crate) struct RecState {
     /// Revoke a preview even if a short sensitive operation ends between two frames.
     pub watch_epoch: u64,
     pub agent_pointer: Option<(Instant, f64, f64, u64)>,
+    /// When the focus last may have moved, until the next action has waited for a menu (`super::focus`). A
+    /// new page counts: it may focus a field as it loads.
+    pub focus_moved: Option<Instant>,
     /// Optional display grouping only. Never used for ownership, waits or site locking.
     pub initiative: Option<String>,
     pub detaches: u64,
@@ -353,6 +356,7 @@ impl Rec {
                 dashboard_activity: Some(Instant::now()),
                 watch_epoch: 0,
                 agent_pointer: None,
+                focus_moved: Some(Instant::now()),
                 initiative: None,
                 detaches: 0,
                 tab_id: f.tab_id,
