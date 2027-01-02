@@ -126,6 +126,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ask_first_guides_explain_existing_sessions_and_who_can_approve() {
+        let bitwarden = include_str!("../../../../../docs/BITWARDEN.md");
+        let guardrails = include_str!("../../../../../docs/GUARDRAILS.md");
+        let guides = [
+            ("BITWARDEN.md", bitwarden.split_once("## Ask first\n").unwrap().1),
+            ("GUARDRAILS.md", guardrails.split_once("`askFirst`").unwrap().1),
+        ];
+        for (name, text) in guides {
+            let section = text.split("\n## ").next().unwrap();
+            let words = section.split_whitespace().collect::<Vec<_>>().join(" ");
+            for point in ["already signed in", "`browser_open`", "without asking", "own approval", "R20"] {
+                assert!(words.contains(point), "{name}: askFirst guidance is missing {point}");
+            }
+        }
+    }
+
+    #[test]
     fn times_parse_as_date_parse_does() {
         assert_eq!(parse_time("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_time("1970-01-01T00:00:01.5Z"), Some(1500));
