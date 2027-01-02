@@ -233,6 +233,11 @@ an ask-first site lists nothing, since `bw` does not run. A sign-up's `ambiguous
 
 ## Ask first
 
+Phantab checks `askFirst` before it fills or saves a login through Bitwarden. If you're already signed in
+to a listed site in the shared Chrome profile, `browser_open` can open it as you without asking.
+An agent that can write the policy file can grant its own approval
+([THREAT-MODEL R20](THREAT-MODEL.md#residual-risks)).
+
 `crates/phantab/src/signin/bitwarden/policy.rs`, the owner's `sign-in-policy.json` semantics. A site is
 the inline `askFirst` list plus the policy file's `askFirst`. A page host is on a site when it is the
 site or ends with `.site`. A saved login asks first when any of its URIs names the site (lower-cased,

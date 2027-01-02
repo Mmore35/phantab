@@ -145,8 +145,11 @@ These are coordination and correctness. They protect your own work, not you from
   site. Your own tabs, a page you already held, isolated pages and forms with a check in them stay open.
 - The remote viewer's input limit (20 actions a second) guards the viewer, not the agent.
 - Phantab never solves an "are you human" check for you.
-- Bitwarden's `askFirst` sites and policy file (`docs/BITWARDEN.md` § Ask first) are your own list,
-  empty unless you set one, so they are unchanged.
+- Bitwarden's [`askFirst` list](BITWARDEN.md#ask-first) is empty unless you set it. In every mode it
+  applies when Phantab fills or saves a login through Bitwarden. If you're already signed in to a
+  listed site in the shared Chrome profile, `browser_open` can open it as you without asking.
+  An agent that can write the policy file can grant its own approval
+  ([THREAT-MODEL R20](THREAT-MODEL.md#residual-risks)).
 
 Follow-ups, each its own change:
 
