@@ -1472,6 +1472,109 @@ async fn a_hidden_page_rests_while_unused_and_wakes_for_the_next_call() {
     drop(fixtures);
 }
 
+/// A password manager's menu opens in each field that gets the focus, and Chrome cuts phantab off the tab for
+/// it: on the fill's own focus, on a click's or a Tab's, and again when the re-attach gives the page its focus
+/// back. The text still goes in, once. The stand-in opens its menu 30 ms after the focus, as Bitwarden does,
+/// with fresh frames on the first two focuses. Before it is loaded, the boxes whose own focus opens
+/// something (a search dialog, a calendar, a list) take a fill as they do a person's typing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn typing_goes_on_through_a_password_managers_menu() {
+    let Some(chrome) = std::env::var_os("PHANTAB_TEST_CHROME").map(PathBuf::from) else { return };
+    if std::env::var("PHANTAB_TEST_REAL_EXTENSION").as_deref() != Ok("1") {
+        eprintln!("lane4 skipped: set PHANTAB_TEST_REAL_EXTENSION=1");
+        return;
+    }
+    let Lane { fixtures, rt, svc, chrome_proc, browser, key, .. } = start_lane(&chrome, "menu", false).await;
+
+    // A session of the test's own on the page, which another extension's menu does not cut.
+    let see = async |url: &str, expression: &str| {
+        let target = target_of(&browser, url).await.expect("the page");
+        let attach = json!({ "targetId": target, "flatten": true });
+        let session = browser.connection().send(None, "Target.attachToTarget", attach).await.unwrap();
+        let session = phantab_cdp::SessionId(session["sessionId"].as_str().unwrap().to_owned());
+        let ask = json!({ "expression": expression, "returnByValue": true });
+        let v = browser.connection().send(Some(&session), "Runtime.evaluate", ask).await.unwrap();
+        assert!(v["exceptionDetails"].is_null(), "{v}");
+        v["result"]["value"].clone()
+    };
+    // Runs `acts` on a fresh page at `url`; answers the page's `id=value` of every field with text, and
+    // every error, each after its act's number.
+    let run = async |url: &str, acts: &[Value]| {
+        let opened = ok(&svc, "open", json!({ "url": url })).await;
+        assert_eq!(opened["mode"], json!("shared-hidden"), "{opened}");
+        let mut said = Vec::new();
+        for (i, act) in acts.iter().enumerate() {
+            let mut act = act.clone();
+            act["pageId"] = opened["pageId"].clone();
+            let t = Instant::now();
+            match rpc(&svc, "act", act.clone(), "l4").await {
+                Ok(_) => eprintln!("lane4 menu: {} {} in {} ms", act["action"], act["selector"], ms(t)),
+                Err(e) => said.push(format!("{i}: {e}")),
+            }
+        }
+        let fields = "[...document.querySelectorAll('input')].filter(e => e.value).map(e => `${e.id}=${e.value}`).join()";
+        said.push(see(url, fields).await.as_str().unwrap().to_owned());
+        let menu = see(url, "!!document.querySelector('phantab-test-menu-button')").await;
+        ok(&svc, "close", json!({ "pageId": opened["pageId"] })).await;
+        (said, menu == json!(true))
+    };
+    let fill = |id: &str, text: &str| json!({ "action": "fill", "selector": format!("#{id}"), "text": text });
+    let click = |id: &str| json!({ "action": "click", "selector": format!("#{id}") });
+    let at_cursor = |text: &str| json!({ "action": "type", "text": text });
+    let mut wrong = Vec::new();
+    let mut check = |what: &str, (said, menu): (Vec<String>, bool), want: &str, with_menu: bool| {
+        if said != [want] || menu != with_menu {
+            wrong.push(format!("{what}: {said:?}, menu {menu}; expected {want}"));
+        }
+    };
+
+    let plain = fixtures.url("/engine/fields?late=0");
+    let fills = [fill("now", "ann@fixture.test"), fill("second", "two"), fill("now", "bo@fixture.test")];
+    check(
+        "no menu, plain fields",
+        run(&plain, &fills).await,
+        "now=bo@fixture.test,second=two,dialog-search=old",
+        false,
+    );
+    // The focus moves to the dialog's own box at once, and what is typed goes there, before what it holds.
+    let out = run(&plain, &[fill("search", "shoes")]).await;
+    check("no menu, a search dialog", out, "dialog-search=shoesold", false);
+    let out = run(&format!("{plain}&swap=1"), &[fill("search", "shoes")]).await;
+    check("no menu, a search box a dialog replaces", out, "dialog-search=shoesold", false);
+    let out = run(&plain, &[fill("date", "2030-01-02")]).await;
+    check("no menu, a calendar over the field", out, "date=2030-01-02,dialog-search=old", false);
+    let out = run(&plain, &[fill("city", "Bos"), fill("now", "n")]).await;
+    check("no menu, a list", out, "now=n,city=Bos,dialog-search=old", false);
+
+    let stand_in = json!({ "path": phantab_testkit::foreign_extension_dir() });
+    browser.connection().send(None, "Extensions.loadUnpacked", stand_in).await.unwrap();
+    let menu = fixtures.url("/engine/fields?late=1500&after=30&reinit=2");
+    let old = ",dialog-search=old";
+    let out = run(&menu, &[fill("now", "ann@fixture.test")]).await;
+    check("a field that is there", out, &format!("now=ann@fixture.test{old}"), true);
+    let out = run(&menu, &[fill("late", "ann@fixture.test")]).await;
+    check("a field that comes late", out, "late=ann@fixture.test,dialog-search=old", true);
+    let out = run(&menu, &[click("second"), at_cursor("two words")]).await;
+    check("a click, then typing", out, &format!("second=two words{old}"), true);
+    let out =
+        run(&menu, &[click("date"), json!({ "action": "press", "key": "Tab" }), at_cursor("Bos")]).await;
+    check("a Tab, then typing", out, &format!("city=Bos{old}"), true);
+    let out = run(&menu, &[fill("search", "shoes")]).await;
+    check("a search dialog", out, "dialog-search=shoesold", true);
+    let out = run(&format!("{menu}&swap=1"), &[fill("search", "shoes")]).await;
+    check("a search box a dialog replaces", out, "dialog-search=shoesold", true);
+    // The field the page itself focuses while it loads.
+    let out = run(&fixtures.url("/engine/autofocus?after=30&reinit=2"), &[at_cursor("ann")]).await;
+    check("a field the page focuses", out, "email=ann", true);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    chrome_proc.close().await;
+    drop(svc);
+    drop(key);
+    drop(rt);
+    drop(fixtures);
+}
+
 /// Docs/ARCHITECTURE.md § Handover, in real Chrome with the built extension. Two clients each hold a
 /// hidden page on the same site; `phantab handover` passes them to the next service, which is a new
 /// process. Both pages keep their IDs, still answer and act, their windows stay hidden, and no

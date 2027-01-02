@@ -37,6 +37,10 @@ pub(crate) const SHOW_IT: &str = "or call browser_show on this pageId: it works 
 /// How long a failed call waits for Chrome to report a detach that may have caused it.
 const DETACH_REPORT: Duration = Duration::from_millis(500);
 
+/// The same once Chrome has refused a command for it: the report is on its way, and only a busy PC holds it up
+/// this long.
+const DETACH_SURE: Duration = Duration::from_secs(3);
+
 /// How often the extension hears that a page is in use while a call waits on it (`Engine::awake`): sooner than
 /// it puts an unused page to rest (`REST_AFTER` in extension/src/background.ts).
 const USED_EVERY: Duration = Duration::from_secs(2);
@@ -44,6 +48,10 @@ const USED_EVERY: Duration = Duration::from_secs(2);
 async fn sleep_ms(ms: u64) {
     tokio::time::sleep(Duration::from_millis(ms)).await;
 }
+
+/// How long a re-attach that gave the page its focus back waits for the menu that may open for it. Longer
+/// than `focus::MENU_OPENS`, as the menu starts on a page that has only just been attached to.
+const FOCUS_MENU_MS: u64 = 120;
 
 /// How a call passed to [`Engine::cdp`] failed.
 #[derive(Debug)]
@@ -325,9 +333,11 @@ impl Engine {
         r.lock().handed
     }
 
-    /// Waits up to [`DETACH_REPORT`] for a detach after `seen`, waking on the detach itself.
-    async fn await_detach(r: &Arc<Rec>, seen: u64) {
-        let end = Instant::now() + DETACH_REPORT;
+    /// Waits for the report of a detach after `seen`, waking on the detach itself: up to [`DETACH_REPORT`],
+    /// or [`DETACH_SURE`] where `e` is Chrome saying that it is detached.
+    async fn await_detach(r: &Arc<Rec>, seen: u64, e: &EngineError) {
+        let sure = e.0.contains("Debugger is not attached to the tab");
+        let end = Instant::now() + if sure { DETACH_SURE } else { DETACH_REPORT };
         loop {
             let event = r.detached_event.notified();
             tokio::pin!(event);
@@ -390,6 +400,21 @@ impl Engine {
         running.await.map_err(EngineError)
     }
 
+    /// Prepares a re-attached hidden page, which gives it its focus back. After another extension's page
+    /// (`menu`), the menu that may open for that focus cuts the page again: waited for here, so the failure is
+    /// this attach's, and the next one finds it gone.
+    async fn prepare_again(r: &Rec, page: &Page, menu: bool) -> EngineResult<()> {
+        Self::prepare(page).await?;
+        if menu {
+            sleep_ms(FOCUS_MENU_MS).await;
+            // Shown meanwhile: the page is the owner's to look at, and keeps its own size and focus.
+            if r.hidden_workspace() {
+                Self::prepare(page).await?;
+            }
+        }
+        Ok(())
+    }
+
     // Hidden agent windows lose the other extension's frames first; a tab the owner can see is never
     // changed.
     async fn recover_once(&self, r: &Arc<Rec>) -> Result<(), String> {
@@ -420,8 +445,8 @@ impl Engine {
         let Some(tab) = tab else {
             return Err(stuck("re-attaching failed (no tab). Retry, or close the page."));
         };
-        // A hidden page's focus comes back with prepare, and a menu added then detaches once more before
-        // the guard has emptied it; the next pass finds it gone.
+        // A hidden page's focus comes back with prepare, and a menu opened for it detaches once more: the
+        // pass outlasts that menu before the page counts as attached, and the next finds it gone.
         let mut p: Option<Linked> = None;
         let mut error: Option<String> = None;
         let mut scan: Option<String> = None;
@@ -468,7 +493,8 @@ impl Engine {
             {
                 // A detach ends the screencast that keeps a hidden window rendering.
                 let _ = self.bridge().op_in(&r.profile, "keepRendering", json!({ "tabId": tab })).await;
-                if let Err(e) = Self::prepare(&linked.page).await {
+                let ready = Self::prepare_again(r, &linked.page, why.name.is_some()).await;
+                if let Err(e) = ready {
                     error = Some(e.0);
                     self.close_link(&linked.link);
                     p = None;
@@ -570,7 +596,7 @@ impl Engine {
                 Ok(v) => return Ok(v),
                 Err(Failed::Settled(e)) => e,
                 Err(Failed::Unsure(e)) => {
-                    Self::await_detach(r, seen).await;
+                    Self::await_detach(r, seen, &e).await;
                     e
                 }
             };

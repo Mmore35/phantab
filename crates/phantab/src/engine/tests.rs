@@ -1514,6 +1514,184 @@ async fn re_attaching_a_hidden_page_stops_at_six_a_minute() {
     assert_eq!(ext.ops().iter().filter(|op| *op == "clearForeignFrames").count(), RECOVERIES);
 }
 
+/// What a password manager's menu does to a hidden tab: about 30 ms after `opens` says a field took the
+/// focus, Chrome drops the debugger, refuses every command and every attach while the menu is there, and
+/// reports the detach later. `clearForeignFrames` takes the menu out. Counts the menus opened. The page's
+/// field is an empty text field that keeps the focus.
+fn menu_on(
+    ext: &Ext,
+    tab: TabId,
+    opens: impl Fn(u32, &Value) -> bool + Send + Sync + 'static,
+) -> Arc<AtomicU32> {
+    let (menus, there) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
+    let (count, out) = (Arc::clone(&menus), ext.out.clone());
+    ext.set_handler(move |op, args| match op {
+        "clearForeignFrames" => {
+            there.store(false, Ordering::SeqCst);
+            None
+        }
+        "attach" if there.load(Ordering::SeqCst) => {
+            Some(Err("Cannot access a chrome-extension:// URL of different extension".to_owned()))
+        }
+        "send" if there.load(Ordering::SeqCst) => {
+            Some(Err("Debugger is not attached to the tab.".to_owned()))
+        }
+        "send" if args["method"] == "DOM.describeNode" => Some(Ok(json!({ "node": { "backendNodeId": 7 } }))),
+        "send" if args["method"] == "DOM.resolveNode" => Some(Ok(json!({ "object": { "objectId": "7" } }))),
+        "send" => {
+            if opens(count.load(Ordering::SeqCst), args) {
+                count.fetch_add(1, Ordering::SeqCst);
+                let (there, out) = (Arc::clone(&there), out.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    there.store(true, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let _ = out.send(detach_event(tab, true));
+                });
+            }
+            let says = |v: Value| Some(Ok(json!({ "result": { "type": "object", "value": v } })));
+            let runs = |what: &str| ran(args).contains(what);
+            if runs("return 'typeable-input'") {
+                says(json!("typeable-input"))
+            } else if runs("isContentEditable") {
+                says(json!({ "editable": false, "text": "" }))
+            } else if runs("activeElement") {
+                says(json!(false))
+            } else if args["params"]["returnByValue"] == false {
+                Some(Ok(json!({ "result": { "type": "object", "objectId": "field" } })))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    });
+    menus
+}
+
+/// The page function a command runs, or nothing.
+fn ran(args: &Value) -> &str {
+    args["params"]["functionDeclaration"].as_str().unwrap_or("")
+}
+
+fn focuses(args: &Value) -> bool {
+    ran(args).contains("prototype.focus.call")
+}
+
+/// What was typed on the page: the text of each key that went down.
+fn typed(ext: &Ext) -> String {
+    let down = |(op, a): &(String, Value)| {
+        let key = op == "send" && a["method"] == "Input.dispatchKeyEvent" && a["params"]["type"] == "keyDown";
+        key.then(|| a["params"]["text"].as_str().unwrap_or("").to_owned())
+    };
+    ext.calls().iter().filter_map(down).collect()
+}
+
+/// A re-attach gives a hidden page its focus back, and a password manager opens its menu again for it: the
+/// same re-attach clears that one too, so the next call does not meet it.
+#[tokio::test]
+async fn a_re_attach_outlasts_the_menu_that_the_returning_focus_reopens() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let p = e.page_for(&usual(), 5, false).await.unwrap();
+    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+    let menus = menu_on(&ext, 5, |n, a| n == 0 && a["method"] == "Emulation.setFocusEmulationEnabled");
+    ext.send(detach_event(5, true));
+    assert!(until_true(Duration::from_secs(2), || r.lock().detached.is_some()).await);
+    e.recover(&r).await.unwrap();
+    assert_eq!(menus.load(Ordering::SeqCst), 1, "the focus came back, and the menu with it");
+    let seen = r.lock().detaches;
+    let cut = until_true(Duration::from_millis(400), || r.lock().detaches != seen).await;
+    assert!(!cut, "the re-attached page was cut again by the menu its own focus opened");
+    assert_eq!(r.lock().recoveries.len(), 1, "one re-attach of the six a minute");
+}
+
+/// The owner was shown the page while its re-attach waited: a page on their screen gets no emulation from it.
+#[tokio::test]
+async fn a_page_shown_during_a_re_attach_gets_no_more_emulation() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let p = e.page_for(&usual(), 5, false).await.unwrap();
+    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+    let focus = |ext: &Ext| {
+        let on =
+            |(op, a): &&(String, Value)| op == "send" && a["method"] == "Emulation.setFocusEmulationEnabled";
+        ext.calls().iter().filter(on).count()
+    };
+    ext.send(detach_event(5, true));
+    assert!(until_true(Duration::from_secs(2), || r.lock().detached.is_some()).await);
+    let show = async {
+        assert!(until_true(Duration::from_secs(2), || focus(&ext) == 1).await);
+        r.lock().paused = true;
+    };
+    let (out, ()) = tokio::join!(e.recover(&r), show);
+    out.unwrap();
+    assert_eq!(focus(&ext), 1);
+}
+
+/// A fill gives its field the focus and lets a password manager's menu open and cut the page before anything
+/// is typed: the text then goes in once, on the page as re-attached, and the fill answers as any other.
+#[tokio::test]
+async fn a_fill_types_once_after_the_menu_its_focus_opened() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let p = e.page_for(&usual(), 5, false).await.unwrap();
+    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+    let menus = menu_on(&ext, 5, |n, a| n == 0 && focuses(a));
+    let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "ann" });
+    e.act("a", &fill, false).await.unwrap();
+    assert_eq!(menus.load(Ordering::SeqCst), 1);
+    assert_eq!(typed(&ext), "ann");
+    assert_eq!(r.lock().recoveries.len(), 1);
+}
+
+/// Text typed at the cursor right after a click: the menu the click opened cuts the page first.
+#[tokio::test]
+async fn typing_right_after_a_click_waits_for_the_menu_the_click_opened() {
+    for moves in [
+        json!({ "action": "click", "x": 20, "y": 20 }),
+        json!({ "action": "press", "key": "Tab" }),
+        json!({ "action": "press", "key": "Shift+Tab" }),
+    ] {
+        let (f, ext) = connected(Recording::new()).await;
+        let e = &f.engine;
+        let p = e.page_for(&usual(), 5, false).await.unwrap();
+        let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+        let menus = menu_on(&ext, 5, |n, a| {
+            let (method, kind) = (&a["method"], &a["params"]["type"]);
+            let up = method == "Input.dispatchMouseEvent" && kind == "mouseReleased";
+            n == 0
+                && (up
+                    || method == "Input.dispatchKeyEvent" && kind == "keyUp" && a["params"]["key"] == "Tab")
+        });
+        let mut first = moves.clone();
+        first["pageId"] = json!(r.id);
+        e.act("a", &first, false).await.unwrap();
+        e.act("a", &json!({ "pageId": r.id, "action": "type", "text": "ann" }), false).await.unwrap();
+        assert_eq!(menus.load(Ordering::SeqCst), 1, "{moves}");
+        assert_eq!(typed(&ext), "ann", "{moves}");
+        assert_eq!(r.lock().recoveries.len(), 1, "typed before the menu had come and gone: {moves}");
+    }
+}
+
+/// The owner took the page while a fill waited for a menu: nothing is typed on the page they now have.
+#[tokio::test]
+async fn a_page_the_owner_takes_while_a_fill_waits_is_not_typed_on() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let p = e.page_for(&usual(), 5, false).await.unwrap();
+    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+    menu_on(&ext, 5, |_, _| false);
+    let take = async {
+        let focused = || ext.calls().iter().any(|(op, a)| op == "send" && focuses(a));
+        assert!(until_true(Duration::from_secs(2), focused).await);
+        r.lock().paused = true;
+    };
+    let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "ann" });
+    let (out, ()) = tokio::join!(e.act("a", &fill, false), take);
+    assert_eq!(err(out), "Page is handed to the owner. Wait for handback, then resume.");
+    assert_eq!(typed(&ext), "");
+}
+
 const RECOVERIES: usize = super::recover::RECOVERIES_PER_MINUTE;
 
 #[tokio::test]
@@ -1611,7 +1789,7 @@ async fn a_hidden_page_an_extensions_frame_keeps_detached_says_show_hands_the_ow
     let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "a@fixture.invalid" });
     let filled = err(e.act("a", &fill, false).await);
     assert!(filled.contains("The page is still detached: re-attaching failed"), "{filled}");
-    assert!(filled.ends_with("may or may not have taken effect: snapshot before repeating it."), "{filled}");
+    assert!(!filled.contains("may or may not"), "nothing was typed yet: {filled}");
     let read = err(e.snapshot("a", &id).await);
     for message in [&filled, &read] {
         assert!(message.contains(super::recover::SHOW_IT), "{message}");

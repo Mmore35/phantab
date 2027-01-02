@@ -60,6 +60,8 @@ struct RecState {
     current: bool,
     /// The test makes the next re-attach fail (`e.recover=...Promise.reject`).
     fail_recover: bool,
+    /// The next re-attach is cut again at once ([`Rec::cut`]), the tab showing this address by then.
+    cut_again: Option<String>,
 }
 
 /// One agent page.
@@ -71,7 +73,7 @@ pub struct Rec {
     target: String,
     browser: Arc<Browser>,
     page: Mutex<Page>,
-    st: Mutex<RecState>,
+    st: Arc<Mutex<RecState>>,
 }
 
 impl Rec {
@@ -116,6 +118,26 @@ impl Rec {
                 .send(None, "Target.detachFromTarget", json!({"sessionId": sid.as_str()}))
                 .await;
         }
+    }
+
+    /// The link drops as Chrome drops it for another extension's page: each command fails at once, and the
+    /// record hears of the detach 200 ms later.
+    pub async fn cut(&self) {
+        let session = self.page.lock().unwrap().session().cloned().unwrap();
+        let detach = json!({"sessionId": session.as_str()});
+        self.browser.connection().send(None, "Target.detachFromTarget", detach).await.unwrap();
+        let st = Arc::clone(&self.st);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let mut s = st.lock().unwrap();
+            s.detached = true;
+            s.detaches += 1;
+        });
+    }
+
+    /// Cuts the page again right after its next re-attach, with the tab then at `url`.
+    pub fn cut_again_at(&self, url: &str) {
+        self.st.lock().unwrap().cut_again = Some(url.to_owned());
     }
 
     pub fn target(&self) -> &str {
@@ -196,8 +218,18 @@ impl SignInRecord for Rec {
             .await
             .map_err(|e| EngineError(e.to_string()))?;
         prepare(&page).await;
-        *self.page.lock().unwrap() = page;
-        self.st.lock().unwrap().detached = false;
+        *self.page.lock().unwrap() = page.clone();
+        let again = {
+            let mut s = self.st.lock().unwrap();
+            s.detached = false;
+            s.cut_again.take()
+        };
+        if let Some(url) = again {
+            if page.url() != url {
+                page.goto(&url, Duration::from_secs(30)).await.map_err(|e| EngineError(e.to_string()))?;
+            }
+            self.cut().await;
+        }
         Ok(())
     }
 
@@ -413,7 +445,7 @@ impl Lane {
             target,
             browser: Arc::clone(&self.browser),
             page: Mutex::new(page),
-            st: Mutex::new(RecState { current: true, ..RecState::default() }),
+            st: Arc::new(Mutex::new(RecState { current: true, ..RecState::default() })),
         });
         self.records.lock().unwrap().insert(id, Arc::clone(&r));
         r

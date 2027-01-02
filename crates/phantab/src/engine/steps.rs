@@ -36,6 +36,8 @@ pub(super) struct Step<'a> {
     pub action: String,
     pub what: String,
     pub selector: String,
+    /// The frame of the field that `Engine::focus_first` has already waited for and given the focus.
+    pub focused: Option<FrameId>,
 }
 
 /// What a step needs before anything is sent: `act`'s refusal of a step whose arguments cannot work.
@@ -132,7 +134,13 @@ impl Engine {
         signal: &Abort,
         s: &Step<'_>,
     ) -> Result<(), Failed> {
-        let Some(frame) = ready_in(p, s, signal).await? else { return Ok(()) };
+        let frame = match &s.focused {
+            Some(frame) => Some(frame.clone()),
+            None => match ready_in(p, s, signal).await? {
+                Some(frame) => frame,
+                None => return Ok(()),
+            },
+        };
         match s.action.as_str() {
             "navigate" | "back" | "forward" | "reload" | "dialog" => self.page_step(r, p, s).await,
             a if ON_ELEMENT.contains(&a) => {
@@ -236,7 +244,11 @@ async fn element_step(
         "click" => abortable(signal, p.click_selector_in(frame, selector)).await.map_err(said)?,
         "fill" => {
             let text = text_to(s.args, "fill")?;
-            abortable(signal, p.fill_in(frame, selector, &text)).await.map_err(said)?;
+            match &s.focused {
+                Some(frame) => abortable(signal, p.fill_focused_in(frame, selector, &text)).await,
+                None => abortable(signal, p.fill_in(frame, selector, &text)).await,
+            }
+            .map_err(said)?;
         }
         "select" => {
             let value = arg(s.args, "text");

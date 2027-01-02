@@ -416,6 +416,20 @@ const JS_FOCUS: &str = r"(element) => {
   return HTMLElement.prototype.focus.call(element);
 }";
 
+// Whether the focus is on something other than `element`: null is an element no longer there. Nothing but
+// the page itself having it is not.
+const JS_FOCUS_LEFT: &str = r"(element) => {
+  const get = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
+  const inside = get(ShadowRoot.prototype, 'activeElement'), rootOf = get(Element.prototype, 'shadowRoot');
+  let at = get(Document.prototype, 'activeElement').call(document);
+  while (at && at !== element) {
+    const root = rootOf.call(at), next = root && inside.call(root);
+    if (!next) break;
+    at = next;
+  }
+  return !!at && at !== element && !(at instanceof HTMLBodyElement) && !(at instanceof HTMLHtmlElement);
+}";
+
 const JS_INPUT_KIND: &str = r"(el) => {
   if (el instanceof HTMLSelectElement) return 'select';
   if (el instanceof HTMLTextAreaElement) return 'typeable-input';
@@ -1795,13 +1809,59 @@ impl Page {
     /// [`Page::fill`], in `frame` alone when given ([`Page::query_selector_in`]).
     pub async fn fill_in(&self, frame: Option<&FrameId>, selector: &str, text: &str) -> Result<(), CdpError> {
         self.with_located(frame, selector, |h| async move {
-            let r = self.fill_element(&h, text).await;
+            let r = self.fill_element(&h, text, true).await;
             (h, r)
         })
         .await
     }
 
-    async fn fill_element(&self, el: &JsHandle, value: &str) -> Result<(), CdpError> {
+    /// Gives the field `selector` names in `frame` the focus, as [`Page::fill_in`] does before it types, for
+    /// a [`Page::fill_focused_in`] that follows. Whether it did: only a field a short text is typed in gets
+    /// it (not a date, a checkbox, a list or an editable block).
+    pub async fn focus_field_in(&self, frame: &FrameId, selector: &str) -> Result<bool, CdpError> {
+        let Some(el) = self.query_selector_in(frame, selector).await? else { return Ok(false) };
+        let focused = async {
+            let typed = el.evaluate(JS_INPUT_KIND, vec![]).await? == json!("typeable-input");
+            if typed {
+                self.focus_element(&el).await?;
+            }
+            Ok(typed)
+        }
+        .await;
+        el.dispose().await;
+        focused
+    }
+
+    /// Whether the focus in `frame` is on something other than the element `selector` names there now.
+    pub async fn focus_left(&self, frame: &FrameId, selector: &str) -> Result<bool, CdpError> {
+        let left = match self.query_selector_in(frame, selector).await? {
+            Some(el) => {
+                let left = el.evaluate(JS_FOCUS_LEFT, vec![]).await;
+                el.dispose().await;
+                left?
+            }
+            None => self.evaluate(frame, JS_FOCUS_LEFT, vec![Arg::Value(Value::Null)]).await?,
+        };
+        Ok(left == Value::Bool(true))
+    }
+
+    /// [`Page::fill_in`] for a field that [`Page::focus_field_in`] gave the focus a moment ago. Where the page
+    /// has moved the focus on since, as a search box that opens a dialog with a box of its own does, the text
+    /// goes there, as it does when `fill_in`'s own focus sets that off.
+    pub async fn fill_focused_in(&self, frame: &FrameId, selector: &str, text: &str) -> Result<(), CdpError> {
+        if !self.focus_left(frame, selector).await? {
+            return self.fill_in(Some(frame), selector, text).await;
+        }
+        let Some(el) = self.query_selector_in(frame, selector).await? else {
+            return self.type_text(text).await;
+        };
+        let filled = self.fill_element(&el, text, false).await;
+        el.dispose().await;
+        filled
+    }
+
+    /// Fills `el`, which is given the focus before it is typed in unless the page has since moved it on.
+    async fn fill_element(&self, el: &JsHandle, value: &str, focus: bool) -> Result<(), CdpError> {
         let kind = el.evaluate(JS_INPUT_KIND, vec![]).await?;
         match kind.as_str().unwrap_or("unknown") {
             "checkable-input" => {
@@ -1814,7 +1874,7 @@ impl Page {
             }
             "select" => self.select_element(el, &[value.to_owned()]).await.map(drop),
             kind @ ("contenteditable" | "typeable-input" | "other-input") => {
-                self.write_text(el, kind, value).await
+                self.write_text(el, kind, value, focus).await
             }
             _ => Err(CdpError::Other("Element cannot be filled out.".into())),
         }
@@ -1830,7 +1890,7 @@ impl Page {
     /// back the way puppeteer's fill (and so the engine before this) left it. The page sees the text the
     /// moment it lands, and gets the typed keys as any page does: its own handlers can move them to another
     /// field, which is the page's to do with its own fields.
-    async fn write_text(&self, el: &JsHandle, kind: &str, value: &str) -> Result<(), CdpError> {
+    async fn write_text(&self, el: &JsHandle, kind: &str, value: &str, focus: bool) -> Result<(), CdpError> {
         let now = el.evaluate(JS_CURRENT_TEXT, vec![]).await?;
         let editable = now.get("editable").and_then(Value::as_bool).unwrap_or(false);
         let current = now.get("text").and_then(Value::as_str).unwrap_or("");
@@ -1854,7 +1914,7 @@ impl Page {
         } else {
             (vec!["", current], &value[current.len()..], &[])
         };
-        if !typed {
+        if !typed && focus {
             self.focus_element(el).await?;
         }
         let main = self.main_world_handle(el).await?;
@@ -1863,7 +1923,9 @@ impl Page {
         main.dispose().await;
         r?;
         if !rest.is_empty() {
-            self.focus_element(el).await?;
+            if focus {
+                self.focus_element(el).await?;
+            }
             self.type_text(rest).await?;
         }
         Ok(())
