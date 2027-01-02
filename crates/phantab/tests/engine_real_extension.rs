@@ -1514,7 +1514,15 @@ async fn typing_goes_on_through_a_password_managers_menu() {
         }
         let fields = "[...document.querySelectorAll('input')].filter(e => e.value).map(e => `${e.id}=${e.value}`).join()";
         said.push(see(url, fields).await.as_str().unwrap().to_owned());
-        let menu = see(url, "!!document.querySelector('phantab-test-menu-button')").await;
+        // The last re-attach gives the focus back, and the menu comes a while after that.
+        let mut menu = json!(false);
+        for _ in 0..if url.contains("after=") { 40 } else { 1 } {
+            menu = see(url, "!!document.querySelector('phantab-test-menu-button')").await;
+            if menu == json!(true) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         ok(&svc, "close", json!({ "pageId": opened["pageId"] })).await;
         (said, menu == json!(true))
     };

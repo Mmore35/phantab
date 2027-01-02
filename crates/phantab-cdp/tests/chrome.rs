@@ -529,28 +529,6 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
         assert_eq!(values().await, expected, "{case}");
         assert_eq!(eval(page, "() => document.getElementById('k').value").await, json!(""), "{case}");
     }
-    // Cut once the page had moved the focus on, and tried again: refused, and not set off a second time.
-    page.reload(NAV).await.unwrap();
-    eval(page, &format!("() => {{ window.n = 0; document.getElementById('name').addEventListener('focus', () => {{ n++; {to_after}; }}); }}")).await;
-    let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
-    let mut seen = at.clone();
-    page.focus_found(&mut seen, false).await.unwrap();
-    page.focus_found(&mut at, true).await.unwrap();
-    let refused = page.fill_focused(&at, "new").await.unwrap_err().to_string();
-    assert!(refused.contains("Nothing was filled"), "{refused}");
-    assert_eq!(eval(page, "() => n").await, json!(1));
-    // But followed when the try that was cut had seen it move.
-    page.focus_found(&mut seen, true).await.unwrap();
-    page.fill_focused(&seen, "new").await.unwrap();
-    assert_eq!((values().await, eval(page, "() => n").await), (json!(["", "new"]), json!(1)));
-    // Nor refused when it is the field itself, drawn anew.
-    page.reload(NAV).await.unwrap();
-    eval(page, &format!("() => {{ const name = document.getElementById('name'); name.addEventListener('focus', () => {{ {redrawn} }}); }}")).await;
-    let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
-    page.focus_found(&mut at.clone(), false).await.unwrap();
-    page.focus_found(&mut at, true).await.unwrap();
-    page.fill_focused(&at, "new").await.unwrap();
-    assert_eq!(values().await, json!(["new", ""]));
     // Changed before the field had it, with the focus still in the last one: nothing goes in there. Tried
     // once, and again after a cut.
     let disabled = "document.getElementById('name').disabled = true";
@@ -589,6 +567,41 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     eval(page, "() => { document.getElementById('after').type = 'date'; }").await;
     assert!(focused(page, &main, "#after", "new").await.is_none(), "a date");
     assert!(focused(page, &main, "#missing", "new").await.is_none(), "no such field");
+}
+
+/// A fill cut off as its field got the focus, and tried again: [`fills_of_a_focused_field`]'s rules, and the
+/// page's own answer to the focus is not set off a second time.
+async fn fills_tried_again(page: &Page) {
+    let main = page.main_frame().unwrap();
+    let values = || eval(page, "() => ['name', 'after'].map((id) => document.getElementById(id).value)");
+    let redrawn = "const again = name.cloneNode(); again.value = 'A'; name.replaceWith(again); again.focus()";
+    // The page had moved the focus on, which the try that was cut did not see: refused.
+    page.reload(NAV).await.unwrap();
+    eval(page, "() => { window.n = 0; document.getElementById('name').addEventListener('focus', () => { n++; document.getElementById('after').focus(); }); }").await;
+    let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
+    let mut seen = at.clone();
+    page.focus_found(&mut seen, false).await.unwrap();
+    page.focus_found(&mut at, true).await.unwrap();
+    let refused = page.fill_focused(&at, "new").await.unwrap_err().to_string();
+    assert!(refused.contains("Nothing was filled"), "{refused}");
+    assert_eq!(eval(page, "() => n").await, json!(1));
+    // But followed when the try that was cut had seen it move there, and not to where it went after that.
+    eval(page, "() => document.getElementById('k').focus()").await;
+    let mut past = seen.clone();
+    page.focus_found(&mut past, true).await.unwrap();
+    assert!(page.fill_focused(&past, "new").await.is_err());
+    eval(page, "() => { document.getElementById('after').focus() }").await;
+    page.focus_found(&mut seen, true).await.unwrap();
+    page.fill_focused(&seen, "new").await.unwrap();
+    assert_eq!((values().await, eval(page, "() => n").await), (json!(["", "new"]), json!(1)));
+    // Nor refused when it is the field itself, drawn anew.
+    page.reload(NAV).await.unwrap();
+    eval(page, &format!("() => {{ const name = document.getElementById('name'); name.addEventListener('focus', () => {{ {redrawn} }}); }}")).await;
+    let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
+    page.focus_found(&mut at.clone(), false).await.unwrap();
+    page.focus_found(&mut at, true).await.unwrap();
+    page.fill_focused(&at, "new").await.unwrap();
+    assert_eq!(values().await, json!(["new", ""]));
 }
 
 /// A fill that gives the focus itself types nothing in a field that does not take it. Last, a field that
@@ -1657,6 +1670,7 @@ async fn real_chrome() {
         forms_and_keyboard(&page, &fx).await;
         controlled_fields(&page, &fx).await;
         fills_of_a_focused_field(&page, &fx).await;
+        fills_tried_again(&page).await;
         fills_of_a_field_that_takes_no_focus(&page).await;
         framed_forms(&browser, &page, &fx).await;
         isolation(&page, &fx).await;

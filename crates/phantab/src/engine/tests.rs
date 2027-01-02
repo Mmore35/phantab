@@ -1553,7 +1553,7 @@ fn menu_on(
             let runs = |what: &str| ran(args).contains(what);
             if focuses(args) {
                 // The field took the focus, and the page left it there.
-                says(json!([true, false]))
+                says(json!([true, null]))
             } else if runs("return 'typeable-input'") {
                 says(json!("typeable-input"))
             } else if runs("isContentEditable") {
@@ -1654,6 +1654,57 @@ async fn a_fill_types_once_after_the_menu_its_focus_opened() {
     assert_eq!(menus.load(Ordering::SeqCst), 1);
     assert_eq!(typed(&ext), "ann");
     assert_eq!(r.lock().recoveries.len(), 1);
+}
+
+/// Cut off before it had read where the page moved the focus, a fill goes on there once it is attached again,
+/// by what the call that gave the focus said of it. Anywhere else, it types nothing.
+#[tokio::test]
+async fn a_fill_cut_as_the_page_moved_its_focus_on_follows_it() {
+    for (now, goes) in [("dialog-search", "ann"), ("other", "")] {
+        let (f, ext) = connected(Recording::new()).await;
+        let e = &f.engine;
+        let p = e.page_for(&usual(), 5, false).await.unwrap();
+        let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+        menu_on(&ext, 5, |_, _| false);
+        let (given, out) = (AtomicU32::new(0), ext.out.clone());
+        first(&ext, move |args| {
+            let says = |v: Value| Some(Ok(json!({ "result": { "type": "object", "value": v } })));
+            let (js, params) = (ran(args), &args["params"]);
+            if focuses(args) {
+                given.fetch_add(1, Ordering::SeqCst);
+                return says(json!([true, ["search", "", "dialog-search"]]));
+            }
+            if given.load(Ordering::SeqCst) == 0 {
+                return None;
+            }
+            if given.fetch_add(1, Ordering::SeqCst) == 1 {
+                let _ = out.send(detach_event(5, true));
+                return Some(Err("Debugger is not attached to the tab.".to_owned()));
+            }
+            match args["method"].as_str().unwrap_or("") {
+                // The element with the focus is another than the field by now.
+                "Runtime.callFunctionOn" if js.starts_with("() =>") && params["returnByValue"] == false => {
+                    Some(Ok(json!({ "result": { "type": "object", "objectId": "focused" } })))
+                }
+                "DOM.describeNode" if params["objectId"] == "focused" => {
+                    Some(Ok(json!({ "node": { "backendNodeId": 9 } })))
+                }
+                "DOM.resolveNode" if params["backendNodeId"] == 9 => {
+                    Some(Ok(json!({ "object": { "objectId": "9" } })))
+                }
+                "Runtime.callFunctionOn" if js.contains("[el.type, el.name, el.id]") => says(json!([
+                    "search",
+                    "",
+                    if params["arguments"][0]["objectId"] == "9" { now } else { "email" }
+                ])),
+                _ => None,
+            }
+        });
+        let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "ann" });
+        let said = e.act("a", &fill, false).await;
+        assert_eq!(said.is_ok(), !goes.is_empty(), "{now}: {said:?}");
+        assert_eq!(typed(&ext), goes, "{now}");
+    }
 }
 
 /// Text typed at the cursor right after a click: the menu the click opened cuts the page first.
