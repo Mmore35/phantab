@@ -11,7 +11,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use phantab_cdp::{Arg, CdpError, ClickError, FrameId, FrameInfo, JsHandle, Page};
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use super::host::{Host, Phase, SignInRecord, Turn};
 use super::label::{Echoed, Outcome, another_sign_in, label, reason};
@@ -753,6 +753,44 @@ async fn observe(
     }
 }
 
+/// A passkey request that waits after a submit, with no saved passkey to answer it: a code field that came
+/// up in the frame the submit went from is another way in, which the agent may be able to take (Expedia asks
+/// for both, 2026-12-15). Another sign-in call would only meet the same request, so the answer has a reason,
+/// and a `next`, of its own. Nothing is fetched or typed for it. A page can ask for the passkey before it
+/// draws the field, so it gets `quiet_ms`. `None`: the wall stays the owner's.
+async fn code_beside(
+    host: &dyn Host,
+    r: &dyn SignInRecord,
+    start: Instant,
+    frame: &FrameId,
+) -> Option<Outcome> {
+    let t = host.options().times();
+    let end = start + ms(t.call_ms);
+    let stop = (Instant::now() + ms(t.quiet_ms)).min(end);
+    while r.is_current() && !r.paused() && !r.detached() {
+        let read = timeout_at(end.min(Instant::now() + ms(4000)), scan(r)).await.ok().flatten();
+        if let Some(s) = read
+            && let Some(c) = &s.chosen
+            && &c.frame == frame
+            && flag(&c.report, "code")
+            && !flag(&c.report, "password")
+            && refusal(&s, host.refuses_pay()).is_none()
+        {
+            // A request the site took back meanwhile is no longer in the way of the next call.
+            return Some(if passkey::waiting(&r.page()).await {
+                Outcome::with("next-step", "code-or-passkey")
+            } else {
+                Outcome::of("next-step")
+            });
+        }
+        if Instant::now() >= stop {
+            break;
+        }
+        sleep(ms(200)).await;
+    }
+    None
+}
+
 /// A replaced document can take a moment to show what it asks. A read that fails after one that
 /// worked tells nothing new, so the last good read stands. After a re-attach the submit may still be
 /// in flight, with the old form showing, so a form seen then is read again until the settle time
@@ -1110,9 +1148,16 @@ async fn hover_first(page: &Page, found: &Found, x: f64, y: f64) {
     let _ = timeout(ms(500), found.handle.evaluate(STOP_WATCH, vec![])).await;
 }
 
-/// `run(engine,r,args,start)`.
+/// `run(engine,r,args,start)`. `asked_in` gets the frame that sent a username or a password, where a passkey
+/// request then waits on the page ([`code_beside`]).
 #[allow(clippy::too_many_lines)] // One function, so its order of checks reads top to bottom.
-async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant) -> Result<Outcome, Thrown> {
+async fn run(
+    host: &dyn Host,
+    r: &dyn SignInRecord,
+    args: &Value,
+    start: Instant,
+    asked_in: &mut Option<FrameId>,
+) -> Result<Outcome, Thrown> {
     let options = host.options();
     let (t, allow_loopback) = (options.times(), options.allow_loopback());
     let (guard_file, refuses_pay) = (host.guard_file(), host.refuses_pay());
@@ -1281,6 +1326,14 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         return Ok(out);
     }
     let outcome = observe(host, r, &found, sent, start).await;
+    // A request, not only the page's words, and no code field on the form that was sent.
+    if is_passkey_wall(&outcome)
+        && sent != Sent::Code
+        && !flag(&found.report, "code")
+        && passkey::waiting(&r.page()).await
+    {
+        *asked_in = Some(found.frame.clone());
+    }
     let ended = !r.is_current();
     let mut cleaned = Cleaned { leak: Shown::default(), confirmed: true, held: Vec::new() };
     if !ended {
@@ -1463,9 +1516,12 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     r.touch();
     r.set_sign_in(Some(Phase::Running));
     let _running = Running(Arc::clone(&r));
+    let mut asked_in = None;
     let outcome = match r.recover().await {
         // Boxed, as the fill is: the sign-in's state goes on the heap, not into the engine's future.
-        Ok(()) => Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED),
+        Ok(()) => {
+            Box::pin(run(host, r.as_ref(), args, start, &mut asked_in)).await.unwrap_or(Outcome::FAILED)
+        }
         Err(_) => unattached(r.as_ref()),
     };
     // Any passkey wall (a login saved with a passkey alone, a page that asks for one on load, a second
@@ -1475,7 +1531,17 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         let mut logins = Vec::new();
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start, &mut logins)).await {
             Ok(Ok(o)) => o.keeping_echo(&outcome),
-            Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await.naming(logins),
+            Ok(Err(why)) => {
+                // Logins to pick from may hold the passkey: that answer stands.
+                let code = match &asked_in {
+                    Some(frame) if logins.is_empty() => code_beside(host, r.as_ref(), start, frame).await,
+                    _ => None,
+                };
+                match code {
+                    Some(step) => step.keeping_echo(&outcome),
+                    None => passkey_unused(r.as_ref(), outcome, why).await.naming(logins),
+                }
+            }
             Err(Thrown) => Outcome::FAILED,
         }
     } else {

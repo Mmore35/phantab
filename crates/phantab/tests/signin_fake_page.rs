@@ -94,6 +94,8 @@ struct Doc {
     asked: usize,
     /// The frame's element answers that it does not show, whatever [`Script::shows`] says.
     hidden: bool,
+    /// A visible child frame with its own form, which a submit can replace.
+    child_form: Option<Value>,
 }
 
 fn doc(id: &'static str, ctx: i64, url: &'static str, inputs: Vec<Input>) -> Doc {
@@ -108,6 +110,7 @@ fn doc(id: &'static str, ctx: i64, url: &'static str, inputs: Vec<Input>) -> Doc
         silent: false,
         asked: 0,
         hidden: false,
+        child_form: None,
     }
 }
 
@@ -135,6 +138,35 @@ enum FillGoes {
     ReportedLate,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasskeyAfterSubmit {
+    None,
+    Waiting,
+    BeforeForm,
+    CanceledBeforeForm,
+    Canceled,
+}
+
+impl PasskeyAfterSubmit {
+    fn read(&mut self, js: &str) -> Option<Reply> {
+        if *self == Self::Canceled && js.contains("window.__phantabPasskeys") {
+            return Some(by_value(json!({"asked": 1, "pending": 0, "answered": 0, "loading": 0})));
+        }
+        if *self != Self::None && js.contains("window.__phantabPasskeys") {
+            return Some(by_value(json!({"asked": 1, "pending": 1, "answered": 0, "loading": 0})));
+        }
+        if *self == Self::BeforeForm && js == "o=>o.report" {
+            *self = Self::Waiting;
+            return Some(by_value(json!({})));
+        }
+        if *self == Self::CanceledBeforeForm && js == "o=>o.report" {
+            *self = Self::Canceled;
+            return Some(by_value(json!({})));
+        }
+        None
+    }
+}
+
 /// The page: the main frame first, then its children. The report is the main frame's sign-in, until the
 /// submit; after it the form is gone, and the report is `then`.
 struct Script {
@@ -142,6 +174,7 @@ struct Script {
     report: Value,
     then: Value,
     submitted: bool,
+    passkey: PasskeyAfterSubmit,
     on_submit: Option<OnSubmit>,
     /// A frame and the URL Chrome reports it moved to, at the first `location.href` read after the
     /// provider was asked.
@@ -175,12 +208,22 @@ impl Setup {
 }
 
 impl Script {
+    fn form_step(&mut self, at: usize, js: &str) -> Option<Reply> {
+        if js == "o=>o.report"
+            && let Some(form) = &self.docs[at].child_form
+        {
+            return Some(by_value(form.clone()));
+        }
+        if self.submitted && at == 0 { self.passkey.read(js) } else { None }
+    }
+
     fn new(docs: Vec<Doc>, report: Value) -> Script {
         Script {
             docs,
             report,
             then: json!({}),
             submitted: false,
+            passkey: PasskeyAfterSubmit::None,
             on_submit: None,
             moves_when_asked: None,
             fills: VecDeque::new(),
@@ -252,7 +295,7 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
     let held = params["arguments"][0]["objectId"].as_str().and_then(|o| o.strip_prefix("owner-"));
     let held = held.and_then(|c| s.docs.iter().find(|d| d.ctx.to_string() == c));
     // The element's box (phantab_cdp's `JS_BOX`), which only a frame that is read for a form has here.
-    if held.is_some_and(|d| d.silent) && js.contains("getClientRects") {
+    if held.is_some_and(|d| d.silent || d.child_form.is_some()) && js.contains("getClientRects") {
         return by_value(json!({"x": 0, "y": 0, "width": 300, "height": 80}));
     }
     // The visibility check on it (the only call that asks `checkVisibility`).
@@ -266,6 +309,9 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
         };
     }
     let Some(at) = s.docs.iter().position(|d| d.ctx == ctx) else { return by_value(Value::Null) };
+    if let Some(reply) = s.form_step(at, js) {
+        return reply;
+    }
     match js {
         _ if js == FIND_SIGN_IN && s.docs[at].silent => {
             s.docs[at].asked += 1;
@@ -1104,6 +1150,87 @@ async fn a_second_fill_that_finds_the_form_moved_clears_what_the_first_typed() {
         assert!(lane.value("F", "password").is_empty() == cleared, "the password field");
         assert_eq!(lane.phase(), if cleared { None } else { Some(Phase::Unblanked) });
     }
+}
+
+/// A code field beside a request no saved passkey answers is another way in. A second call meets the request
+/// before it could read the field, so the first answer says what to do with it, and types nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_field_beside_a_waiting_passkey_stays_with_the_agent() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username", "password"]))
+        .on_submit(|docs| docs[0].inputs = vec![input("text", "code")]);
+    script.then = report(&["code"]);
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    let said = lane.sign().await;
+    assert_eq!(
+        (&said["status"], &said["reason"]),
+        (&json!("next-step"), &json!("code-or-passkey")),
+        "{said}"
+    );
+    let next = said["next"].as_str().unwrap();
+    for part in [
+        "Do not call browser_sign_in on this page again",
+        "already authorized",
+        "browser_act",
+        "browser_show",
+    ] {
+        assert!(next.contains(part), "{next}");
+    }
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
+    assert_eq!(lane.requests(), 1);
+    assert_eq!(lane.value("F", "code"), "");
+}
+
+/// A page can ask for the passkey before it draws the code field.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_code_step_can_appear_just_after_the_waiting_passkey() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username"]));
+    script.then = report(&["code"]);
+    script.passkey = PasskeyAfterSubmit::BeforeForm;
+    let mut lane = Lane::new(script).await;
+    lane.passkeys = true;
+    let said = lane.sign().await;
+    assert_eq!(said["status"], "next-step", "{said}");
+    assert_eq!(said["reason"], "code-or-passkey", "{said}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_passkey_without_a_code_alternative_still_needs_the_owner() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username"]));
+    script.then = report(&["password"]);
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_discount_frame_loaded_after_submit_does_not_hide_a_waiting_passkey() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let widget = doc("W", 2, "https://shop.test/discount", vec![]);
+    let mut script = Script::new(vec![main, widget], report(&["username", "password"])).on_submit(|docs| {
+        let widget = &mut docs[1];
+        widget.inputs = vec![input("text", "code")];
+        widget.child_form = Some(json!({"code": true, "href": widget.url,
+                "ancestors": ["https://example.test"], "action": widget.url}));
+    });
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
+    assert_eq!(lane.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_canceled_waiting_passkey_leaves_the_ordinary_authenticator_step() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username", "password"]));
+    script.then = report(&["code"]);
+    script.passkey = PasskeyAfterSubmit::CanceledBeforeForm;
+    let lane = Lane::new(script).await;
+    assert_eq!(lane.sign().await, json!({"status": "next-step"}));
+    assert_eq!(lane.requests(), 1);
 }
 
 /// A saved passkey that went unused because the page could not be read: on a page that stays detached the
