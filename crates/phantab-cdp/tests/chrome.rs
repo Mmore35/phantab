@@ -570,9 +570,11 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     page.fill_focused(&at, "2030-01-02").await.unwrap();
     assert_eq!(values().await, json!(["new", "2030-01-02"]));
     // Where the page moves the focus on from it, a date still goes to its own field or nowhere.
-    for (and, goes, expected) in
-        [("", true, json!(["2030-01-02", "B"])), ("name.remove()", false, json!([null, "B"]))]
-    {
+    for (and, goes, expected) in [
+        ("", true, json!(["2030-01-02", "B"])),
+        ("name.type = 'text'", true, json!(["2030-01-02", "B"])),
+        ("name.remove()", false, json!([null, "B"])),
+    ] {
         page.reload(NAV).await.unwrap();
         eval(page, &format!("() => {{ const name = document.getElementById('name'), after = document.getElementById('after'); name.type = 'date'; after.value = 'B'; name.addEventListener('focus', () => {{ after.focus(); {and} }}); }}")).await;
         let at = focused(page, &main, "#name", "2030-01-02").await.expect("a date");

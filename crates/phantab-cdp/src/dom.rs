@@ -2001,6 +2001,9 @@ impl Page {
             found => found?.ok_or_else(left)?,
         };
         let Some(el) = el else { return self.type_text(text).await };
+        if moved_on && !at.typed {
+            return self.write_text(&el.0, "other-input", text, false).await;
+        }
         match self.fill_element(&el.0, text, !moved_on).await {
             // Drawn anew as its old text was cleared, as a filter box does with what it filters.
             Err(CdpError::NoFocus) if !self.in_page(&el).await? => match self.find_focused(at).await? {
