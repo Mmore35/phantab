@@ -1200,7 +1200,7 @@ async fn start_lane_with(chrome: &Path, test: &str, live: bool, signing: bool) -
         json!({ "profileDirectory": "Default", "userDataDir": user_data, "chromeExecutable": chrome });
     let (svc, live) = tokio::task::block_in_place(|| {
         if signing {
-            config["signInProviders"] = rt.sign_in_providers(&fixtures.origin());
+            config["signInProviders"] = rt.sign_in_providers(fixtures.origin());
         }
         if !live {
             rt.write_config(&config);
