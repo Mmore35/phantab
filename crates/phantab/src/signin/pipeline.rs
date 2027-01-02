@@ -271,6 +271,12 @@ fn holds_answer(said: Result<Option<Value>, CdpError>) -> Option<bool> {
 
 /// `scan(r,engine)`. `None` where the scan cannot be read.
 async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
+    scan_for(r, None).await
+}
+
+/// A code offered alongside a passkey must belong to the frame that submitted the sign-in.
+/// Keep the other frames for the page's human checks and the chosen form's card checks.
+async fn scan_for(r: &dyn SignInRecord, submitted: Option<&FrameId>) -> Option<Scan> {
     let began = Instant::now();
     if r.detached() {
         let _ = r.recover().await;
@@ -296,12 +302,14 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
     let (results, walls) = futures_util::join!(reads, walls);
     let captcha = walls.into_iter().any(|wall| wall);
     let reports: Vec<Arc<Found>> = results.iter().flatten().flatten().cloned().collect();
-    let pick = |name: &str| reports.iter().find(|x| flag(&x.report, name)).cloned();
-    // A sign-up widget in one frame and the sign-in form in another: the frame whose form is a
-    // sign-in comes first, wherever it sits. With none, the first password frame says why not.
-    let signs_in = |x: &&Arc<Found>| flag(&x.report, "password") && not_a_sign_in(&x.report).is_none();
-    let chosen = reports.iter().find(signs_in).cloned();
-    let chosen =
+    let chosen = if let Some(frame) = submitted {
+        reports.iter().find(|f| &f.frame == frame && flag(&f.report, "code")).cloned()
+    } else {
+        let pick = |name: &str| reports.iter().find(|x| flag(&x.report, name)).cloned();
+        // A sign-up widget in one frame and the sign-in form in another: the frame whose form is a
+        // sign-in comes first, wherever it sits. With none, the first password frame says why not.
+        let signs_in = |x: &&Arc<Found>| flag(&x.report, "password") && not_a_sign_in(&x.report).is_none();
+        let chosen = reports.iter().find(signs_in).cloned();
         chosen.or_else(|| pick("password")).or_else(|| pick("code")).or_else(|| pick("username")).or_else(
             || {
                 reports
@@ -309,7 +317,8 @@ async fn scan(r: &dyn SignInRecord) -> Option<Scan> {
                     .find(|x| x.report.get("wall").and_then(Value::as_str) == Some("field-not-editable"))
                     .cloned()
             },
-        );
+        )
+    };
     // After the reads, since it asks about the chosen frame: nothing at all unless another frame has a
     // card field, and then what is left of 3.7 s since the scan began (its callers allow 4 s), 700 ms
     // at least. Unanswered is `None`, which the callers answer `not-ready`: a limit is a budget, and
@@ -1161,7 +1170,7 @@ async fn run(
     r: &dyn SignInRecord,
     args: &Value,
     start: Instant,
-    prior_codes: &mut Option<Vec<FrameId>>,
+    submitted: &mut Option<FrameId>,
 ) -> Result<Outcome, Thrown> {
     let options = host.options();
     let (t, allow_loopback) = (options.times(), options.allow_loopback());
@@ -1291,11 +1300,10 @@ async fn run(
         return Ok(out);
     }
     let outcome = observe(host, r, &found, sent, start).await;
-    // Once the password disappears, scan can pick a code box that was there all along (e.g. a
-    // discount form in another frame). Keep the frame ids of those boxes out of the next step.
+    // Follow the form that actually submitted, including after a re-attach. A code field that
+    // already belonged to that form is not a new step.
     if is_passkey_wall(&outcome) && sent != Sent::Code && !flag(&found.report, "code") {
-        *prior_codes =
-            Some(s.reports.iter().filter(|f| flag(&f.report, "code")).map(|f| f.frame.clone()).collect());
+        *submitted = Some(found.frame.clone());
     }
     let ended = !r.is_current();
     let mut cleaned = Cleaned { leak: Shown::default(), confirmed: true, held: Vec::new() };
@@ -1479,11 +1487,11 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     r.touch();
     r.set_sign_in(Some(Phase::Running));
     let _running = Running(Arc::clone(&r));
-    let mut prior_codes = None;
+    let mut submitted = None;
     let outcome = match r.recover().await {
         // Boxed, as the fill is: the sign-in's state goes on the heap, not into the engine's future.
         Ok(()) => {
-            Box::pin(run(host, r.as_ref(), args, start, &mut prior_codes)).await.unwrap_or(Outcome::FAILED)
+            Box::pin(run(host, r.as_ref(), args, start, &mut submitted)).await.unwrap_or(Outcome::FAILED)
         }
         Err(_) => unattached(r.as_ref()),
     };
@@ -1494,7 +1502,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         let mut logins = Vec::new();
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start, &mut logins)).await {
             Ok(Ok(o)) => o.keeping_echo(&outcome),
-            Ok(Err(_)) if offers_code(host, r.as_ref(), start, prior_codes.as_deref()).await => {
+            Ok(Err(_)) if offers_code(host, r.as_ref(), start, submitted.as_ref()).await => {
                 Outcome::with("next-step", "code-or-passkey").keeping_echo(&outcome)
             }
             Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await.naming(logins),
@@ -1550,9 +1558,9 @@ async fn offers_code(
     host: &dyn Host,
     r: &dyn SignInRecord,
     start: Instant,
-    prior: Option<&[FrameId]>,
+    submitted: Option<&FrameId>,
 ) -> bool {
-    let Some(prior) = prior else { return false };
+    let Some(frame) = submitted else { return false };
     let t = host.options().times();
     let stop = (Instant::now() + ms(t.quiet_ms)).min(start + ms(t.call_ms));
     tokio::time::timeout_at(stop, async {
@@ -1560,13 +1568,11 @@ async fn offers_code(
             return false;
         }
         while r.is_current() && !r.paused() && !r.detached() {
-            if let Some(s) = scan(r).await
+            if let Some(s) = scan_for(r, Some(frame)).await
                 && s.main_read
                 && s.card_frame.is_some()
                 && refusal(&s, host.refuses_pay()).is_none()
                 && let Some(c) = s.chosen
-                && !prior.contains(&c.frame)
-                && flag(&c.report, "code")
                 && !flag(&c.report, "password")
             {
                 // The guidance skips the usual follow-up call. Count the opted-in site's first

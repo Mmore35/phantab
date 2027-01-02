@@ -1256,8 +1256,8 @@ its anchored words and a test where it must not fire.
   for the rest of its own sign-in (SR-93), and hiding leaves the sign-in as it was before. A passkey
   wall on a page that shows a control signing in another way
   (`otherWay`, signin_find.js) is not handed over: the answer adds `anotherWay: true` and a literal
-  `next`, never the page's words (SR-39). A new code field beside a pending request after a username
-  or password submit is another way in too. If no saved passkey can be used, the answer is
+  `next`, never the page's words (SR-39). A new code field beside a pending request in the frame
+  that sent the username or password is another way in too. If no saved passkey can be used, the answer is
   `next-step` / `code-or-passkey` with a literal `next`. No code is fetched or filled by that step.
   A page can forge that control too; it only keeps its own tab
   from the owner, as a page that never asked for a passkey does. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits

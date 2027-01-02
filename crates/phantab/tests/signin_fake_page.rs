@@ -94,7 +94,7 @@ struct Doc {
     asked: usize,
     /// The frame's element answers that it does not show, whatever [`Script::shows`] says.
     hidden: bool,
-    /// A visible child frame with its own form throughout the main frame's submit.
+    /// A visible child frame with its own form, which a submit can replace.
     child_form: Option<Value>,
 }
 
@@ -1196,6 +1196,43 @@ async fn a_discount_code_in_an_existing_frame_does_not_hide_a_waiting_passkey() 
     let lane = Lane::new(script).await;
     assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
     assert_eq!(lane.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_discount_frame_loaded_after_submit_does_not_hide_a_waiting_passkey() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let widget = doc("W", 2, "https://shop.test/discount", vec![]);
+    let mut script = Script::new(vec![main, widget], report(&["username", "password"])).on_submit(|docs| {
+        let widget = &mut docs[1];
+        widget.inputs = vec![input("text", "code")];
+        widget.child_form = Some(json!({"code": true, "href": widget.url,
+                "ancestors": ["https://example.test"], "action": widget.url}));
+    });
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
+    assert_eq!(lane.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_passkey_in_a_login_frame_uses_its_code_step_beside_a_discount_form() {
+    let main = doc("F", 1, LOGIN, vec![input("text", "code")]);
+    let mut login = doc("W", 2, WIDGET, sign_in_form());
+    login.child_form = Some(json!({"username":true, "password":true, "passwordCount":1,
+        "href":WIDGET, "ancestors":["https://example.test"], "action":WIDGET}));
+    let mut script = Script::new(vec![main, login], report(&["code"])).on_submit(|docs| {
+        docs[1].inputs = vec![input("text", "code")];
+        docs[1].child_form = Some(json!({"code":true, "href":WIDGET,
+            "ancestors":["https://example.test"], "action":WIDGET}));
+    });
+    script.then = report(&["code"]);
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    let said = lane.sign().await;
+    assert_eq!(said["reason"], "code-or-passkey", "{said}");
+    assert_eq!(lane.requests(), 1);
+    assert_eq!(lane.value("F", "code"), "");
+    assert_eq!(lane.value("W", "code"), "");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
