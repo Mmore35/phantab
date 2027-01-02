@@ -1,4 +1,4 @@
-codeAlternative=>{
+()=>{
   // phantab: through the prototypes, never a document's or a form's own properties, which markup such as <img name=body> or <input name=getAttribute> shadows.
   const get=(p,k)=>Object.getOwnPropertyDescriptor(p,k).get,attr=Element.prototype.getAttribute,contains=Node.prototype.contains,rootOf=Node.prototype.getRootNode,shadowOf=get(Element.prototype,'shadowRoot'),parentOf=get(Node.prototype,'parentElement'),hostOf=get(ShadowRoot.prototype,'host'),baseOf=get(Node.prototype,'baseURI'),doc=k=>get(Document.prototype,k).call(document);
   const qsa=(r,s)=>(r instanceof Document?Document.prototype:DocumentFragment.prototype).querySelectorAll.call(r,s),hostAbove=n=>{const r=rootOf.call(n);return r instanceof ShadowRoot?hostOf.call(r):null;};
@@ -13,7 +13,7 @@ codeAlternative=>{
     if(!connected.call(el)||closest.call(el,'[aria-hidden="true"],[inert]')||!visible.call(el,{opacityProperty:true,visibilityProperty:true}))return false;
     const b=rectOf.call(el);return b.width>=2&&b.height>=2&&b.right+scrollX>0&&b.bottom+scrollY>0&&b.left+scrollX<doc('documentElement').scrollWidth;
   };
-  const AUTH_CODE=/(^|[^a-z0-9])(otp|totp|mfa|2fa|tfa|one.?time|verification.?code|verify.?code|auth.?code|authenticator|sms.?code|security.?code)([^a-z0-9]|$)/;
+  const CODE=/(^|[^a-z0-9])(otp|totp|mfa|2fa|tfa|one.?time|verification.?code|verify.?code|auth.?code|authenticator|sms.?code|security.?code)([^a-z0-9]|$)|(^| )code( |$)/;
   const USER=/user|login|log.?on|e.?mail|identifier|account|member|customer/,SEARCH=/search|(^| )q( |$)|query/;
   const CARD=/(^| )(card.?(number|num|no)|cc.?(number|num|exp)|cvv|cvc)( |$)/;
   // phantab: GO, AWAY, SIGNUP, PAY and SIGNS are three rows each: the English words; the same in Spanish, French, German, Portuguese, Italian, Dutch and Russian; and in Japanese, Chinese and Korean, which write no spaces, so those match anywhere. \b knows only ASCII letters, so the second row writes the edges of a whole word out. A word added to GO needs its opposites in AWAY, SIGNUP and PAY: they keep a sign-up button, a newsletter box and a button that pays out ("confirmar" is in GO, so "confirmar y pagar" needs "pagar" in PAY). German builds its pay words into longer ones (Zahlungsart, Bezahlvorgang), so those two stems run on to the word's end, and Dutch "betaal" and "betaling" do (betaalmethode, betalingsgegevens). "Kauf" takes only the endings that are a checkout (Kaufabwicklung, Kaufabschluss, Kaufvorgang): Kaufland and Kaufhof are shops. A bank's name is no checkout: Sparkasse by the whole-word rule, Caisse d'Epargne and Cassa di Risparmio by name. French "règlement" is left out: it is a payment and also the rules a sign-up asks you to accept.
@@ -36,8 +36,7 @@ codeAlternative=>{
   const SIGNUP=any(/sign.?up|register|create.{0,12}account|subscribe|newsletter|forgot|reset|recover/,
     /(?<![\p{L}\p{N}])(?<!(?<!\p{L})(de|del|di|della|der|ihrer|bij) )(reg[ií]str(o|arse|arme|[aá]te|[eé]se|e-se|a|ati|arsi|azione|ieren|iere|ierung|eren|eer|atie|ation)|registo|registar|registe-se)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}\/_.-])registrar(-se|-me)?(?![\p{L}\p{N}\/_.-])|(?<!d['’])inscri|inscrev|iscriv|inschrijv|(?<!(?<!\p{L})(de|do|no) )cadastr(?!ad[oa]s?(?!\p{L}))|(?<!при )регистр(?!атур|ированн)|crear.{0,12}cuenta|cr[ée]er.{0,12}compte|konto.{0,12}(erstell|anleg)|criar.{0,12}conta|crea.{0,12}account|account.{0,12}maken|создать.{0,12}(аккаунт|уч[её]тн)|suscr[ií]b|abonn(er|ez|ier|eer)|abbonati|bolet[íi]n|boletim|nieuwsbrief|infolettre|rundbrief|подпис|рассылк|olvid|oubli|vergessen|esquec|dimentic|vergeten|забыл|restablec|r[ée]initialis|zur[üu]cksetz|redefin|reimpost|сброс|recuper|r[ée]cup[ée]r|wiederherstell|восстанов/u,
     /登録(?!の|済|した|している|され|いただ|時|メール|アドレス|電話)|新規|アカウント.{0,6}作成|(注册|註冊)(?![的时時]|邮箱|郵箱|信箱|手机|手機)|(创建|創建|建立).{0,6}[账帐帳賬]|가입(?!한|하신|하셨|된| ?시(에|(?![가-힣]))| ?이메일)|계정.{0,6}만들|購読|メルマガ|ニュースレター|忘れ|リセット|再設定|再発行|订阅|訂閱|忘记|忘記|重置|重設|找回|구독|뉴스레터|잊으셨|재설정|찾기/);
-  const authCode=el=>auto(el).includes('one-time-code')||AUTH_CODE.test(named(el));
-  const isCode=el=>authCode(el)||/(^| )code( |$)/.test(named(el));
+  const isCode=el=>auto(el).includes('one-time-code')||CODE.test(named(el));
   const inputs=all('input').filter(shows);
   const passwords=inputs.filter(el=>type(el)==='password'&&!isCode(el));
   const editable=el=>!el.disabled&&!el.readOnly;
@@ -46,45 +45,7 @@ codeAlternative=>{
   const password=passwords.find(el=>editable(el)&&!fresh(el))||passwords.find(editable)||null;
   // phantab: what says this is no sign-in leaves out only another form that itself asks for a new password; every other password field on the page, one in no form among them, still counts.
   const mine=passwords.filter(el=>!password?.form||el.form===password.form||!el.form||!passwords.some(o=>o.form===el.form&&fresh(o)));
-  // A control whose words are elsewhere names them with aria-labelledby, as a screen reader reads it: Amazon's Continue is <input type=submit value="" aria-labelledby=…>.
-  const textOf=get(Node.prototype,'textContent'),byId=(r,id)=>(r instanceof Document?Document.prototype:DocumentFragment.prototype).getElementById.call(r,id);
-  const labelledBy=el=>{const ids=attr.call(el,'aria-labelledby'),r=rootOf.call(el);if(!ids||!(r instanceof Document||r instanceof ShadowRoot))return '';return ids.split(/\s+/).filter(Boolean).map(id=>{const n=byId(r,id);return n?textOf.call(n):'';}).join(' ').replace(/\s+/g,' ');};
-  // phantab: a login page marks the way this browser signed in before with a badge inside that button (Shopify's "Continue with email" / "Last used", 2026-12-25). The badge is no part of what the button does, and with it the form had no clear submit.
-  const label=el=>((tagOf.call(el)==='INPUT'?el.value||attr.call(el,'alt'):inner(el))||labelledBy(el)||attr.call(el,'aria-label')||attr.call(el,'title')||'').trim().toLowerCase().replace(/([^\s,])[\s,]*last used$/,'$1').slice(0,80);
-  const inside=(box,el)=>{for(let n=el;n;n=hostAbove(n))if(contains.call(box,n))return true;return false;};
-  const typed=el=>tagOf.call(el)==='INPUT'?['submit','image'].includes(type(el)):tagOf.call(el)==='BUTTON'&&(!attr.call(el,'type')||type(el)==='submit');
-  const clickable=el=>tagOf.call(el)==='INPUT'?['submit','image','button'].includes(type(el)):tagOf.call(el)==='BUTTON'?type(el)!=='reset':tagOf.call(el)==='A'?low(el,'role')==='button'||/^(#|javascript:)/.test(low(el,'href')):true;
-  const reads=el=>GO.test(label(el))&&!AWAY.test(label(el));
-  const discount=/(^|[^a-z0-9])(discount|promo|promotion|promotional|coupon|voucher)(code)?([^a-z0-9]|$)/i;
-  const applies=el=>/^apply\b/.test(label(el))||discount.test(label(el));
-  let cachedButtons;
-  const buttons=()=>cachedButtons??=all('button,input,[role="button"],a').filter(el=>shows(el)&&clickable(el));
-  const controlsFor=(primary,form,candidates,includeApply)=>{
-    let pool=form?candidates.filter(el=>formOf(el)===form||inside(form,el)):[];
-    // No form, or a form that keeps its button outside it: the nearest box holding a sign-in control, leaving other forms' controls out.
-    if(!form||!pool.some(el=>reads(el)||typed(el)))for(let box=primary,depth=0;box&&depth<24;depth++){
-      box=parentOf.call(box)||hostAbove(box);if(!box)break;
-      const near=candidates.filter(el=>inside(box,el)&&(!form||!formOf(el)||formOf(el)===form));
-      if(!form)pool=near;
-      if(near.some(reads)||includeApply&&near.some(applies)){pool=near;break;}
-    }
-    return pool;
-  };
-  let codes=inputs.filter(el=>['text','tel','number','password'].includes(type(el))&&isCode(el)&&editable(el));
-  // phantab: only on the read after a passkey request, leave a shop's discount form out
-  // before choosing the verification form. Its Apply button can also say "continue".
-  // Ordinary fills still see every code box, and split digits still count together.
-  if(codeAlternative&&codes.length){
-    // A button in a widget may have no form. Match it in the nearest container, without
-    // borrowing another form's Verify button or treating every unowned field as one form.
-    const unowned=buttons().filter(el=>!formOf(el));
-    codes=codes.filter(el=>{
-      const names=[named(el),labelledBy(el),...Array.from(el.labels,inner)];
-      if(names.some(n=>discount.test(n)))return false;
-      const pool=controlsFor(el,el.form,el.form?buttons():unowned,true);
-      return !pool.some(applies)||pool.some(b=>reads(b)&&!applies(b));
-    });
-  }
+  const codes=inputs.filter(el=>['text','tel','number','password'].includes(type(el))&&isCode(el)&&editable(el));
   const code=codes[0]||null;
   const hinted=el=>auto(el).includes('username')||auto(el).includes('email')||type(el)==='email'||USER.test(named(el));
   const texts=inputs.filter(el=>['text','email','tel'].includes(type(el))&&editable(el)&&!isCode(el)&&!SEARCH.test(named(el))&&type(el)!=='search'&&(!(password||code)||el.form===(password||code).form));
@@ -92,6 +53,12 @@ codeAlternative=>{
   const username=texts.find(el=>auto(el).includes('username'))||texts.find(el=>auto(el).includes('email')||type(el)==='email')||texts.find(el=>USER.test(named(el)))||before||null;
   const primary=password||code||username;
   const form=primary?.form||null;
+  const inside=(box,el)=>{for(let n=el;n;n=hostAbove(n))if(contains.call(box,n))return true;return false;};
+  // A control whose words are elsewhere names them with aria-labelledby, as a screen reader reads it: Amazon's Continue is <input type=submit value="" aria-labelledby=…>.
+  const textOf=get(Node.prototype,'textContent'),byId=(r,id)=>(r instanceof Document?Document.prototype:DocumentFragment.prototype).getElementById.call(r,id);
+  const labelledBy=el=>{const ids=attr.call(el,'aria-labelledby'),r=rootOf.call(el);if(!ids||!(r instanceof Document||r instanceof ShadowRoot))return '';return ids.split(/\s+/).filter(Boolean).map(id=>{const n=byId(r,id);return n?textOf.call(n):'';}).join(' ').replace(/\s+/g,' ');};
+  // phantab: a login page marks the way this browser signed in before with a badge inside that button (Shopify's "Continue with email" / "Last used", 2026-12-25). The badge is no part of what the button does, and with it the form had no clear submit.
+  const label=el=>((tagOf.call(el)==='INPUT'?el.value||attr.call(el,'alt'):inner(el))||labelledBy(el)||attr.call(el,'aria-label')||attr.call(el,'title')||'').trim().toLowerCase().replace(/([^\s,])[\s,]*last used$/,'$1').slice(0,80);
   // phantab: what a page with no field says about passkeys. OFFER and SKIP: a page that offers to set one up (or two-step) and has a control that goes on without it is no wall, but a nag after the sign-in went through (Atlassian's "Security review", 2026-12-10): the agent skips it with browser_act. OTHER: a control that signs in another way than the passkey (Google's "Try another way", GitHub's "Use your authenticator app"), which the agent can take itself (pipeline.rs another_way). English only, as the passkey words are.
   const OFFER=/\b(create|add|set ?up|enable|turn on|register|save) (a |an |your )?(passkey|security key|two.?step|two.?factor|2fa|mfa)\b/i;
   const SKIP=/^(skip|not now|maybe later|later|remind me later|ask me later|no,? thanks|dismiss)\b|\b(continue|proceed|go on) without\b|\bskip (this|it|for now)\b|\b(do|set (it|this) up) (it |this )?later\b/;
@@ -101,6 +68,8 @@ codeAlternative=>{
   const report={passwordCount:mine.length,password:!!password,code:!!code,username:!!username,newPassword:mine.some(fresh),
     passkey:!primary&&!offer&&/passkey|security key|use your (fingerprint|face)/i.test(said),
     captchaPage:/just a moment|are you (a )?(human|robot)|captcha/i.test(doc('title'))};
+  const typed=el=>tagOf.call(el)==='INPUT'?['submit','image'].includes(type(el)):tagOf.call(el)==='BUTTON'&&(!attr.call(el,'type')||type(el)==='submit');
+  const clickable=el=>tagOf.call(el)==='INPUT'?['submit','image','button'].includes(type(el)):tagOf.call(el)==='BUTTON'?type(el)!=='reset':tagOf.call(el)==='A'?low(el,'role')==='button'||/^(#|javascript:)/.test(low(el,'href')):true;
   report.otherWay=report.passkey&&pressable().some(el=>OTHER.test(label(el)));
   // A signed-in feed can mention passkeys in an article or a pull request. After navigation,
   // look for an instruction or a control, not just that word in the body.
@@ -109,9 +78,18 @@ codeAlternative=>{
   // phantab: "with" names another way in ("Continue with Google"), but "with" a field this form asks for ("Continue with email" on an email step, "Sign in with password" beside a password) is the form's own submit when nothing else on it reads as going on. Beside a plain "Continue" it stays another way in (the plain one is pressed), and on a code step it always is.
   const WITH=/\bwith (your |an? )?(e-?mail( address)?|password)$/,mails=!!username&&(type(username)==='email'||auto(username).includes('email')||/e.?mail/.test(named(username)));
   const withOwn=l=>{const m=code?null:WITH.exec(l);return !!m&&(m[2]==='password'?!!password:mails)&&!AWAY.test(l.replace(WITH,''));};
+  const reads=el=>GO.test(label(el))&&!AWAY.test(label(el));
   let control=null,submitByForm=false;
   if(primary){
-    const pool=controlsFor(primary,form,buttons(),false);
+    const candidates=all('button,input,[role="button"],a').filter(el=>shows(el)&&clickable(el));
+    let pool=form?candidates.filter(el=>formOf(el)===form||inside(form,el)):[];
+    // No form, or a form that keeps its button outside it: the nearest box holding a sign-in control, leaving other forms' controls out.
+    if(!form||!pool.some(el=>reads(el)||typed(el)))for(let box=primary,depth=0;box&&depth<24;depth++){
+      box=parentOf.call(box)||hostAbove(box);if(!box)break;
+      const near=candidates.filter(el=>inside(box,el)&&(!form||!formOf(el)||formOf(el)===form));
+      if(!form)pool=near;
+      if(near.some(reads)){pool=near;break;}
+    }
     const lean=!pool.some(reads),away=el=>AWAY.test(label(el))&&!(lean&&withOwn(label(el)));
     const go=pool.filter(el=>GO.test(label(el))&&!away(el)),submits=pool.filter(typed),goSubmits=go.filter(typed),plain=submits.filter(el=>!away(el));
     const one=list=>new Set(list.map(label)).size===1?list[0]:null;
@@ -133,9 +111,6 @@ codeAlternative=>{
       if(SIGNUP.test(says)||!hinted(username)||(control?!GO.test(label(control)):!report.wall))report.refuse='not-sign-in-step';
     }
     if(codes.length>1&&!password)report.wall='code-boxes';
-    // phantab: a bare "code" field with Apply can be a discount form beside a passkey prompt.
-    // Only a verification field or a code with a sign-in control offers another way in.
-    if(code)report.verificationCode=authCode(code)||!!control&&reads(control);
   }
   if(!password&&passwords.length)report.wall='field-not-editable';
   // phantab: a card field counts only where sign-in types or presses: the forms of the fields it fills and of the control it presses, or this whole frame when one of those is in no form (or there is nothing to fill). A checkout keeps its card form beside a "returning customer" sign-in, and sign-in never touches that one. holds() answers the same for a frame's element: a payment provider's card frame inside the form is that form's card field.

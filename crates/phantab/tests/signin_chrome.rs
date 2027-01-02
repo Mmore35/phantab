@@ -1154,58 +1154,19 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
-    case!("a verification code beside a passkey stays usable, a shop's discount code does not", async {
+    case!("a code field beside a passkey no saved one answers is left to the agent, empty", async {
         cx.fx.reset();
         let r = cx.open_watched("passkey-code").await;
         let said = cx.sign(&r).await;
-        assert_eq!(said["status"], "next-step", "{said}");
-        assert_eq!(said["reason"], "code-or-passkey", "{said}");
-        assert!(r.input_values().await.iter().all(String::is_empty));
+        assert_eq!(
+            (&said["status"], &said["reason"]),
+            (&json!("next-step"), &json!("code-or-passkey")),
+            "{said}"
+        );
+        assert_eq!(cx.requests().len(), 1, "no code fetched: {:?}", cx.requests());
+        assert_eq!(cx.posts().len(), 0);
+        assert!(r.input_values().await.iter().all(String::is_empty), "nothing typed in the code field");
         cx.lane.close(&r).await;
-
-        cx.fx.reset();
-        let r = cx.open_watched("passkey-code?discount").await;
-        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
-        cx.lane.close(&r).await;
-    });
-
-    case!("a shop's separate Apply form does not turn a verification field into split digits", async {
-        for page in ["passkey-code?first", "passkey-code?last"] {
-            cx.fx.reset();
-            let r = cx.open_watched(page).await;
-            let said = cx.sign(&r).await;
-            assert_eq!(said["status"], "next-step", "{page}: {said}");
-            assert_eq!(said["reason"], "code-or-passkey", "{page}: {said}");
-            assert!(r.input_values().await.iter().all(String::is_empty));
-            cx.lane.close(&r).await;
-        }
-    });
-
-    case!("a discount, a one-time offer and split digits leave the passkey handoff intact", async {
-        for page in ["passkey-code?continue", "passkey-code?promo", "passkey-code?once", "passkey-code?split"]
-        {
-            cx.fx.reset();
-            let r = cx.open_watched(page).await;
-            assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"), "{page}");
-            cx.lane.close(&r).await;
-        }
-    });
-
-    case!("a discount widget without a form neither offers nor hides verification", async {
-        cx.fx.reset();
-        let r = cx.open_watched("passkey-code?widget").await;
-        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
-        cx.lane.close(&r).await;
-
-        for page in ["passkey-code?widget-first", "passkey-code?widget-last", "passkey-code?widgets"] {
-            cx.fx.reset();
-            let r = cx.open_watched(page).await;
-            let said = cx.sign(&r).await;
-            assert_eq!(said["status"], "next-step", "{page}: {said}");
-            assert_eq!(said["reason"], "code-or-passkey", "{page}: {said}");
-            assert!(r.input_values().await.iter().all(String::is_empty));
-            cx.lane.close(&r).await;
-        }
     });
 
     // The page the password lands on asks for a security key, with no field: the owner's to give,
@@ -1229,6 +1190,30 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
     let key_site = cx.fx.server.twin_url("/sign-in/passkey-site");
     let said = "()=>[location.pathname, document.getElementById('said')?.textContent ?? null]";
     let keyed = cx.lane.releasing_passkeys();
+    case!("a saved passkey is used before a code field beside its request counts", async {
+        let url = cx.fx.server.twin_url("/sign-in/passkey-code");
+        for held in [true, false] {
+            cx.fx.reset();
+            let mut control = saved(PASSKEY_USER, 0);
+            control["values"]["username"] = json!(USERNAME);
+            if !held {
+                control["values"].as_object_mut().unwrap().remove("passkey");
+            }
+            cx.control(&control);
+            let r = cx.lane.open_counted("a", &url).await;
+            let out = cx.sign_on(&keyed, &r, json!({})).await;
+            if held {
+                assert_eq!(out, status("submitted"));
+                assert_eq!(r.eval_main("()=>location.pathname").await, json!("/sign-in/landed"));
+            } else {
+                assert_eq!(out["reason"], json!("code-or-passkey"), "{out}");
+            }
+            let asked: Vec<Value> = cx.requests().iter().map(|q| q["want"].clone()).collect();
+            assert_eq!(asked, [json!(["username"]), json!(["passkey"])]);
+            cx.lane.close(&r).await;
+        }
+    });
+
     case!("a saved passkey signs in on its own site, asked for alone", async {
         cx.fx.reset();
         cx.control(&saved(PASSKEY_USER, 0));

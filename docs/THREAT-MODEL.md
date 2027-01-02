@@ -1267,10 +1267,10 @@ its anchored words and a test where it must not fire.
   for the rest of its own sign-in (SR-93), and hiding leaves the sign-in as it was before. A passkey
   wall on a page that shows a control signing in another way
   (`otherWay`, signin_find.js) is not handed over: the answer adds `anotherWay: true` and a literal
-  `next`, never the page's words (SR-39). A new verification code field beside a pending request in the frame
-  that sent the username or password is another way in too. If no saved passkey can be used, the answer is
-  `next-step` / `code-or-passkey` with a literal `next`. No code is fetched or filled by that step.
-  A page can forge that control too; it only keeps its own tab
+  `next`, never the page's words (SR-39). Nor is a request that waits after a username or password was
+  sent, where no saved passkey can be used and a code field came up in the frame that sent it: the answer is
+  `next-step` / `code-or-passkey` with a literal `next`, and no code is fetched or typed for it.
+  A page can forge that control or field too; it only keeps its own tab
   from the owner, as a page that never asked for a passkey does. The passkey hand-off is asked, as `browser_show` is, so the pop-up limits
   (SR-68) do not hold it back; it keeps the hand-off's other rules (writes on the site refused, SR-69's
   hand-back, SR-71's link). An owner's tab gets no counter. The Bitwarden source reads only whether a
@@ -1609,9 +1609,7 @@ its anchored words and a test where it must not fire.
   with no held key and a login it gives is refused (`refused`, or the passkey wall's `other-account`);
   and a vault key that reads as one is `provider-failed` (on the passkey path, the wall's
   `vault-failed`). The first code-only step while it holds the page, on a form its site covers as
-  above, answers `wall` / `emailed-code` without asking a vault for a code. If the address submit
-  already returned `next-step` / `code-or-passkey` for that form, no second call is needed.
-  Both paths mark the key answered once, so a later
+  above, answers `wall` / `emailed-code` without asking a vault and marks the key answered, so a later
   code step, one on another site, and one the address was not typed before, answers as the vault does.
   phantab reads no mail and fills no code it was not given; the agent enters the code only where it
   may read the owner's mail. *L1: the argument's checks, the host cover, the outcomes that fall

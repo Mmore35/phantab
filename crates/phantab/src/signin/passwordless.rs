@@ -13,8 +13,7 @@
 //! Typing the address holds the page (SR-67) under this module's own account key, which no vault
 //! issued and which says so by its prefix: while it holds the page it never goes to a vault, whatever a
 //! later call's arguments, and a login a vault gives is refused as another account's. The first
-//! code-only step after the address answers `wall` / `emailed-code` (or `next-step` / `code-or-passkey`
-//! on the address submit itself) without asking a vault for a code, and marks
+//! code-only step after the address answers `wall` / `emailed-code` without asking a vault, and marks
 //! the key so a later code step (an authenticator's) answers as the vault does.
 
 use serde_json::Value;

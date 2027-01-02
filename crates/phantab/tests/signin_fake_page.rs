@@ -1152,31 +1152,42 @@ async fn a_second_fill_that_finds_the_form_moved_clears_what_the_first_typed() {
     }
 }
 
-/// An email-code form is already another way in. A second sign-in would meet the pending request
-/// before it could read the code step, so the first answer must say how to use the field.
+/// A code field beside a request no saved passkey answers is another way in. A second call meets the request
+/// before it could read the field, so the first answer says what to do with it, and types nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_code_field_beside_a_waiting_passkey_stays_with_the_agent() {
     let main = doc("F", 1, LOGIN, sign_in_form());
     let mut script = Script::new(vec![main], report(&["username", "password"]))
         .on_submit(|docs| docs[0].inputs = vec![input("text", "code")]);
-    script.then = report(&["code", "verificationCode"]);
+    script.then = report(&["code"]);
     script.passkey = PasskeyAfterSubmit::Waiting;
     let lane = Lane::new(script).await;
+    let said = lane.sign().await;
     assert_eq!(
-        lane.sign().await,
-        json!({"status": "next-step", "reason": "code-or-passkey",
-            "next": "The page offers a code or a passkey. Do not call browser_sign_in again here. Only if the owner already authorized email access and an emailed code for this sign-in, use browser_act to enter the site's newest code. Otherwise, or if unsure, use browser_show so the owner can finish."})
+        (&said["status"], &said["reason"]),
+        (&json!("next-step"), &json!("code-or-passkey")),
+        "{said}"
     );
+    let next = said["next"].as_str().unwrap();
+    for part in [
+        "Do not call browser_sign_in on this page again",
+        "already authorized",
+        "browser_act",
+        "browser_show",
+    ] {
+        assert!(next.contains(part), "{next}");
+    }
     assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
     assert_eq!(lane.requests(), 1);
     assert_eq!(lane.value("F", "code"), "");
 }
 
+/// A page can ask for the passkey before it draws the code field.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_code_step_can_appear_just_after_the_waiting_passkey() {
     let main = doc("F", 1, LOGIN, sign_in_form());
     let mut script = Script::new(vec![main], report(&["username"]));
-    script.then = report(&["code", "verificationCode"]);
+    script.then = report(&["code"]);
     script.passkey = PasskeyAfterSubmit::BeforeForm;
     let mut lane = Lane::new(script).await;
     lane.passkeys = true;
@@ -1196,18 +1207,6 @@ async fn a_waiting_passkey_without_a_code_alternative_still_needs_the_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_discount_code_in_an_existing_frame_does_not_hide_a_waiting_passkey() {
-    let main = doc("F", 1, LOGIN, sign_in_form());
-    let mut widget = doc("W", 2, WIDGET, vec![input("text", "code")]);
-    widget.child_form = Some(json!({"code": true, "href": WIDGET, "ancestors": [LOGIN], "action": WIDGET}));
-    let mut script = Script::new(vec![main, widget], report(&["username", "password"]));
-    script.passkey = PasskeyAfterSubmit::Waiting;
-    let lane = Lane::new(script).await;
-    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
-    assert_eq!(lane.requests(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_discount_frame_loaded_after_submit_does_not_hide_a_waiting_passkey() {
     let main = doc("F", 1, LOGIN, sign_in_form());
     let widget = doc("W", 2, "https://shop.test/discount", vec![]);
@@ -1224,66 +1223,14 @@ async fn a_discount_frame_loaded_after_submit_does_not_hide_a_waiting_passkey() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_waiting_passkey_in_a_login_frame_uses_its_code_step_beside_a_discount_form() {
-    let main = doc("F", 1, LOGIN, vec![input("text", "code")]);
-    let mut login = doc("W", 2, WIDGET, sign_in_form());
-    login.child_form = Some(json!({"username":true, "password":true, "passwordCount":1,
-        "href":WIDGET, "ancestors":["https://example.test"], "action":WIDGET}));
-    let mut script = Script::new(vec![main, login], report(&["code"])).on_submit(|docs| {
-        docs[1].inputs = vec![input("text", "code")];
-        docs[1].child_form = Some(json!({"code":true, "verificationCode":true, "href":WIDGET,
-            "ancestors":["https://example.test"], "action":WIDGET}));
-    });
-    script.then = report(&["code"]);
-    script.passkey = PasskeyAfterSubmit::Waiting;
-    let lane = Lane::new(script).await;
-    let said = lane.sign().await;
-    assert_eq!(said["reason"], "code-or-passkey", "{said}");
-    assert_eq!(lane.requests(), 1);
-    assert_eq!(lane.value("F", "code"), "");
-    assert_eq!(lane.value("W", "code"), "");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_discount_form_in_the_same_document_does_not_hide_a_waiting_passkey() {
-    let main = doc("F", 1, LOGIN, sign_in_form());
-    let mut script = Script::new(vec![main], report(&["username", "password"]));
-    // A generic "code" input with an Apply button, as in the shop fixture.
-    script.then = report(&["code"]);
-    script.then["verificationCode"] = json!(false);
-    script.passkey = PasskeyAfterSubmit::Waiting;
-    let lane = Lane::new(script).await;
-    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_canceled_waiting_passkey_leaves_the_ordinary_authenticator_step() {
     let main = doc("F", 1, LOGIN, sign_in_form());
     let mut script = Script::new(vec![main], report(&["username", "password"]));
-    script.then = report(&["code", "verificationCode"]);
+    script.then = report(&["code"]);
     script.passkey = PasskeyAfterSubmit::CanceledBeforeForm;
     let lane = Lane::new(script).await;
     assert_eq!(lane.sign().await, json!({"status": "next-step"}));
     assert_eq!(lane.requests(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_email_step_beside_a_waiting_passkey_counts_once() {
-    let main = doc("F", 1, LOGIN, vec![input("email", "username")]);
-    let mut script = Script::new(vec![main], report(&["username"]));
-    script.then = report(&["code", "verificationCode"]);
-    script.passkey = PasskeyAfterSubmit::Waiting;
-    let lane = Lane::new(script).await;
-    let control = json!({"log": lane.path("asked.jsonl"), "answer": {"status": "none"}});
-    std::fs::write(lane.path("provider.json"), control.to_string()).unwrap();
-    let args = json!({"pageId": "p1", "account": USERNAME, "passwordlessSite": "example.test"});
-    let first = phantab::signin::sign_in(&lane, "a", &args).await.unwrap();
-    assert_eq!(first["reason"], "code-or-passkey", "{first}");
-    assert_eq!(lane.requests(), 1);
-    // The agent entered the email code. The next form asks for an authenticator code.
-    lane.script.lock().unwrap().passkey = PasskeyAfterSubmit::None;
-    assert_eq!(lane.sign().await, json!({"status": "none"}));
-    assert_eq!(lane.requests(), 2);
 }
 
 /// A saved passkey that went unused because the page could not be read: on a page that stays detached the
