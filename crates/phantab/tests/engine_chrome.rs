@@ -105,7 +105,7 @@ impl Lane {
             config[k] = v.clone();
         }
         if signing {
-            config["signInProviders"] = rt.sign_in_providers(&fixtures.origin());
+            config["signInProviders"] = rt.sign_in_providers(fixtures.origin());
         }
         rt.write_config(&config);
         let svc = tokio::task::block_in_place(|| {
