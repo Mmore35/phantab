@@ -41,7 +41,7 @@ Restart the service when idle and check the status again. Trusted agents can req
 For custom configurations, changed executables or additional providers, follow the [provider guide](VAULTS.md).
 
 Bitwarden's Chrome extension can stay as it is. When its menu opens in an agent's page, Chrome disconnects
-Phantab, which connects again by itself in about half a second. To avoid that pause, turn off **Show autofill
+Phantab, which connects again by itself in about a second. To avoid that pause, turn off **Show autofill
 suggestions on form fields** in the extension's autofill settings; you then lose that menu on your own pages too.
 
 ## 1. Get the zip

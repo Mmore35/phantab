@@ -1577,6 +1577,15 @@ fn focuses(args: &Value) -> bool {
     ran(args).contains("prototype.focus.call")
 }
 
+/// Asks `answer` about each command to the page before the handler there is.
+fn first(ext: &Ext, answer: impl Fn(&Value) -> Option<Result<Value, String>> + Send + Sync + 'static) {
+    let then = ext.handler.lock().unwrap().take().unwrap();
+    ext.set_handler(move |op, args| {
+        let said = if op == "send" { answer(args) } else { None };
+        said.or_else(|| then(op, args))
+    });
+}
+
 /// What was typed on the page: the text of each key that went down.
 fn typed(ext: &Ext) -> String {
     let down = |(op, a): &(String, Value)| {
@@ -1673,6 +1682,48 @@ async fn typing_right_after_a_click_waits_for_the_menu_the_click_opened() {
     }
 }
 
+/// The click before it opened a menu, and the fill is of a field that is set and not typed in, such as a date:
+/// it waits for that menu all the same.
+#[tokio::test]
+async fn a_fill_that_types_nothing_waits_for_the_menu_of_the_click_before_it() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let p = e.page_for(&usual(), 5, false).await.unwrap();
+    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+    menu_on(&ext, 5, |n, a| n == 0 && a["params"]["type"] == "mouseReleased");
+    first(&ext, |args| {
+        let kind = ran(args).contains("typeable-input");
+        kind.then(|| Ok(json!({ "result": { "type": "string", "value": "other-input" } })))
+    });
+    e.act("a", &json!({ "pageId": r.id, "action": "click", "x": 20, "y": 20 }), false).await.unwrap();
+    let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#date", "text": "2030-01-02" });
+    e.act("a", &fill, false).await.unwrap();
+    let writes = ext.calls().iter().filter(|(_, a)| ran(a).contains("editable, texts, events")).count();
+    assert_eq!(writes, 1);
+    assert_eq!(r.lock().recoveries.len(), 1);
+}
+
+/// The click before it followed a link, and the page is between two documents as the wait for a menu ends: that
+/// is no cut, and the step goes on to the page that comes.
+#[tokio::test]
+async fn a_step_after_a_click_that_navigates_is_not_failed_by_the_wait() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let p = e.page_for(&usual(), 5, false).await.unwrap();
+    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+    menu_on(&ext, 5, |_, _| false);
+    let gone = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&gone);
+    first(&ext, move |args| {
+        let look = ran(args).contains("() => true") && count.fetch_add(1, Ordering::SeqCst) == 0;
+        look.then(|| Err("Cannot find context with specified id".to_owned()))
+    });
+    e.act("a", &json!({ "pageId": r.id, "action": "click", "x": 20, "y": 20 }), false).await.unwrap();
+    e.act("a", &json!({ "pageId": r.id, "action": "type", "text": "ann" }), false).await.unwrap();
+    assert!(gone.load(Ordering::SeqCst) > 0, "the wait did not look");
+    assert_eq!(typed(&ext), "ann");
+}
+
 /// The page went on to another document while a fill waited for a menu: the text was for the one before it.
 #[tokio::test]
 async fn a_page_that_moves_on_while_a_fill_waits_is_not_typed_on() {
@@ -1681,14 +1732,12 @@ async fn a_page_that_moves_on_while_a_fill_waits_is_not_typed_on() {
     let p = e.page_for(&usual(), 5, false).await.unwrap();
     let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
     menu_on(&ext, 5, |_, _| false);
-    let page = ext.handler.lock().unwrap().take().unwrap();
     let asked = AtomicU32::new(0);
-    ext.set_handler(move |op, args| {
-        if op != "send" || args["method"] != "Page.getFrameTree" {
-            return page(op, args);
-        }
-        let loader = if asked.fetch_add(1, Ordering::SeqCst) == 0 { "before" } else { "next" };
-        Some(Ok(json!({ "frameTree": { "frame": { "id": "F", "url": FIXTURE, "loaderId": loader } } })))
+    first(&ext, move |args| {
+        (args["method"] == "Page.getFrameTree").then(|| {
+            let loader = if asked.fetch_add(1, Ordering::SeqCst) == 0 { "before" } else { "next" };
+            Ok(json!({ "frameTree": { "frame": { "id": "F", "url": FIXTURE, "loaderId": loader } } }))
+        })
     });
     let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "ann" });
     let out = e.act("a", &fill, false).await;

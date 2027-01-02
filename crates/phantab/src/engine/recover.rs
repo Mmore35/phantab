@@ -493,7 +493,9 @@ impl Engine {
             {
                 // A detach ends the screencast that keeps a hidden window rendering.
                 let _ = self.bridge().op_in(&r.profile, "keepRendering", json!({ "tabId": tab })).await;
-                let ready = Self::prepare_again(r, &linked.page, why.name.is_some()).await;
+                // The last pass does not look: a menu that opens on every focus would keep the page detached
+                // for good, and a quick read can still get in before it.
+                let ready = Self::prepare_again(r, &linked.page, why.name.is_some() && i < 2).await;
                 if let Err(e) = ready {
                     error = Some(e.0);
                     self.close_link(&linked.link);

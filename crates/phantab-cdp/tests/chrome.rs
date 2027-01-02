@@ -466,8 +466,9 @@ async fn controlled_fields(page: &Page, fx: &Fixtures) {
 }
 
 /// A fill whose field was given the focus a while before: it replaces the text as any fill does, also in a
-/// field the page put in the old one's place. Where the page moved the focus on, the text goes to the focus.
-/// A date is not typed in, so it is not given the focus.
+/// field of the same name the page put in the old one's place, and in no other. Where the page moved the focus
+/// on, the text goes to the focus. A date is not typed in, so it is not given the focus, nor is a field that
+/// holds the text already.
 async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     page.goto(&format!("{}/form", fx.parent), NAV).await.unwrap();
     page.emulate_focus(true).await.unwrap();
@@ -478,42 +479,48 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     let to_after = "document.getElementById('after').focus()";
     let gone = "document.getElementById('name').remove()";
     let cloned = "const name = document.getElementById('name'); name.classList.remove('on'); name.replaceWith(name.cloneNode())";
-    for (at_once, later, expected) in [
-        ("", "", Some(json!(["new", "B"]))),
-        ("", cloned, Some(json!(["new", "B"]))),
+    let password = "const name = document.getElementById('name'); \
+        name.replaceWith(Object.assign(document.createElement('input'), { id: 'name', type: 'password' }))";
+    for (at_once, later, goes, expected) in [
+        ("", "", true, json!(["new", "B"])),
+        ("", cloned, true, json!(["new", "B"])),
         // Moved on since by a script of the page's own: still this field's text.
-        ("", to_after, Some(json!(["new", "B"]))),
-        (to_after, "", Some(json!(["", "Bnew"]))),
-        (&format!("{to_after}; {gone}"), "", Some(json!([null, "Bnew"]))),
-        (to_after, "document.getElementById('k').focus()", Some(json!(["new", "B"]))),
-        (&format!("{to_after}; {gone}"), "document.getElementById('k').focus()", None),
+        ("", to_after, true, json!(["new", "B"])),
+        (to_after, "", true, json!(["", "Bnew"])),
+        (&format!("{to_after}; {gone}"), "", true, json!([null, "Bnew"])),
+        (to_after, "document.getElementById('k').focus()", true, json!(["new", "B"])),
+        (&format!("{to_after}; {gone}"), "document.getElementById('k').focus()", false, json!([null, "B"])),
+        // The next step's field where this one was, in a box of its own or in the same one.
+        ("", password, false, json!(["", "B"])),
+        ("", "document.getElementById('name').type = 'password'", false, json!(["A", "B"])),
+        ("", gone, false, json!([null, "B"])),
     ] {
         let case = format!("{at_once} / {later}");
         page.reload(NAV).await.unwrap();
         // The field no longer answers to the selector once it has had the focus.
         eval(page, &format!("() => {{ const name = document.getElementById('name'); name.value = 'A'; document.getElementById('after').value = 'B'; name.addEventListener('focus', () => {{ name.classList.add('on'); {at_once} }}, {{ once: true }}); }}")).await;
-        let at = page.focus_field_in(&main, "#name:not(.on)").await.unwrap().expect(&case);
+        let at = page.focus_field_in(&main, "#name:not(.on)", "new").await.unwrap().expect(&case);
         eval(page, &format!("() => {{ {later} }}")).await;
-        let filled = page.fill_focused(&at, "new").await;
-        if let Some(expected) = expected {
-            filled.expect(&case);
-            assert_eq!(values().await, expected, "{case}");
-        } else {
-            assert!(filled.unwrap_err().to_string().contains("Nothing was filled"), "{case}");
-            assert_eq!(values().await, json!([null, "B"]), "{case}");
-            assert_eq!(eval(page, "() => document.getElementById('k').value").await, json!(""), "{case}");
+        let filled = page.fill_focused(&at, "new").await.map_err(|e| e.to_string());
+        match filled {
+            Ok(()) => assert!(goes, "{case}"),
+            Err(e) => assert!(!goes && e.contains("Nothing was filled"), "{case}: {e}"),
         }
+        assert_eq!(values().await, expected, "{case}");
+        assert_eq!(eval(page, "() => document.getElementById('k').value").await, json!(""), "{case}");
     }
     // Another document there by then, with the same field and the focus in it: not the one the text was for.
     page.reload(NAV).await.unwrap();
-    let at = page.focus_field_in(&main, "#name").await.unwrap().unwrap();
+    let at = page.focus_field_in(&main, "#name", "new").await.unwrap().unwrap();
     page.reload(NAV).await.unwrap();
     eval(page, "() => document.getElementById('name').focus()").await;
     assert!(page.fill_focused(&at, "new").await.unwrap_err().to_string().contains("Nothing was filled"));
     assert_eq!(values().await, json!(["", ""]));
+    eval(page, "() => { document.getElementById('name').value = 'new'; }").await;
+    assert!(page.focus_field_in(&main, "#name", "new").await.unwrap().is_none(), "filled already");
     eval(page, "() => { document.getElementById('after').type = 'date'; }").await;
-    assert!(page.focus_field_in(&main, "#after").await.unwrap().is_none(), "a date");
-    assert!(page.focus_field_in(&main, "#missing").await.unwrap().is_none(), "no such field");
+    assert!(page.focus_field_in(&main, "#after", "new").await.unwrap().is_none(), "a date");
+    assert!(page.focus_field_in(&main, "#missing", "new").await.unwrap().is_none(), "no such field");
 }
 
 /// `/xform`: a form for `/framed-form`'s frame. It has its own `#top`, which the main document's wins
@@ -527,7 +534,7 @@ const XFORM: &str = "<!doctype html><body style=\"margin:0\">\
 
 /// The selector actions reach a website frame's fields and open shadow roots, the main document first:
 /// a form in another site's frame inside a shadow root is filled, selected, read and clicked by selector.
-async fn framed_forms(page: &Page, fx: &Fixtures) {
+async fn framed_forms(browser: &Browser, page: &Page, fx: &Fixtures) {
     page.goto(&format!("{}/framed-form", fx.parent), NAV).await.unwrap();
     let frame = wait_for_frame(page, "/xform").await;
     let ready = "() => !!document.getElementById('go') && !!document.getElementById('host').shadowRoot";
@@ -542,6 +549,14 @@ async fn framed_forms(page: &Page, fx: &Fixtures) {
     page.fill("#name", "Ada").await.unwrap();
     assert_eq!(in_frame("() => document.getElementById('name').value").await, json!("Ada"));
     assert_eq!(page.eval_on_selector("#name", "(e) => e.value").await.unwrap(), json!("Ada"));
+    let at =
+        page.focus_field_in(&frame, "#name", "Bo").await.unwrap().expect("a field in another site's frame");
+    // On the tab attached anew, as after a cut: it may not know the frame yet.
+    let again = browser.attach_target(page.target_id().unwrap(), PageOptions::default()).await.unwrap();
+    again.fill_focused(&at, "Bo").await.unwrap();
+    drop(again);
+    assert_eq!(in_frame("() => document.getElementById('name').value").await, json!("Bo"));
+    page.fill("#name", "Ada").await.unwrap();
     page.fill("#top", "main").await.unwrap();
     assert_eq!(eval(page, "() => document.getElementById('top').value").await, json!("main"));
     assert_eq!(in_frame("() => document.getElementById('top').value").await, json!(""));
@@ -1547,7 +1562,7 @@ async fn real_chrome() {
         forms_and_keyboard(&page, &fx).await;
         controlled_fields(&page, &fx).await;
         fills_of_a_focused_field(&page, &fx).await;
-        framed_forms(&page, &fx).await;
+        framed_forms(&browser, &page, &fx).await;
         isolation(&page, &fx).await;
         scrolled(&page, &fx).await;
         popups(&browser, &fx).await;

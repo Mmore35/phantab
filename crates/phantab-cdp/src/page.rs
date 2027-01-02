@@ -416,6 +416,9 @@ pub(crate) struct ContextRef {
 /// stays open.
 const NETWORK_IDLE_LIMIT: Duration = Duration::from_secs(5);
 
+/// How long [`Page::document_of`] waits for a frame an attach has yet to report.
+const FRAME_KNOWN: Duration = Duration::from_secs(2);
+
 #[derive(Debug, Clone)]
 struct Frame {
     parent: Option<FrameId>,
@@ -1535,18 +1538,29 @@ impl Page {
     }
 
     /// `frame`'s document, named as [`Page::document`] is but asked of Chrome: an attach hears nothing of the
-    /// loader of a document that was there before it. Empty for a frame that is gone.
-    pub(crate) async fn document_of(&self, frame: &FrameId) -> Result<String, CdpError> {
-        fn find(tree: &Value, id: &str) -> Option<String> {
-            let at = &tree["frame"];
-            if at["id"] == id {
-                return at["loaderId"].as_str().map(str::to_owned);
+    /// loader of a document that was there before it. `None` for a frame that is gone. A frame of another
+    /// site is known a moment after the page is attached, so one not known yet is waited for.
+    pub(crate) async fn document_of(&self, frame: &FrameId) -> Result<Option<String>, CdpError> {
+        fn find<'a>(tree: &'a Value, id: &str) -> Option<&'a Value> {
+            if tree["frame"]["id"] == id {
+                return Some(&tree["frame"]);
             }
             tree["childFrames"].as_array()?.iter().find_map(|child| find(child, id))
         }
-        let session = self.inner.state.lock().frames.get(frame).and_then(|f| f.session.clone());
+        let mut changed = self.inner.changed.subscribe();
+        let known = async {
+            loop {
+                changed.borrow_and_update();
+                let session = self.inner.state.lock().frames.get(frame).map(|f| f.session.clone());
+                if session.is_some() || changed.changed().await.is_err() {
+                    return session;
+                }
+            }
+        };
+        let Ok(Some(session)) = tokio::time::timeout(FRAME_KNOWN, known).await else { return Ok(None) };
         let tree = self.inner.send(session.as_ref(), "Page.getFrameTree", json!({})).await?;
-        Ok(find(&tree["frameTree"], &frame.0).unwrap_or_default())
+        let at = find(&tree["frameTree"], frame.as_str());
+        Ok(at.map(|at| at["loaderId"].as_str().unwrap_or_default().to_owned()))
     }
 
     /// The main frame's URL (empty before the first navigation is known).

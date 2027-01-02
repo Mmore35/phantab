@@ -1559,6 +1559,9 @@ async fn typing_goes_on_through_a_password_managers_menu() {
     let out =
         run(&menu, &[click("date"), json!({ "action": "press", "key": "Tab" }), at_cursor("Bos")]).await;
     check("a Tab, then typing", out, &format!("city=Bos{old}"), true);
+    // A date box is not typed in, so its fill gives no focus first: the click's menu is still waited for.
+    let out = run(&menu, &[click("second"), fill("day", "2030-01-02")]).await;
+    check("a click, then a date", out, &format!("day=2030-01-02{old}"), true);
     let out = run(&menu, &[fill("search", "shoes")]).await;
     check("a search dialog", out, "dialog-search=shoesold", true);
     let out = run(&format!("{menu}&swap=1"), &[fill("search", "shoes")]).await;

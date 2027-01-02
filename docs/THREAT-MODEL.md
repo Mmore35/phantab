@@ -783,9 +783,10 @@ its anchored words and a test where it must not fire.
   which only read or say the client is still there. So an action must not be under way when a password
   manager's menu opens: in a hidden agent window `act` gives a field it fills the focus first, and after a
   step that may have moved the focus (a press, a choice, a page load) waits out the rest of 80 ms, then reads
-  the page. The menu cuts that read, which may run again, and not the action (`engine/focus.rs`). The fill
-  then goes to that field in that document, or nothing is typed. A focus the page's own script moves later
-  is not waited for. *L1, L3, L4.*
+  the page. The menu cuts that read, which may run again, and not the action (`engine/focus.rs`). The text
+  then goes to that field, or one of the same name drawn anew in its place, or where the page moved the
+  focus as the field got it; once the frame shows another document, nothing is typed. A focus the page's own
+  script moves later is not waited for. *L1, L3, L4.*
 - **SR-36** At most 6 recoveries per record per minute. Recovery clears foreign frames only in hidden
   agent windows and never touches a visible tab. Chrome's start-up switch
   `--extensions-on-extension-urls` would end these detaches, and phantab neither sets nor suggests it: it

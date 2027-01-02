@@ -46,11 +46,12 @@ fn may_move_focus(action: &str, args: &Value) -> bool {
     }
 }
 
-/// A read that fails on a page that has been cut. A page too busy to answer has not been.
+/// A read that fails on a page that has been cut. One too busy to answer has not been, nor one on its way to
+/// another document, which the action's own look rides over.
 async fn still_attached(p: &Page) -> Result<(), Failed> {
     match tokio::time::timeout(ANSWERS, p.evaluate_measure("() => true")).await {
-        Ok(answer) => answer.map(drop).map_err(Failed::from),
-        Err(_) => Ok(()),
+        Ok(Err(e)) if !e.is_navigating() => Err(e.into()),
+        _ => Ok(()),
     }
 }
 
@@ -67,7 +68,12 @@ impl Engine {
     /// action that comes after any other, such as the next of several keys.
     pub(super) async fn let_menu_open(&self, r: &Arc<Rec>, action: &str) -> EngineResult<()> {
         // A dialog's answer is only noted here, and the page cannot answer while it shows one.
-        if action == "dialog" || action == "fill" || !r.hidden_workspace() {
+        if action == "dialog" || action == "fill" { Ok(()) } else { self.outwait_menu(r).await }
+    }
+
+    /// [`Self::let_menu_open`]'s wait and read, for whatever comes next.
+    async fn outwait_menu(&self, r: &Arc<Rec>) -> EngineResult<()> {
+        if !r.hidden_workspace() {
             return Ok(());
         }
         let Some(moved) = r.lock().focus_moved.take() else { return Ok(()) };
@@ -79,22 +85,22 @@ impl Engine {
 
     /// Before a fill: waits for its field, gives it the focus, and lets a menu open and go before anything is
     /// typed. Answers the field, for `Page::fill_focused`; `None` leaves the whole fill to the action (a
-    /// field that is not typed in opens no menu).
+    /// field that is not typed in opens no menu), once the last action's menu has had its time.
     ///
-    /// The field gets the focus once, however often the read runs: a page that answers it by moving the focus
-    /// on, as a search box that opens a dialog does, would do so again.
+    /// The field is not given the focus again by a read that runs again after it: a page that answers the
+    /// focus by moving it on, as a search box that opens a dialog does, would do so again.
     pub(super) async fn focus_first(&self, r: &Arc<Rec>, args: &Value) -> EngineResult<Option<Focused>> {
-        if !r.hidden_workspace() || text_to(args, "fill").is_err() {
+        let Ok(text) = text_to(args, "fill") else { return Ok(None) };
+        if !r.hidden_workspace() {
             return Ok(None);
         }
-        r.lock().focus_moved = None;
         let selector = js_string(arg(args, "selector"));
         let focused: Arc<OnceLock<(Focused, Instant)>> = Arc::default();
         // The attach the last run began on: a field it did not find on a page attached anew is not there.
         let began = Arc::new(AtomicU64::new(0));
         let read = self
             .cdp(r, None, |p, signal| {
-                let (selector, focused) = (selector.clone(), Arc::clone(&focused));
+                let (selector, text, focused) = (selector.clone(), text.clone(), Arc::clone(&focused));
                 let (r, began) = (Arc::clone(r), Arc::clone(&began));
                 async move {
                     began.store(r.lock().generation, Ordering::Relaxed);
@@ -105,8 +111,12 @@ impl Engine {
                         if !r.hidden_workspace() {
                             return Ok(());
                         }
-                        let Some(field) = p.focus_field_in(&frame, &selector).await? else { return Ok(()) };
-                        let _ = focused.set((field, Instant::now()));
+                        match p.focus_field_in(&frame, &selector, &text).await {
+                            Ok(Some(field)) => drop(focused.set((field, Instant::now()))),
+                            Ok(None) => return Ok(()),
+                            Err(e) if e.is_navigating() => return Ok(()),
+                            Err(e) => return Err(e.into()),
+                        }
                     }
                     if let Some((_, at)) = focused.get() {
                         tokio::time::sleep_until(*at + MENU_OPENS).await;
@@ -117,7 +127,13 @@ impl Engine {
             })
             .await;
         Self::go_on(r, began.load(Ordering::Relaxed), read)?;
-        Ok(focused.get().map(|(field, _)| field.clone()))
+        let field = focused.get().map(|(field, _)| field.clone());
+        if field.is_some() {
+            r.lock().focus_moved = None;
+        } else {
+            self.outwait_menu(r).await?;
+        }
+        Ok(field)
     }
 
     /// Whether the action can go on after the read before it. The read's failure is the action's, with nothing
