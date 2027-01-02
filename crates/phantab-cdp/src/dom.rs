@@ -1833,7 +1833,7 @@ impl Page {
     /// a [`Page::fill_focused`] that follows. `None` when it did not: only a field a short text is typed in
     /// gets it (not a date, a checkbox, a list or an editable block).
     pub async fn focus_field_in(&self, frame: &FrameId, selector: &str) -> Result<Option<Focused>, CdpError> {
-        let document = self.document_of(frame);
+        let document = self.document_of(frame).await?;
         let Some(el) = self.query_selector_in(frame, selector).await? else { return Ok(None) };
         let el = DisposeOnDrop(el);
         if el.0.evaluate(JS_INPUT_KIND, vec![]).await? != json!("typeable-input") {
@@ -1864,11 +1864,11 @@ impl Page {
     /// focus by moving it on, as a search box that opens a dialog does, and it is still there, the text goes
     /// there, as it does when `fill_in`'s own focus sets that off.
     pub async fn fill_focused(&self, at: &Focused, text: &str) -> Result<(), CdpError> {
-        let same_document = || match self.document_of(&at.frame) {
+        let same_document = async || match self.document_of(&at.frame).await? {
             now if now == at.document => Ok(()),
             _ => Err(CdpError::Other(FIELD_LEFT.to_owned())),
         };
-        same_document()?;
+        same_document().await?;
         // Chrome no longer knows a field the page took out and let go of.
         let el = self.resolve_in_world(&at.frame, at.field.clone()).await.ok().map(DisposeOnDrop);
         let there = match &el {
@@ -1876,7 +1876,7 @@ impl Page {
             None => false,
         };
         let moved_on = at.moved_to.is_some() && self.focused_in(&at.frame).await? == at.moved_to;
-        same_document()?;
+        same_document().await?;
         match el {
             Some(el) if there || moved_on => self.fill_element(&el.0, text, !moved_on).await,
             _ if moved_on => self.type_text(text).await,

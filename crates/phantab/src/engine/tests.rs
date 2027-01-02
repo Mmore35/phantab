@@ -1681,14 +1681,17 @@ async fn a_page_that_moves_on_while_a_fill_waits_is_not_typed_on() {
     let p = e.page_for(&usual(), 5, false).await.unwrap();
     let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
     menu_on(&ext, 5, |_, _| false);
-    let go = async {
-        let focused = || ext.calls().iter().any(|(op, a)| op == "send" && focuses(a));
-        assert!(until_true(Duration::from_secs(2), focused).await);
-        let next = json!({ "frameId": "F", "loaderId": "next", "name": "init" });
-        ext.send(json!({ "event": "cdp", "tabId": 5, "method": "Page.lifecycleEvent", "params": next }));
-    };
+    let page = ext.handler.lock().unwrap().take().unwrap();
+    let asked = AtomicU32::new(0);
+    ext.set_handler(move |op, args| {
+        if op != "send" || args["method"] != "Page.getFrameTree" {
+            return page(op, args);
+        }
+        let loader = if asked.fetch_add(1, Ordering::SeqCst) == 0 { "before" } else { "next" };
+        Some(Ok(json!({ "frameTree": { "frame": { "id": "F", "url": FIXTURE, "loaderId": loader } } })))
+    });
     let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "ann" });
-    let (out, ()) = tokio::join!(e.act("a", &fill, false), go);
+    let out = e.act("a", &fill, false).await;
     assert!(err(out).contains("Nothing was filled"));
     assert_eq!(typed(&ext), "");
 }

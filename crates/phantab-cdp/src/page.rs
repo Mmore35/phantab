@@ -1534,9 +1534,19 @@ impl Page {
         st.main.as_ref().and_then(|m| st.frames.get(m)).map(|f| f.loader_id.clone()).unwrap_or_default()
     }
 
-    /// `frame`'s document, named as [`Page::document`] is (empty for a frame that is gone).
-    pub(crate) fn document_of(&self, frame: &FrameId) -> String {
-        self.inner.state.lock().frames.get(frame).map(|f| f.loader_id.clone()).unwrap_or_default()
+    /// `frame`'s document, named as [`Page::document`] is but asked of Chrome: an attach hears nothing of the
+    /// loader of a document that was there before it. Empty for a frame that is gone.
+    pub(crate) async fn document_of(&self, frame: &FrameId) -> Result<String, CdpError> {
+        fn find(tree: &Value, id: &str) -> Option<String> {
+            let at = &tree["frame"];
+            if at["id"] == id {
+                return at["loaderId"].as_str().map(str::to_owned);
+            }
+            tree["childFrames"].as_array()?.iter().find_map(|child| find(child, id))
+        }
+        let session = self.inner.state.lock().frames.get(frame).and_then(|f| f.session.clone());
+        let tree = self.inner.send(session.as_ref(), "Page.getFrameTree", json!({})).await?;
+        Ok(find(&tree["frameTree"], &frame.0).unwrap_or_default())
     }
 
     /// The main frame's URL (empty before the first navigation is known).
