@@ -115,7 +115,8 @@ impl Engine {
     /// typed. Answers the field, for `Page::fill_focused`; `None` leaves the whole fill to the action (a
     /// field that is not typed in opens no menu), once the last action's menu has had its time.
     ///
-    /// A read that runs again after a cut does not give a field the focus again (`Page::focus_found`).
+    /// A read that runs again after a cut gives the focus again only where nothing has moved it since
+    /// (`Page::focus_found`).
     pub(super) async fn focus_first(&self, r: &Arc<Rec>, args: &Value) -> EngineResult<Option<Focused>> {
         let Ok(text) = text_to(args, "fill") else { return Ok(None) };
         if !r.hidden_workspace() {

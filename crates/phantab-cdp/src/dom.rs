@@ -484,7 +484,11 @@ const FOLLOW_TRIES: usize = 3;
 
 /// What a field is called and holds: a page that swaps one for another, as a sign-in's password step does
 /// for its email step, changes it. Without its `autocomplete`, which a password manager may change in place.
-const JS_FIELD_NAMES: &str = "(el) => [el.type, el.name, el.id]";
+/// Null while the field is disabled: it takes no focus then, and keys go wherever that is.
+const JS_FIELD_NAMES: &str =
+    "(el) => Element.prototype.matches.call(el, ':disabled') ? null : [el.type, el.name, el.id]";
+
+const JS_CONNECTED: &str = "(el) => el.isConnected";
 
 /// How long a field that is gone has to be drawn anew before [`Page::fill_focused`] refuses.
 const REDRAWN: Duration = Duration::from_secs(1);
@@ -506,7 +510,10 @@ pub struct Focused {
 }
 
 /// [`Page::fill_focused`]'s refusal.
-const FIELD_LEFT: &str = "The page changed before anything was typed: the field is gone. Nothing was filled. Snapshot to see it now.";
+const FIELD_LEFT: &str = "The page changed before anything was typed: the field is gone or takes no text. Nothing was filled. Snapshot to see it now.";
+
+/// [`Page::focus_found`]'s, of a page whose focus moved while it was cut off.
+const FOCUS_LEFT: &str = "The page moved the focus to another field before anything was typed. Nothing was filled. Snapshot to see it now.";
 
 /// How [`Page::press_element`] failed: before the press, or at it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1842,7 +1849,7 @@ impl Page {
 
     /// The field `selector` names in `frame`, for a [`Page::fill_focused`] of `text` that gives it the focus a
     /// while before. `None` for one that needs none of that: only a field a short text is typed in does (not a
-    /// date, a checkbox, a list or an editable block), and not one that holds `text`.
+    /// date, a checkbox, a list or an editable block), and not one that is disabled or holds `text`.
     pub async fn find_field_in(
         &self,
         frame: &FrameId,
@@ -1857,30 +1864,50 @@ impl Page {
         {
             return Ok(None);
         }
-        let names = vec![el.0.evaluate(JS_FIELD_NAMES, vec![]).await?];
+        let names = el.0.evaluate(JS_FIELD_NAMES, vec![]).await?;
+        if names.is_null() {
+            return Ok(None);
+        }
         let (field, before) = try_join(self.backend_of(&el.0), self.focused_in(frame)).await?;
         let (frame, selector) = (frame.clone(), selector.to_owned());
-        Ok(field.map(|field| Focused { frame, selector, document, field, before, names, moved_to: None }))
+        Ok(field.map(|field| Focused {
+            frame,
+            selector,
+            document,
+            field,
+            before,
+            names: vec![names],
+            moved_to: None,
+        }))
     }
 
     /// Gives `at`'s field the focus, as [`Page::fill_in`] does before it types, and notes where the page moved
-    /// it on to. `again` after a try that was cut: the field gets it only if that try did not move it, since a
-    /// page that answers by moving it on, as a search box that opens a dialog does, would do so again.
+    /// it on to. `again` after a try that was cut: refused when the focus has gone elsewhere since, which may be the
+    /// page's answer to that try, as a search box that opens a dialog gives, or a move of its own.
     pub async fn focus_found(&self, at: &mut Focused, again: bool) -> Result<(), CdpError> {
-        // One the page has taken out is `fill_focused`'s to answer for.
+        // Another document, or a field the page has taken out, is `fill_focused`'s to answer for.
+        if self.document_of(&at.frame).await?.as_ref() != Some(&at.document) {
+            return Ok(());
+        }
         let Some(el) = self.field_of(at).await? else { return Ok(()) };
-        let given = again && {
-            let now = self.focused_in(&at.frame).await?;
-            now.is_some() && now != at.before
-        };
-        if !given {
+        if el.0.evaluate(JS_CONNECTED, vec![]).await? != Value::Bool(true) {
+            return Ok(());
+        }
+        let now = if again { self.focused_in(&at.frame).await? } else { None };
+        if now.as_ref() != Some(&at.field) {
+            if now.is_some() && now != at.before {
+                return Err(CdpError::Other(FOCUS_LEFT.to_owned()));
+            }
             self.focus_element(&el.0).await?;
         }
         // In a call after the focus: a page built on promises moves it on once the focus call has ended.
         let (names, now) =
             try_join(el.0.evaluate(JS_FIELD_NAMES, vec![]), self.focused_in(&at.frame)).await?;
-        at.names.push(names);
-        at.moved_to = now.filter(|now| *now != at.field);
+        if !names.is_null() {
+            at.names.push(names);
+        }
+        // Still where it was is no answer: the field did not get it.
+        at.moved_to = now.filter(|now| *now != at.field && Some(now) != at.before.as_ref());
         Ok(())
     }
 
@@ -1937,7 +1964,7 @@ impl Page {
             Some((el, true))
         } else {
             let there = match &el {
-                Some(el) => el.0.evaluate("(el) => el.isConnected", vec![]).await? == Value::Bool(true),
+                Some(el) => el.0.evaluate(JS_CONNECTED, vec![]).await? == Value::Bool(true),
                 None => false,
             };
             let el = if there { el } else { self.redrawn(at).await? };

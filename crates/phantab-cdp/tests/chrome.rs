@@ -518,23 +518,32 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
         assert_eq!(values().await, expected, "{case}");
         assert_eq!(eval(page, "() => document.getElementById('k').value").await, json!(""), "{case}");
     }
-    // Cut once the page had moved the focus on, and tried again: that is seen, and not set off a second time.
+    // Cut once the page had moved the focus on, and tried again: refused, and not set off a second time.
     page.reload(NAV).await.unwrap();
     eval(page, &format!("() => {{ window.n = 0; document.getElementById('name').addEventListener('focus', () => {{ n++; {to_after}; }}); }}")).await;
     let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
     page.focus_found(&mut at.clone(), false).await.unwrap();
-    page.focus_found(&mut at, true).await.unwrap();
-    page.fill_focused(&at, "new").await.unwrap();
-    assert_eq!(values().await, json!(["", "new"]));
+    let refused = page.focus_found(&mut at, true).await.unwrap_err().to_string();
+    assert!(refused.contains("Nothing was filled"), "{refused}");
     assert_eq!(eval(page, "() => n").await, json!(1));
-    // Cut before the field had it, with the focus still in the last one: the field gets it.
-    page.reload(NAV).await.unwrap();
-    eval(page, "() => document.getElementById('after').focus()").await;
-    let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
-    page.focus_found(&mut at, true).await.unwrap();
-    assert_eq!(eval(page, "() => document.activeElement.id").await, json!("name"));
-    page.fill_focused(&at, "new").await.unwrap();
-    assert_eq!(values().await, json!(["new", ""]));
+    // Changed before the field had it, with the focus still in the last one: nothing goes in there. Tried
+    // once, and again after a cut.
+    for again in [false, true] {
+        for (change, goes, expected) in [
+            ("", true, json!(["new", ""])),
+            (cloned, true, json!(["new", ""])),
+            (password, false, json!(["", ""])),
+            ("document.getElementById('name').disabled = true", false, json!(["", ""])),
+        ] {
+            page.reload(NAV).await.unwrap();
+            eval(page, "() => document.getElementById('after').focus()").await;
+            let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
+            eval(page, &format!("() => {{ window.kept = document.getElementById('name'); {change} }}")).await;
+            page.focus_found(&mut at, again).await.unwrap();
+            assert_eq!(page.fill_focused(&at, "new").await.is_ok(), goes, "{change}");
+            assert_eq!(values().await, expected, "{change}");
+        }
+    }
     // Another document there by then, with the same field and the focus in it: not the one the text was for.
     page.reload(NAV).await.unwrap();
     let at = focused(page, &main, "#name", "new").await.unwrap();
