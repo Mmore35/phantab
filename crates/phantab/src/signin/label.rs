@@ -105,6 +105,8 @@ const OTHER_REASONS: &[&str] = &[
     "error",
     // A code step on a site the call opted in for (SR-97). The email may contain only a link.
     "emailed-code",
+    // `next-step`: a code field, and a passkey request that waits beside it.
+    "code-or-passkey",
     // `submitted`: a saved passkey was given to the site, and its page still shows the form.
     "form-still-shown",
     // `busy`: another session has the site's sign-in or check, or has just ended it (`Host::take_turn`).
@@ -269,10 +271,16 @@ pub(crate) const DETACHED: &str = "phantab lost its connection to this page and 
 /// signing in is asked twice (`PayPal`, 2026-12-26).
 pub(crate) const FORM_STILL_SHOWN: &str = "The passkey was given to the site, and its page still shows the sign-in form. The site may still be signing in. Do not press its passkey button or call browser_sign_in again yet: wait a few seconds and read the page again. If the form is still there, open the page the task needs in this site: it shows whether the owner is signed in. Call again only if it does not: once, with passkeyOnly true, never with a password instead.";
 
-/// Adds [`FORM_STILL_SHOWN`] to its answer.
+/// The `next` of a `next-step` / `code-or-passkey`. phantab cannot tell an emailed code's field from any other
+/// (an authenticator's, a shop's discount code), so the agent goes by what the page says.
+const CODE_OR_PASSKEY: &str = "The page shows a code field and also waits for a passkey. Do not call browser_sign_in on this page again: it cannot answer either one. Read the page. Only if it says it emailed a sign-in code, and the owner already authorized your client to read mail and use codes for this sign-in, enter the newest code for this attempt in that field with browser_act and press the site's own button. Keep the code out of chat, logs and files. For any other field or code, or if unsure, use browser_show so the owner can finish sign-in. Do not guess or retry.";
+
+/// Adds the `next` of an answer whose reason needs one of its own.
 fn form_next(v: &Outcome, out: &mut Map<String, Value>) {
     if v.status == "submitted" && v.reason == Some("form-still-shown") {
         out.insert("next".into(), FORM_STILL_SHOWN.into());
+    } else if v.reason == Some("code-or-passkey") {
+        out.insert("next".into(), CODE_OR_PASSKEY.into());
     }
 }
 

@@ -1,0 +1,14 @@
+<title>Sign in</title>
+<form method="post"><input type="email" autocomplete="username"><button>Next</button></form>
+<script>
+// Asks for a passkey and shows an emailed code's field at once, as Expedia does. The request waits for good:
+// this stand-in never calls the browser's own WebAuthn (docs/TESTING.md § 4 rule 8).
+navigator.credentials.get = () => new Promise(() => {});
+document.querySelector('form').onsubmit = event => {
+  event.preventDefault();
+  navigator.credentials.get({publicKey: {challenge: new Uint8Array(32)}})
+    .then(() => { location.href = '/sign-in/landed'; });
+  document.body.innerHTML =
+    '<form method="post"><label>Code <input name="code"></label><button>Verify</button></form>';
+};
+</script>
