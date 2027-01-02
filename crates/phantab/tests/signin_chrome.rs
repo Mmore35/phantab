@@ -1191,6 +1191,23 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         }
     });
 
+    case!("a discount widget without a form neither offers nor hides verification", async {
+        cx.fx.reset();
+        let r = cx.open_watched("passkey-code?widget").await;
+        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
+        cx.lane.close(&r).await;
+
+        for page in ["passkey-code?widget-first", "passkey-code?widget-last", "passkey-code?widgets"] {
+            cx.fx.reset();
+            let r = cx.open_watched(page).await;
+            let said = cx.sign(&r).await;
+            assert_eq!(said["status"], "next-step", "{page}: {said}");
+            assert_eq!(said["reason"], "code-or-passkey", "{page}: {said}");
+            assert!(r.input_values().await.iter().all(String::is_empty));
+            cx.lane.close(&r).await;
+        }
+    });
+
     // The page the password lands on asks for a security key, with no field: the owner's to give,
     // not a sign-in done, so it is never reported as submitted.
     case!("a password that lands on a security-key step is a passkey wall, not submitted", async {

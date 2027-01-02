@@ -11,11 +11,17 @@ document.querySelector('form').onsubmit = event => {
   navigator.credentials.get({publicKey: {challenge: new Uint8Array(32)}});
   const verify = '<form method="post"><input autocomplete="one-time-code"><button>Verify</button></form>';
   const apply = '<form method="post"><input name="code"><button>Apply</button></form>';
+  const widget = '<div><input name="code"><button type="button">Apply discount and continue</button></div>';
+  const challenge = '<div><input name="code"><button type="button">Verify</button></div>';
   document.body.innerHTML = ({
     '?discount': '<form method="post"><label>Discount <input name="code"></label><button>Apply</button></form>',
     '?continue': '<form method="post"><input name="code" placeholder="Discount code"><button>Apply and continue</button></form>',
     '?promo': '<form method="post"><label>Promo code <input name="code"></label><button>Submit</button></form>',
     '?once': '<form method="post"><input name="code" placeholder="One-time discount code"><button>Apply</button></form>',
+    '?widget': widget,
+    '?widget-first': widget + verify,
+    '?widget-last': verify + widget,
+    '?widgets': widget + challenge,
     '?first': verify + apply,
     '?last': apply + verify,
     '?split': '<form method="post"><input name="otp" maxlength="1"><input name="otp" maxlength="1"><button>Verify</button></form>',
