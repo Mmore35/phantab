@@ -16,8 +16,8 @@ use std::time::Duration;
 use base64::Engine as _;
 use futures_util::FutureExt as _;
 use phantab_cdp::{
-    Browser, CdpError, FrameId, LaunchOptions, OFF_LIMITS, Page, PageOptions, PasskeyAsks, Transport,
-    Unsettled,
+    Browser, CdpError, Focused, FrameId, LaunchOptions, OFF_LIMITS, Page, PageOptions, PasskeyAsks,
+    Transport, Unsettled,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -465,6 +465,13 @@ async fn controlled_fields(page: &Page, fx: &Fixtures) {
     assert_eq!(state().await, json!(["", ""]), "cleared");
 }
 
+/// A field given the focus for a fill of `text` to come.
+async fn focused(page: &Page, frame: &FrameId, selector: &str, text: &str) -> Option<Focused> {
+    let mut at = page.find_field_in(frame, selector, text).await.unwrap()?;
+    page.focus_found(&mut at, false).await.unwrap();
+    Some(at)
+}
+
 /// A fill whose field was given the focus a while before: it replaces the text as any fill does, also in a
 /// field of the same name the page put in the old one's place, and in no other. Where the page moved the focus
 /// on, the text goes to the focus. A date is not typed in, so it is not given the focus, nor is a field that
@@ -487,6 +494,8 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
         // Moved on since by a script of the page's own: still this field's text.
         ("", to_after, true, json!(["new", "B"])),
         (to_after, "", true, json!(["", "Bnew"])),
+        // As a page built on promises does: once the call that gave the focus has ended.
+        (&format!("Promise.resolve().then(() => {to_after})"), "", true, json!(["", "Bnew"])),
         (&format!("{to_after}; {gone}"), "", true, json!([null, "Bnew"])),
         (to_after, "document.getElementById('k').focus()", true, json!(["new", "B"])),
         (&format!("{to_after}; {gone}"), "document.getElementById('k').focus()", false, json!([null, "B"])),
@@ -499,7 +508,7 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
         page.reload(NAV).await.unwrap();
         // The field no longer answers to the selector once it has had the focus.
         eval(page, &format!("() => {{ const name = document.getElementById('name'); name.value = 'A'; document.getElementById('after').value = 'B'; name.addEventListener('focus', () => {{ name.classList.add('on'); {at_once} }}, {{ once: true }}); }}")).await;
-        let at = page.focus_field_in(&main, "#name:not(.on)", "new").await.unwrap().expect(&case);
+        let at = focused(page, &main, "#name:not(.on)", "new").await.expect(&case);
         eval(page, &format!("() => {{ {later} }}")).await;
         let filled = page.fill_focused(&at, "new").await.map_err(|e| e.to_string());
         match filled {
@@ -509,18 +518,35 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
         assert_eq!(values().await, expected, "{case}");
         assert_eq!(eval(page, "() => document.getElementById('k').value").await, json!(""), "{case}");
     }
+    // Cut once the page had moved the focus on, and tried again: that is seen, and not set off a second time.
+    page.reload(NAV).await.unwrap();
+    eval(page, &format!("() => {{ window.n = 0; document.getElementById('name').addEventListener('focus', () => {{ n++; {to_after}; }}); }}")).await;
+    let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
+    page.focus_found(&mut at.clone(), false).await.unwrap();
+    page.focus_found(&mut at, true).await.unwrap();
+    page.fill_focused(&at, "new").await.unwrap();
+    assert_eq!(values().await, json!(["", "new"]));
+    assert_eq!(eval(page, "() => n").await, json!(1));
+    // Cut before the field had it, with the focus still in the last one: the field gets it.
+    page.reload(NAV).await.unwrap();
+    eval(page, "() => document.getElementById('after').focus()").await;
+    let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
+    page.focus_found(&mut at, true).await.unwrap();
+    assert_eq!(eval(page, "() => document.activeElement.id").await, json!("name"));
+    page.fill_focused(&at, "new").await.unwrap();
+    assert_eq!(values().await, json!(["new", ""]));
     // Another document there by then, with the same field and the focus in it: not the one the text was for.
     page.reload(NAV).await.unwrap();
-    let at = page.focus_field_in(&main, "#name", "new").await.unwrap().unwrap();
+    let at = focused(page, &main, "#name", "new").await.unwrap();
     page.reload(NAV).await.unwrap();
     eval(page, "() => document.getElementById('name').focus()").await;
     assert!(page.fill_focused(&at, "new").await.unwrap_err().to_string().contains("Nothing was filled"));
     assert_eq!(values().await, json!(["", ""]));
     eval(page, "() => { document.getElementById('name').value = 'new'; }").await;
-    assert!(page.focus_field_in(&main, "#name", "new").await.unwrap().is_none(), "filled already");
+    assert!(focused(page, &main, "#name", "new").await.is_none(), "filled already");
     eval(page, "() => { document.getElementById('after').type = 'date'; }").await;
-    assert!(page.focus_field_in(&main, "#after", "new").await.unwrap().is_none(), "a date");
-    assert!(page.focus_field_in(&main, "#missing", "new").await.unwrap().is_none(), "no such field");
+    assert!(focused(page, &main, "#after", "new").await.is_none(), "a date");
+    assert!(focused(page, &main, "#missing", "new").await.is_none(), "no such field");
 }
 
 /// `/xform`: a form for `/framed-form`'s frame. It has its own `#top`, which the main document's wins
@@ -549,8 +575,7 @@ async fn framed_forms(browser: &Browser, page: &Page, fx: &Fixtures) {
     page.fill("#name", "Ada").await.unwrap();
     assert_eq!(in_frame("() => document.getElementById('name').value").await, json!("Ada"));
     assert_eq!(page.eval_on_selector("#name", "(e) => e.value").await.unwrap(), json!("Ada"));
-    let at =
-        page.focus_field_in(&frame, "#name", "Bo").await.unwrap().expect("a field in another site's frame");
+    let at = focused(page, &frame, "#name", "Bo").await.expect("a field in another site's frame");
     // On the tab attached anew, as after a cut: it may not know the frame yet.
     let again = browser.attach_target(page.target_id().unwrap(), PageOptions::default()).await.unwrap();
     again.fill_focused(&at, "Bo").await.unwrap();

@@ -1,7 +1,7 @@
 <!doctype html><meta charset="utf-8"><title>Fields fixture</title>
 <!-- Text fields as sites build them: one there from the start, one that comes late (#late, after ?late= ms), a
      search box whose focus opens a dialog with a box of its own that takes the cursor (#search, which
-     ?swap=1 takes out of the page then), a date box
+     ?swap=1 takes out of the page then and ?soon=1 opens from a promise, as React does), a date box
      whose focus opens a calendar over it (#date), a box whose focus opens a list of choices (#city), and
      Chrome's own date box, which is set and not typed in (#day).
      `log` keeps every input event, so a letter sent twice or to the wrong field shows. -->
@@ -24,7 +24,8 @@
   setTimeout(() => { $('here').innerHTML = '<label>Late <input id="late" name="username"></label>'; }, late);
   window.log = [];
   document.addEventListener('input', e => log.push(`${e.target.id}=${e.target.value}`));
-  $('search').addEventListener('focus', () => {
+  $('search').addEventListener('focus', async () => {
+    if (query.has('soon')) await null;
     if ($('dialog').classList.contains('open')) return;
     $('dialog').classList.add('open');
     $('dialog-search').focus();

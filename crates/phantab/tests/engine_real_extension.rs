@@ -1564,6 +1564,8 @@ async fn typing_goes_on_through_a_password_managers_menu() {
     check("a click, then a date", out, &format!("day=2030-01-02{old}"), true);
     let out = run(&menu, &[fill("search", "shoes")]).await;
     check("a search dialog", out, "dialog-search=shoesold", true);
+    let out = run(&format!("{menu}&soon=1"), &[fill("search", "shoes")]).await;
+    check("a search dialog from a promise", out, "dialog-search=shoesold", true);
     let out = run(&format!("{menu}&swap=1"), &[fill("search", "shoes")]).await;
     check("a search box a dialog replaces", out, "dialog-search=shoesold", true);
     // The field the page itself focuses while it loads.

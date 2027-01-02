@@ -558,7 +558,8 @@ impl Engine {
     /// detach during `f` re-attaches. A read (`action` `None`) then runs once more, so a password manager's
     /// menu costs an agent nothing; an action fails with what happened and is never replayed, since it may
     /// have landed (SR-35). Chrome fails a command a moment before it reports the detach, so an
-    /// [`Failed::Unsure`] failure waits up to 500 ms for that report; a [`Failed::Settled`] one acts only
+    /// [`Failed::Unsure`] failure waits for that report, up to 500 ms, or 3 s where Chrome said
+    /// the debugger is not attached; a [`Failed::Settled`] one acts only
     /// on a detach already reported.
     pub(crate) async fn cdp<T, E, F, Fut>(&self, r: &Arc<Rec>, action: Option<&str>, f: F) -> EngineResult<T>
     where

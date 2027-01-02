@@ -7,10 +7,10 @@
 //! window: the menus of a tab the owner can see are theirs, and a re-attach leaves them alone.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use phantab_cdp::{Focused, Page};
+use phantab_cdp::{CdpError, Focused, FrameId, Page};
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -20,7 +20,7 @@ use super::read::poll_actionable;
 use super::record::Rec;
 use super::recover::Failed;
 use crate::engine_api::{EngineError, EngineResult};
-use crate::util::js_string;
+use crate::util::{js_string, lock};
 
 /// How long a menu gets to start loading. Bitwarden's takes 23 to 50 ms, the longer ones while it is locked.
 const MENU_OPENS: Duration = Duration::from_millis(80);
@@ -55,6 +55,34 @@ async fn still_attached(p: &Page) -> Result<(), Failed> {
     }
 }
 
+/// A fill's field on its way to the focus.
+struct Aimed {
+    field: Focused,
+    /// When it had been given the focus. `None` while that is being tried, or was cut.
+    given: Option<Instant>,
+}
+
+/// Finds the fill's field in `frame` and gives it the focus, noted in `aimed` before it is tried: a run after a
+/// cut goes on from there.
+async fn give_focus(
+    p: &Page,
+    frame: Option<&FrameId>,
+    (selector, text): (&str, &str),
+    aimed: &Mutex<Option<Aimed>>,
+) -> Result<(), CdpError> {
+    let tried = lock(aimed).as_ref().map(|a| a.field.clone());
+    let again = tried.is_some();
+    let found = match (tried, frame) {
+        (None, Some(frame)) => p.find_field_in(frame, selector, text).await?,
+        (tried, _) => tried,
+    };
+    let Some(mut field) = found else { return Ok(()) };
+    *lock(aimed) = Some(Aimed { field: field.clone(), given: None });
+    p.focus_found(&mut field, again).await?;
+    *lock(aimed) = Some(Aimed { field, given: Some(Instant::now()) });
+    Ok(())
+}
+
 impl Engine {
     /// Notes that `action`, which has just been tried, may have moved the focus: one that failed may have too.
     pub(super) fn note_focus(r: &Rec, action: &str, args: &Value) {
@@ -87,39 +115,41 @@ impl Engine {
     /// typed. Answers the field, for `Page::fill_focused`; `None` leaves the whole fill to the action (a
     /// field that is not typed in opens no menu), once the last action's menu has had its time.
     ///
-    /// The field is not given the focus again by a read that runs again after it: a page that answers the
-    /// focus by moving it on, as a search box that opens a dialog does, would do so again.
+    /// A read that runs again after a cut does not give a field the focus again (`Page::focus_found`).
     pub(super) async fn focus_first(&self, r: &Arc<Rec>, args: &Value) -> EngineResult<Option<Focused>> {
         let Ok(text) = text_to(args, "fill") else { return Ok(None) };
         if !r.hidden_workspace() {
             return Ok(None);
         }
         let selector = js_string(arg(args, "selector"));
-        let focused: Arc<OnceLock<(Focused, Instant)>> = Arc::default();
+        let aimed: Arc<Mutex<Option<Aimed>>> = Arc::default();
         // The attach the last run began on: a field it did not find on a page attached anew is not there.
         let began = Arc::new(AtomicU64::new(0));
         let read = self
             .cdp(r, None, |p, signal| {
-                let (selector, text, focused) = (selector.clone(), text.clone(), Arc::clone(&focused));
+                let (selector, text, aimed) = (selector.clone(), text.clone(), Arc::clone(&aimed));
                 let (r, began) = (Arc::clone(r), Arc::clone(&began));
                 async move {
                     began.store(r.lock().generation, Ordering::Relaxed);
-                    if focused.get().is_none() {
-                        let within = Duration::from_secs(10);
-                        let frame = poll_actionable(&p, &selector, within, Some(&signal), true).await?;
+                    let given = || lock(&aimed).as_ref().and_then(|a| a.given);
+                    if given().is_none() {
+                        let frame = if lock(&aimed).is_none() {
+                            let within = Duration::from_secs(10);
+                            Some(poll_actionable(&p, &selector, within, Some(&signal), true).await?)
+                        } else {
+                            None
+                        };
                         // The owner may have taken the page while it waited.
                         if !r.hidden_workspace() {
                             return Ok(());
                         }
-                        match p.focus_field_in(&frame, &selector, &text).await {
-                            Ok(Some(field)) => drop(focused.set((field, Instant::now()))),
-                            Ok(None) => return Ok(()),
-                            Err(e) if e.is_navigating() => return Ok(()),
-                            Err(e) => return Err(e.into()),
+                        match give_focus(&p, frame.as_ref(), (&selector, &text), &aimed).await {
+                            Err(e) if e.is_navigating() => *lock(&aimed) = None,
+                            given => given?,
                         }
                     }
-                    if let Some((_, at)) = focused.get() {
-                        tokio::time::sleep_until(*at + MENU_OPENS).await;
+                    if let Some(at) = given() {
+                        tokio::time::sleep_until(at + MENU_OPENS).await;
                         still_attached(&p).await?;
                     }
                     Ok::<_, Failed>(())
@@ -127,7 +157,7 @@ impl Engine {
             })
             .await;
         Self::go_on(r, began.load(Ordering::Relaxed), read)?;
-        let field = focused.get().map(|(field, _)| field.clone());
+        let field = lock(&aimed).take().map(|a| a.field);
         if field.is_some() {
             r.lock().focus_moved = None;
         } else {
