@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use futures_util::future::join_all;
+use futures_util::future::{join_all, try_join};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -411,9 +411,40 @@ const JS_SELECT: &str = r"(element, vals) => {
   return [...selectedValues.values()];
 }";
 
-const JS_FOCUS: &str = r"(element) => {
+// Whether keys go to the element now, or where the page moved the focus on to as the element got it. One that
+// is disabled, hidden or behind a modal dialog does not get it. A window without the focus fires no event. A
+// part of an editable block takes none of its own, so the block must have it. Then what the page moved it on to
+// is called, or null: one built on promises moves it once the call has ended, so this answers a task later, by
+// a message since Chrome slows a hidden page's timers, and in the same call since a menu may cut phantab off next.
+const JS_FOCUS: &str = r"async (element, focused, names) => {
   if (!(element instanceof HTMLElement)) throw new Error('Cannot focus non-HTMLElement');
-  return HTMLElement.prototype.focus.call(element);
+  let got = false;
+  const on = (e) => { got ||= Event.prototype.composedPath.call(e)[0] === element; };
+  // At the window first: a page may stop the event on its way down.
+  for (const at of [window, element]) EventTarget.prototype.addEventListener.call(at, 'focus', on, true);
+  HTMLElement.prototype.focus.call(element);
+  for (const at of [window, element]) EventTarget.prototype.removeEventListener.call(at, 'focus', on, true);
+  const active = element.getRootNode().activeElement;
+  const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
+  got ||= active === element || (!field && !!active?.isContentEditable && active.contains(element));
+  const { port1, port2 } = new MessageChannel();
+  await new Promise((done) => { port1.onmessage = done; port2.postMessage(0); });
+  port1.close();
+  const now = focused();
+  return [got, now && now !== element ? names(now) : null];
+}";
+
+// The element with the focus, in an open shadow root too; null for none but the page itself.
+const JS_FOCUSED: &str = r"() => {
+  const get = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
+  const inside = get(ShadowRoot.prototype, 'activeElement'), rootOf = get(Element.prototype, 'shadowRoot');
+  let at = get(Document.prototype, 'activeElement').call(document);
+  while (at) {
+    const root = rootOf.call(at), next = root && inside.call(root);
+    if (!next) break;
+    at = next;
+  }
+  return at instanceof HTMLBodyElement || at instanceof HTMLHtmlElement ? null : at;
 }";
 
 const JS_INPUT_KIND: &str = r"(el) => {
@@ -468,6 +499,44 @@ const JS_CHECKED_STATE: &str = r"(toggleEl) => {
 
 /// How many times [`Page::press_followed`] measures an element that is still moving before it stops.
 const FOLLOW_TRIES: usize = 3;
+
+/// What a field is called and holds: a page that swaps one for another, as a sign-in's password step does
+/// for its email step, changes it. Without its `autocomplete`, which a password manager may change in place.
+const JS_FIELD_NAMES: &str = "(el) => [el.type, el.name, el.id]";
+
+/// Whether nothing in `names` ([`JS_FIELD_NAMES`]) but its type tells the field from another.
+fn nameless(names: &Value) -> bool {
+    [1, 2].iter().all(|i| names[*i].as_str().unwrap_or("").is_empty())
+}
+
+/// How long a field that is gone has to be drawn anew before [`Page::fill_focused`] refuses.
+const REDRAWN: Duration = Duration::from_secs(1);
+
+/// A field [`Page::find_field_in`] found, for [`Page::focus_found`] and then [`Page::fill_focused`].
+#[derive(Clone, Debug)]
+pub struct Focused {
+    frame: FrameId,
+    selector: String,
+    /// The frame's document then ([`Page::document_of`]).
+    document: String,
+    field: Value,
+    /// What had the focus before it.
+    before: Option<Value>,
+    /// [`JS_FIELD_NAMES`], before and once it had the focus: some pages change a field's type then.
+    names: Vec<Value>,
+    /// [`JS_FIELD_NAMES`] of what the page moved the focus on to as the field got it, and that node once it
+    /// is read.
+    moved_on: Option<Value>,
+    moved_to: Option<Value>,
+    /// The focus had gone elsewhere when a cut try was tried again: nothing is typed.
+    left: bool,
+}
+
+/// [`Page::fill_focused`]'s refusal.
+const FIELD_LEFT: &str = "The page changed before anything was typed: the field is gone or is another one now. Nothing was filled. Snapshot to see it now.";
+
+/// The same, of a page whose focus moved while it was cut off.
+const FOCUS_LEFT: &str = "The page moved the focus to another field before anything was typed. Nothing was filled. Snapshot to see it now.";
 
 /// How [`Page::press_element`] failed: before the press, or at it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1638,8 +1707,12 @@ impl Page {
         }
     }
 
-    async fn focus_element(&self, el: &JsHandle) -> Result<(), CdpError> {
-        el.evaluate(JS_FOCUS, vec![]).await.map(drop)
+    /// Gives `el` the focus: whether it got it, and the names of what the page has moved it on to ([`JS_FOCUS`]).
+    async fn focus_element(&self, el: &JsHandle) -> Result<(bool, Option<Value>), CdpError> {
+        let js = format!("(element) => ({JS_FOCUS})(element, {JS_FOCUSED}, {JS_FIELD_NAMES})");
+        let mut said = el.evaluate(&js, vec![]).await?;
+        let moved_on = said.get_mut(1).map(Value::take).filter(|names| !names.is_null());
+        Ok((said[0] == true, moved_on))
     }
 
     /// The element `selector` names, as the snapshot sees the page: the first match in the main document,
@@ -1743,9 +1816,10 @@ impl Page {
                 match outcome {
                     Ok(()) => return Ok(()),
                     Err(e) if e.is_closed() => return Err(e),
-                    // Something on top may be on its way out; past the grace it is reported as it is,
-                    // never as a timeout (the engine reads "timed out" as "may still have landed").
-                    Err(e @ CdpError::Covered(_)) => {
+                    // Something on top, or what keeps the focus off a field, may be on its way out; past the
+                    // grace it is reported as it is, never as a timeout (the engine reads "timed out" as "may
+                    // still have landed").
+                    Err(e @ (CdpError::Covered(_) | CdpError::NoFocus)) => {
                         let since = *covered_since.get_or_insert_with(Instant::now);
                         if since.elapsed() >= COVERED_GRACE {
                             return Err(e);
@@ -1766,7 +1840,7 @@ impl Page {
         match tokio::time::timeout(timeout, attempts).await {
             Ok(r) => r,
             Err(_) => match last.lock().take() {
-                Some(e @ CdpError::Covered(_)) => Err(e),
+                Some(e @ (CdpError::Covered(_) | CdpError::NoFocus)) => Err(e),
                 last => Err(CdpError::WaitTimeout { ms: millis(timeout), last: last.map(|e| e.to_string()) }),
             },
         }
@@ -1795,13 +1869,191 @@ impl Page {
     /// [`Page::fill`], in `frame` alone when given ([`Page::query_selector_in`]).
     pub async fn fill_in(&self, frame: Option<&FrameId>, selector: &str, text: &str) -> Result<(), CdpError> {
         self.with_located(frame, selector, |h| async move {
-            let r = self.fill_element(&h, text).await;
+            let r = self.fill_element(&h, text, true).await;
             (h, r)
         })
         .await
     }
 
-    async fn fill_element(&self, el: &JsHandle, value: &str) -> Result<(), CdpError> {
+    /// The field `selector` names in `frame`, for a [`Page::fill_focused`] of `text` that gives it the focus a
+    /// while before. `None` for one that needs none of that: only a field a short text is typed in does (not a
+    /// date, a checkbox, a list or an editable block), and not one that holds `text`.
+    pub async fn find_field_in(
+        &self,
+        frame: &FrameId,
+        selector: &str,
+        text: &str,
+    ) -> Result<Option<Focused>, CdpError> {
+        let Some(document) = self.document_of(frame).await? else { return Ok(None) };
+        let Some(el) = self.query_selector_in(frame, selector).await? else { return Ok(None) };
+        let el = DisposeOnDrop(el);
+        if el.0.evaluate(JS_INPUT_KIND, vec![]).await? != json!("typeable-input")
+            || el.0.evaluate(JS_CURRENT_TEXT, vec![]).await?["text"] == text
+        {
+            return Ok(None);
+        }
+        let names = vec![el.0.evaluate(JS_FIELD_NAMES, vec![]).await?];
+        let (field, before) = try_join(self.backend_of(&el.0), self.focused_in(frame)).await?;
+        let (frame, selector) = (frame.clone(), selector.to_owned());
+        Ok(field.map(|field| Focused {
+            frame,
+            selector,
+            document,
+            field,
+            before,
+            names,
+            moved_on: None,
+            moved_to: None,
+            left: false,
+        }))
+    }
+
+    /// Gives `at`'s field the focus, as [`Page::fill_in`] does before it types, and notes where the page moved
+    /// it on to. `again` after a try that was cut: no fill follows when the focus has gone elsewhere since, unless
+    /// that try had seen the page move it on to there, as a search box that opens a dialog does.
+    pub async fn focus_found(&self, at: &mut Focused, again: bool) -> Result<(), CdpError> {
+        // Another document, or a field the page has taken out, is `fill_focused`'s to answer for.
+        if self.document_of(&at.frame).await?.as_ref() != Some(&at.document) {
+            return Ok(());
+        }
+        let Some(el) = self.field_of(at).await? else { return Ok(()) };
+        let now = if again { self.focused_in(&at.frame).await? } else { None };
+        if let Some(now) = now.filter(|now| *now != at.field && Some(now) != at.before.as_ref()) {
+            at.left = !self.went_on_to(at, &now).await? && self.drawn_anew(at, &now).await?.is_none();
+            if at.left {
+                return Ok(());
+            }
+        } else {
+            let (got, moved_on) = self.focus_element(&el.0).await?;
+            if !got {
+                return Ok(());
+            }
+            at.moved_on = moved_on;
+        }
+        let (names, now) =
+            try_join(el.0.evaluate(JS_FIELD_NAMES, vec![]), self.focused_in(&at.frame)).await?;
+        at.names.push(names);
+        let Some(now) = now.filter(|now| *now != at.field) else { return Ok(()) };
+        // On to the field itself, drawn anew: cleared and typed in as the old one would have been.
+        if let Some(el) = self.drawn_anew(at, &now).await? {
+            at.names.push(el.0.evaluate(JS_FIELD_NAMES, vec![]).await?);
+            at.field = now;
+        } else {
+            at.moved_to = Some(now);
+        }
+        Ok(())
+    }
+
+    /// Whether the node `now` is what the page was seen to move the focus on to, as far as its names tell.
+    async fn went_on_to(&self, at: &Focused, now: &Value) -> Result<bool, CdpError> {
+        let Some(names) = at.moved_on.as_ref().filter(|names| !nameless(names)) else { return Ok(false) };
+        let el = DisposeOnDrop(self.resolve_in_world(&at.frame, now.clone()).await?);
+        Ok(el.0.evaluate(JS_FIELD_NAMES, vec![]).await? == *names)
+    }
+
+    /// The field `at`'s selector names now, if that is the node `now`.
+    async fn drawn_anew(&self, at: &Focused, now: &Value) -> Result<Option<DisposeOnDrop>, CdpError> {
+        let Some(el) = self.query_selector_in(&at.frame, &at.selector).await? else { return Ok(None) };
+        let el = DisposeOnDrop(el);
+        Ok((self.backend_of(&el.0).await?.as_ref() == Some(now)).then_some(el))
+    }
+
+    /// `at`'s field, also one out of the page; `None` once the page has let go of it.
+    async fn field_of(&self, at: &Focused) -> Result<Option<DisposeOnDrop>, CdpError> {
+        match self.resolve_in_world(&at.frame, at.field.clone()).await {
+            Ok(el) => Ok(Some(DisposeOnDrop(el))),
+            Err(CdpError::Protocol { message, .. }) if message.contains("ode with given id") => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The node with the focus in `frame`'s document ([`JS_FOCUSED`]), as Chrome numbers it.
+    async fn focused_in(&self, frame: &FrameId) -> Result<Option<Value>, CdpError> {
+        let at = DisposeOnDrop(self.evaluate_handle(frame, JS_FOCUSED, vec![]).await?);
+        if at.0.is_nullish() { Ok(None) } else { self.backend_of(&at.0).await }
+    }
+
+    /// The number Chrome gives `el`'s node, which outlasts a detach. Another process numbers its own nodes
+    /// from the start, so it names a node only together with the document ([`Page::document_of`]).
+    async fn backend_of(&self, el: &JsHandle) -> Result<Option<Value>, CdpError> {
+        let params = json!({ "objectId": el.object_id() });
+        let node = self.inner.send(el.context().session.as_ref(), "DOM.describeNode", params).await?;
+        Ok(node.pointer("/node/backendNodeId").cloned())
+    }
+
+    /// [`Page::fill_in`] for a field that [`Page::focus_found`] gave the focus a moment ago, or nothing is
+    /// typed: into that field, or one of the same name that the page drew anew in its place. Where the page
+    /// answered the focus by moving it on, as a search box that opens a dialog does, and it is still there, the
+    /// text goes there, as it does when `fill_in`'s own focus sets that off. Refused once the frame shows
+    /// another document.
+    pub async fn fill_focused(&self, at: &Focused, text: &str) -> Result<(), CdpError> {
+        if at.left {
+            return Err(CdpError::Other(FOCUS_LEFT.to_owned()));
+        }
+        let left = || CdpError::Other(FIELD_LEFT.to_owned());
+        let (el, moved_on) = match self.find_focused(at).await {
+            Err(e) if e.is_navigating() => return Err(left()),
+            found => found?.ok_or_else(left)?,
+        };
+        let Some(el) = el else { return self.type_text(text).await };
+        match self.fill_element(&el.0, text, !moved_on).await {
+            // Drawn anew as its old text was cleared, as a filter box does with what it filters.
+            Err(CdpError::NoFocus) if !self.in_page(&el).await? => match self.find_focused(at).await? {
+                Some((Some(el), _)) => self.fill_element(&el.0, text, true).await,
+                _ => Err(CdpError::NoFocus),
+            },
+            filled => filled,
+        }
+    }
+
+    async fn in_page(&self, el: &DisposeOnDrop) -> Result<bool, CdpError> {
+        Ok(el.0.evaluate("(el) => el.isConnected", vec![]).await? == Value::Bool(true))
+    }
+
+    /// The field a [`Page::fill_focused`] fills, and whether the focus is where the page moved it on to. No
+    /// field beside that when the page took it out; nothing at all when the text has nowhere to go.
+    async fn find_focused(&self, at: &Focused) -> Result<Option<(Option<DisposeOnDrop>, bool)>, CdpError> {
+        let same_document =
+            async || Ok::<_, CdpError>(self.document_of(&at.frame).await?.as_ref() == Some(&at.document));
+        if !same_document().await? {
+            return Ok(None);
+        }
+        let el = self.field_of(at).await?;
+        let found = if at.moved_to.is_some() && self.focused_in(&at.frame).await? == at.moved_to {
+            Some((el, true))
+        } else {
+            let there = match &el {
+                Some(el) => self.in_page(el).await?,
+                None => false,
+            };
+            let el = if there { el } else { self.redrawn(at).await? };
+            match el {
+                Some(el) if at.names.contains(&el.0.evaluate(JS_FIELD_NAMES, vec![]).await?) => {
+                    Some((Some(el), false))
+                }
+                _ => None,
+            }
+        };
+        Ok(if same_document().await? { found } else { None })
+    }
+
+    /// The field the page put where `at`'s was, as a form drawn anew does. None for a field without a name or
+    /// an id, which nothing tells from another.
+    async fn redrawn(&self, at: &Focused) -> Result<Option<DisposeOnDrop>, CdpError> {
+        if at.moved_to.is_some() || at.names.iter().all(nameless) {
+            return Ok(None);
+        }
+        let end = Instant::now() + REDRAWN;
+        loop {
+            match self.query_selector_in(&at.frame, &at.selector).await? {
+                None if Instant::now() < end => tokio::time::sleep(Duration::from_millis(50)).await,
+                el => return Ok(el.map(DisposeOnDrop)),
+            }
+        }
+    }
+
+    /// Fills `el`, which is given the focus before it is typed in unless the page has since moved it on.
+    async fn fill_element(&self, el: &JsHandle, value: &str, focus: bool) -> Result<(), CdpError> {
         let kind = el.evaluate(JS_INPUT_KIND, vec![]).await?;
         match kind.as_str().unwrap_or("unknown") {
             "checkable-input" => {
@@ -1814,7 +2066,7 @@ impl Page {
             }
             "select" => self.select_element(el, &[value.to_owned()]).await.map(drop),
             kind @ ("contenteditable" | "typeable-input" | "other-input") => {
-                self.write_text(el, kind, value).await
+                self.write_text(el, kind, value, focus).await
             }
             _ => Err(CdpError::Other("Element cannot be filled out.".into())),
         }
@@ -1830,7 +2082,7 @@ impl Page {
     /// back the way puppeteer's fill (and so the engine before this) left it. The page sees the text the
     /// moment it lands, and gets the typed keys as any page does: its own handlers can move them to another
     /// field, which is the page's to do with its own fields.
-    async fn write_text(&self, el: &JsHandle, kind: &str, value: &str) -> Result<(), CdpError> {
+    async fn write_text(&self, el: &JsHandle, kind: &str, value: &str, focus: bool) -> Result<(), CdpError> {
         let now = el.evaluate(JS_CURRENT_TEXT, vec![]).await?;
         let editable = now.get("editable").and_then(Value::as_bool).unwrap_or(false);
         let current = now.get("text").and_then(Value::as_str).unwrap_or("");
@@ -1854,7 +2106,7 @@ impl Page {
         } else {
             (vec!["", current], &value[current.len()..], &[])
         };
-        if !typed {
+        if !typed && focus {
             self.focus_element(el).await?;
         }
         let main = self.main_world_handle(el).await?;
@@ -1863,7 +2115,9 @@ impl Page {
         main.dispose().await;
         r?;
         if !rest.is_empty() {
-            self.focus_element(el).await?;
+            if focus && !self.focus_element(el).await?.0 {
+                return Err(CdpError::NoFocus);
+            }
             self.type_text(rest).await?;
         }
         Ok(())

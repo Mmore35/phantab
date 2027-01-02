@@ -1,0 +1,37 @@
+<!doctype html><meta charset="utf-8"><title>Fields fixture</title>
+<!-- Text fields as sites build them: one there from the start, one that comes late (#late, after ?late= ms), a
+     search box whose focus opens a dialog with a box of its own that takes the cursor (#search, which
+     ?swap=1 takes out of the page then and ?soon=1 opens from a promise, as React does), a date box
+     whose focus opens a calendar over it (#date), a box whose focus opens a list of choices (#city), and
+     Chrome's own date box, which is set and not typed in (#day).
+     `log` keeps every input event, so a letter sent twice or to the wrong field shows. -->
+<style>
+  #dialog, #calendar, #list { display: none; position: absolute; background: #fff; border: 1px solid #000; }
+  .open { display: block !important; }
+  #dialog { inset: 0; }
+</style>
+<p><label>Now <input id="now" name="email" type="email"></label></p>
+<p><label>Second <input id="second" name="password" type="password"></label></p>
+<p><label>Search <input id="search"></label></p>
+<p style="position:relative"><label>Date <input id="date"></label><span id="calendar" style="left:0;top:0">January</span></p>
+<p><label>City <input id="city"></label><span id="list">Boston</span></p>
+<p><label>Day <input id="day" type="date"></label></p>
+<p id="here"></p>
+<div id="dialog"><input id="dialog-search" value="old"></div>
+<script>
+  const $ = id => document.getElementById(id);
+  const query = new URLSearchParams(location.search), late = Number(query.get('late') ?? 1000);
+  setTimeout(() => { $('here').innerHTML = '<label>Late <input id="late" name="username"></label>'; }, late);
+  window.log = [];
+  document.addEventListener('input', e => log.push(`${e.target.id}=${e.target.value}`));
+  $('search').addEventListener('focus', async () => {
+    if (query.has('soon')) await null;
+    if ($('dialog').classList.contains('open')) return;
+    $('dialog').classList.add('open');
+    $('dialog-search').focus();
+    if (query.has('swap')) $('search').remove();
+  });
+  $('date').addEventListener('focus', () => $('calendar').classList.add('open'));
+  $('city').addEventListener('focus', () => $('list').classList.add('open'));
+  $('city').addEventListener('blur', () => $('list').classList.remove('open'));
+</script>

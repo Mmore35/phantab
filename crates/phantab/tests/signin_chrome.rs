@@ -2003,6 +2003,36 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    // A password manager's menu opens in the field the page focuses, and again when the re-attach gives the
+    // page its focus back: both reads before the provider is asked are cut.
+    case!("a menu cuts both reads of the page: it is read once more, and filled once", async {
+        cx.fx.reset();
+        let r = cx.open("one").await;
+        r.cut_again_at(&cx.fx.url("one"));
+        r.cut().await;
+        assert_eq!(cx.sign(&r).await, status("submitted"));
+        assert_eq!(cx.requests().len(), 1, "the provider was asked twice");
+        assert_eq!(cx.posts().len(), 1);
+        assert!(cx.posted(0, "pass", PASSWORD), "the value was not posted");
+        cx.lane.close(&r).await;
+    });
+
+    // Must not fire: what was read before the cut is never used for what the tab shows after it.
+    case!("the tab shows another site after the cut: only that site is asked about", async {
+        cx.fx.reset();
+        let r = cx.open("one").await;
+        r.cut_again_at(&cx.fx.url("userstep").replace("127.0.0.1", "localhost"));
+        r.cut().await;
+        assert_eq!(cx.sign(&r).await, status("next-step"));
+        let asked = cx.requests();
+        assert_eq!(asked.len(), 1, "the provider was asked twice");
+        assert_eq!(asked[0]["want"], json!(["username"]));
+        let urls = asked[0]["urls"].as_array().unwrap();
+        assert!(urls.iter().all(|u| u.as_str().unwrap().contains("//localhost")), "{urls:?}");
+        assert!(cx.posts().iter().all(|p| p.form("pass").is_none()), "a password was posted");
+        cx.lane.close(&r).await;
+    });
+
     case!("a read that fails after the landing page was read: the landing page stands", async {
         cx.fx.reset();
         let r = cx.open("landsthendetaches").await;

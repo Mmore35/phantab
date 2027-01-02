@@ -1121,6 +1121,14 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         sleep(ms(1000)).await;
         s = timeout(ms(8000), scan(r)).await.ok().flatten();
     }
+    // A password manager's menu cut the read, and may cut the next one too, for the focus that the re-attach
+    // gives back: read again, which re-attaches the page. Nothing was asked of the provider or filled yet.
+    for _ in 0..2 {
+        if s.as_ref().is_some_and(|s| s.main_read) || !detach_seen(r).await {
+            break;
+        }
+        s = timeout(ms(8000), scan(r)).await.ok().flatten();
+    }
     let Some(mut s) = s.filter(|s| s.main_read && (s.whole() || s.walled())) else {
         return Ok(Outcome::of("not-ready"));
     };
