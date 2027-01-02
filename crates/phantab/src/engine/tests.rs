@@ -1736,8 +1736,9 @@ async fn typing_right_after_a_click_waits_for_the_menu_the_click_opened() {
     }
 }
 
-/// A field that is set and not typed in, such as a date or an editable block: its fill waits for the menu of
-/// the click before it all the same, and for the one the field's own focus opens, before the one write.
+/// A date is set and not typed in: its fill waits for the menu of the click before it all the same, and for the
+/// one the field's own focus opens, before the one write. One of an editable block, which is given no focus
+/// first, waits for the click's.
 #[tokio::test]
 async fn a_fill_that_sets_its_field_waits_for_the_menu_before_it_and_its_own() {
     for (kind, own) in [("other-input", false), ("other-input", true), ("contenteditable", false)] {
