@@ -787,8 +787,7 @@ its anchored words and a test where it must not fire.
   then goes to that field, or one of the same name drawn anew in its place, or where the page moved the
   focus as the field got it. Once the frame shows another document, or the focus has gone elsewhere while
   phantab was cut off, or the field does not take the focus, nothing is typed. A focus the page's own script
-  moves later is not waited for.
-  *L1, L3, L4.*
+  moves later is not waited for. *L1, L3, L4.*
 - **SR-36** At most 6 recoveries per record per minute. Recovery clears foreign frames only in hidden
   agent windows and never touches a visible tab. Chrome's start-up switch
   `--extensions-on-extension-urls` would end these detaches, and phantab neither sets nor suggests it: it

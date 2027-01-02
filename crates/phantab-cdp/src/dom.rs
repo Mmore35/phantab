@@ -411,16 +411,20 @@ const JS_SELECT: &str = r"(element, vals) => {
   return [...selectedValues.values()];
 }";
 
-// Whether the element got it, also when the page moved it on at once. One that is disabled, hidden or behind
-// a modal dialog does not, and keys go on to whatever has it. A window without the focus fires no event.
+// Whether keys go to the element now, or where the page moved the focus on to as the element got it. One that
+// is disabled, hidden or behind a modal dialog does not get it. A window without the focus fires no event. A
+// part of an editable block takes none of its own, so the block must have it.
 const JS_FOCUS: &str = r"(element) => {
   if (!(element instanceof HTMLElement)) throw new Error('Cannot focus non-HTMLElement');
   let got = false;
-  const on = () => { got = true; };
-  EventTarget.prototype.addEventListener.call(element, 'focus', on);
+  const on = (e) => { got ||= Event.prototype.composedPath.call(e)[0] === element; };
+  // At the window first: a page may stop the event on its way down.
+  for (const at of [window, element]) EventTarget.prototype.addEventListener.call(at, 'focus', on, true);
   HTMLElement.prototype.focus.call(element);
-  EventTarget.prototype.removeEventListener.call(element, 'focus', on);
-  return got || element.getRootNode().activeElement === element;
+  for (const at of [window, element]) EventTarget.prototype.removeEventListener.call(at, 'focus', on, true);
+  const active = element.getRootNode().activeElement;
+  const field = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
+  return got || active === element || (!field && !!active?.isContentEditable && active.contains(element));
 }";
 
 // The element with the focus, in an open shadow root too; null for none but the page itself.
@@ -515,7 +519,7 @@ pub struct Focused {
 }
 
 /// [`Page::fill_focused`]'s refusal.
-const FIELD_LEFT: &str = "The page changed before anything was typed: the field is gone. Nothing was filled. Snapshot to see it now.";
+const FIELD_LEFT: &str = "The page changed before anything was typed: the field is gone or is another one now. Nothing was filled. Snapshot to see it now.";
 
 /// The same, of a page whose focus moved while it was cut off.
 const FOCUS_LEFT: &str = "The page moved the focus to another field before anything was typed. Nothing was filled. Snapshot to see it now.";
@@ -1895,11 +1899,13 @@ impl Page {
         }
         let Some(el) = self.field_of(at).await? else { return Ok(()) };
         let now = if again { self.focused_in(&at.frame).await? } else { None };
-        if now.as_ref() != Some(&at.field) {
-            at.left = now.is_some() && now != at.before;
-            if at.left || !self.focus_element(&el.0).await? {
+        if let Some(now) = now.filter(|now| *now != at.field && Some(now) != at.before.as_ref()) {
+            at.left = self.drawn_anew(at, &now).await?.is_none();
+            if at.left {
                 return Ok(());
             }
+        } else if !self.focus_element(&el.0).await? {
+            return Ok(());
         }
         // In a call after the focus: a page built on promises moves it on once the focus call has ended.
         let (names, now) =
@@ -1907,15 +1913,20 @@ impl Page {
         at.names.push(names);
         let Some(now) = now.filter(|now| *now != at.field) else { return Ok(()) };
         // On to the field itself, drawn anew: cleared and typed in as the old one would have been.
-        if let Some(el) = self.query_selector_in(&at.frame, &at.selector).await?.map(DisposeOnDrop)
-            && self.backend_of(&el.0).await?.as_ref() == Some(&now)
-        {
+        if let Some(el) = self.drawn_anew(at, &now).await? {
             at.names.push(el.0.evaluate(JS_FIELD_NAMES, vec![]).await?);
             at.field = now;
         } else {
             at.moved_to = Some(now);
         }
         Ok(())
+    }
+
+    /// The field `at`'s selector names now, if that is the node `now`.
+    async fn drawn_anew(&self, at: &Focused, now: &Value) -> Result<Option<DisposeOnDrop>, CdpError> {
+        let Some(el) = self.query_selector_in(&at.frame, &at.selector).await? else { return Ok(None) };
+        let el = DisposeOnDrop(el);
+        Ok((self.backend_of(&el.0).await?.as_ref() == Some(now)).then_some(el))
     }
 
     /// `at`'s field, also one out of the page; `None` once the page has let go of it.
@@ -1955,10 +1966,19 @@ impl Page {
             Err(e) if e.is_navigating() => return Err(left()),
             found => found?.ok_or_else(left)?,
         };
-        match el {
-            Some(el) => self.fill_element(&el.0, text, !moved_on).await,
-            None => self.type_text(text).await,
+        let Some(el) = el else { return self.type_text(text).await };
+        match self.fill_element(&el.0, text, !moved_on).await {
+            // Drawn anew as its old text was cleared, as a filter box does with what it filters.
+            Err(CdpError::NoFocus) if !self.in_page(&el).await? => match self.find_focused(at).await? {
+                Some((Some(el), _)) => self.fill_element(&el.0, text, true).await,
+                _ => Err(CdpError::NoFocus),
+            },
+            filled => filled,
         }
+    }
+
+    async fn in_page(&self, el: &DisposeOnDrop) -> Result<bool, CdpError> {
+        Ok(el.0.evaluate("(el) => el.isConnected", vec![]).await? == Value::Bool(true))
     }
 
     /// The field a [`Page::fill_focused`] fills, and whether the focus is where the page moved it on to. No
@@ -1974,7 +1994,7 @@ impl Page {
             Some((el, true))
         } else {
             let there = match &el {
-                Some(el) => el.0.evaluate("(el) => el.isConnected", vec![]).await? == Value::Bool(true),
+                Some(el) => self.in_page(el).await?,
                 None => false,
             };
             let el = if there { el } else { self.redrawn(at).await? };
@@ -2066,8 +2086,7 @@ impl Page {
         main.dispose().await;
         r?;
         if !rest.is_empty() {
-            // A part of an editable block takes none of its own, and is typed in all the same.
-            if focus && !self.focus_element(el).await? && kind == "typeable-input" {
+            if focus && !self.focus_element(el).await? {
                 return Err(CdpError::NoFocus);
             }
             self.type_text(rest).await?;

@@ -489,6 +489,8 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     let password = "const name = document.getElementById('name'); \
         name.replaceWith(Object.assign(document.createElement('input'), { id: 'name', type: 'password' }))";
     let redrawn = "name.classList.remove('on'); const again = name.cloneNode(); again.value = 'A'; name.replaceWith(again); again.focus()";
+    let filters = "const name = document.getElementById('name'); name.addEventListener('input', () => { \
+        const again = name.cloneNode(); again.classList.remove('on'); name.replaceWith(again); again.focus(); }, { once: true })";
     let hidden =
         "document.getElementById('name').style.display = 'none'; document.getElementById('k').focus()";
     for (at_once, later, goes, expected) in [
@@ -508,6 +510,8 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
         ("", gone, false, json!([null, "B"])),
         // Drawn anew as it gets the focus, with its text: that goes, as the old one's would.
         (redrawn, "", true, json!(["new", "B"])),
+        // And drawn anew as that text is cleared.
+        ("", filters, true, json!(["new", "B"])),
         // The next step shown and this one hidden, still in the page.
         ("", hidden, false, json!(["", "B"])),
     ] {
@@ -534,6 +538,14 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     let refused = page.fill_focused(&at, "new").await.unwrap_err().to_string();
     assert!(refused.contains("Nothing was filled"), "{refused}");
     assert_eq!(eval(page, "() => n").await, json!(1));
+    // But not when it is the field itself, drawn anew.
+    page.reload(NAV).await.unwrap();
+    eval(page, &format!("() => {{ const name = document.getElementById('name'); name.addEventListener('focus', () => {{ {redrawn} }}); }}")).await;
+    let mut at = page.find_field_in(&main, "#name", "new").await.unwrap().unwrap();
+    page.focus_found(&mut at.clone(), false).await.unwrap();
+    page.focus_found(&mut at, true).await.unwrap();
+    page.fill_focused(&at, "new").await.unwrap();
+    assert_eq!(values().await, json!(["new", ""]));
     // Changed before the field had it, with the focus still in the last one: nothing goes in there. Tried
     // once, and again after a cut.
     let disabled = "document.getElementById('name').disabled = true";
@@ -561,12 +573,6 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
             assert_eq!(eval(page, "() => document.getElementById('k').value").await, json!(""), "{change}");
         }
     }
-    // The same for a fill that gives the focus itself.
-    page.reload(NAV).await.unwrap();
-    eval(page, &format!("() => {{ {behind} }}")).await;
-    let refused = page.fill_in(Some(&main), "#name", "new").await.unwrap_err().to_string();
-    assert!(refused.contains("nothing was typed"), "{refused}");
-    assert_eq!(values().await, json!(["", ""]));
     // Another document there by then, with the same field and the focus in it: not the one the text was for.
     page.reload(NAV).await.unwrap();
     let at = focused(page, &main, "#name", "new").await.unwrap();
@@ -579,6 +585,34 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     eval(page, "() => { document.getElementById('after').type = 'date'; }").await;
     assert!(focused(page, &main, "#after", "new").await.is_none(), "a date");
     assert!(focused(page, &main, "#missing", "new").await.is_none(), "no such field");
+}
+
+/// A fill that gives the focus itself types nothing in a field that does not take it. Last, a field that
+/// takes it though its page keeps the event back.
+async fn fills_of_a_field_that_takes_no_focus(page: &Page) {
+    let main = page.main_frame().unwrap();
+    let values = || eval(page, "() => ['name', 'after'].map((id) => document.getElementById(id).value)");
+    let behind = "const over = document.createElement('dialog'); document.body.append(over); over.append(document.getElementById('after')); over.showModal()";
+    page.reload(NAV).await.unwrap();
+    eval(page, &format!("() => {{ {behind} }}")).await;
+    let refused = page.fill_in(Some(&main), "#name", "new").await.unwrap_err().to_string();
+    assert!(refused.contains("nothing was typed"), "{refused}");
+    assert_eq!(values().await, json!(["", ""]));
+    // A part of an editable block is typed in once the block has the focus, and not before.
+    page.reload(NAV).await.unwrap();
+    eval(page, "() => { document.body.insertAdjacentHTML('beforeend', '<div id=block contenteditable><p id=part style=min-height:1em>old</p></div>'); document.getElementById('after').focus(); }").await;
+    let refused = page.fill_in(Some(&main), "#part", "new").await.unwrap_err().to_string();
+    assert!(refused.contains("nothing was typed"), "{refused}");
+    assert_eq!(values().await, json!(["", ""]));
+    eval(page, "() => document.getElementById('block').focus()").await;
+    page.fill_in(Some(&main), "#part", "new").await.unwrap();
+    assert_eq!(eval(page, "() => document.getElementById('block').textContent").await, json!("new"));
+    // Moved on by a page that keeps the event from the field.
+    page.reload(NAV).await.unwrap();
+    eval(page, "() => document.addEventListener('focus', (e) => { if (e.target.id === 'name') { e.stopPropagation(); document.getElementById('after').focus(); } }, true)").await;
+    let at = focused(page, &main, "#name", "new").await.unwrap();
+    page.fill_focused(&at, "new").await.unwrap();
+    assert_eq!(values().await, json!(["", "new"]));
 }
 
 /// `/xform`: a form for `/framed-form`'s frame. It has its own `#top`, which the main document's wins
@@ -1619,6 +1653,7 @@ async fn real_chrome() {
         forms_and_keyboard(&page, &fx).await;
         controlled_fields(&page, &fx).await;
         fills_of_a_focused_field(&page, &fx).await;
+        fills_of_a_field_that_takes_no_focus(&page).await;
         framed_forms(&browser, &page, &fx).await;
         isolation(&page, &fx).await;
         scrolled(&page, &fx).await;

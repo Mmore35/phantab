@@ -11,8 +11,8 @@ Releases page; `CONTRIBUTING.md` says how one is made.
   sign-in answered `detached`. Phantab now lets the menu open and go first. Filling a field, or a step right
   after a click, takes up to about a tenth of a second longer for it, and about a second the first time the
   menu opens on a page.
-- Filling a field that cannot be typed in just then, such as one behind a dialog, is refused. The text used to
-  go to the field that had the focus.
+- Typing in a field that does not take the focus, such as one behind a dialog, is refused. The text used to go
+  to the field that had it.
 - The Bitwarden and guardrails guides now explain why an agent can open a site on your ask-first list
   when you're already signed in and who can grant approval.
 
