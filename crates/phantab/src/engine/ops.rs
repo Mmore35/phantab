@@ -931,10 +931,10 @@ impl Engine {
         // The action may have put the new password somewhere else (a copy, a reveal): swept again first,
         // so a page that leaked it is ended whatever the action answered.
         self.sweep_sign_up(&r).await?;
+        Self::note_focus(&r, &action, args);
         if let Err(e) = acted {
             return Err(self.explain(&r, e).await);
         }
-        Self::note_focus(&r, &action, args);
         let (after, x, y) = page.mouse_position();
         if after != before
             && let Some((w, h)) = page.viewport()

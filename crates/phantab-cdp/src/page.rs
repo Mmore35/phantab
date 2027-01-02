@@ -1534,6 +1534,11 @@ impl Page {
         st.main.as_ref().and_then(|m| st.frames.get(m)).map(|f| f.loader_id.clone()).unwrap_or_default()
     }
 
+    /// `frame`'s document, named as [`Page::document`] is (empty for a frame that is gone).
+    pub(crate) fn document_of(&self, frame: &FrameId) -> String {
+        self.inner.state.lock().frames.get(frame).map(|f| f.loader_id.clone()).unwrap_or_default()
+    }
+
     /// The main frame's URL (empty before the first navigation is known).
     pub fn url(&self) -> String {
         let st = self.inner.state.lock();

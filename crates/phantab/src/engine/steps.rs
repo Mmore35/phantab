@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use phantab_cdp::{FrameId, Page};
+use phantab_cdp::{Focused, FrameId, Page};
 use serde_json::{Value, json};
 
 use super::combobox::Guard;
@@ -37,8 +37,8 @@ pub(super) struct Step<'a> {
     pub action: String,
     pub what: String,
     pub selector: String,
-    /// The frame of the field that `Engine::focus_first` has already waited for and given the focus.
-    pub focused: Option<FrameId>,
+    /// The field of a fill that `Engine::focus_first` has already waited for and given the focus.
+    pub focused: Option<Focused>,
 }
 
 /// What a step needs before anything is sent: `act`'s refusal of a step whose arguments cannot work.
@@ -135,13 +135,12 @@ impl Engine {
         signal: &Abort,
         s: &Step<'_>,
     ) -> Result<(), Failed> {
-        let frame = match &s.focused {
-            Some(frame) => Some(frame.clone()),
-            None => match ready_in(p, s, signal).await? {
-                Some(frame) => frame,
-                None => return Ok(()),
-            },
-        };
+        if let Some(at) = &s.focused {
+            let text = text_to(s.args, "fill")?;
+            let filled = abortable(signal, p.fill_focused(at, &text)).await;
+            return Ok(filled.map_err(|e| unconfirmed(e, &s.what))?);
+        }
+        let Some(frame) = ready_in(p, s, signal).await? else { return Ok(()) };
         match s.action.as_str() {
             "navigate" | "back" | "forward" | "reload" | "dialog" => self.page_step(r, p, s).await,
             a if ON_ELEMENT.contains(&a) => {
@@ -245,11 +244,7 @@ async fn element_step(
         "click" => abortable(signal, p.click_selector_in(frame, selector)).await.map_err(said)?,
         "fill" => {
             let text = text_to(s.args, "fill")?;
-            match &s.focused {
-                Some(frame) => abortable(signal, p.fill_focused_in(frame, selector, &text)).await,
-                None => abortable(signal, p.fill_in(frame, selector, &text)).await,
-            }
-            .map_err(said)?;
+            abortable(signal, p.fill_in(frame, selector, &text)).await.map_err(said)?;
         }
         "select" => {
             let value = arg(s.args, "text");

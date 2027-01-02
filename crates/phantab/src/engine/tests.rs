@@ -1555,8 +1555,8 @@ fn menu_on(
                 says(json!("typeable-input"))
             } else if runs("isContentEditable") {
                 says(json!({ "editable": false, "text": "" }))
-            } else if runs("activeElement") {
-                says(json!(false))
+            } else if runs("el.isConnected") {
+                says(json!(true))
             } else if args["params"]["returnByValue"] == false {
                 Some(Ok(json!({ "result": { "type": "object", "objectId": "field" } })))
             } else {
@@ -1671,6 +1671,26 @@ async fn typing_right_after_a_click_waits_for_the_menu_the_click_opened() {
         assert_eq!(typed(&ext), "ann", "{moves}");
         assert_eq!(r.lock().recoveries.len(), 1, "typed before the menu had come and gone: {moves}");
     }
+}
+
+/// The page went on to another document while a fill waited for a menu: the text was for the one before it.
+#[tokio::test]
+async fn a_page_that_moves_on_while_a_fill_waits_is_not_typed_on() {
+    let (f, ext) = connected(Recording::new()).await;
+    let e = &f.engine;
+    let p = e.page_for(&usual(), 5, false).await.unwrap();
+    let r = e.record(p.page, "a", Fields { link: Some(p.link), ..hidden(5) }).unwrap();
+    menu_on(&ext, 5, |_, _| false);
+    let go = async {
+        let focused = || ext.calls().iter().any(|(op, a)| op == "send" && focuses(a));
+        assert!(until_true(Duration::from_secs(2), focused).await);
+        let next = json!({ "frameId": "F", "loaderId": "next", "name": "init" });
+        ext.send(json!({ "event": "cdp", "tabId": 5, "method": "Page.lifecycleEvent", "params": next }));
+    };
+    let fill = json!({ "pageId": r.id, "action": "fill", "selector": "#email", "text": "ann" });
+    let (out, ()) = tokio::join!(e.act("a", &fill, false), go);
+    assert!(err(out).contains("Nothing was filled"));
+    assert_eq!(typed(&ext), "");
 }
 
 /// The owner took the page while a fill waited for a menu: nothing is typed on the page they now have.

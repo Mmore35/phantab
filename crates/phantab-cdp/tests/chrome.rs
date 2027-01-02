@@ -474,28 +474,46 @@ async fn fills_of_a_focused_field(page: &Page, fx: &Fixtures) {
     let main = page.main_frame().unwrap();
     let values =
         || eval(page, "() => ['name', 'after'].map((id) => document.getElementById(id)?.value ?? null)");
-    for (then, expected) in [
-        ("() => 0", json!(["new", "B"])),
-        (
-            "() => { const name = document.getElementById('name'); name.replaceWith(name.cloneNode()); }",
-            json!(["new", "B"]),
-        ),
-        ("() => document.getElementById('after').focus()", json!(["", "Bnew"])),
-        (
-            "() => { document.getElementById('after').focus(); document.getElementById('name').remove(); }",
-            json!([null, "Bnew"]),
-        ),
+    // What the page does as its field gets the focus, and what it does after, before the fill.
+    let to_after = "document.getElementById('after').focus()";
+    let gone = "document.getElementById('name').remove()";
+    let cloned = "const name = document.getElementById('name'); name.classList.remove('on'); name.replaceWith(name.cloneNode())";
+    for (at_once, later, expected) in [
+        ("", "", Some(json!(["new", "B"]))),
+        ("", cloned, Some(json!(["new", "B"]))),
+        // Moved on since by a script of the page's own: still this field's text.
+        ("", to_after, Some(json!(["new", "B"]))),
+        (to_after, "", Some(json!(["", "Bnew"]))),
+        (&format!("{to_after}; {gone}"), "", Some(json!([null, "Bnew"]))),
+        (to_after, "document.getElementById('k').focus()", Some(json!(["new", "B"]))),
+        (&format!("{to_after}; {gone}"), "document.getElementById('k').focus()", None),
     ] {
+        let case = format!("{at_once} / {later}");
         page.reload(NAV).await.unwrap();
-        eval(page, "() => { document.getElementById('name').value = 'A'; document.getElementById('after').value = 'B'; }").await;
-        assert!(page.focus_field_in(&main, "#name").await.unwrap(), "{then}");
-        eval(page, then).await;
-        page.fill_focused_in(&main, "#name", "new").await.unwrap();
-        assert_eq!(values().await, expected, "{then}");
+        // The field no longer answers to the selector once it has had the focus.
+        eval(page, &format!("() => {{ const name = document.getElementById('name'); name.value = 'A'; document.getElementById('after').value = 'B'; name.addEventListener('focus', () => {{ name.classList.add('on'); {at_once} }}, {{ once: true }}); }}")).await;
+        let at = page.focus_field_in(&main, "#name:not(.on)").await.unwrap().expect(&case);
+        eval(page, &format!("() => {{ {later} }}")).await;
+        let filled = page.fill_focused(&at, "new").await;
+        if let Some(expected) = expected {
+            filled.expect(&case);
+            assert_eq!(values().await, expected, "{case}");
+        } else {
+            assert!(filled.unwrap_err().to_string().contains("Nothing was filled"), "{case}");
+            assert_eq!(values().await, json!([null, "B"]), "{case}");
+            assert_eq!(eval(page, "() => document.getElementById('k').value").await, json!(""), "{case}");
+        }
     }
+    // Another document there by then, with the same field and the focus in it: not the one the text was for.
+    page.reload(NAV).await.unwrap();
+    let at = page.focus_field_in(&main, "#name").await.unwrap().unwrap();
+    page.reload(NAV).await.unwrap();
+    eval(page, "() => document.getElementById('name').focus()").await;
+    assert!(page.fill_focused(&at, "new").await.unwrap_err().to_string().contains("Nothing was filled"));
+    assert_eq!(values().await, json!(["", ""]));
     eval(page, "() => { document.getElementById('after').type = 'date'; }").await;
-    assert!(!page.focus_field_in(&main, "#after").await.unwrap(), "a date");
-    assert!(!page.focus_field_in(&main, "#missing").await.unwrap(), "no such field");
+    assert!(page.focus_field_in(&main, "#after").await.unwrap().is_none(), "a date");
+    assert!(page.focus_field_in(&main, "#missing").await.unwrap().is_none(), "no such field");
 }
 
 /// `/xform`: a form for `/framed-form`'s frame. It has its own `#top`, which the main document's wins

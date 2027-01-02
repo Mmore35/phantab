@@ -6,10 +6,11 @@
 //! read, which `cdp` runs again once it has re-attached the page and the menu is gone. Only in a hidden agent
 //! window: the menus of a tab the owner can see are theirs, and a re-attach leaves them alone.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use phantab_cdp::FrameId;
+use phantab_cdp::{Focused, Page};
 use serde_json::Value;
 use tokio::time::Instant;
 
@@ -29,10 +30,14 @@ const MENU_OPENS: Duration = Duration::from_millis(80);
 const ANSWERS: Duration = Duration::from_secs(1);
 
 /// Whether an action can leave the focus in a field phantab did not put it in: a press on the page, a key
-/// that moves on or sends a form, and every page load (an autofocus).
+/// that moves on or sends a form (a line break in a text is an Enter), a choice from a list, and every page
+/// load (an autofocus).
 fn may_move_focus(action: &str, args: &Value) -> bool {
     match action {
-        "click" | "click_xy" | "navigate" | "back" | "forward" | "reload" => true,
+        "click" | "click_xy" | "drag" | "drag_xy" | "select" | "navigate" | "back" | "forward" | "reload" => {
+            true
+        }
+        "type" | "fill" => arg_str(args, "text").unwrap_or_default().contains(['\n', '\r', '\t']),
         "press" => {
             let keys = arg_str(args, "key").unwrap_or_default();
             matches!(keys.rsplit('+').next().map(str::trim), Some("Tab" | "Enter"))
@@ -41,8 +46,16 @@ fn may_move_focus(action: &str, args: &Value) -> bool {
     }
 }
 
+/// A read that fails on a page that has been cut. A page too busy to answer has not been.
+async fn still_attached(p: &Page) -> Result<(), Failed> {
+    match tokio::time::timeout(ANSWERS, p.evaluate_measure("() => true")).await {
+        Ok(answer) => answer.map(drop).map_err(Failed::from),
+        Err(_) => Ok(()),
+    }
+}
+
 impl Engine {
-    /// Notes that `action`, which has just been done, may have moved the focus.
+    /// Notes that `action`, which has just been tried, may have moved the focus: one that failed may have too.
     pub(super) fn note_focus(r: &Rec, action: &str, args: &Value) {
         if may_move_focus(action, args) {
             r.lock().focus_moved = Some(Instant::now());
@@ -60,53 +73,51 @@ impl Engine {
         let Some(moved) = r.lock().focus_moved.take() else { return Ok(()) };
         tokio::time::sleep_until(moved + MENU_OPENS).await;
         let generation = r.lock().generation;
-        let read = self
-            .cdp(r, None, |p, _| async move {
-                match tokio::time::timeout(ANSWERS, p.evaluate_measure("() => true")).await {
-                    Ok(answer) => answer.map(drop).map_err(Failed::from),
-                    Err(_) => Ok(()),
-                }
-            })
-            .await;
+        let read = self.cdp(r, None, |p, _| async move { still_attached(&p).await }).await;
         Self::go_on(r, generation, read)
     }
 
     /// Before a fill: waits for its field, gives it the focus, and lets a menu open and go before anything is
-    /// typed. Answers the field's frame, for `Page::fill_focused_in`; `None` leaves the whole fill to the
-    /// action (a field that is not typed in opens no menu).
+    /// typed. Answers the field, for `Page::fill_focused`; `None` leaves the whole fill to the action (a
+    /// field that is not typed in opens no menu).
     ///
     /// The field gets the focus once, however often the read runs: a page that answers it by moving the focus
     /// on, as a search box that opens a dialog does, would do so again.
-    pub(super) async fn focus_first(&self, r: &Arc<Rec>, args: &Value) -> EngineResult<Option<FrameId>> {
+    pub(super) async fn focus_first(&self, r: &Arc<Rec>, args: &Value) -> EngineResult<Option<Focused>> {
         if !r.hidden_workspace() || text_to(args, "fill").is_err() {
             return Ok(None);
         }
         r.lock().focus_moved = None;
         let selector = js_string(arg(args, "selector"));
-        let focused: Arc<OnceLock<(FrameId, Instant)>> = Arc::default();
-        let generation = r.lock().generation;
+        let focused: Arc<OnceLock<(Focused, Instant)>> = Arc::default();
+        // The attach the last run began on: a field it did not find on a page attached anew is not there.
+        let began = Arc::new(AtomicU64::new(0));
         let read = self
             .cdp(r, None, |p, signal| {
                 let (selector, focused) = (selector.clone(), Arc::clone(&focused));
+                let (r, began) = (Arc::clone(r), Arc::clone(&began));
                 async move {
+                    began.store(r.lock().generation, Ordering::Relaxed);
                     if focused.get().is_none() {
                         let within = Duration::from_secs(10);
                         let frame = poll_actionable(&p, &selector, within, Some(&signal), true).await?;
-                        if !p.focus_field_in(&frame, &selector).await? {
+                        // The owner may have taken the page while it waited.
+                        if !r.hidden_workspace() {
                             return Ok(());
                         }
-                        let _ = focused.set((frame, Instant::now()));
+                        let Some(field) = p.focus_field_in(&frame, &selector).await? else { return Ok(()) };
+                        let _ = focused.set((field, Instant::now()));
                     }
-                    if let Some((frame, at)) = focused.get() {
+                    if let Some((_, at)) = focused.get() {
                         tokio::time::sleep_until(*at + MENU_OPENS).await;
-                        p.focus_left(frame, &selector).await?;
+                        still_attached(&p).await?;
                     }
                     Ok::<_, Failed>(())
                 }
             })
             .await;
-        Self::go_on(r, generation, read)?;
-        Ok(focused.get().map(|(frame, _)| frame.clone()))
+        Self::go_on(r, began.load(Ordering::Relaxed), read)?;
+        Ok(focused.get().map(|(field, _)| field.clone()))
     }
 
     /// Whether the action can go on after the read before it. The read's failure is the action's, with nothing
@@ -132,7 +143,7 @@ mod tests {
 
     #[test]
     fn a_click_a_page_load_and_the_keys_that_move_on_may_move_the_focus() {
-        for action in ["click", "click_xy", "navigate", "back", "forward", "reload"] {
+        for action in ["click", "click_xy", "drag", "select", "navigate", "back", "forward", "reload"] {
             assert!(may_move_focus(action, &json!({})), "{action}");
         }
         for (key, moves) in
@@ -140,7 +151,10 @@ mod tests {
         {
             assert_eq!(may_move_focus("press", &json!({ "key": key })), moves, "{key}");
         }
-        for action in ["type", "fill", "scroll", "hover", "select", "dialog"] {
+        for (text, moves) in [("ann", false), ("ann\n", true), ("ann\tb", true)] {
+            assert_eq!(may_move_focus("type", &json!({ "text": text })), moves, "{text:?}");
+        }
+        for action in ["fill", "scroll", "hover", "dialog"] {
             assert!(!may_move_focus(action, &json!({})), "{action}");
         }
     }

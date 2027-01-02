@@ -416,18 +416,17 @@ const JS_FOCUS: &str = r"(element) => {
   return HTMLElement.prototype.focus.call(element);
 }";
 
-// Whether the focus is on something other than `element`: null is an element no longer there. Nothing but
-// the page itself having it is not.
-const JS_FOCUS_LEFT: &str = r"(element) => {
+// The element with the focus, in an open shadow root too; null for none but the page itself.
+const JS_FOCUSED: &str = r"() => {
   const get = (proto, key) => Object.getOwnPropertyDescriptor(proto, key).get;
   const inside = get(ShadowRoot.prototype, 'activeElement'), rootOf = get(Element.prototype, 'shadowRoot');
   let at = get(Document.prototype, 'activeElement').call(document);
-  while (at && at !== element) {
+  while (at) {
     const root = rootOf.call(at), next = root && inside.call(root);
     if (!next) break;
     at = next;
   }
-  return !!at && at !== element && !(at instanceof HTMLBodyElement) && !(at instanceof HTMLHtmlElement);
+  return at instanceof HTMLBodyElement || at instanceof HTMLHtmlElement ? null : at;
 }";
 
 const JS_INPUT_KIND: &str = r"(el) => {
@@ -482,6 +481,21 @@ const JS_CHECKED_STATE: &str = r"(toggleEl) => {
 
 /// How many times [`Page::press_followed`] measures an element that is still moving before it stops.
 const FOLLOW_TRIES: usize = 3;
+
+/// A field [`Page::focus_field_in`] gave the focus, for [`Page::fill_focused`].
+#[derive(Clone, Debug)]
+pub struct Focused {
+    frame: FrameId,
+    selector: String,
+    /// The frame's document then ([`Page::document_of`]).
+    document: String,
+    field: Value,
+    /// Where the page moved the focus at once, if it did.
+    moved_to: Option<Value>,
+}
+
+/// [`Page::fill_focused`]'s refusal.
+const FIELD_LEFT: &str = "The page changed before anything was typed: the field is gone. Nothing was filled. Snapshot to see it now.";
 
 /// How [`Page::press_element`] failed: before the press, or at it.
 #[derive(Debug, Clone, PartialEq)]
@@ -1816,48 +1830,60 @@ impl Page {
     }
 
     /// Gives the field `selector` names in `frame` the focus, as [`Page::fill_in`] does before it types, for
-    /// a [`Page::fill_focused_in`] that follows. Whether it did: only a field a short text is typed in gets
-    /// it (not a date, a checkbox, a list or an editable block).
-    pub async fn focus_field_in(&self, frame: &FrameId, selector: &str) -> Result<bool, CdpError> {
-        let Some(el) = self.query_selector_in(frame, selector).await? else { return Ok(false) };
-        let focused = async {
-            let typed = el.evaluate(JS_INPUT_KIND, vec![]).await? == json!("typeable-input");
-            if typed {
-                self.focus_element(&el).await?;
-            }
-            Ok(typed)
+    /// a [`Page::fill_focused`] that follows. `None` when it did not: only a field a short text is typed in
+    /// gets it (not a date, a checkbox, a list or an editable block).
+    pub async fn focus_field_in(&self, frame: &FrameId, selector: &str) -> Result<Option<Focused>, CdpError> {
+        let document = self.document_of(frame);
+        let Some(el) = self.query_selector_in(frame, selector).await? else { return Ok(None) };
+        let el = DisposeOnDrop(el);
+        if el.0.evaluate(JS_INPUT_KIND, vec![]).await? != json!("typeable-input") {
+            return Ok(None);
         }
-        .await;
-        el.dispose().await;
-        focused
+        let Some(field) = self.backend_of(&el.0).await? else { return Ok(None) };
+        self.focus_element(&el.0).await?;
+        let moved_to = self.focused_in(frame).await?.filter(|at| *at != field);
+        Ok(Some(Focused { frame: frame.clone(), selector: selector.to_owned(), document, field, moved_to }))
     }
 
-    /// Whether the focus in `frame` is on something other than the element `selector` names there now.
-    pub async fn focus_left(&self, frame: &FrameId, selector: &str) -> Result<bool, CdpError> {
-        let left = match self.query_selector_in(frame, selector).await? {
-            Some(el) => {
-                let left = el.evaluate(JS_FOCUS_LEFT, vec![]).await;
-                el.dispose().await;
-                left?
-            }
-            None => self.evaluate(frame, JS_FOCUS_LEFT, vec![Arg::Value(Value::Null)]).await?,
-        };
-        Ok(left == Value::Bool(true))
+    /// The node with the focus in `frame`'s document ([`JS_FOCUSED`]), as Chrome numbers it.
+    async fn focused_in(&self, frame: &FrameId) -> Result<Option<Value>, CdpError> {
+        let at = DisposeOnDrop(self.evaluate_handle(frame, JS_FOCUSED, vec![]).await?);
+        if at.0.is_nullish() { Ok(None) } else { self.backend_of(&at.0).await }
     }
 
-    /// [`Page::fill_in`] for a field that [`Page::focus_field_in`] gave the focus a moment ago. Where the page
-    /// has moved the focus on since, as a search box that opens a dialog with a box of its own does, the text
-    /// goes there, as it does when `fill_in`'s own focus sets that off.
-    pub async fn fill_focused_in(&self, frame: &FrameId, selector: &str, text: &str) -> Result<(), CdpError> {
-        if !self.focus_left(frame, selector).await? {
-            return self.fill_in(Some(frame), selector, text).await;
-        }
-        let Some(el) = self.query_selector_in(frame, selector).await? else {
-            return self.type_text(text).await;
+    /// The number Chrome gives `el`'s node, which outlasts a detach. Another process numbers its own nodes
+    /// from the start, so it names a node only together with the document ([`Page::document_of`]).
+    async fn backend_of(&self, el: &JsHandle) -> Result<Option<Value>, CdpError> {
+        let params = json!({ "objectId": el.object_id() });
+        let node = self.inner.send(el.context().session.as_ref(), "DOM.describeNode", params).await?;
+        Ok(node.pointer("/node/backendNodeId").cloned())
+    }
+
+    /// [`Page::fill_in`] for a field that [`Page::focus_field_in`] gave the focus a moment ago: into that very
+    /// field, or nothing is typed. Refused once the frame shows another document. Where the page answered the
+    /// focus by moving it on, as a search box that opens a dialog does, and it is still there, the text goes
+    /// there, as it does when `fill_in`'s own focus sets that off.
+    pub async fn fill_focused(&self, at: &Focused, text: &str) -> Result<(), CdpError> {
+        let same_document = || match self.document_of(&at.frame) {
+            now if now == at.document => Ok(()),
+            _ => Err(CdpError::Other(FIELD_LEFT.to_owned())),
         };
-        let filled = self.fill_element(&el, text, false).await;
-        el.dispose().await;
-        filled
+        same_document()?;
+        // Chrome no longer knows a field the page took out and let go of.
+        let el = self.resolve_in_world(&at.frame, at.field.clone()).await.ok().map(DisposeOnDrop);
+        let there = match &el {
+            Some(el) => el.0.evaluate("(el) => el.isConnected", vec![]).await? == Value::Bool(true),
+            None => false,
+        };
+        let moved_on = at.moved_to.is_some() && self.focused_in(&at.frame).await? == at.moved_to;
+        same_document()?;
+        match el {
+            Some(el) if there || moved_on => self.fill_element(&el.0, text, !moved_on).await,
+            _ if moved_on => self.type_text(text).await,
+            // The page put another in its place, as a form drawn anew does.
+            _ if at.moved_to.is_none() => self.fill_in(Some(&at.frame), &at.selector, text).await,
+            _ => Err(CdpError::Other(FIELD_LEFT.to_owned())),
+        }
     }
 
     /// Fills `el`, which is given the focus before it is typed in unless the page has since moved it on.
