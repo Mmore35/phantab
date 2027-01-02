@@ -1,0 +1,16 @@
+<title>Sign in</title>
+<form method="post">
+  <input type="email" autocomplete="username">
+  <button>Next</button>
+</form>
+<script>
+// The fixture keeps the request pending without invoking a system authenticator.
+navigator.credentials.get = () => new Promise(() => {});
+document.querySelector('form').onsubmit = event => {
+  event.preventDefault();
+  navigator.credentials.get({publicKey: {challenge: new Uint8Array(32)}});
+  document.body.innerHTML = location.search === '?discount'
+    ? '<form method="post"><label>Discount <input name="code"></label><button>Apply</button></form>'
+    : '<form method="post"><label>Code <input name="code"></label><button>Verify</button></form>';
+};
+</script>

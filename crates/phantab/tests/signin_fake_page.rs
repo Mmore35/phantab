@@ -143,15 +143,24 @@ enum PasskeyAfterSubmit {
     None,
     Waiting,
     BeforeForm,
+    CanceledBeforeForm,
+    Canceled,
 }
 
 impl PasskeyAfterSubmit {
     fn read(&mut self, js: &str) -> Option<Reply> {
+        if *self == Self::Canceled && js.contains("window.__phantabPasskeys") {
+            return Some(by_value(json!({"asked": 1, "pending": 0, "answered": 0, "loading": 0})));
+        }
         if *self != Self::None && js.contains("window.__phantabPasskeys") {
             return Some(by_value(json!({"asked": 1, "pending": 1, "answered": 0, "loading": 0})));
         }
         if *self == Self::BeforeForm && js == "o=>o.report" {
             *self = Self::Waiting;
+            return Some(by_value(json!({})));
+        }
+        if *self == Self::CanceledBeforeForm && js == "o=>o.report" {
+            *self = Self::Canceled;
             return Some(by_value(json!({})));
         }
         None
@@ -1150,7 +1159,7 @@ async fn a_code_field_beside_a_waiting_passkey_stays_with_the_agent() {
     let main = doc("F", 1, LOGIN, sign_in_form());
     let mut script = Script::new(vec![main], report(&["username", "password"]))
         .on_submit(|docs| docs[0].inputs = vec![input("text", "code")]);
-    script.then = report(&["code"]);
+    script.then = report(&["code", "verificationCode"]);
     script.passkey = PasskeyAfterSubmit::Waiting;
     let lane = Lane::new(script).await;
     assert_eq!(
@@ -1167,7 +1176,7 @@ async fn a_code_field_beside_a_waiting_passkey_stays_with_the_agent() {
 async fn a_code_step_can_appear_just_after_the_waiting_passkey() {
     let main = doc("F", 1, LOGIN, sign_in_form());
     let mut script = Script::new(vec![main], report(&["username"]));
-    script.then = report(&["code"]);
+    script.then = report(&["code", "verificationCode"]);
     script.passkey = PasskeyAfterSubmit::BeforeForm;
     let mut lane = Lane::new(script).await;
     lane.passkeys = true;
@@ -1222,7 +1231,7 @@ async fn a_waiting_passkey_in_a_login_frame_uses_its_code_step_beside_a_discount
         "href":WIDGET, "ancestors":["https://example.test"], "action":WIDGET}));
     let mut script = Script::new(vec![main, login], report(&["code"])).on_submit(|docs| {
         docs[1].inputs = vec![input("text", "code")];
-        docs[1].child_form = Some(json!({"code":true, "href":WIDGET,
+        docs[1].child_form = Some(json!({"code":true, "verificationCode":true, "href":WIDGET,
             "ancestors":["https://example.test"], "action":WIDGET}));
     });
     script.then = report(&["code"]);
@@ -1236,10 +1245,33 @@ async fn a_waiting_passkey_in_a_login_frame_uses_its_code_step_beside_a_discount
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_discount_form_in_the_same_document_does_not_hide_a_waiting_passkey() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username", "password"]));
+    // A generic "code" input with an Apply button, as in the shop fixture.
+    script.then = report(&["code"]);
+    script.then["verificationCode"] = json!(false);
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_canceled_waiting_passkey_leaves_the_ordinary_authenticator_step() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut script = Script::new(vec![main], report(&["username", "password"]));
+    script.then = report(&["code", "verificationCode"]);
+    script.passkey = PasskeyAfterSubmit::CanceledBeforeForm;
+    let lane = Lane::new(script).await;
+    assert_eq!(lane.sign().await, json!({"status": "next-step"}));
+    assert_eq!(lane.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_email_step_beside_a_waiting_passkey_counts_once() {
     let main = doc("F", 1, LOGIN, vec![input("email", "username")]);
     let mut script = Script::new(vec![main], report(&["username"]));
-    script.then = report(&["code"]);
+    script.then = report(&["code", "verificationCode"]);
     script.passkey = PasskeyAfterSubmit::Waiting;
     let lane = Lane::new(script).await;
     let control = json!({"log": lane.path("asked.jsonl"), "answer": {"status": "none"}});

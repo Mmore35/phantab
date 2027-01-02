@@ -668,7 +668,16 @@ async fn observe(
     found: &Found,
     sent: Sent,
     start: Instant,
+    submitted: &mut Option<FrameId>,
 ) -> Outcome {
+    // Only a request seen waiting after the actual submit can share a new code step. A code
+    // already on the submitted form or a passkey mentioned only in text does not qualify.
+    let mut pending = || {
+        if sent != Sent::Code && !flag(&found.report, "code") {
+            *submitted = Some(found.frame.clone());
+        }
+        passkey_wall()
+    };
     let t = host.options().times();
     let end = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
     let mut decided = false;
@@ -704,7 +713,7 @@ async fn observe(
         }
         // Try the saved passkey first, even when the page also accepts a code.
         if passkey::waiting(&r.page()).await {
-            return passkey_wall();
+            return pending();
         }
         if flag(&state, "gone") || !flag(&state, "connected") || !flag(&state, "shown") {
             decided = true;
@@ -730,7 +739,7 @@ async fn observe(
             return Outcome::of("unknown");
         }
         if passkey::waiting(&r.page()).await {
-            return passkey_wall();
+            return pending();
         }
         return if sent == Sent::Password {
             Outcome::of("still-asking")
@@ -745,7 +754,10 @@ async fn observe(
     let refused = refusal(&next, host.refuses_pay());
     // What the page asks for next is a passkey: by its words, or by a request waiting for an answer.
     // Neither is a submit to report as done.
-    if refused.as_ref().is_some_and(is_passkey_wall) || passkey::waiting(&r.page()).await {
+    if passkey::waiting(&r.page()).await {
+        return pending();
+    }
+    if refused.as_ref().is_some_and(is_passkey_wall) {
         return passkey_wall();
     }
     let asks = match (&next.chosen, refused) {
@@ -1299,12 +1311,7 @@ async fn run(
     if let Some(out) = sent_out {
         return Ok(out);
     }
-    let outcome = observe(host, r, &found, sent, start).await;
-    // Follow the form that actually submitted, including after a re-attach. A code field that
-    // already belonged to that form is not a new step.
-    if is_passkey_wall(&outcome) && sent != Sent::Code && !flag(&found.report, "code") {
-        *submitted = Some(found.frame.clone());
-    }
+    let outcome = observe(host, r, &found, sent, start, submitted).await;
     let ended = !r.is_current();
     let mut cleaned = Cleaned { leak: Shown::default(), confirmed: true, held: Vec::new() };
     if !ended {
@@ -1502,10 +1509,13 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         let mut logins = Vec::new();
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start, &mut logins)).await {
             Ok(Ok(o)) => o.keeping_echo(&outcome),
-            Ok(Err(_)) if offers_code(host, r.as_ref(), start, submitted.as_ref()).await => {
-                Outcome::with("next-step", "code-or-passkey").keeping_echo(&outcome)
+            Ok(Err(why)) => {
+                if let Some(step) = code_step(host, r.as_ref(), start, submitted.as_ref()).await {
+                    step.keeping_echo(&outcome)
+                } else {
+                    passkey_unused(r.as_ref(), outcome, why).await.naming(logins)
+                }
             }
-            Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await.naming(logins),
             Err(Thrown) => Outcome::FAILED,
         }
     } else {
@@ -1554,19 +1564,16 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
 
 /// The site can start its passkey request before it draws the code form. Give it the usual quiet
 /// interval before handing the tab over (SR-75), without extending the sign-in deadline.
-async fn offers_code(
+async fn code_step(
     host: &dyn Host,
     r: &dyn SignInRecord,
     start: Instant,
     submitted: Option<&FrameId>,
-) -> bool {
-    let Some(frame) = submitted else { return false };
+) -> Option<Outcome> {
+    let frame = submitted?;
     let t = host.options().times();
     let stop = (Instant::now() + ms(t.quiet_ms)).min(start + ms(t.call_ms));
     tokio::time::timeout_at(stop, async {
-        if !passkey::waiting(&r.page()).await {
-            return false;
-        }
         while r.is_current() && !r.paused() && !r.detached() {
             if let Some(s) = scan_for(r, Some(frame)).await
                 && s.main_read
@@ -1574,30 +1581,34 @@ async fn offers_code(
                 && refusal(&s, host.refuses_pay()).is_none()
                 && let Some(c) = s.chosen
                 && !flag(&c.report, "password")
+                && flag(&c.report, "verificationCode")
             {
+                // The site may have canceled the request while drawing an authenticator step.
+                // In that case the regular follow-up can use a saved code.
+                if passkey::read(&r.page()).await?.pending == 0 {
+                    return Some(Outcome::of("next-step"));
+                }
                 // The guidance skips the usual follow-up call. Count the opted-in site's first
                 // code step here so a later authenticator challenge still goes to the vault (SR-97).
                 if let Some((key, _)) =
                     r.account().filter(|(k, at)| at.elapsed() < HELD && passwordless::ours(k))
                 {
-                    let Some(top) = top_href(r).await else { return false };
-                    let Ok(Some(sites)) = form_sites(&top, &c.report, host.options().allow_loopback()) else {
-                        return false;
-                    };
+                    let top = top_href(r).await?;
+                    let sites = form_sites(&top, &c.report, host.options().allow_loopback()).ok()??;
                     if flag(&c.report, "username") || !frame_tree_agrees(&r.page(), &c.frame, &c.report) {
-                        return false;
+                        return None;
                     }
-                    let Some(done) = passwordless::coded(&key, &sites.hosts) else { return false };
-                    r.set_account(done);
+                    r.set_account(passwordless::coded(&key, &sites.hosts)?);
                 }
-                return true;
+                return Some(Outcome::with("next-step", "code-or-passkey"));
             }
             sleep(ms(200)).await;
         }
-        false
+        None
     })
     .await
-    .unwrap_or(false)
+    .ok()
+    .flatten()
 }
 
 /// The `next` of a passkey wall whose page offers another way in.

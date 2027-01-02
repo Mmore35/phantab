@@ -13,7 +13,7 @@
     if(!connected.call(el)||closest.call(el,'[aria-hidden="true"],[inert]')||!visible.call(el,{opacityProperty:true,visibilityProperty:true}))return false;
     const b=rectOf.call(el);return b.width>=2&&b.height>=2&&b.right+scrollX>0&&b.bottom+scrollY>0&&b.left+scrollX<doc('documentElement').scrollWidth;
   };
-  const CODE=/(^|[^a-z0-9])(otp|totp|mfa|2fa|tfa|one.?time|verification.?code|verify.?code|auth.?code|authenticator|sms.?code|security.?code)([^a-z0-9]|$)|(^| )code( |$)/;
+  const AUTH_CODE=/(^|[^a-z0-9])(otp|totp|mfa|2fa|tfa|one.?time|verification.?code|verify.?code|auth.?code|authenticator|sms.?code|security.?code)([^a-z0-9]|$)/;
   const USER=/user|login|log.?on|e.?mail|identifier|account|member|customer/,SEARCH=/search|(^| )q( |$)|query/;
   const CARD=/(^| )(card.?(number|num|no)|cc.?(number|num|exp)|cvv|cvc)( |$)/;
   // phantab: GO, AWAY, SIGNUP, PAY and SIGNS are three rows each: the English words; the same in Spanish, French, German, Portuguese, Italian, Dutch and Russian; and in Japanese, Chinese and Korean, which write no spaces, so those match anywhere. \b knows only ASCII letters, so the second row writes the edges of a whole word out. A word added to GO needs its opposites in AWAY, SIGNUP and PAY: they keep a sign-up button, a newsletter box and a button that pays out ("confirmar" is in GO, so "confirmar y pagar" needs "pagar" in PAY). German builds its pay words into longer ones (Zahlungsart, Bezahlvorgang), so those two stems run on to the word's end, and Dutch "betaal" and "betaling" do (betaalmethode, betalingsgegevens). "Kauf" takes only the endings that are a checkout (Kaufabwicklung, Kaufabschluss, Kaufvorgang): Kaufland and Kaufhof are shops. A bank's name is no checkout: Sparkasse by the whole-word rule, Caisse d'Epargne and Cassa di Risparmio by name. French "règlement" is left out: it is a payment and also the rules a sign-up asks you to accept.
@@ -36,7 +36,8 @@
   const SIGNUP=any(/sign.?up|register|create.{0,12}account|subscribe|newsletter|forgot|reset|recover/,
     /(?<![\p{L}\p{N}])(?<!(?<!\p{L})(de|del|di|della|der|ihrer|bij) )(reg[ií]str(o|arse|arme|[aá]te|[eé]se|e-se|a|ati|arsi|azione|ieren|iere|ierung|eren|eer|atie|ation)|registo|registar|registe-se)(?![\p{L}\p{N}])|(?<![\p{L}\p{N}\/_.-])registrar(-se|-me)?(?![\p{L}\p{N}\/_.-])|(?<!d['’])inscri|inscrev|iscriv|inschrijv|(?<!(?<!\p{L})(de|do|no) )cadastr(?!ad[oa]s?(?!\p{L}))|(?<!при )регистр(?!атур|ированн)|crear.{0,12}cuenta|cr[ée]er.{0,12}compte|konto.{0,12}(erstell|anleg)|criar.{0,12}conta|crea.{0,12}account|account.{0,12}maken|создать.{0,12}(аккаунт|уч[её]тн)|suscr[ií]b|abonn(er|ez|ier|eer)|abbonati|bolet[íi]n|boletim|nieuwsbrief|infolettre|rundbrief|подпис|рассылк|olvid|oubli|vergessen|esquec|dimentic|vergeten|забыл|restablec|r[ée]initialis|zur[üu]cksetz|redefin|reimpost|сброс|recuper|r[ée]cup[ée]r|wiederherstell|восстанов/u,
     /登録(?!の|済|した|している|され|いただ|時|メール|アドレス|電話)|新規|アカウント.{0,6}作成|(注册|註冊)(?![的时時]|邮箱|郵箱|信箱|手机|手機)|(创建|創建|建立).{0,6}[账帐帳賬]|가입(?!한|하신|하셨|된| ?시(에|(?![가-힣]))| ?이메일)|계정.{0,6}만들|購読|メルマガ|ニュースレター|忘れ|リセット|再設定|再発行|订阅|訂閱|忘记|忘記|重置|重設|找回|구독|뉴스레터|잊으셨|재설정|찾기/);
-  const isCode=el=>auto(el).includes('one-time-code')||CODE.test(named(el));
+  const authCode=el=>auto(el).includes('one-time-code')||AUTH_CODE.test(named(el));
+  const isCode=el=>authCode(el)||/(^| )code( |$)/.test(named(el));
   const inputs=all('input').filter(shows);
   const passwords=inputs.filter(el=>type(el)==='password'&&!isCode(el));
   const editable=el=>!el.disabled&&!el.readOnly;
@@ -111,6 +112,9 @@
       if(SIGNUP.test(says)||!hinted(username)||(control?!GO.test(label(control)):!report.wall))report.refuse='not-sign-in-step';
     }
     if(codes.length>1&&!password)report.wall='code-boxes';
+    // phantab: a bare "code" field with Apply can be a discount form beside a passkey prompt.
+    // Only a verification field or a code with a sign-in control offers another way in.
+    if(code)report.verificationCode=authCode(code)||!!control&&reads(control);
   }
   if(!password&&passwords.length)report.wall='field-not-editable';
   // phantab: a card field counts only where sign-in types or presses: the forms of the fields it fills and of the control it presses, or this whole frame when one of those is in no form (or there is nothing to fill). A checkout keeps its card form beside a "returning customer" sign-in, and sign-in never touches that one. holds() answers the same for a frame's element: a payment provider's card frame inside the form is that form's card field.

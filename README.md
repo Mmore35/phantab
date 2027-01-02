@@ -558,7 +558,7 @@ its answer, and the agent goes on. Only a passkey saved in your vault is ever us
 Hello, your phone or a security key answer only when you confirm them. A page that asks for a passkey
 and also offers another way in ("Try another way", "Use your password", "Use your authenticator app")
 is not shown to you: the answer says `anotherWay: true`, and the agent takes that way and calls sign-in
-again, which fills the password or a saved code. If a code field appears in the frame that sent
+again, which fills the password or a saved code. If a verification code field appears in the frame that sent
 the username or password while a passkey request waits and no saved passkey can be used, the agent gets
 `code-or-passkey` instead. It follows `next` without calling sign-in again.
 A page that only offers to set up a passkey or

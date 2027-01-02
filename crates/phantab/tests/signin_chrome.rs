@@ -1154,6 +1154,21 @@ async fn browser_sign_in_against_a_real_chrome_and_a_fake_provider() {
         cx.lane.close(&r).await;
     });
 
+    case!("a verification code beside a passkey stays usable, a shop's discount code does not", async {
+        cx.fx.reset();
+        let r = cx.open_watched("passkey-code").await;
+        let said = cx.sign(&r).await;
+        assert_eq!(said["status"], "next-step", "{said}");
+        assert_eq!(said["reason"], "code-or-passkey", "{said}");
+        assert!(r.input_values().await.iter().all(String::is_empty));
+        cx.lane.close(&r).await;
+
+        cx.fx.reset();
+        let r = cx.open_watched("passkey-code?discount").await;
+        assert_eq!(cx.sign(&r).await, passkey_wall("vault-cannot-release"));
+        cx.lane.close(&r).await;
+    });
+
     // The page the password lands on asks for a security key, with no field: the owner's to give,
     // not a sign-in done, so it is never reported as submitted.
     case!("a password that lands on a security-key step is a passkey wall, not submitted", async {
