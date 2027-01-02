@@ -662,9 +662,6 @@ async fn observe(
 ) -> Outcome {
     let t = host.options().times();
     let end = (Instant::now() + ms(t.observe_ms)).min(start + ms(t.call_ms));
-    // A field we just sent may still be on screen. Only a new code step is an alternative.
-    let pending =
-        || Outcome { check_code: sent != Sent::Code && !flag(&found.report, "code"), ..passkey_wall() };
     let mut decided = false;
     let mut answered = true;
     let mut recovered = false;
@@ -698,7 +695,7 @@ async fn observe(
         }
         // Try the saved passkey first, even when the page also accepts a code.
         if passkey::waiting(&r.page()).await {
-            return pending();
+            return passkey_wall();
         }
         if flag(&state, "gone") || !flag(&state, "connected") || !flag(&state, "shown") {
             decided = true;
@@ -724,7 +721,7 @@ async fn observe(
             return Outcome::of("unknown");
         }
         if passkey::waiting(&r.page()).await {
-            return pending();
+            return passkey_wall();
         }
         return if sent == Sent::Password {
             Outcome::of("still-asking")
@@ -739,10 +736,7 @@ async fn observe(
     let refused = refusal(&next, host.refuses_pay());
     // What the page asks for next is a passkey: by its words, or by a request waiting for an answer.
     // Neither is a submit to report as done.
-    if passkey::waiting(&r.page()).await {
-        return pending();
-    }
-    if refused.as_ref().is_some_and(is_passkey_wall) {
+    if refused.as_ref().is_some_and(is_passkey_wall) || passkey::waiting(&r.page()).await {
         return passkey_wall();
     }
     let asks = match (&next.chosen, refused) {
@@ -1115,9 +1109,60 @@ async fn hover_first(page: &Page, found: &Found, x: f64, y: f64) {
     let _ = timeout(ms(500), found.handle.evaluate(STOP_WATCH, vec![])).await;
 }
 
+struct FormSites {
+    urls: Vec<String>,
+    hosts: Vec<String>,
+}
+
+/// Both the normal fill and a code alternative must check the entire form destination (SR-34, SR-97).
+fn form_sites(top: &Value, report: &Value, allow_loopback: bool) -> Result<Option<FormSites>, Thrown> {
+    let text = |v: &Value| v.as_str().map(str::to_owned).ok_or(Thrown);
+    let mut full = vec![text(top)?];
+    for a in report.get("ancestors").and_then(Value::as_array).ok_or(Thrown)? {
+        full.push(text(a)?);
+    }
+    full.push(report.get("href").map(text).ok_or(Thrown)??);
+    // phantab: null is a form with no action of its own (or a `javascript:` one), which sends to `href`
+    // above. Anything else that is not a URL, a missing key or the mark findSignIn leaves on an action it
+    // could not resolve, is refused, never skipped: skipping would let page markup that breaks the read
+    // (an <input name=baseURI>) send the fill to a form action on another site (THREAT-MODEL SR-34).
+    match report.get("action") {
+        Some(Value::Null) => {}
+        Some(Value::String(action)) if !action.is_empty() => full.push(action.clone()),
+        _ => return Ok(None),
+    }
+    // `every` stops at the first URL that is not secure, before reading the rest.
+    for url in &full {
+        if !secure(url, allow_loopback)? {
+            return Ok(None);
+        }
+    }
+    let mut urls: Vec<String> = Vec::new();
+    for url in &full {
+        let stripped = strip(url)?;
+        if !urls.contains(&stripped) {
+            urls.push(stripped);
+        }
+    }
+    let mut hosts: Vec<String> = Vec::new();
+    for url in &urls {
+        let h = host_of(url)?;
+        if !hosts.contains(&h) {
+            hosts.push(h);
+        }
+    }
+    Ok(Some(FormSites { urls, hosts }))
+}
+
 /// `run(engine,r,args,start)`.
 #[allow(clippy::too_many_lines)] // One function, so its order of checks reads top to bottom.
-async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant) -> Result<Outcome, Thrown> {
+async fn run(
+    host: &dyn Host,
+    r: &dyn SignInRecord,
+    args: &Value,
+    start: Instant,
+    prior_codes: &mut Option<Vec<FrameId>>,
+) -> Result<Outcome, Thrown> {
     let options = host.options();
     let (t, allow_loopback) = (options.times(), options.allow_loopback());
     let (guard_file, refuses_pay) = (host.guard_file(), host.refuses_pay());
@@ -1165,41 +1210,9 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
     let mut read_at = s.at;
     let report = found.report.clone();
     let Some(top) = top_href(r).await.filter(truthy) else { return Ok(Outcome::of("not-ready")) };
-    let text = |v: &Value| v.as_str().map(str::to_owned).ok_or(Thrown);
-    let mut full = vec![text(&top)?];
-    for a in report.get("ancestors").and_then(Value::as_array).ok_or(Thrown)? {
-        full.push(text(a)?);
-    }
-    full.push(report.get("href").map(text).ok_or(Thrown)??);
-    // phantab: null is a form with no action of its own (or a `javascript:` one), which sends to `href`
-    // above. Anything else that is not a URL, a missing key or the mark findSignIn leaves on an action it
-    // could not resolve, is refused, never skipped: skipping would let page markup that breaks the read
-    // (an <input name=baseURI>) send the fill to a form action on another site (THREAT-MODEL SR-34).
-    match report.get("action") {
-        Some(Value::Null) => {}
-        Some(Value::String(action)) if !action.is_empty() => full.push(action.clone()),
-        _ => return Ok(Outcome::of("refused")),
-    }
-    // `every` stops at the first URL that is not secure, before reading the rest.
-    for url in &full {
-        if !secure(url, allow_loopback)? {
-            return Ok(Outcome::of("refused"));
-        }
-    }
-    let mut urls: Vec<String> = Vec::new();
-    for url in &full {
-        let stripped = strip(url)?;
-        if !urls.contains(&stripped) {
-            urls.push(stripped);
-        }
-    }
-    let mut hosts: Vec<String> = Vec::new();
-    for url in &urls {
-        let h = host_of(url)?;
-        if !hosts.contains(&h) {
-            hosts.push(h);
-        }
-    }
+    let Some(FormSites { urls, hosts }) = form_sites(&top, &report, allow_loopback)? else {
+        return Ok(Outcome::of("refused"));
+    };
     // phantab's own addition: the frame URLs above are the page's own report, so
     // Chrome's frame tree must say the same before any of them goes to the provider.
     if !frame_tree_agrees(&r.page(), &found.frame, &report) {
@@ -1278,6 +1291,12 @@ async fn run(host: &dyn Host, r: &dyn SignInRecord, args: &Value, start: Instant
         return Ok(out);
     }
     let outcome = observe(host, r, &found, sent, start).await;
+    // Once the password disappears, scan can pick a code box that was there all along (e.g. a
+    // discount form in another frame). Keep the frame ids of those boxes out of the next step.
+    if is_passkey_wall(&outcome) && sent != Sent::Code && !flag(&found.report, "code") {
+        *prior_codes =
+            Some(s.reports.iter().filter(|f| flag(&f.report, "code")).map(|f| f.frame.clone()).collect());
+    }
     let ended = !r.is_current();
     let mut cleaned = Cleaned { leak: Shown::default(), confirmed: true, held: Vec::new() };
     if !ended {
@@ -1460,9 +1479,12 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
     r.touch();
     r.set_sign_in(Some(Phase::Running));
     let _running = Running(Arc::clone(&r));
+    let mut prior_codes = None;
     let outcome = match r.recover().await {
         // Boxed, as the fill is: the sign-in's state goes on the heap, not into the engine's future.
-        Ok(()) => Box::pin(run(host, r.as_ref(), args, start)).await.unwrap_or(Outcome::FAILED),
+        Ok(()) => {
+            Box::pin(run(host, r.as_ref(), args, start, &mut prior_codes)).await.unwrap_or(Outcome::FAILED)
+        }
         Err(_) => unattached(r.as_ref()),
     };
     // Any passkey wall (a login saved with a passkey alone, a page that asks for one on load, a second
@@ -1472,7 +1494,7 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
         let mut logins = Vec::new();
         match Box::pin(with_passkey::sign_in(host, r.as_ref(), args, start, &mut logins)).await {
             Ok(Ok(o)) => o.keeping_echo(&outcome),
-            Ok(Err(_)) if outcome.check_code && offers_code(host, r.as_ref(), start).await => {
+            Ok(Err(_)) if offers_code(host, r.as_ref(), start, prior_codes.as_deref()).await => {
                 Outcome::with("next-step", "code-or-passkey").keeping_echo(&outcome)
             }
             Ok(Err(why)) => passkey_unused(r.as_ref(), outcome, why).await.naming(logins),
@@ -1524,19 +1546,44 @@ pub async fn sign_in(host: &dyn Host, client: &str, args: &Value) -> EngineResul
 
 /// The site can start its passkey request before it draws the code form. Give it the usual quiet
 /// interval before handing the tab over (SR-75), without extending the sign-in deadline.
-async fn offers_code(host: &dyn Host, r: &dyn SignInRecord, start: Instant) -> bool {
+async fn offers_code(
+    host: &dyn Host,
+    r: &dyn SignInRecord,
+    start: Instant,
+    prior: Option<&[FrameId]>,
+) -> bool {
+    let Some(prior) = prior else { return false };
     let t = host.options().times();
     let stop = (Instant::now() + ms(t.quiet_ms)).min(start + ms(t.call_ms));
     tokio::time::timeout_at(stop, async {
+        if !passkey::waiting(&r.page()).await {
+            return false;
+        }
         while r.is_current() && !r.paused() && !r.detached() {
             if let Some(s) = scan(r).await
                 && s.main_read
                 && s.card_frame.is_some()
                 && refusal(&s, host.refuses_pay()).is_none()
                 && let Some(c) = s.chosen
+                && !prior.contains(&c.frame)
                 && flag(&c.report, "code")
                 && !flag(&c.report, "password")
             {
+                // The guidance skips the usual follow-up call. Count the opted-in site's first
+                // code step here so a later authenticator challenge still goes to the vault (SR-97).
+                if let Some((key, _)) =
+                    r.account().filter(|(k, at)| at.elapsed() < HELD && passwordless::ours(k))
+                {
+                    let Some(top) = top_href(r).await else { return false };
+                    let Ok(Some(sites)) = form_sites(&top, &c.report, host.options().allow_loopback()) else {
+                        return false;
+                    };
+                    if flag(&c.report, "username") || !frame_tree_agrees(&r.page(), &c.frame, &c.report) {
+                        return false;
+                    }
+                    let Some(done) = passwordless::coded(&key, &sites.hosts) else { return false };
+                    r.set_account(done);
+                }
                 return true;
             }
             sleep(ms(200)).await;

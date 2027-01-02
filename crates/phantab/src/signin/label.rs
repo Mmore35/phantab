@@ -227,29 +227,17 @@ pub(crate) struct Outcome {
     pub(crate) echoed: Option<Echoed>,
     /// On a passkey wall: why the saved passkey was not used ([`PASSKEY_WHY`]).
     pub(crate) why: Option<&'static str>,
-    /// A request after a username or password submit can have a code field as an alternative.
-    pub(crate) check_code: bool,
     /// The logins saved for this page, where the call named none or more than one of them.
     pub(crate) logins: Vec<Login>,
 }
 
 impl Outcome {
     pub(crate) const fn of(status: &'static str) -> Self {
-        Outcome {
-            status,
-            reason: None,
-            count: None,
-            echoed: None,
-            why: None,
-            check_code: false,
-            logins: Vec::new(),
-        }
+        Outcome { status, reason: None, count: None, echoed: None, why: None, logins: Vec::new() }
     }
 
     pub(crate) const fn with(status: &'static str, reason: &'static str) -> Self {
-        let mut outcome = Self::of(status);
-        outcome.reason = Some(reason);
-        outcome
+        Outcome { status, reason: Some(reason), count: None, echoed: None, why: None, logins: Vec::new() }
     }
 
     pub(crate) fn echoed(self, echoed: Echoed) -> Self {

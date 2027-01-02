@@ -744,7 +744,8 @@ code field), and every frame and the place the form sends to is on that site or 
 phantab types the address and presses the site's own continue button, as it does with a saved
 username, and answers as after any first step (`next-step`). The page remembers it typed the address
 for ten minutes, so the next call needs only `pageId`: on that site's code step it answers `wall` /
-`emailed-code` without asking the vault, once; a later code step (an authenticator's), or one on
+`emailed-code` without asking the vault, once. If the address step already answered
+`code-or-passkey`, that counts as the email step. A later code step (an authenticator's), or one on
 another site, is asked of the vault with no held account, and a login it gives there is `refused`
 while the address holds the page. phantab reads no mail. Opting in to send an address grants no
 permission to read mail or complete verification. If the owner has authorized both for this existing

@@ -1598,7 +1598,9 @@ its anchored words and a test where it must not fire.
   with no held key and a login it gives is refused (`refused`, or the passkey wall's `other-account`);
   and a vault key that reads as one is `provider-failed` (on the passkey path, the wall's
   `vault-failed`). The first code-only step while it holds the page, on a form its site covers as
-  above, answers `wall` / `emailed-code` without asking a vault and marks the key answered, so a later
+  above, answers `wall` / `emailed-code` without asking a vault for a code. If the address submit
+  already returned `next-step` / `code-or-passkey` for that form, no second call is needed.
+  Both paths mark the key answered once, so a later
   code step, one on another site, and one the address was not typed before, answers as the vault does.
   phantab reads no mail and fills no code it was not given; the agent enters the code only where it
   may read the owner's mail. *L1: the argument's checks, the host cover, the outcomes that fall

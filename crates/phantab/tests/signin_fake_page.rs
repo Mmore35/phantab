@@ -94,6 +94,8 @@ struct Doc {
     asked: usize,
     /// The frame's element answers that it does not show, whatever [`Script::shows`] says.
     hidden: bool,
+    /// A visible child frame with its own form throughout the main frame's submit.
+    child_form: Option<Value>,
 }
 
 fn doc(id: &'static str, ctx: i64, url: &'static str, inputs: Vec<Input>) -> Doc {
@@ -108,6 +110,7 @@ fn doc(id: &'static str, ctx: i64, url: &'static str, inputs: Vec<Input>) -> Doc
         silent: false,
         asked: 0,
         hidden: false,
+        child_form: None,
     }
 }
 
@@ -196,6 +199,15 @@ impl Setup {
 }
 
 impl Script {
+    fn form_step(&mut self, at: usize, js: &str) -> Option<Reply> {
+        if js == "o=>o.report"
+            && let Some(form) = &self.docs[at].child_form
+        {
+            return Some(by_value(form.clone()));
+        }
+        if self.submitted && at == 0 { self.passkey.read(js) } else { None }
+    }
+
     fn new(docs: Vec<Doc>, report: Value) -> Script {
         Script {
             docs,
@@ -274,7 +286,7 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
     let held = params["arguments"][0]["objectId"].as_str().and_then(|o| o.strip_prefix("owner-"));
     let held = held.and_then(|c| s.docs.iter().find(|d| d.ctx.to_string() == c));
     // The element's box (phantab_cdp's `JS_BOX`), which only a frame that is read for a form has here.
-    if held.is_some_and(|d| d.silent) && js.contains("getClientRects") {
+    if held.is_some_and(|d| d.silent || d.child_form.is_some()) && js.contains("getClientRects") {
         return by_value(json!({"x": 0, "y": 0, "width": 300, "height": 80}));
     }
     // The visibility check on it (the only call that asks `checkVisibility`).
@@ -288,9 +300,7 @@ fn call(script: &Mutex<Script>, params: &Value) -> Reply {
         };
     }
     let Some(at) = s.docs.iter().position(|d| d.ctx == ctx) else { return by_value(Value::Null) };
-    if s.submitted
-        && let Some(reply) = s.passkey.read(js)
-    {
+    if let Some(reply) = s.form_step(at, js) {
         return reply;
     }
     match js {
@@ -1174,6 +1184,37 @@ async fn a_waiting_passkey_without_a_code_alternative_still_needs_the_owner() {
     script.passkey = PasskeyAfterSubmit::Waiting;
     let lane = Lane::new(script).await;
     assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_discount_code_in_an_existing_frame_does_not_hide_a_waiting_passkey() {
+    let main = doc("F", 1, LOGIN, sign_in_form());
+    let mut widget = doc("W", 2, WIDGET, vec![input("text", "code")]);
+    widget.child_form = Some(json!({"code": true, "href": WIDGET, "ancestors": [LOGIN], "action": WIDGET}));
+    let mut script = Script::new(vec![main, widget], report(&["username", "password"]));
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    assert_eq!(lane.sign().await, json!({"status": "wall", "reason": "passkey", "passkey": "passkeys-off"}));
+    assert_eq!(lane.requests(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_email_step_beside_a_waiting_passkey_counts_once() {
+    let main = doc("F", 1, LOGIN, vec![input("email", "username")]);
+    let mut script = Script::new(vec![main], report(&["username"]));
+    script.then = report(&["code"]);
+    script.passkey = PasskeyAfterSubmit::Waiting;
+    let lane = Lane::new(script).await;
+    let control = json!({"log": lane.path("asked.jsonl"), "answer": {"status": "none"}});
+    std::fs::write(lane.path("provider.json"), control.to_string()).unwrap();
+    let args = json!({"pageId": "p1", "account": USERNAME, "passwordlessSite": "example.test"});
+    let first = phantab::signin::sign_in(&lane, "a", &args).await.unwrap();
+    assert_eq!(first["reason"], "code-or-passkey", "{first}");
+    assert_eq!(lane.requests(), 1);
+    // The agent entered the email code. The next form asks for an authenticator code.
+    lane.script.lock().unwrap().passkey = PasskeyAfterSubmit::None;
+    assert_eq!(lane.sign().await, json!({"status": "none"}));
+    assert_eq!(lane.requests(), 2);
 }
 
 /// A saved passkey that went unused because the page could not be read: on a page that stays detached the
